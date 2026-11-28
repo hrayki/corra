@@ -1,3 +1,4 @@
+mod env;
 mod projects;
 mod runner;
 pub mod threads;
@@ -85,9 +86,6 @@ pub const TRUSTED_ENV: &[(&str, &str)] = &[
     ("github.token", "GH_TOKEN"),
     ("modal.token_id", "MODAL_TOKEN_ID"),
     ("modal.token_secret", "MODAL_TOKEN_SECRET"),
-    ("railway.token", "RAILWAY_API_TOKEN"),
-    ("cloudflare.token", "CLOUDFLARE_API_TOKEN"),
-    ("cloudflare.account_id", "CLOUDFLARE_ACCOUNT_ID"),
 ];
 
 #[derive(Default)]
@@ -298,17 +296,6 @@ impl Hub {
             .map(String::from)
     }
 
-    pub fn env_names(&self) -> Result<Vec<String>> {
-        let mut names: Vec<String> = self
-            .secrets
-            .names()?
-            .into_iter()
-            .filter_map(|n| n.strip_prefix("env.").map(String::from))
-            .collect();
-        names.sort();
-        Ok(names)
-    }
-
     pub fn trusted_env(&self) -> Vec<(String, String)> {
         TRUSTED_ENV
             .iter()
@@ -329,19 +316,6 @@ impl Hub {
             .unwrap_or_default()
             .iter()
             .any(|p| p.trusted && (m.project == Some(p.id) || p.default_machine == Some(machine)))
-    }
-
-    pub fn project_env(&self, p: &Project) -> Vec<(String, String)> {
-        p.env
-            .iter()
-            .filter_map(|name| {
-                self.secrets
-                    .get(&format!("env.{name}"))
-                    .ok()
-                    .flatten()
-                    .map(|v| (name.clone(), v))
-            })
-            .collect()
     }
 
     pub fn snapshot(&self) -> Result<HubToApp> {

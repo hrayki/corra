@@ -55,6 +55,9 @@ pub fn build(opts: Options) -> Result<Built> {
     );
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
     auth::load_access_key(&hub, &auth, &opts.data)?;
+    if let Err(e) = hub.move_manager_keys() {
+        tracing::warn!("couldn't move the manager keys into the saved env vars: {e:#}");
+    }
     if let Err(e) = hub.close_stale_requests() {
         tracing::warn!("couldn't close the requests left from before the restart: {e:#}");
     }

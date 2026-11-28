@@ -2,11 +2,14 @@ import { For, Show, createEffect, createMemo, createResource, createSignal } fro
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Lock from 'lucide-solid/icons/lock'
 import Search from 'lucide-solid/icons/search'
+import X from 'lucide-solid/icons/x'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { call, state } from '../lib/store'
 import type { Project } from '../proto/Project'
 import { ago } from '../lib/format'
 import { providerOf } from '../lib/catalog'
 import { Btn, Menu, inputClass } from './bits'
+import { envSecrets, freeLabel, saveEnv, savedEnv } from '../lib/envs'
 import { MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
 
 type RepoRow = { full_name: string; private: boolean; description: string | null; pushed_at: string }
@@ -33,7 +36,6 @@ export function NewProject() {
     }
   })
   const [setups] = createResource(hubUp, (up) => (up ? call<SetupRow[]>({ op: 'list_setups' }) : Promise.resolve([])))
-  const [envNames, { refetch: refetchEnv }] = createResource(hubUp, (up) => (up ? call<string[]>({ op: 'list_env' }) : Promise.resolve([])))
 
   const [q, setQ] = createSignal('')
   const [picked, setPicked] = createSignal<string[]>([])
@@ -42,6 +44,7 @@ export function NewProject() {
   const [where, setWhere] = createSignal<string>('')
   const [allowMain, setAllowMain] = createSignal(false)
   const [extraEnv, setExtraEnv] = createSignal<string[]>([])
+  const [picks, setPicks] = createSignal<Record<string, string>>({})
   const [values, setValues] = createSignal<Record<string, string>>({})
   const [name, setName] = createSignal<string | null>(null)
   const [error, setError] = createSignal('')
@@ -85,9 +88,19 @@ export function NewProject() {
     tickRepos(m)
   })
   const setupRow = () => (setups() ?? []).find((s) => s.name === setup())
-  const env = createMemo(() => [...new Set([...(setupRow()?.env ?? []), ...extraEnv()])])
-  const missing = () => env().filter((n) => !envNames()?.includes(n) && !values()[n]?.trim())
   const projectName = () => name() ?? picked()[0]?.split('/').pop() ?? ''
+  const needs = createMemo(() => [...new Set(setupRow()?.env ?? [])])
+  const options = (v: string) => (envSecrets() ?? []).filter((e) => e.var === v)
+  const choice = (v: string) => {
+    if (v in picks()) return picks()[v]
+    const o = options(v)
+    if (!o.length) return 'new'
+    if (o.length === 1) return o[0].key
+    const n = projectName().toLowerCase()
+    return (n && o.find((e) => e.label.toLowerCase().includes(n))?.key) || ''
+  }
+  const missing = () => needs().filter((v) => !choice(v) || (choice(v) === 'new' && !values()[v]?.trim()))
+  const addable = () => (envSecrets() ?? []).filter((e) => !needs().includes(e.var) && !extraEnv().includes(e.key))
 
   const create = async () => {
     const p = place()
@@ -95,8 +108,12 @@ export function NewProject() {
     setError('')
     setBusy(true)
     try {
-      for (const [k, v] of Object.entries(values())) if (v.trim()) await call({ op: 'set_env', name: k, value: v })
-      await refetchEnv()
+      const env: string[] = []
+      for (const v of needs()) {
+        const c = choice(v)
+        env.push(c === 'new' ? (await saveEnv({ label: freeLabel(`${v} — ${projectName()}`), var: v, value: values()[v] })).key : c)
+      }
+      env.push(...extraEnv())
       const made = await call<Project>({
         op: 'create_project',
         name: projectName(),
@@ -105,7 +122,7 @@ export function NewProject() {
         kind: p.key.startsWith('machine:') ? undefined : kind()?.name,
         machine: p.key.startsWith('machine:') ? p.key.slice(8) : undefined,
         setup: setup() ?? undefined,
-        env: env(),
+        env,
         allow_main: allowMain(),
       })
       location.hash = `#/new/${encodeURIComponent(made.name)}`
@@ -224,33 +241,70 @@ export function NewProject() {
               </Show>
             </div>
 
-            <Show when={env().length || (envNames() ?? []).length}>
+            <Show when={needs().length || (envSecrets() ?? []).length}>
               <span class="self-start pt-1.5 text-[13px] text-mute">Env vars</span>
               <div class="space-y-1.5">
-                <For each={env()}>
-                  {(n) => (
-                    <div class="flex items-center gap-2">
-                      <span class="w-44 shrink-0 truncate font-mono text-[12.5px]">{n}</span>
-                      <Show when={!envNames()?.includes(n)} fallback={<span class="text-[12.5px] text-mute">set</span>}>
+                <For each={needs()}>
+                  {(v) => (
+                    <div class="flex min-w-0 flex-wrap items-center gap-2">
+                      <span class="w-44 shrink-0 truncate font-mono text-[12.5px]">{v}</span>
+                      <Show when={options(v).length}>
+                        <Menu
+                          label={`Pick the ${v} to use`}
+                          class="inline-flex h-8 max-w-full items-center gap-1 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] hover:border-faint"
+                          items={[
+                            ...options(v).map((e) => ({
+                              label: e.label,
+                              checked: choice(v) === e.key,
+                              onSelect: () => setPicks({ ...picks(), [v]: e.key }),
+                            })),
+                            'sep' as const,
+                            { label: 'A new value', checked: choice(v) === 'new', onSelect: () => setPicks({ ...picks(), [v]: 'new' }) },
+                          ]}
+                        >
+                          <span class="truncate" classList={{ 'text-mute': !choice(v) }}>
+                            {choice(v) === 'new' ? 'A new value' : (savedEnv(choice(v))?.label ?? 'Pick one')}
+                          </span>
+                          <ChevronDown size={13} class="shrink-0 text-faint" />
+                        </Menu>
+                      </Show>
+                      <Show when={choice(v) === 'new'}>
                         <input
                           class={`${inputClass} min-w-0 flex-1`}
                           type="password"
                           autocomplete="off"
                           placeholder="Its value"
-                          value={values()[n] ?? ''}
-                          onInput={(e) => setValues({ ...values(), [n]: e.currentTarget.value })}
+                          value={values()[v] ?? ''}
+                          onInput={(e) => setValues({ ...values(), [v]: e.currentTarget.value })}
                         />
                       </Show>
                     </div>
                   )}
                 </For>
-                <Show when={(envNames() ?? []).some((n) => !env().includes(n))}>
+                <For each={extraEnv()}>
+                  {(k) => (
+                    <div class="flex min-w-0 items-center gap-2">
+                      <span class="w-44 shrink-0 truncate font-mono text-[12.5px]">{savedEnv(k)?.var ?? k}</span>
+                      <span class="min-w-0 truncate text-[12.5px] text-mute">{savedEnv(k)?.label}</span>
+                      <button
+                        aria-label={`Remove ${savedEnv(k)?.label ?? k}`}
+                        class="flex size-6 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                        onClick={() => setExtraEnv(extraEnv().filter((x) => x !== k))}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
+                </For>
+                <Show when={addable().length}>
                   <Menu
                     label="Add an env var"
                     class="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink"
-                    items={(envNames() ?? [])
-                      .filter((n) => !env().includes(n))
-                      .map((n) => ({ label: n, onSelect: () => setExtraEnv([...extraEnv(), n]) }))}
+                    items={addable().map((e) => ({
+                      label: e.label,
+                      hint: e.label !== e.var ? e.var : undefined,
+                      onSelect: () => setExtraEnv([...extraEnv().filter((k) => savedEnv(k)?.var !== e.var), e.key]),
+                    }))}
                   >
                     + Add one
                   </Menu>
@@ -267,7 +321,7 @@ export function NewProject() {
               {busy() ? 'Creating…' : 'Create project'}
             </Btn>
             <Show when={missing().length}>
-              <span class="text-[12.5px] text-mute">Give {missing().join(', ')} a value first.</span>
+              <span class="text-[12.5px] text-mute">Pick or give {missing().join(', ')} a value first.</span>
             </Show>
             <Show when={!missing().length && !picked().length}>
               <span class="text-[12.5px] text-mute">Pick at least one repo.</span>

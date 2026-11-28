@@ -44,7 +44,7 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
             "size": { "type": "string", "description": "Cores x GB of memory, like 4x8." },
             "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. Replaces the list." },
             "setup": { "type": "string", "description": "The setup from the setup repo's corra/setups/ to run on its machine; empty for none." },
-            "env": { "type": "array", "items": { "type": "string" }, "description": "Names of the env vars from Settings it gets. Replaces the list." },
+            "env": { "type": "array", "items": { "type": "string" }, "description": "The saved env vars from Settings it gets, each by its label, or by its variable name when only one saved env var sets it. Replaces the list." },
             "allow_main": { "type": "boolean", "description": "Whether its machines push to the default branch and tags, and merge, without asking." }
         });
         if let (Some(p), Value::Object(m)) = (props.as_object_mut(), more) {
@@ -588,7 +588,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                     "folder": p.path,
                     "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
                     "setup": p.setup,
-                    "env": p.env,
+                    "env": env_of(hub, &p),
                     "tools": p.tools,
                     "allow_main": p.allow_main,
                     "full_access": p.trusted,
@@ -656,6 +656,19 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
     }
 }
 
+fn env_of(hub: &HubRef, p: &Project) -> Value {
+    let saved = hub.env_secrets().unwrap_or_default();
+    json!(
+        p.env
+            .iter()
+            .map(|k| match saved.iter().find(|e| e.key == *k) {
+                Some(e) => json!({ "label": e.label, "var": e.var }),
+                None => json!({ "var": k, "missing": true }),
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
 fn update_project(hub: &HubRef, mut p: Project, input: &Value) -> Result<Value> {
     let opt = |k: &str| input[k].as_str().map(String::from);
     hub.place_project(&mut p, opt("provider"), opt("kind"), opt("size"))?;
@@ -667,11 +680,11 @@ fn update_project(hub: &HubRef, mut p: Project, input: &Value) -> Result<Value> 
         p.setup = Some(setup.trim().to_string()).filter(|s| !s.is_empty());
     }
     if let Some(env) = input["env"].as_array() {
-        p.env = env
+        let refs: Vec<String> = env
             .iter()
-            .filter_map(|e| e.as_str().map(|s| s.trim().to_string()))
-            .filter(|e| !e.is_empty())
+            .filter_map(|e| e.as_str().map(String::from))
             .collect();
+        p.env = hub.resolve_env(&refs, true)?;
     }
     if let Some(allow) = input["allow_main"].as_bool() {
         p.allow_main = allow;
@@ -686,7 +699,7 @@ fn update_project(hub: &HubRef, mut p: Project, input: &Value) -> Result<Value> 
         "size": p.size,
         "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
         "setup": p.setup,
-        "env": p.env,
+        "env": env_of(hub, &p),
         "allow_main": p.allow_main,
     }))
 }

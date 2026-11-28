@@ -66,11 +66,10 @@ Open the address, sign in with the key, and in Settings add:
 - `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google.
 - `github.token`: fine-grained, for your repos, with Contents, Pull requests and Issues read and write, Actions and
-  Checks read, and no Workflows.
+  Checks read.
 - `modal.token_id` and `modal.token_secret` for Modal machines.
-- `railway.token`, `cloudflare.token` and `cloudflare.account_id` if a manager project needs them; only those
-  projects get them.
-- Your setup repo, the env vars your projects need, and how long to keep hidden threads.
+- Your setup repo, the env vars your projects need (each saved once with a label, then attached to the projects that
+  use it), and how long to keep hidden threads.
 - Notifications, in each browser that should get them.
 
 Settings › Version shows which version runs and, when there's a newer release, an Update button. The hub restarts into

@@ -786,17 +786,15 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
         }
         AppCall::ListRepos => crate::github::list_repos(hub).await?,
         AppCall::ListSetups => json!(crate::kit::setups(hub).await?),
-        AppCall::ListEnv => json!(hub.env_names()?),
-        AppCall::SetEnv { name, value } => {
-            let name = name.trim();
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                anyhow::bail!("an env var name may use letters, digits and '_'");
-            }
-            hub.secrets.set(&format!("env.{name}"), &value)?;
-            Value::Null
-        }
-        AppCall::DeleteEnv { name } => {
-            hub.secrets.delete(&format!("env.{}", name.trim()))?;
+        AppCall::ListEnv => serde_json::to_value(hub.env_secrets()?)?,
+        AppCall::SetEnv {
+            key,
+            label,
+            var,
+            value,
+        } => serde_json::to_value(hub.save_env(key.as_deref(), &label, &var, value.as_deref())?)?,
+        AppCall::DeleteEnv { key } => {
+            hub.delete_env(&key)?;
             Value::Null
         }
         AppCall::CreateThread {
@@ -1029,7 +1027,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 p.setup = Some(s.trim().to_string()).filter(|s| !s.is_empty());
             }
             if let Some(e) = env {
-                p.env = e;
+                p.env = hub.resolve_env(&e, false)?;
             }
             if let Some(t) = tools {
                 p.tools = t;

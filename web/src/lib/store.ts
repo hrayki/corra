@@ -17,7 +17,6 @@ import type { SetupLog } from '../proto/SetupLog'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { ProviderInfo } from '../proto/ProviderInfo'
-import type { ToolInfo } from '../proto/ToolInfo'
 
 export type ProjectRuntimeStatus = {
   stage?: string
@@ -53,7 +52,6 @@ type State = {
   usage: Partial<Record<AgentKind, AgentUsage>>
   settings: Record<string, unknown>
   providers: ProviderInfo[]
-  tools: ToolInfo[]
   pending: Record<string, { id: number; parts: InputPart[]; queued: boolean; client?: string }[]>
   restore: Record<string, DraftRestore | undefined>
 }
@@ -74,7 +72,6 @@ const [state, setState] = createStore<State>({
   usage: {},
   settings: {},
   providers: [],
-  tools: [],
   pending: {},
   restore: {},
 })
@@ -305,14 +302,7 @@ export async function updateSettings(patch: Record<string, unknown>) {
 
 export async function refreshCatalogState() {
   if (state.conn !== 'open') return
-  const [providers, tools] = await Promise.all([
-    call<ProviderInfo[]>({ op: 'list_providers' }).catch(() => state.providers),
-    call<ToolInfo[]>({ op: 'list_tools' }).catch(() => state.tools),
-  ])
-  batch(() => {
-    setState('providers', providers)
-    setState('tools', tools)
-  })
+  setState('providers', await call<ProviderInfo[]>({ op: 'list_providers' }).catch(() => state.providers))
 }
 
 function putThread(t: Thread) {
@@ -340,7 +330,6 @@ function applySnapshot(m: Extract<HubToApp, { t: 'snapshot' }>) {
         for (const x of m.machines) s.machines[x.id] = x
         if (m.settings && typeof m.settings === 'object') s.settings = m.settings
         if (Array.isArray(m.providers)) s.providers = m.providers
-        if (Array.isArray(m.tools)) s.tools = m.tools
         s.loaded = true
       }),
     )
