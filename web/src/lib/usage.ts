@@ -2,6 +2,41 @@ import { ago } from './format.ts'
 import type { AgentUsage } from '../proto/AgentUsage.ts'
 import type { UsageWindow } from '../proto/UsageWindow.ts'
 
+const HOUR_MS = 3600_000
+const DAY_MS = 24 * HOUR_MS
+
+export type UsagePace = {
+  elapsedPct: number
+  deltaPts: number
+  status: 'under' | 'on_track' | 'over'
+  text: string
+}
+
+export function windowDurationMs(key: string): number | undefined {
+  if (key === 'five_hour' || key.startsWith('five_hour_') || key.endsWith('-5h') || key === '5h') return 5 * HOUR_MS
+  if (key === 'seven_day' || key.startsWith('seven_day_') || key.endsWith('-weekly') || key === '7d') return 7 * DAY_MS
+  return undefined
+}
+
+export function windowPace(w: UsageWindow, now = Date.now()): UsagePace | undefined {
+  if (w.resets_at === undefined || w.resets_at <= now || w.used_pct === undefined) return undefined
+  const duration = windowDurationMs(w.key)
+  if (!duration) return undefined
+  const remaining = w.resets_at - now
+  if (remaining > duration * 1.05) return undefined
+  const elapsedPct = Math.min(100, Math.max(0, Math.round(((duration - remaining) / duration) * 100)))
+  const used = w.blocked ? 100 : Math.min(100, Math.max(0, Math.round(w.used_pct)))
+  const deltaPts = used - elapsedPct
+  const status: UsagePace['status'] = Math.abs(deltaPts) <= 2 ? 'on_track' : deltaPts < 0 ? 'under' : 'over'
+  const suffix = status === 'on_track' ? 'on track' : status === 'under' ? `${Math.abs(deltaPts)}pts under` : `${deltaPts}pts over`
+  return {
+    elapsedPct,
+    deltaPts,
+    status,
+    text: `${elapsedPct}% elapsed · ${suffix}`,
+  }
+}
+
 export function activeWindows(usage: AgentUsage | undefined, now = Date.now()): UsageWindow[] {
   if (!usage) return []
   const out: UsageWindow[] = []
@@ -40,14 +75,16 @@ export function formatReset(resetsAt: number, now = Date.now()): string {
   const mins = Math.ceil(diff / 60_000)
   if (mins <= 1) return 'Resets in <1m'
   if (mins < 60) return `Resets in ${mins}m`
-  if (diff < 24 * 3600_000) {
-    const h = Math.floor(diff / 3600_000)
-    const m = Math.floor((diff % 3600_000) / 60_000)
+  if (diff < DAY_MS) {
+    const h = Math.floor(diff / HOUR_MS)
+    const m = Math.floor((diff % HOUR_MS) / 60_000)
     const clock = new Date(resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     return m > 0 ? `Resets in ${h}h ${m}m · ${clock}` : `Resets in ${h}h · ${clock}`
   }
+  const d = Math.floor(diff / DAY_MS)
+  const h = Math.floor((diff % DAY_MS) / HOUR_MS)
   const day = new Date(resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
-  return `Resets ${day}`
+  return h > 0 ? `Resets in ${d}d ${h}h · ${day}` : `Resets in ${d}d · ${day}`
 }
 
 export function formatUpdatedAgo(updatedAt: number, now = Date.now()): string {

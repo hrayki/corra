@@ -153,7 +153,6 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     }
     hub.touch_machine(machine);
     hub.publish_machine(machine);
-    crate::usage::publish_current(&hub, AgentKind::Antigravity);
     tracing::info!(%machine, host = %info.hostname, "runner connected");
 
     let result: Result<()> = async {
@@ -200,7 +199,6 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             hub.db.set_machine_status(machine, MachineStatus::Offline)?;
         }
         hub.publish_machine(machine);
-        crate::usage::publish_current(&hub, AgentKind::Antigravity);
     }
     writer.abort();
     tracing::info!(%machine, "runner disconnected");

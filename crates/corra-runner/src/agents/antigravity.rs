@@ -172,7 +172,7 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
         updated_at: now,
         windows,
         error: None,
-        refreshable: true,
+        refreshable: false,
     })
 }
 
