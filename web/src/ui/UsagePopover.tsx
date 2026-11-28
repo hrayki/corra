@@ -97,7 +97,7 @@ export function UsageMeter() {
                       <section classList={{ 'border-t border-line pt-3.5': i() > 0 }}>
                         <div class="flex items-center justify-between gap-2">
                           <div class="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                            <AgentIcon agent={p.agent} size={14} class="text-mute" />
+                            <AgentIcon agent={p.agent} />
                             <span>{p.name}</span>
                           </div>
                           <Show when={updated() > 0}>

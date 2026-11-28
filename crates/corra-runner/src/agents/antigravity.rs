@@ -662,6 +662,7 @@ struct State {
     turn: Option<String>,
     last_turn: Option<String>,
     prompts: Vec<u64>,
+    steers: HashMap<u64, String>,
     stop: Option<String>,
     failed: Option<String>,
     text: Option<(String, String)>,
@@ -890,6 +891,7 @@ async fn talk(
         turn: None,
         last_turn: None,
         prompts: vec![],
+        steers: HashMap::new(),
         stop: None,
         failed: None,
         text: None,
@@ -1457,7 +1459,7 @@ fn content(input: &[InputPart]) -> Vec<Value> {
         .collect()
 }
 
-async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<()> {
+async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<u64> {
     let id = acp
         .request(
             "session/prompt",
@@ -1466,7 +1468,7 @@ async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<()
         .await?;
     st.prompts.push(id);
     st.wake_until = None;
-    Ok(())
+    Ok(id)
 }
 
 fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
@@ -1683,8 +1685,10 @@ async fn on_command(
                 Some(_) if !st.asks.is_empty() => hold(ctx, st, input),
                 Some(running) => {
                     close_text(ctx, st);
-                    show_message(ctx, &running, &uuid::Uuid::now_v7().to_string(), &input);
-                    prompt(acp, st, &input).await?;
+                    let item = uuid::Uuid::now_v7().to_string();
+                    show_message(ctx, &running, &item, &input);
+                    let rpc = prompt(acp, st, &input).await?;
+                    st.steers.insert(rpc, item);
                 }
             }
         }
@@ -1776,8 +1780,9 @@ async fn answer(
         if st.turn.is_some() {
             let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));
         }
-        while let Some((_, input)) = st.held.pop_front() {
-            prompt(acp, st, &input).await?;
+        while let Some((item, input)) = st.held.pop_front() {
+            let rpc = prompt(acp, st, &input).await?;
+            st.steers.insert(rpc, item);
         }
     }
     Ok(())
@@ -1955,11 +1960,20 @@ async fn on_message(
             };
             if let Some(pos) = st.prompts.iter().position(|p| *p == id) {
                 st.prompts.remove(pos);
+                let steer = st.steers.remove(&id);
                 if let Some(e) = msg.get("error") {
                     let text = e["message"]
                         .as_str()
                         .unwrap_or("the prompt failed")
                         .to_string();
+                    if let Some(item) = steer {
+                        emit(
+                            ctx,
+                            Event::Unread {
+                                item: format!("{item}:input"),
+                            },
+                        );
+                    }
                     if st.prompts.is_empty() {
                         st.failed = Some(text);
                     } else {
@@ -3036,6 +3050,55 @@ mod tests {
             ["Working on it.", "Docs too."],
             "the turn ended before the second prompt finished"
         );
+    }
+
+    #[tokio::test]
+    async fn a_message_agy_refuses_mid_turn_is_marked_not_read_and_the_turn_goes_on() {
+        let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        let first = agy.expect("session/prompt").await;
+        cmd.send(SessionCmd::Send {
+            input: vec![InputPart::Text {
+                text: "also update the docs".into(),
+            }],
+            settings: None,
+        })
+        .unwrap();
+        let second = agy.expect("session/prompt").await;
+        agy.send(json!({ "jsonrpc": "2.0", "id": second["id"], "error": { "code": -32603, "message": "a prompt is already running" } }))
+            .await;
+        agy.answer(&first, json!({ "stopReason": "end_turn" }))
+            .await;
+        let out = drain(&mut rx, ended).await;
+        let shown = out
+            .iter()
+            .find_map(|o| match o {
+                AgentOut::Event(Event::ItemCompleted {
+                    item:
+                        Item {
+                            id,
+                            body: ItemBody::UserMessage { content },
+                            ..
+                        },
+                    ..
+                }) if matches!(&content[..], [InputPart::Text { text }] if text == "also update the docs") => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .expect("the message wasn't shown");
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, AgentOut::Event(Event::Unread { item }) if *item == shown)),
+            "the refused message wasn't marked not read"
+        );
+        assert!(out.iter().any(|o| matches!(
+            o,
+            AgentOut::Event(Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            })
+        )));
     }
 
     #[tokio::test]

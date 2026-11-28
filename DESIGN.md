@@ -166,10 +166,12 @@ The model, effort and mode pickers show each agent's own ids and names: Claude C
 `initialize` reply, Antigravity's from its session. Claude Code reports only its current mode, so corra lists its mode
 ids with Claude Code's own titles. The new-thread page uses the last list it saw for each agent.
 
-A message sent while the agent is mid-turn goes one of two ways. Sent now, it reaches Claude Code at once, which reads
-it at its next step. Queued, the hub holds it and sends it when the turn ends, one queued message per turn, in order.
-After a failed turn the queue is held, and shown as held, until another turn completes; a usage limit is the exception
-below. The hub keeps the queue, so it survives a restart and shows on every device.
+A message sent while the agent is mid-turn goes one of two ways. Sent now, it reaches the agent at once: Claude Code
+reads it at its next step, and Antigravity takes it as a second prompt into the running turn; one Antigravity refuses is
+marked Not read. Queued, the hub holds it and sends it when the turn ends, one queued message per turn, in order. After
+a failed turn the queue is held, and shown as held, until another turn completes; a usage limit is the exception below.
+The hub keeps the queue, so it survives a restart and shows on every device, in a tray above the composer, outside the
+scrolling thread, where each queued message can be sent now, edited or removed.
 
 Stop works like Claude Code's own: nothing runs after it. What's still queued, and any message the agent hadn't read,
 goes back into the composer of the device that pressed Stop. A message the agent never read is marked Not read in the
@@ -214,10 +216,12 @@ thread that started it. A thread has one follower, following can't go in a circl
 and a stop the follower asked for isn't reported back to it.
 
 When a thread waits on me, finishes or fails, the hub notifies me, unless one of my apps is open and focused. It sends
-Web Push to each browser where I turned it on in Settings. Pushes are signed with
+Web Push to each browser where I turned it on in Settings, and the same notice to every open app. Pushes are signed with
 the hub's own VAPID key, kept with the credentials, and encrypted (RFC 8291), so the push service can't read them. A
-finish isn't sent while the queue still holds a message, after a `/compact` the hub sent, or for a thread another thread
-follows. Settings pick which of the three to send, and signing a device out ends its notifications.
+browser that can't subscribe to push, like Brave with Google's push service off, gets them only while a corra tab is
+open: the tab shows the notice itself, and Settings says so. A finish isn't sent while the queue still holds a message,
+after a `/compact` the hub sent, or for a thread another thread follows. Settings pick which of the three to send, and
+signing a device out ends its notifications.
 
 ## Not built
 

@@ -412,6 +412,9 @@ function onMessage(m: HubToApp) {
       }
       break
     }
+    case 'notify':
+      for (const f of noticeListeners) f(m.notice)
+      break
     case 'term_output':
       termListeners.get(m.term)?.data(b64bytes(m.data))
       break
@@ -421,6 +424,12 @@ function onMessage(m: HubToApp) {
     case 'reply':
       break
   }
+}
+
+const noticeListeners = new Set<(n: unknown) => void>()
+export function listenNotices(f: (n: unknown) => void) {
+  noticeListeners.add(f)
+  return () => noticeListeners.delete(f)
 }
 
 type TermListener = { data: (bytes: Uint8Array) => void; exit: () => void }

@@ -105,7 +105,7 @@ export class Conn {
 
   call<T = unknown>(body: AppCall): Promise<T> {
     const id = this.nextId++
-    const text = JSON.stringify({ id, ...body })
+    const text = JSON.stringify({ ...body, id })
     const again = body.op === 'send' && !!body.client_id
     return new Promise<T>((resolve, reject) => {
       const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }

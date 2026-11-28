@@ -10,12 +10,11 @@ import Search from 'lucide-solid/icons/search'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
-import { call, closeThread, loadEarlier, openThread, restoreDraft, state } from '../lib/store'
+import { closeThread, loadEarlier, openThread, state } from '../lib/store'
 import { panel, setPanel } from '../lib/panel'
 import { dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
-import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
 import type { TurnView } from '../lib/timeline'
 import { IconBtn, Menu, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
@@ -34,28 +33,16 @@ function repeatsError(turns: TurnView[], i: number) {
   return t.entries.every((e) => (e.type === 'notice' && e.text === t.error) || (e.type === 'item' && !!e.item.parent))
 }
 
-function Outgoing(props: { parts: InputPart[]; note: string; queued?: boolean; actions?: { label: string; run: () => void }[] }) {
+function Sending(props: { parts: InputPart[] }) {
   return (
     <div class="flex flex-col items-end gap-1 pb-4">
-      <Thumbs parts={props.parts} class={props.queued ? 'mb-1' : 'mb-1 opacity-60'} />
+      <Thumbs parts={props.parts} class="mb-1 opacity-60" />
       <Show when={props.parts.some((x) => x.type === 'text')}>
-        <div
-          class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
-          classList={{ 'border border-dashed border-faint/70 text-mute': !!props.queued, 'bg-panel opacity-60': !props.queued }}
-        >
+        <div class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap opacity-60">
           <For each={props.parts}>{(x) => x.type === 'text' && <span>{x.text}</span>}</For>
         </div>
       </Show>
-      <div class="flex items-center gap-2 text-[12px] text-faint">
-        <span>{props.note}</span>
-        <For each={props.actions ?? []}>
-          {(a) => (
-            <button class="rounded-md px-1 text-mute hover:bg-ink/5 hover:text-ink max-md:py-1.5" onClick={a.run}>
-              {a.label}
-            </button>
-          )}
-        </For>
-      </div>
+      <div class="text-[12px] text-faint">Sending</div>
     </div>
   )
 }
@@ -138,13 +125,7 @@ export function ThreadPane(props: { id: string }) {
     const t = v.turns.at(-1)
     const e = t?.entries.at(-1)
     const live = e?.type === 'item' ? (e.item.live?.length ?? 0) + (e.item.liveInput?.length ?? 0) : 0
-    return (
-      v.lastSeq * 1e6 +
-      (t?.entries.length ?? 0) * 1e3 +
-      live +
-      (state.pending[props.id]?.length ?? 0) +
-      (state.queues[props.id]?.length ?? 0)
-    )
+    return v.lastSeq * 1e6 + (t?.entries.length ?? 0) * 1e3 + live + (state.pending[props.id]?.length ?? 0)
   })
   createEffect(
     on(contentKey, () => {
@@ -199,15 +180,6 @@ export function ThreadPane(props: { id: string }) {
   )
 
   const [error, setError] = createSignal('')
-  const run = (p: Promise<unknown>) => void p.catch((e) => setError((e as Error).message))
-  const editQueued = (q: Queued) => {
-    const t = q.input.find((p) => p.type === 'text')
-    run(
-      call({ op: 'unqueue', thread: props.id, id: q.id, send: false }).then(() =>
-        restoreDraft(props.id, [t && t.type === 'text' ? t.text : ''], true),
-      ),
-    )
-  }
   const find = createFind({ thread: props.id, scroller: () => scroller, unstick: () => setStick(false) })
   const menu = createMemo<MenuItem[]>(() =>
     thread() ? [{ label: 'Find in thread', hint: 'Ctrl+F', onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)] : [],
@@ -431,26 +403,7 @@ export function ThreadPane(props: { id: string }) {
                   )
                 }}
               </For>
-              <For each={(state.pending[props.id] ?? []).filter((p) => !p.queued)}>
-                {(p) => <Outgoing parts={p.parts} note="Sending" />}
-              </For>
-              <For each={state.queues[props.id] ?? []}>
-                {(q) => (
-                  <Outgoing
-                    parts={q.input}
-                    queued
-                    note={thread()!.status === 'error' ? 'Held: the last turn failed' : 'Queued for when the agent is done'}
-                    actions={[
-                      { label: 'Send now', run: () => run(call({ op: 'unqueue', thread: props.id, id: q.id, send: true })) },
-                      { label: 'Edit', run: () => editQueued(q) },
-                      { label: 'Remove', run: () => run(call({ op: 'unqueue', thread: props.id, id: q.id, send: false })) },
-                    ]}
-                  />
-                )}
-              </For>
-              <For each={(state.pending[props.id] ?? []).filter((p) => p.queued)}>
-                {(p) => <Outgoing parts={p.parts} queued note="Queued for when the agent is done" />}
-              </For>
+              <For each={(state.pending[props.id] ?? []).filter((p) => !p.queued)}>{(p) => <Sending parts={p.parts} />}</For>
               <Show when={thread()!.status === 'starting'}>
                 <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">
                   <span class="size-2 rounded-full bg-accent pulse" />

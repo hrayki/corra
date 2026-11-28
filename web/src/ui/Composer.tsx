@@ -3,8 +3,11 @@ import ArrowUp from 'lucide-solid/icons/arrow-up'
 import Square from 'lucide-solid/icons/square'
 import X from 'lucide-solid/icons/x'
 import Paperclip from 'lucide-solid/icons/paperclip'
+import Pencil from 'lucide-solid/icons/pencil'
+import ImageIcon from 'lucide-solid/icons/image'
 import { addPending, call, dropPending, settlePending, state, stopThread, takeRestored } from '../lib/store'
 import type { InputPart } from '../proto/InputPart'
+import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { Picture } from './bits'
 import { SettingsPickers, rememberChoices } from './Pickers'
@@ -289,6 +292,18 @@ export function Composer(props: { thread: Thread }) {
     },
     onChange: (s) => void call({ op: 'update_thread', thread: props.thread.id, settings: s }).catch((e) => setError((e as Error).message)),
   })
+  const edit = (parts: InputPart[]) => {
+    const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
+    const now = input.text().trimEnd()
+    if (text) input.setText(now ? `${now}\n\n${text}` : text)
+    const pics = parts.flatMap((p) => (p.type === 'image' ? [{ media_type: p.media_type, data: p.data }] : []))
+    if (pics.length) input.setImages((xs) => [...xs, ...pics])
+    requestAnimationFrame(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>('[data-composer]')
+      ta?.focus()
+      ta?.setSelectionRange(ta.value.length, ta.value.length)
+    })
+  }
   const offline = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
     return m && paired(m.provider) && m.status !== 'connected' ? m.name : null
@@ -302,6 +317,7 @@ export function Composer(props: { thread: Thread }) {
         <Show when={offline()}>
           <div class="mb-2 text-[12.5px] text-mute">{offline()} is offline. The thread carries on when it's back.</div>
         </Show>
+        <QueueTray thread={props.thread} onEdit={edit} />
         <InputBox
           input={input}
           placeholder={
@@ -337,5 +353,109 @@ export function Composer(props: { thread: Thread }) {
         />
       </div>
     </div>
+  )
+}
+
+const textOfParts = (parts: InputPart[]) =>
+  parts
+    .flatMap((p) => (p.type === 'text' ? [p.text] : []))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+const trayBtn =
+  'flex h-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/[0.06] hover:text-ink disabled:pointer-events-none disabled:opacity-40 max-md:h-9'
+
+function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void }) {
+  const items = () => state.queues[props.thread.id] ?? []
+  const waiting = () => (state.pending[props.thread.id] ?? []).filter((p) => p.queued)
+  const count = () => items().length + waiting().length
+  const held = () => props.thread.status === 'error'
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal('')
+  const act = async (q: Queued, send: boolean, then?: () => void) => {
+    if (busy()) return
+    setBusy(true)
+    setError('')
+    try {
+      await call({ op: 'unqueue', thread: props.thread.id, item: q.id, send })
+      then?.()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Show when={count() > 0}>
+      <section aria-label="Queued messages" class="mx-3 rounded-t-xl border border-b-0 border-line bg-panel px-1.5 pt-1.5 pb-1 sm:mx-4">
+        <div class="flex items-center gap-2 px-2 pt-0.5 pb-1 text-[11.5px]">
+          <span class="font-medium text-mute">
+            <span class="num">{count()}</span> queued
+          </span>
+          <span class="truncate" classList={{ 'text-warn': held(), 'text-faint': !held() }}>
+            {held() ? 'Held: the last turn failed' : 'Sends when the agent is done'}
+          </span>
+        </div>
+        <ul class="max-h-[30dvh] overflow-y-auto">
+          <For each={items()}>
+            {(q) => {
+              const text = () => textOfParts(q.input)
+              const pics = () => q.input.filter((p) => p.type === 'image').length
+              return (
+                <li class="flex min-w-0 items-center gap-1 rounded-lg py-0.5 pr-0.5 pl-2 hover:bg-ink/[0.035]">
+                  <Show when={pics()}>
+                    <span
+                      class="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] text-faint"
+                      title={`${pics()} image${pics() === 1 ? '' : 's'}`}
+                    >
+                      <ImageIcon size={13} />
+                      <Show when={pics() > 1}>
+                        <span class="num">{pics()}</span>
+                      </Show>
+                    </span>
+                  </Show>
+                  <span class="min-w-0 flex-1 truncate text-[13px] text-ink/85" title={text() || undefined}>
+                    {text() || 'Image'}
+                  </span>
+                  <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
+                    Send now
+                  </button>
+                  <button
+                    class={`${trayBtn} w-7 max-md:w-9`}
+                    aria-label="Edit"
+                    title="Edit"
+                    disabled={busy()}
+                    onClick={() => void act(q, false, () => props.onEdit(q.input))}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    class={`${trayBtn} w-7 max-md:w-9`}
+                    aria-label="Remove"
+                    title="Remove"
+                    disabled={busy()}
+                    onClick={() => void act(q, false)}
+                  >
+                    <X size={14} />
+                  </button>
+                </li>
+              )
+            }}
+          </For>
+          <For each={waiting()}>
+            {(p) => (
+              <li class="flex min-w-0 items-center gap-2 py-1.5 pr-2 pl-2">
+                <span class="min-w-0 flex-1 truncate text-[13px] text-mute">{textOfParts(p.parts) || 'Image'}</span>
+                <span class="shrink-0 text-[12px] text-faint">Queuing</span>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={error()}>
+          <p class="px-2 pt-0.5 pb-1 text-[12px] text-bad">{error()}</p>
+        </Show>
+      </section>
+    </Show>
   )
 }
