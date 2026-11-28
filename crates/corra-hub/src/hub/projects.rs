@@ -62,13 +62,7 @@ impl Hub {
             }
             None => n.provider.unwrap_or_else(|| self.default_provider()),
         };
-        let mut env: Vec<String> = vec![];
-        for e in n.env {
-            let e = e.trim().to_string();
-            if !e.is_empty() && !env.contains(&e) {
-                env.push(e);
-            }
-        }
+        let env = self.resolve_env(&n.env, false)?;
         let mut p = Project {
             id: new_id(),
             name,

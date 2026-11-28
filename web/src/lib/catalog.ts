@@ -2,7 +2,6 @@ import { refreshCatalogState, state } from './store'
 import type { KindInfo } from '../proto/KindInfo'
 
 export const providers = () => state.providers
-export const tools = () => state.tools
 
 export function refreshCatalog() {
   void refreshCatalogState()

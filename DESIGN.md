@@ -67,6 +67,13 @@ scan a QR code from Settings that holds the hub's address and a one-time code.
 The hub keeps the keys: GitHub, Modal and the env vars. A machine holds only the Claude token, its own hub token and
 the project's env vars, so those should be test keys with spending caps.
 
+An env var is saved once in Settings with a label, the variable it sets and its value, which is never read back. A
+project gets the ones attached to it, one per variable, so two projects can each get their own `RAILWAY_TOKEN` and one
+saved env var can serve several projects. Settings shows which projects use each, and removing one takes it off them
+all. A setup can name the variables it needs; the new-project page asks for a saved env var or a new value for each, and
+the project's page shows a named variable nothing sets yet. Env vars saved before labels keep their name as label and
+variable.
+
 Antigravity signs in on each machine with Google through `agy`'s own login, whose code a card in the thread takes.
 Signed in that way, only I prompt its threads: agents can't send to or start one, and the hub doesn't continue it. A
 Gemini API key in Settings lifts that. That's because Google allows a Google AI Pro or Ultra login in another app's ACP
@@ -79,10 +86,12 @@ A machine's token lets it connect as a runner, download the runner and its setup
 setups only), read and write the session files of its own threads and its project's, and use git through the hub for its
 project's repos. It can't reach another project's threads, repos or setups.
 
-A manager project is trusted with everything. Its machine gets the hub's own keys as the usual variables
-(`GH_TOKEN`, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, `RAILWAY_API_TOKEN`, `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID`, for the ones set), reaches any repo through the hub with no push guard, merges without asking,
-and gets the tools that manage corra. Only the app can turn it on.
+A manager project is trusted with everything. Its machine gets the hub's own keys as the usual variables (`GH_TOKEN`,
+`MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, for the ones set), reaches any repo through the hub with no push guard, merges
+without asking, and gets the tools that manage corra. Only the app can turn it on. Any other key it needs, like
+Railway's or Cloudflare's, is a saved env var attached to it. A hub that still holds the old `railway.token`,
+`cloudflare.token` or `cloudflare.account_id` moves each into a saved env var when it starts (`RAILWAY_API_TOKEN`,
+`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) and attaches it to its manager projects.
 
 The hub sends a Content-Security-Policy with the app: scripts only from the app itself, plus WebAssembly for the
 terminal; no frames; and connections only to its own address. The markdown sanitizer is no longer the only guard against

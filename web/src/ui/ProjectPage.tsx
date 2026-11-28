@@ -14,6 +14,7 @@ import { ago } from '../lib/format'
 import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn, Menu } from './bits'
+import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, formPill, projectPlaces, type SetupRow } from './ProjectForm'
 
 type RuntimeInfo = {
@@ -27,7 +28,6 @@ type RuntimeInfo = {
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
   const [setups] = createResource(() => call<SetupRow[]>({ op: 'list_setups' }).catch(() => []))
-  const [envNames] = createResource(() => call<string[]>({ op: 'list_env' }).catch(() => []))
   const [runtime, { refetch: refetchRuntime }] = createResource(
     () => (p() ? [props.id, p()!.trusted, p()!.env.join(',')] : null),
     () => call<RuntimeInfo>({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
@@ -312,37 +312,61 @@ export function ProjectPage(props: { id: string }) {
             <div>
               <div class="flex flex-wrap gap-1.5">
                 <For each={p()!.env} fallback={<span class="text-[13px] text-faint">None</span>}>
-                  {(n) => (
-                    <span class="inline-flex h-7 items-center gap-1 rounded-md bg-ink/[0.05] pr-1 pl-2 font-mono text-[12px]">
-                      {n}
-                      <Show when={!envNames()?.includes(n)}>
-                        <span class="text-warn" title="No value yet: set it in Settings">
-                          ·
-                        </span>
-                      </Show>
-                      <button
-                        aria-label={`Remove ${n}`}
-                        class="flex size-5 items-center justify-center rounded text-faint hover:text-ink"
-                        onClick={() => void update({ env: p()!.env.filter((x) => x !== n) })}
+                  {(k) => {
+                    const saved = () => savedEnv(k)
+                    return (
+                      <span
+                        class="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md bg-ink/[0.05] pr-1 pl-2 text-[12.5px]"
+                        title={saved() ? `${saved()!.label} sets ${saved()!.var}` : `Nothing saved sets ${k} yet`}
                       >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  )}
+                        <Show
+                          when={saved()}
+                          fallback={
+                            <>
+                              <span class="font-mono text-[12px]">{k}</span>
+                              <span class="text-warn">not set</span>
+                            </>
+                          }
+                        >
+                          {(e) => (
+                            <>
+                              <span class="truncate">{e().label}</span>
+                              <Show when={e().label !== e().var}>
+                                <span class="font-mono text-[11.5px] text-faint">{e().var}</span>
+                              </Show>
+                            </>
+                          )}
+                        </Show>
+                        <button
+                          aria-label={`Remove ${saved()?.label ?? k}`}
+                          class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                          onClick={() => void update({ env: p()!.env.filter((x) => x !== k) })}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    )
+                  }}
                 </For>
-                <Show when={(envNames() ?? []).some((n) => !p()!.env.includes(n))}>
+                <Show when={(envSecrets() ?? []).some((e) => !p()!.env.includes(e.key))}>
                   <Menu
                     label="Add an env var"
                     class="inline-flex h-7 items-center rounded-md px-1.5 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink"
-                    items={(envNames() ?? [])
-                      .filter((n) => !p()!.env.includes(n))
-                      .map((n) => ({ label: n, onSelect: () => void update({ env: [...p()!.env, n] }) }))}
+                    items={(envSecrets() ?? [])
+                      .filter((e) => !p()!.env.includes(e.key))
+                      .map((e) => ({
+                        label: e.label,
+                        hint: e.label !== e.var ? e.var : undefined,
+                        onSelect: () => void update({ env: attach(p()!.env, e.key) }),
+                      }))}
                   >
                     + Add one
                   </Menu>
                 </Show>
               </div>
-              <p class="mt-1 text-[12.5px] text-faint">Values are set once, in Settings → Secrets & Setup.</p>
+              <p class="mt-1 text-[12.5px] text-faint">
+                Saved in Settings → Secrets & Setup. Adding one for a variable already here swaps it.
+              </p>
             </div>
 
             <span class="pt-1.5 text-[13px] text-mute">Main and tags</span>
@@ -394,8 +418,8 @@ export function ProjectPage(props: { id: string }) {
                 </div>
               </Show>
               <p class="mt-1 text-[12.5px] text-faint">
-                Its agents get your keys as the usual variables (GitHub, Modal, Railway, Cloudflare), reach and push any repo with nothing
-                held back, and manage every project, thread, machine and credential.
+                Its agents get your GitHub and Modal keys as the usual variables, reach and push any repo with nothing held back, and manage
+                every project, thread, machine and credential.
               </p>
               <Show when={runtime()}>
                 {(info) => (

@@ -1,60 +1,27 @@
-import { For, Show, createResource, createSignal } from 'solid-js'
+import { For, Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
-import { call, state, updateSettings } from '../../lib/store'
-import { providers, tools } from '../../lib/catalog'
+import { state, updateSettings } from '../../lib/store'
+import { providers } from '../../lib/catalog'
+import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
+import type { EnvSecret } from '../../proto/EnvSecret'
 import type { KindInfo } from '../../proto/KindInfo'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
 import { Btn, inputClass } from '../bits'
 import { RepoPicker } from '../RepoPicker'
 import { Card, InlineConfirm, KeyRow, Section, Status, secretNames } from './shared'
 
-export function SecretsTab() {
-  return (
-    <>
-      <Keys />
-      <Providers />
-      <Tools />
-      <EnvVars />
-      <MachineSetup />
-    </>
-  )
-}
+const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token'])
 
-function Keys() {
-  const known = new Set([
-    'claude.token',
-    'anthropic.api_key',
-    'gemini.api_key',
-    'railway.token',
-    'cloudflare.token',
-    'cloudflare.account_id',
-    'github.token',
-  ])
+export function SecretsTab() {
   const others = () =>
-    (secretNames() ?? []).filter((n) => !known.has(n) && !providers().some((p) => p.credentials.some((c) => c.name === n)))
+    (secretNames() ?? []).filter((n) => !KNOWN.has(n) && !providers().some((p) => p.credentials.some((c) => c.name === n)))
   return (
     <>
-      <Section
-        title="Agent credentials"
-        hint="Kept encrypted on the hub; never read back. Claude uses the OAuth token first and falls back to the API key."
-      >
-        <Card>
-          <KeyRow name="claude.token" label="Claude token" hint="From claude setup-token: your subscription." />
-          <KeyRow name="anthropic.api_key" label="Anthropic API key" hint="Billed per use, from the Anthropic Console." />
-          <KeyRow
-            name="gemini.api_key"
-            label="Gemini API key"
-            hint="Optional for Antigravity. Without it, each machine signs in with Google and only you can prompt it."
-          />
-        </Card>
-      </Section>
-      <Section title="Manager project keys" hint="Only projects marked as a manager get these, as standard environment variables.">
-        <Card>
-          <KeyRow name="railway.token" label="Railway" hint="An account token, given as RAILWAY_API_TOKEN." />
-          <KeyRow name="cloudflare.token" label="Cloudflare" hint="An API token, given as CLOUDFLARE_API_TOKEN." />
-          <KeyRow name="cloudflare.account_id" label="Cloudflare account ID" hint="Given with the token as CLOUDFLARE_ACCOUNT_ID." />
-        </Card>
-      </Section>
+      <MachineSetup />
+      <GitHub />
+      <AgentKeys />
+      <Providers />
+      <EnvVars />
       <Show when={others().length}>
         <Section title="Other keys" hint="Saved earlier; nothing in corra reads them.">
           <Card>
@@ -63,6 +30,42 @@ function Keys() {
         </Section>
       </Show>
     </>
+  )
+}
+
+function GitHub() {
+  return (
+    <Section
+      title="GitHub"
+      hint="The hub keeps this key: it clones and pushes for machines, and works with pull requests, issues and checks for agents."
+    >
+      <Card>
+        <KeyRow
+          name="github.token"
+          label="GitHub token"
+          hint="Fine-grained, for your repos: Contents, Pull requests and Issues read and write, Actions and Checks read."
+        />
+      </Card>
+    </Section>
+  )
+}
+
+function AgentKeys() {
+  return (
+    <Section
+      title="Agent credentials"
+      hint="Kept encrypted on the hub; never read back. Claude uses the OAuth token first and falls back to the API key."
+    >
+      <Card>
+        <KeyRow name="claude.token" label="Claude token" hint="From claude setup-token: your subscription." />
+        <KeyRow name="anthropic.api_key" label="Anthropic API key" hint="Billed per use, from the Anthropic Console." />
+        <KeyRow
+          name="gemini.api_key"
+          label="Gemini API key"
+          hint="Optional for Antigravity. Without it, each machine signs in with Google and only you can prompt it."
+        />
+      </Card>
+    </Section>
   )
 }
 
@@ -136,119 +139,148 @@ function Providers() {
   )
 }
 
-function Tools() {
-  return (
-    <Section title="GitHub & hub tools" hint="Tools the hub runs on behalf of agents.">
-      <Card>
-        <For each={tools()}>
-          {(t) => (
-            <div class="px-3.5 py-3">
-              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                <span class="text-[13.5px] font-medium">{t.label}</span>
-                <Status ok={t.ready} text={t.ready ? 'Ready' : (t.missing ?? 'Not ready')} />
-              </div>
-              <div class="mt-0.5 text-[12.5px] text-mute">{t.about}</div>
-              <Show when={t.name === 'github'}>
-                <div class="mt-1 border-t border-line">
-                  <KeyRow
-                    inset
-                    name="github.token"
-                    label="GitHub token"
-                    hint="Fine-grained, for your repos: Contents, Pull requests and Issues read and write, Actions and Checks read, no Workflows."
-                  />
-                </div>
-              </Show>
-            </div>
-          )}
-        </For>
-      </Card>
-    </Section>
-  )
-}
-
 function EnvVars() {
-  const [names, { refetch }] = createResource(() => call<string[]>({ op: 'list_env' }))
-  const [editing, setEditing] = createSignal<string | null>(null)
+  const [label, setLabel] = createSignal('')
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
   const [error, setError] = createSignal('')
-  const save = async (n: string) => {
+  const ready = () => !!label().trim() && !!name().trim() && !!value()
+  const add = async () => {
+    if (!ready()) return
     setError('')
     try {
-      await call({ op: 'set_env', name: n.trim(), value: value() })
-      setValue('')
+      await saveEnv({ label: label().trim(), var: name().trim(), value: value() })
+      setLabel('')
       setName('')
-      setEditing(null)
-      await refetch()
+      setValue('')
     } catch (e) {
       setError((e as Error).message)
     }
   }
   return (
     <Section
-      title="Shared env vars"
-      hint="Set once and shared: a project gets the ones its setup names, or that you add to it. Kept encrypted, never shown again."
+      title="Env vars"
+      hint="Saved once, kept encrypted and never shown again. A project gets the ones attached to it on its page; one can serve several projects, and two can set the same variable for different projects."
     >
       <Card>
-        <For each={names() ?? []} fallback={<p class="px-3.5 py-3 text-[13px] text-mute">None yet.</p>}>
-          {(n) => (
-            <div class="px-3.5 py-2.5">
-              <div class="flex items-center gap-2">
-                <span class="min-w-0 flex-1 truncate font-mono text-[12.5px]">{n}</span>
-                <InlineConfirm
-                  label="Remove"
-                  confirmLabel="Remove"
-                  danger
-                  onConfirm={() => call({ op: 'delete_env', name: n }).then(() => refetch())}
-                />
-                <Btn small onClick={() => (setEditing(editing() === n ? null : n), setValue(''))}>
-                  Replace
-                </Btn>
-              </div>
-              <Show when={editing() === n}>
-                <div class="mt-2 flex gap-2">
-                  <input
-                    class={`${inputClass} flex-1`}
-                    type="password"
-                    autocomplete="off"
-                    autofocus
-                    placeholder="Its new value"
-                    value={value()}
-                    onInput={(e) => setValue(e.currentTarget.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && value() && void save(n)}
-                  />
-                  <Btn kind="primary" disabled={!value()} onClick={() => void save(n)}>
-                    Save
-                  </Btn>
-                </div>
-              </Show>
-            </div>
-          )}
+        <For each={envSecrets() ?? []} fallback={<p class="px-3.5 py-3 text-[13px] text-mute">None yet.</p>}>
+          {(e) => <EnvRow e={e} />}
         </For>
       </Card>
-      <div class="mt-2 flex gap-2">
+      <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_minmax(0,1fr)_auto]">
         <input
-          class={`${inputClass} w-44 font-mono text-[12.5px]`}
+          class={inputClass}
+          placeholder="Label, like Railway — corra"
+          value={label()}
+          onInput={(e) => setLabel(e.currentTarget.value)}
+        />
+        <input
+          class={`${inputClass} font-mono text-[12.5px]`}
           placeholder="NAME"
           spellcheck={false}
+          autocapitalize="characters"
           value={name()}
           onInput={(e) => setName(e.currentTarget.value)}
         />
         <input
-          class={`${inputClass} min-w-0 flex-1`}
+          class={inputClass}
           type="password"
           autocomplete="off"
-          placeholder="value"
-          value={editing() ? '' : value()}
-          onInput={(e) => (setEditing(null), setValue(e.currentTarget.value))}
-          onKeyDown={(e) => e.key === 'Enter' && name().trim() && value() && void save(name())}
+          placeholder="Value"
+          value={value()}
+          onInput={(e) => setValue(e.currentTarget.value)}
+          onKeyDown={(e) => e.key === 'Enter' && void add()}
         />
-        <Btn disabled={!name().trim() || !value()} onClick={() => void save(name())}>
+        <Btn disabled={!ready()} onClick={() => void add()}>
           Add
         </Btn>
       </div>
-      <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
+      <Show when={error()}>
+        <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
+      </Show>
     </Section>
+  )
+}
+
+function EnvRow(props: { e: EnvSecret }) {
+  const [editing, setEditing] = createSignal(false)
+  const [label, setLabel] = createSignal('')
+  const [name, setName] = createSignal('')
+  const [value, setValue] = createSignal('')
+  const [error, setError] = createSignal('')
+  const users = () => usedBy(props.e.key)
+  const open = () => {
+    setLabel(props.e.label)
+    setName(props.e.var)
+    setValue('')
+    setError('')
+    setEditing(!editing())
+  }
+  const save = async () => {
+    setError('')
+    try {
+      await saveEnv({ key: props.e.key, label: label().trim(), var: name().trim(), value: value() || undefined })
+      setEditing(false)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  return (
+    <div class="px-3.5 py-2.5">
+      <div class="flex items-center gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <span class="truncate text-[13px] font-medium">{props.e.label}</span>
+            <Show when={props.e.label !== props.e.var}>
+              <span class="font-mono text-[12px] text-mute">{props.e.var}</span>
+            </Show>
+          </div>
+          <div class="truncate text-[12.5px]" classList={{ 'text-mute': users().length > 0, 'text-faint': !users().length }}>
+            {users().length
+              ? `Used by ${users()
+                  .map((p) => p.name)
+                  .join(', ')}`
+              : 'Not used by any project'}
+          </div>
+        </div>
+        <InlineConfirm
+          label="Remove"
+          confirmLabel={users().length ? `Remove from ${users().length === 1 ? '1 project' : `${users().length} projects`}` : 'Remove'}
+          danger
+          onConfirm={() => deleteEnv(props.e.key).catch((e) => setError((e as Error).message))}
+        />
+        <Btn small onClick={open}>
+          Edit
+        </Btn>
+      </div>
+      <Show when={editing()}>
+        <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_minmax(0,1fr)_auto]">
+          <input class={inputClass} aria-label="Label" value={label()} onInput={(e) => setLabel(e.currentTarget.value)} />
+          <input
+            class={`${inputClass} font-mono text-[12.5px]`}
+            aria-label="Variable name"
+            spellcheck={false}
+            value={name()}
+            onInput={(e) => setName(e.currentTarget.value)}
+          />
+          <input
+            class={inputClass}
+            type="password"
+            autocomplete="off"
+            placeholder="New value, or keep it"
+            value={value()}
+            onInput={(e) => setValue(e.currentTarget.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void save()}
+          />
+          <Btn kind="primary" disabled={!label().trim() || !name().trim()} onClick={() => void save()}>
+            Save
+          </Btn>
+        </div>
+      </Show>
+      <Show when={error()}>
+        <p class="mt-1.5 text-[12.5px] text-bad">{error()}</p>
+      </Show>
+    </div>
   )
 }
 

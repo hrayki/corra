@@ -444,6 +444,14 @@ pub fn glob_match(pattern: &str, s: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct EnvSecret {
+    pub key: String,
+    pub label: String,
+    pub var: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct CredentialInfo {
     pub name: String,
     pub label: String,

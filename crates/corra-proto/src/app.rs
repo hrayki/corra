@@ -111,11 +111,17 @@ pub enum AppCall {
     ListSetups,
     ListEnv,
     SetEnv {
-        name: String,
-        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        key: Option<String>,
+        label: String,
+        var: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        value: Option<String>,
     },
     DeleteEnv {
-        name: String,
+        key: String,
     },
     UpdateMachine {
         machine: MachineId,
