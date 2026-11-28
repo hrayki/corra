@@ -176,6 +176,47 @@ fn header_reset_ms(headers: &HeaderMap, name: &str) -> Option<i64> {
     })
 }
 
+fn title_case(s: &str) -> String {
+    s.split(['_', '-'])
+        .filter(|p| !p.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extra_bucket_key_label(raw: &str) -> (String, String) {
+    if let Some(rest) = raw
+        .strip_prefix("7d_")
+        .or_else(|| raw.strip_prefix("7d-"))
+        .or_else(|| raw.strip_prefix("seven_day_"))
+    {
+        let norm = rest.replace('-', "_");
+        return (
+            format!("seven_day_{norm}"),
+            format!("Weekly ({})", title_case(&norm)),
+        );
+    }
+    if let Some(rest) = raw
+        .strip_prefix("5h_")
+        .or_else(|| raw.strip_prefix("5h-"))
+        .or_else(|| raw.strip_prefix("five_hour_"))
+    {
+        let norm = rest.replace('-', "_");
+        return (
+            format!("five_hour_{norm}"),
+            format!("5-hour ({})", title_case(&norm)),
+        );
+    }
+    let norm = raw.replace('-', "_");
+    (norm.clone(), title_case(&norm))
+}
+
 pub fn parse_rate_limit_headers(headers: &HeaderMap) -> Vec<UsageWindow> {
     let specs: &[(&str, &str, &[&str], &str, &str)] = &[
         (
@@ -227,6 +268,52 @@ pub fn parse_rate_limit_headers(headers: &HeaderMap) -> Vec<UsageWindow> {
             detail: None,
         });
     }
+    let mut extra_buckets: Vec<String> = Vec::new();
+    for name in headers.keys() {
+        let s = name.as_str();
+        if let Some(mid) = s
+            .strip_prefix("anthropic-ratelimit-unified-")
+            .and_then(|r| r.strip_suffix("-utilization"))
+        {
+            if matches!(mid, "5h" | "7d" | "grace-5h" | "grace-7d" | "overage")
+                || mid.starts_with("grace-")
+                || extra_buckets.iter().any(|b| b == mid)
+            {
+                continue;
+            }
+            extra_buckets.push(mid.to_string());
+        }
+    }
+    extra_buckets.sort();
+    for bucket in extra_buckets {
+        let util_name = format!("anthropic-ratelimit-unified-{bucket}-utilization");
+        let reset_name = format!("anthropic-ratelimit-unified-{bucket}-reset");
+        let status_name = format!("anthropic-ratelimit-unified-{bucket}-status");
+        let (key, label) = extra_bucket_key_label(&bucket);
+        let mut used_pct = header_pct(headers, &[util_name.as_str()]);
+        let resets_at = header_reset_ms(headers, &reset_name);
+        let status = header_str(headers, &status_name);
+        let blocked = status == Some("rejected")
+            || (overall_rejected
+                && (claim == Some(bucket.as_str()) || claim == Some(key.as_str())));
+        if blocked && used_pct.is_none_or(|p| p == 0.0) {
+            used_pct = Some(100.0);
+        }
+        if used_pct.is_none() && resets_at.is_none() && !blocked {
+            continue;
+        }
+        if out.iter().any(|w| w.key == key) {
+            continue;
+        }
+        out.push(UsageWindow {
+            key,
+            label,
+            used_pct,
+            resets_at,
+            blocked,
+            detail: None,
+        });
+    }
     out
 }
 
@@ -249,6 +336,9 @@ mod tests {
                     .header("anthropic-ratelimit-unified-7d-utilization", "0.77")
                     .header("anthropic-ratelimit-unified-7d-reset", "1796400000")
                     .header("anthropic-ratelimit-unified-7d-status", "allowed_warning")
+                    .header("anthropic-ratelimit-unified-7d_sonnet-utilization", "0.45")
+                    .header("anthropic-ratelimit-unified-7d_sonnet-reset", "1796400000")
+                    .header("anthropic-ratelimit-unified-7d_sonnet-status", "allowed")
                     .body(Body::from("data: hello\n\n"))
                     .unwrap()
             }),
@@ -278,7 +368,7 @@ mod tests {
         match msg {
             AgentOut::Usage(u) => {
                 assert_eq!(u.agent, AgentKind::Claude);
-                assert_eq!(u.windows.len(), 2);
+                assert_eq!(u.windows.len(), 3);
                 assert_eq!(u.windows[0].key, "five_hour");
                 assert_eq!(u.windows[0].used_pct, Some(34.0));
                 assert_eq!(u.windows[0].resets_at, Some(1_796_000_000_000));
@@ -286,6 +376,9 @@ mod tests {
                 assert_eq!(u.windows[1].key, "seven_day");
                 assert_eq!(u.windows[1].used_pct, Some(77.0));
                 assert_eq!(u.windows[1].resets_at, Some(1_796_400_000_000));
+                assert_eq!(u.windows[2].key, "seven_day_sonnet");
+                assert_eq!(u.windows[2].label, "Weekly (Sonnet)");
+                assert_eq!(u.windows[2].used_pct, Some(45.0));
             }
             other => panic!("unexpected AgentOut: {other:?}"),
         }

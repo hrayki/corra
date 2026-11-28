@@ -88,17 +88,30 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     assert_eq!(loaded.windows[0].used_pct, Some(34.0));
     assert_eq!(loaded.windows[1].used_pct, Some(77.0));
 
-    let agy_without_runner = usage::refresh(&hub, AgentKind::Antigravity, true)
-        .await
+    hub.db
+        .kv_set(
+            "usage:antigravity",
+            &serde_json::to_string(&AgentUsage {
+                agent: AgentKind::Antigravity,
+                updated_at: now - 30_000,
+                windows: vec![UsageWindow {
+                    key: "gemini-5h".into(),
+                    label: "Gemini · 5-hour".into(),
+                    used_pct: Some(63.0),
+                    resets_at: Some(reset_5h),
+                    blocked: false,
+                    detail: None,
+                }],
+                error: Some("machine did not answer in time".into()),
+                refreshable: true,
+            })
+            .unwrap(),
+        )
         .unwrap();
-    assert!(!agy_without_runner.refreshable);
-    assert!(
-        agy_without_runner
-            .error
-            .as_deref()
-            .unwrap_or("")
-            .contains("No awake machine")
-    );
+    let agy_loaded = usage::load(&hub, AgentKind::Antigravity, now).unwrap();
+    assert!(!agy_loaded.refreshable);
+    assert_eq!(agy_loaded.error, None);
+    assert_eq!(agy_loaded.windows[0].used_pct, Some(63.0));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, topUsagePct } from '../src/lib/usage.ts'
+import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, topUsagePct, windowPace } from '../src/lib/usage.ts'
 import type { AgentUsage } from '../src/proto/AgentUsage.ts'
 
 const now = 1_775_880_000_000
@@ -48,7 +48,30 @@ test('formatReset formats minutes, hours, and multi-day resets cleanly', () => {
   assert.equal(formatReset(now + 30_000, now), 'Resets in <1m')
   assert.equal(formatReset(now + 24 * 60_000, now), 'Resets in 24m')
   assert.match(formatReset(now + 2 * 3600_000 + 15 * 60_000, now), /^Resets in 2h 15m · /)
-  assert.match(formatReset(now + 3 * 86_400_000, now), /^Resets /)
+  assert.match(formatReset(now + 3 * 86_400_000 + 6 * 3600_000, now), /^Resets in 3d 6h · /)
+})
+
+test('windowPace computes elapsed percent and points under, on track, or over', () => {
+  const under = windowPace(
+    { key: 'five_hour', label: '5-hour', used_pct: 12, resets_at: now + Math.round(1.7 * 3600_000), blocked: false },
+    now,
+  )
+  assert.equal(under?.elapsedPct, 66)
+  assert.equal(under?.status, 'under')
+  assert.equal(under?.text, '66% elapsed · 54pts under')
+
+  const track = windowPace(
+    { key: 'seven_day', label: 'Weekly', used_pct: 80, resets_at: now + Math.round(1.33 * 86_400_000), blocked: false },
+    now,
+  )
+  assert.equal(track?.elapsedPct, 81)
+  assert.equal(track?.status, 'on_track')
+  assert.equal(track?.text, '81% elapsed · on track')
+
+  const over = windowPace({ key: 'gemini-5h', label: 'Gemini · 5-hour', used_pct: 63, resets_at: now + 3 * 3600_000, blocked: false }, now)
+  assert.equal(over?.elapsedPct, 40)
+  assert.equal(over?.status, 'over')
+  assert.equal(over?.text, '40% elapsed · 23pts over')
 })
 
 test('formatUpdatedAgo handles never checked and recent timestamps', () => {

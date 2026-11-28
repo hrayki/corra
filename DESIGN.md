@@ -181,7 +181,7 @@ Background agents and commands still running are listed at the end of the thread
 mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires windows past their
 reset time: for Claude Code, the runner proxies API requests locally to read `anthropic-ratelimit-unified-*` response
 headers during turns; for Antigravity, the runner runs `agy --print /usage --output-format json` after completed turns
-(throttled) and on demand on awake machines. Drafts and read marks are kept per device, in the browser. A thread opens
+(throttled). Drafts and read marks are kept per device, in the browser. A thread opens
 on its last four turns with large tool inputs and outputs slimmed and loaded on demand when expanded; earlier ones load
 as you scroll up. Find (Ctrl+F) searches every message in the thread, mine and the agent's, including those
 folded into its work, but not tool calls, their output or thoughts. The hub reads the whole log for it, a chunk at a

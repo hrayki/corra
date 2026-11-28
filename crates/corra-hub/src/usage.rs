@@ -1,87 +1,32 @@
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::Duration;
-
-use anyhow::Result;
 use corra_proto::app::HubToApp;
-use corra_proto::runner::RunnerRequest;
-use corra_proto::{AgentKind, AgentUsage, MachineId, UsageWindow, now_ms};
+use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
 use serde_json::Value;
 
 use crate::hub::{Hub, HubRef, Outbound};
 
-const MANUAL_REFRESH_COOLDOWN_MS: i64 = 10 * 1000;
-const RUNNER_USAGE_TIMEOUT: Duration = Duration::from_secs(22);
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Default)]
-pub struct UsageTracker {
-    inner: Mutex<HashMap<AgentKind, RefreshMeta>>,
-}
-
-#[derive(Default, Clone, Copy)]
-struct RefreshMeta {
-    in_flight: bool,
-    last_attempt_ms: i64,
-}
+pub struct UsageTracker;
 
 impl UsageTracker {
-    pub fn reset(&self, agent: AgentKind) {
-        self.inner.lock().unwrap().remove(&agent);
-    }
-}
-
-struct InFlightGuard<'a> {
-    tracker: &'a UsageTracker,
-    agent: AgentKind,
-}
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(m) = self.tracker.inner.lock().unwrap().get_mut(&self.agent) {
-            m.in_flight = false;
-        }
-    }
+    pub fn reset(&self, _agent: AgentKind) {}
 }
 
 fn kv_key(agent: AgentKind) -> String {
     format!("usage:{}", agent.as_str())
 }
 
-fn agy_runner(hub: &Hub) -> Option<MachineId> {
-    let connected: Vec<MachineId> = hub.runners.lock().unwrap().keys().copied().collect();
-    if connected.is_empty() {
-        return None;
-    }
-    let machines = hub.db.machines().ok()?;
-    for id in &connected {
-        if let Some(m) = machines.iter().find(|m| m.id == *id)
-            && m.info.as_ref().is_some_and(|info| {
-                info.agents
-                    .iter()
-                    .any(|a| a.kind == AgentKind::Antigravity && a.version.is_some())
-            })
-        {
-            return Some(*id);
-        }
-    }
-    None
-}
-
-pub fn can_refresh(hub: &Hub, agent: AgentKind) -> bool {
-    match agent {
-        AgentKind::Claude => false,
-        AgentKind::Antigravity => agy_runner(hub).is_some(),
-    }
+pub fn can_refresh(_hub: &Hub, _agent: AgentKind) -> bool {
+    false
 }
 
 fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     if let Some(raw) = hub.db.kv_get(&kv_key(agent)).ok().flatten()
         && let Ok(mut u) = serde_json::from_str::<AgentUsage>(&raw)
     {
-        if agent == AgentKind::Claude {
-            u.error = None;
-        }
+        u.error = None;
+        u.refreshable = false;
         return Some(u);
     }
     if agent == AgentKind::Claude
@@ -110,25 +55,14 @@ fn save_stored(hub: &Hub, usage: &AgentUsage) {
 }
 
 pub fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
-    let refreshable = can_refresh(hub, agent);
-    if let Some(mut u) = load_stored(hub, agent) {
-        prune_expired(&mut u.windows, now);
-        u.refreshable = refreshable;
-        if u.windows.is_empty() && u.error.is_none() && !u.refreshable {
-            return None;
-        }
-        return Some(u);
+    let mut u = load_stored(hub, agent)?;
+    prune_expired(&mut u.windows, now);
+    u.refreshable = false;
+    u.error = None;
+    if u.windows.is_empty() {
+        return None;
     }
-    if refreshable {
-        return Some(AgentUsage {
-            agent,
-            updated_at: 0,
-            windows: vec![],
-            error: None,
-            refreshable: true,
-        });
-    }
-    None
+    Some(u)
 }
 
 pub fn all_messages(hub: &Hub) -> Vec<HubToApp> {
@@ -147,7 +81,7 @@ pub fn publish_current(hub: &Hub, agent: AgentKind) {
         updated_at: 0,
         windows: vec![],
         error: None,
-        refreshable: can_refresh(hub, agent),
+        refreshable: false,
     });
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
@@ -160,7 +94,7 @@ pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
         updated_at: now,
         windows: vec![],
         error: None,
-        refreshable: can_refresh(hub, agent),
+        refreshable: false,
     });
     merge_windows(&mut current.windows, incoming.windows, true, now);
     current.updated_at = if incoming.updated_at > 0 {
@@ -169,7 +103,7 @@ pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
         now
     };
     current.error = None;
-    current.refreshable = can_refresh(hub, agent);
+    current.refreshable = false;
     save_stored(hub, &current);
     hub.publish(Outbound::All(HubToApp::Usage {
         usage: current.clone(),
@@ -191,12 +125,12 @@ pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<Age
         updated_at: now,
         windows: vec![],
         error: None,
-        refreshable: can_refresh(hub, agent),
+        refreshable: false,
     });
     merge_windows(&mut current.windows, incoming, false, now);
     current.updated_at = now;
     current.error = None;
-    current.refreshable = can_refresh(hub, agent);
+    current.refreshable = false;
     save_stored(hub, &current);
     hub.publish(Outbound::All(HubToApp::Usage {
         usage: current.clone(),
@@ -212,7 +146,7 @@ pub fn record_limit_hit(hub: &Hub, agent: AgentKind, resets_at: Option<i64>, err
         updated_at: now,
         windows: vec![],
         error: None,
-        refreshable: can_refresh(hub, agent),
+        refreshable: false,
     });
     prune_expired(&mut current.windows, now);
     let key = match agent {
@@ -246,7 +180,8 @@ pub fn record_limit_hit(hub: &Hub, agent: AgentKind, resets_at: Option<i64>, err
     }];
     merge_windows(&mut current.windows, incoming, false, now);
     current.updated_at = now;
-    current.refreshable = can_refresh(hub, agent);
+    current.error = None;
+    current.refreshable = false;
     save_stored(hub, &current);
     hub.publish(Outbound::All(HubToApp::Usage { usage: current }));
 }
@@ -263,7 +198,8 @@ pub fn note_turn_completed(hub: &Hub, agent: AgentKind) {
         return;
     }
     current.updated_at = now_ms();
-    current.refreshable = can_refresh(hub, agent);
+    current.error = None;
+    current.refreshable = false;
     save_stored(hub, &current);
     hub.publish(Outbound::All(HubToApp::Usage { usage: current }));
 }
@@ -287,112 +223,29 @@ pub fn is_quota_error(error: Option<&str>) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> Result<Value> {
+pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> anyhow::Result<Value> {
+    let now = now_ms();
     match agent {
         Some(a) => Ok(serde_json::to_value(refresh(hub, a, true).await?)?),
         None => {
-            let mut out = Vec::new();
-            for a in AgentKind::ALL {
-                if can_refresh(hub, a) {
-                    out.push(refresh(hub, a, true).await?);
-                } else if let Some(u) = load(hub, a, now_ms()) {
-                    out.push(u);
-                }
-            }
+            let out: Vec<AgentUsage> = AgentKind::ALL
+                .into_iter()
+                .filter_map(|a| load(hub, a, now))
+                .collect();
             Ok(serde_json::to_value(out)?)
         }
     }
 }
 
-pub async fn refresh(hub: &HubRef, agent: AgentKind, manual: bool) -> Result<AgentUsage> {
+pub async fn refresh(hub: &HubRef, agent: AgentKind, _manual: bool) -> anyhow::Result<AgentUsage> {
     let now = now_ms();
-    if agent != AgentKind::Antigravity {
-        return Ok(load(hub, agent, now).unwrap_or(AgentUsage {
-            agent,
-            updated_at: 0,
-            windows: vec![],
-            error: None,
-            refreshable: false,
-        }));
-    }
-    let Some(machine) = agy_runner(hub) else {
-        let mut current = load(hub, agent, now).unwrap_or(AgentUsage {
-            agent,
-            updated_at: 0,
-            windows: vec![],
-            error: None,
-            refreshable: false,
-        });
-        current.refreshable = false;
-        if manual {
-            current.error = Some("No awake machine with Antigravity to check usage".into());
-        }
-        return Ok(current);
-    };
-
-    {
-        let mut map = hub.usage.inner.lock().unwrap();
-        let meta = map.entry(agent).or_default();
-        if meta.in_flight {
-            return Ok(load(hub, agent, now).unwrap_or(AgentUsage {
-                agent,
-                updated_at: 0,
-                windows: vec![],
-                error: None,
-                refreshable: true,
-            }));
-        }
-        if manual
-            && meta.last_attempt_ms > 0
-            && now - meta.last_attempt_ms < MANUAL_REFRESH_COOLDOWN_MS
-        {
-            return Ok(load(hub, agent, now).unwrap_or(AgentUsage {
-                agent,
-                updated_at: 0,
-                windows: vec![],
-                error: None,
-                refreshable: true,
-            }));
-        }
-        meta.in_flight = true;
-        meta.last_attempt_ms = now;
-    }
-    let _guard = InFlightGuard {
-        tracker: &hub.usage,
+    Ok(load(hub, agent, now).unwrap_or(AgentUsage {
         agent,
-    };
-
-    let resp = hub
-        .runner_request_timeout(
-            machine,
-            RunnerRequest::AgentUsage {
-                agent: AgentKind::Antigravity,
-            },
-            RUNNER_USAGE_TIMEOUT,
-        )
-        .await;
-
-    let done = now_ms();
-    match resp.and_then(|v| serde_json::from_value::<AgentUsage>(v).map_err(Into::into)) {
-        Ok(u) => Ok(ingest_usage(hub, u)),
-        Err(e) => {
-            let mut current = load_stored(hub, agent).unwrap_or(AgentUsage {
-                agent,
-                updated_at: 0,
-                windows: vec![],
-                error: None,
-                refreshable: can_refresh(hub, agent),
-            });
-            prune_expired(&mut current.windows, done);
-            current.error = Some(truncate_chars(&format!("{e:#}"), 140));
-            current.refreshable = can_refresh(hub, agent);
-            save_stored(hub, &current);
-            hub.publish(Outbound::All(HubToApp::Usage {
-                usage: current.clone(),
-            }));
-            Ok(current)
-        }
-    }
+        updated_at: 0,
+        windows: vec![],
+        error: None,
+        refreshable: false,
+    }))
 }
 
 pub fn parse_claude_rate_limit_event(raw: &Value) -> Vec<UsageWindow> {
@@ -579,7 +432,7 @@ fn window_order(key: &str) -> (u8, &str) {
         "seven_day" => 1,
         "seven_day_sonnet" => 2,
         "seven_day_opus" => 3,
-        "seven_day_oauth_apps" => 4,
+        k if k.starts_with("seven_day_") => 4,
         "extra_usage" => 5,
         "gemini-5h" => 6,
         "gemini-weekly" => 7,
@@ -589,6 +442,20 @@ fn window_order(key: &str) -> (u8, &str) {
         _ => 11,
     };
     (rank, key)
+}
+
+fn title_case(s: &str) -> String {
+    s.split(['_', '-'])
+        .filter(|p| !p.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn window_label(key: &str) -> String {
@@ -606,11 +473,13 @@ pub fn window_label(key: &str) -> String {
         "quota" => "Quota".into(),
         "limit" => "Limit".into(),
         other => {
-            let spaced = other.replace('_', " ");
-            let mut chars = spaced.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => "Limit".into(),
+            if let Some(rest) = other.strip_prefix("seven_day_") {
+                format!("Weekly ({})", title_case(rest))
+            } else if let Some(rest) = other.strip_prefix("five_hour_") {
+                format!("5-hour ({})", title_case(rest))
+            } else {
+                let t = title_case(other);
+                if t.is_empty() { "Limit".into() } else { t }
             }
         }
     }
