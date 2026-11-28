@@ -190,7 +190,7 @@ pub enum AppCall {
     },
     Unqueue {
         thread: ThreadId,
-        id: String,
+        item: String,
         #[serde(default)]
         send: bool,
     },
@@ -464,4 +464,26 @@ pub enum HubToApp {
         thread: ThreadId,
         term: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unqueue_keeps_its_request_id_through_the_wire() {
+        let req = AppRequest {
+            id: 7,
+            body: AppCall::Unqueue {
+                thread: ThreadId::nil(),
+                item: "01a223da-7d75-7006-b96f-623a0f665dee".into(),
+                send: true,
+            },
+        };
+        let back: AppRequest = serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
+        assert_eq!(back.id, 7);
+        assert!(
+            matches!(back.body, AppCall::Unqueue { item, send: true, .. } if item == "01a223da-7d75-7006-b96f-623a0f665dee")
+        );
+    }
 }

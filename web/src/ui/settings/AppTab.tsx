@@ -12,7 +12,7 @@ import { newPairingCode, signOut } from '../../lib/auth'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
 import { ago } from '../../lib/format'
 import { runningLine, when } from '../../lib/hubversion'
-import { pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
+import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import type { HubVersion } from '../../proto/HubVersion'
 import { Btn, inputClass } from '../bits'
 import { Card, InlineConfirm, Section } from './shared'
@@ -169,10 +169,12 @@ function Notifications() {
     switch (push()) {
       case 'on':
         return 'On'
+      case 'open':
+        return 'On while corra is open in a tab'
       case 'blocked':
         return "Blocked in this browser's site settings"
       case 'unsupported':
-        return "This browser can't receive them"
+        return "This browser can't show them"
       case 'off':
         return 'Off'
       default:
@@ -189,18 +191,19 @@ function Notifications() {
           <div class="min-w-0 flex-1">
             <div class="truncate text-[13.5px] font-medium">This browser</div>
             <div class="text-[12.5px] text-mute">{status()}</div>
+            <Show when={push() === 'open'}>
+              <div class="mt-0.5 text-[12px] text-faint">{openOnlyReason()}</div>
+            </Show>
           </div>
           <Show when={push() === 'off'}>
             <Btn small disabled={busy()} onClick={() => void act(turnOn)}>
               Turn on
             </Btn>
           </Show>
-          <Show when={push() === 'on'}>
+          <Show when={push() === 'on' || push() === 'open'}>
             <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
               Send a test
             </Btn>
-          </Show>
-          <Show when={push() === 'on'}>
             <Btn small disabled={busy()} onClick={() => void act(turnOff)}>
               Turn off
             </Btn>

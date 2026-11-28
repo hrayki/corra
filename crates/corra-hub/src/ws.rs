@@ -475,6 +475,19 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
                 Ok(r) => r,
                 Err(e) => {
                     tracing::warn!("bad app message: {e}");
+                    if let Some(id) = serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|v| v["id"].as_u64())
+                    {
+                        send_json(
+                            &tx,
+                            &HubToApp::Reply {
+                                id,
+                                ok: None,
+                                err: Some(format!("the hub couldn't read that request: {e}")),
+                            },
+                        );
+                    }
                     continue;
                 }
             };
@@ -820,12 +833,12 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             hub.remove_thread(thread)?;
             Value::Null
         }
-        AppCall::Unqueue { thread, id, send } => {
-            let item = hub
-                .unqueue(thread, &id)
+        AppCall::Unqueue { thread, item, send } => {
+            let queued = hub
+                .unqueue(thread, &item)
                 .ok_or_else(|| anyhow!("that message already went"))?;
             if send {
-                hub.send(thread, item.input, None, false).await?;
+                hub.send(thread, queued.input, None, false).await?;
             }
             Value::Null
         }

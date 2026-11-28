@@ -4,12 +4,11 @@ import Search from 'lucide-solid/icons/search'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SettingsIcon from 'lucide-solid/icons/settings'
-import BellRing from 'lucide-solid/icons/bell-ring'
 import Folder from 'lucide-solid/icons/folder'
 import SunMoon from 'lucide-solid/icons/sun-moon'
 import PanelLeft from 'lucide-solid/icons/panel-left'
 import { state } from '../lib/store'
-import { paletteOpen, pushToast, setPaletteOpen } from '../lib/toast'
+import { paletteOpen, setPaletteOpen } from '../lib/toast'
 import { route } from '../lib/route'
 import { unread } from '../lib/seen'
 import { shownStatus } from '../lib/status'
@@ -19,38 +18,13 @@ import { choice, setChoice, type ThemeChoice } from '../lib/theme'
 import { StatusMark, statusWord } from './bits'
 import type { Thread } from '../proto/Thread'
 
-export function attentionThreads(): Thread[] {
-  const rank = (t: Thread) => {
-    if (t.status === 'waiting') return 0
-    if (t.status === 'error') return 1
-    if (unread(t)) return 2
-    return 9
-  }
-  return Object.values(state.threads)
-    .filter((t) => !t.hidden_at && !t.settled_at && rank(t) < 9)
-    .sort((a, b) => rank(a) - rank(b) || b.updated_at - a.updated_at)
-}
-
-export function jumpToNextAttention(): boolean {
-  const list = attentionThreads()
-  if (!list.length) {
-    pushToast('No threads waiting on you.', 'info')
-    return false
-  }
-  const cur = route().kind === 'thread' ? (route() as { id: string }).id : undefined
-  const idx = cur ? list.findIndex((t) => t.id === cur) : -1
-  const next = list[(idx + 1) % list.length]
-  location.hash = `#/t/${next.id}`
-  return true
-}
-
 type PaletteEntry = {
   id: string
   section: string
   label: string
   hint?: string
   status?: Thread['status'] | 'done'
-  icon?: 'attention' | 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
+  icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
   run: () => void
 }
 
@@ -64,15 +38,6 @@ export function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPaletteOpen((v) => !v)
-        return
-      }
-      const nextAttentionShortcut =
-        (e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'n') || ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '.')
-      if (nextAttentionShortcut) {
-        const el = e.target as HTMLElement | null
-        if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) return
-        e.preventDefault()
-        jumpToNextAttention()
       }
     }
     window.addEventListener('keydown', onGlobalKey)
@@ -91,20 +56,7 @@ export function CommandPalette() {
     const matches = (...parts: (string | undefined)[]) => !q || parts.some((p) => p?.toLowerCase().includes(q))
     const out: PaletteEntry[] = []
 
-    const urgent = attentionThreads()
     const actions: PaletteEntry[] = [
-      ...(urgent.length
-        ? [
-            {
-              id: 'act:next',
-              section: 'Actions',
-              label: 'Next thread needing you',
-              hint: `${urgent.length} waiting · Alt+N`,
-              icon: 'attention' as const,
-              run: () => jumpToNextAttention(),
-            },
-          ]
-        : []),
       {
         id: 'act:new',
         section: 'Actions',
@@ -216,8 +168,6 @@ export function CommandPalette() {
   const renderIcon = (e: PaletteEntry) => {
     if (e.status) return <StatusMark status={e.status} />
     switch (e.icon) {
-      case 'attention':
-        return <BellRing size={14} class="shrink-0 text-warn" />
       case 'new':
         return <SquarePen size={14} class="shrink-0 text-mute" />
       case 'project-new':
@@ -293,10 +243,7 @@ export function CommandPalette() {
                 }}
               </For>
             </div>
-            <div class="flex items-center justify-between border-t border-line px-3.5 py-2 text-[11.5px] text-faint max-sm:hidden">
-              <span>↑↓ navigate · Enter open</span>
-              <span>Alt+N next needing you</span>
-            </div>
+            <div class="border-t border-line px-3.5 py-2 text-[11.5px] text-faint max-sm:hidden">↑↓ navigate · Enter open</div>
           </div>
         </div>
       </Portal>
