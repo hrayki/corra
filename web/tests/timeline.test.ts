@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, buildView, emptyView, folds, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
+import { apply, buildView, emptyView, folds, isCompactCommand, patchItemDetail, type Entry } from '../src/lib/timeline.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 
 let seq = 0
@@ -215,4 +215,30 @@ test('deferred tool calls keep their completed seq and patch full detail cleanly
   assert.equal(updated.item.body.type, 'tool_call')
   assert.equal(updated.item.body.output?.text, 'full file body')
   assert.equal(updated.item.body.output?.deferred, undefined)
+})
+
+test('a compaction in the middle of a turn stays out of the folded work, which splits around it', () => {
+  const t = turnOf([
+    ev(1000, { kind: 'turn_started', turn: 'c1', input: [{ type: 'text', text: 'refactor it' }], settings: {} }),
+    tool('c1', 'a', 2000),
+    tool('c1', 'b', 3000),
+    ev(4000, { kind: 'item_completed', turn: 'c1', item: { id: 'compact:1', type: 'compaction', trigger: 'auto', pre_tokens: 950000 } }),
+    tool('c1', 'c', 5000),
+    answer('c1', 'm1', 6000, 'Done.'),
+    ev(7000, { kind: 'turn_completed', turn: 'c1', outcome: 'completed' }),
+  ])
+  const parts = folds(t.id, t.entries)
+  assert.deepEqual(
+    parts.map((p) => [p.lead && ids([p.lead])[0], ids(p.work), ids(p.rest)]),
+    [
+      [undefined, ['a', 'b'], []],
+      ['compact:1', ['c'], ['m1']],
+    ],
+  )
+})
+
+test('only a bare /compact counts as a compaction command', () => {
+  assert.ok(isCompactCommand([{ type: 'text', text: '/compact' }]))
+  assert.ok(!isCompactCommand([{ type: 'text', text: '/compact keep the API notes' }]))
+  assert.ok(!isCompactCommand([{ type: 'text', text: 'compact this' }]))
 })

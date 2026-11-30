@@ -15,7 +15,7 @@ import { dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
-import type { TurnView } from '../lib/timeline'
+import { isCompactCommand, type TurnView } from '../lib/timeline'
 import { IconBtn, Menu, ModalMono, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
 import { SidePanel } from './Panel'
 import { RunningTasks } from './Agents'
@@ -51,6 +51,12 @@ export function ThreadPane(props: { id: string }) {
   onCleanup(() => closeThread(props.id))
   const thread = () => state.threads[props.id]
   const view = () => state.views[props.id]
+  const compacting = () => {
+    const t = view()?.turns.at(-1)
+    if (!t || t.outcome) return false
+    const last = t.entries.at(-1)
+    return last?.type === 'item' && last.item.body.type === 'compaction' ? !last.item.done : isCompactCommand(t.input) && !t.entries.length
+  }
   const project = () => (thread() ? state.projects[thread()!.project] : undefined)
   const machine = () =>
     (thread()?.machine ? state.machines[thread()!.machine!] : undefined) ?? (project() ? projectMachine(project()!) : undefined)
@@ -275,7 +281,11 @@ export function ThreadPane(props: { id: string }) {
                 <Show when={statusWord[thread()!.status]}>
                   <span class="text-faint">·</span>
                   <span classList={{ 'text-warn': thread()!.status === 'waiting', 'text-bad': thread()!.status === 'error' }}>
-                    {thread()!.status === 'error' && limitedNow(state.usage[thread()!.agent]) ? 'Limited' : statusWord[thread()!.status]}
+                    {thread()!.status === 'error' && limitedNow(state.usage[thread()!.agent])
+                      ? 'Limited'
+                      : thread()!.status === 'running' && compacting()
+                        ? 'Compacting'
+                        : statusWord[thread()!.status]}
                   </span>
                 </Show>
                 <Show when={context()}>

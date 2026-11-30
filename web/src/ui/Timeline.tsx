@@ -1,4 +1,4 @@
-import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, type JSX } from 'solid-js'
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import Check from 'lucide-solid/icons/check'
 import RotateCcw from 'lucide-solid/icons/rotate-ccw'
@@ -9,11 +9,12 @@ import KeyRound from 'lucide-solid/icons/key-round'
 import Copy from 'lucide-solid/icons/copy'
 import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
+import Minimize2 from 'lucide-solid/icons/minimize-2'
 import { call, loadItemDetail, restoreDraft, state } from '../lib/store'
 import { pushToast } from '../lib/toast'
-import { folds, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
+import { folds, isCompactCommand, isCompaction, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
-import { clock, duration, epochMs, fullTimestamp, timeOfDay } from '../lib/format'
+import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../lib/format'
 import { AGENT_NAMES } from '../lib/choices'
 import { setPanel } from '../lib/panel'
 import { Btn, Thumbs } from './bits'
@@ -53,6 +54,9 @@ export function TurnBlock(props: {
     return m
   })
   const done = () => !!props.turn.outcome
+  const compactOnly = createMemo(
+    () => isCompactCommand(props.turn.input) && props.turn.entries.every((e) => isCompaction(e) || e.type === 'notice'),
+  )
   const parts = createMemo(() => folds(props.turn.id, top()))
   const firstFold = () => parts().findIndex((p) => p.work.length > 0)
   const stepsIn = (es: Entry[]) => {
@@ -112,18 +116,21 @@ export function TurnBlock(props: {
     <section
       data-turn={props.turn.id}
       tabIndex={-1}
-      class="group/turn pb-7 outline-none"
+      class="group/turn outline-none"
+      classList={{ 'pb-7': !compactOnly(), 'pb-5': compactOnly() }}
       style={{ 'content-visibility': props.last || sought() ? 'visible' : 'auto', 'contain-intrinsic-size': 'auto 220px' }}
     >
-      <Show
-        when={props.turn.input.length > 0}
-        fallback={
-          <div class="mb-4">
-            <HubNote text={props.turn.cause ?? 'Continued on its own.'} />
-          </div>
-        }
-      >
-        <UserMessage thread={props.thread} turn={props.turn} readonly={props.readonly} />
+      <Show when={!compactOnly()}>
+        <Show
+          when={props.turn.input.length > 0}
+          fallback={
+            <div class="mb-4">
+              <HubNote text={props.turn.cause ?? 'Continued on its own.'} />
+            </div>
+          }
+        >
+          <UserMessage thread={props.thread} turn={props.turn} readonly={props.readonly} />
+        </Show>
       </Show>
       <Show when={!done() || top().length > 0}>
         <div class="space-y-3">
@@ -139,7 +146,9 @@ export function TurnBlock(props: {
                   )}
                 </For>
                 <Show when={props.last && segments().heads.length === 0}>
-                  <Working />
+                  <Show when={compactOnly()} fallback={<Working />}>
+                    <CompactionLine running since={props.turn.started} />
+                  </Show>
                 </Show>
               </>
             }
@@ -229,7 +238,7 @@ export function TurnBlock(props: {
           </div>
         )}
       </Show>
-      <Show when={done() && top().length > 0 && (props.turn.ended || (firstFold() < 0 && took()))}>
+      <Show when={done() && !compactOnly() && top().length > 0 && (props.turn.ended || (firstFold() < 0 && took()))}>
         <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">
           <Show when={firstFold() < 0 && took()}>
             <span>
@@ -322,6 +331,48 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
         </div>
       </Show>
       <Show when={props.current}>{props.render(props.entries[props.entries.length - 1])}</Show>
+    </div>
+  )
+}
+
+type CompactionBody = Extract<ItemView['body'], { type: 'compaction' }>
+
+function CompactionLine(props: { body?: Partial<CompactionBody>; running?: boolean; since?: number }) {
+  const [now, setNow] = createSignal(Date.now())
+  createEffect(() => {
+    if (!props.running) return
+    setNow(Date.now())
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    onCleanup(() => clearInterval(id))
+  })
+  const label = () => {
+    const b = props.body ?? {}
+    if (props.running) return ['Compacting', props.since ? duration(now() - props.since) : ''].filter(Boolean).join(' · ')
+    if (b.error) return `Compaction failed · ${b.error}`
+    const size =
+      b.pre_tokens && b.post_tokens
+        ? `${tokens(b.pre_tokens)} → ${tokens(b.post_tokens)} tokens`
+        : b.pre_tokens
+          ? `from ${tokens(b.pre_tokens)} tokens`
+          : ''
+    return [b.trigger === 'auto' ? 'Auto-compacted' : 'Compacted', size, b.duration_ms ? duration(b.duration_ms) : '']
+      .filter(Boolean)
+      .join(' · ')
+  }
+  return (
+    <div
+      role="separator"
+      class="flex items-center gap-3 py-1 text-[12px] font-medium"
+      classList={{ 'text-faint': !props.body?.error, 'text-bad': !!props.body?.error }}
+    >
+      <span class="h-px min-w-6 flex-1 bg-line/70" />
+      <span class="num min-w-0 text-center text-balance">
+        <Show when={props.running} fallback={<Minimize2 size={12} class="mr-1.5 inline-block align-[-1px]" />}>
+          <span class="mr-1.5 inline-block size-1.5 rounded-full bg-accent pulse align-[1px]" />
+        </Show>
+        {label()}
+      </span>
+      <span class="h-px min-w-6 flex-1 bg-line/70" />
     </div>
   )
 }
@@ -535,6 +586,12 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
       <Match when={props.entry.type === 'request' && props.entry}>
         {(e) => <RequestCard thread={props.thread} r={(e() as { request: RequestView }).request} cwd={props.cwd} />}
       </Match>
+      <Match when={props.entry.type === 'compacted' && props.entry}>
+        {(e) => {
+          const c = e() as Extract<Entry, { type: 'compacted' }>
+          return <CompactionLine body={{ trigger: c.trigger, pre_tokens: c.pre_tokens, duration_ms: c.duration_ms }} />
+        }}
+      </Match>
       <Match when={props.entry.type === 'notice' && props.entry}>
         {(e) => {
           const n = e() as { level: string; text: string; ts: number }
@@ -570,6 +627,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
   const found = () => (!props.item.parent ? props.item.id : undefined)
   return (
     <Switch>
+      <Match when={b().type === 'compaction' && (b() as CompactionBody)}>
+        {(c) => <CompactionLine body={c()} running={!props.item.done} since={props.item.at} />}
+      </Match>
       <Match when={b().type === 'agent_message'}>
         <div>
           <Markdown

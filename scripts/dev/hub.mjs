@@ -385,6 +385,27 @@ const THREADS = [
     ago: 30 * HOUR,
     turns: [{ text: 'Check whether the router has a newer firmware.', items: [{ text: 'Version 4.2 is out; it fixes the Wi-Fi drops.' }] }],
   },
+  {
+    n: 16,
+    project: 1,
+    title: 'Split the session store',
+    status: 'running',
+    ago: 2 * MIN,
+    turns: [
+      {
+        text: 'Split the session store into a reader and a writer.',
+        items: [
+          tool('Grep', { pattern: 'SessionStore' }, 'src/session/store.ts:4'),
+          { compaction: { trigger: 'auto', pre_tokens: 168000, post_tokens: 24500, duration_ms: 41000 } },
+          tool('Read', { file_path: '~/projects/website/website/src/session/store.ts' }, '     4\texport class SessionStore {'),
+          { text: 'The store is split: `SessionReader` and `SessionWriter` share one cache.' },
+        ],
+      },
+      { text: '/compact', items: [{ compaction: { trigger: 'manual', pre_tokens: 412000, post_tokens: 21400, duration_ms: 74000 } }] },
+      { text: '/compact', items: [{ compaction: { error: 'Conversation too long to summarize.', duration_ms: 3000 } }] },
+      { text: '/compact', items: [{ compaction: {}, running: true }], open: true },
+    ],
+  },
 ]
 
 function runnerBuild() {
@@ -489,6 +510,11 @@ function threadEvents(t, now) {
     for (const it of turnSpec.items) {
       if (it.text !== undefined) {
         push({ kind: 'item_completed', turn, item: { id: `msg_seed${randomUUID().slice(0, 8)}:0`, type: 'agent_message', text: it.text } })
+        continue
+      }
+      if (it.compaction) {
+        const item = { id: `compact:${randomUUID()}`, type: 'compaction', ...it.compaction }
+        push({ kind: it.running ? 'item_started' : 'item_completed', turn, item })
         continue
       }
       const item = {

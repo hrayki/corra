@@ -1333,7 +1333,9 @@ async fn record_compact() {
                 then: Then::Send("/compact"),
             },
             Step {
-                when: |o| matches!(o, AgentOut::Event(Event::Compacted { .. })),
+                when: |o| {
+                    matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if matches!(item.body, ItemBody::Compaction { .. }))
+                },
                 then: Then::Send("Reply with exactly AFTER."),
             },
         ],
@@ -1343,7 +1345,7 @@ async fn record_compact() {
 }
 
 #[tokio::test]
-async fn a_compaction_reports_the_smaller_context_and_the_next_message_gets_its_own_turn() {
+async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
     let out = replay("compact").await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 3, "{turns:#?}");
@@ -1351,19 +1353,70 @@ async fn a_compaction_reports_the_smaller_context_and_the_next_message_gets_its_
     assert_eq!(turns[1].outcome, Some(TurnOutcome::Completed));
     assert_eq!(turns[2].input, "Reply with exactly AFTER.");
     assert_eq!(turns[2].texts(), ["AFTER"]);
-    let compacted = out
+    let item = turns[1]
+        .items
         .iter()
-        .position(|o| matches!(o, AgentOut::Event(Event::Compacted { .. })))
-        .expect("no compaction");
-    let after = out[..compacted].iter().rev().find_map(|o| match o {
+        .find(|i| matches!(i.body, ItemBody::Compaction { .. }))
+        .expect("no compaction in the /compact turn");
+    assert!(
+        out.iter().any(
+            |o| matches!(o, AgentOut::Event(Event::ItemStarted { item: i, .. }) if i.id == item.id)
+        ),
+        "nothing showed while it compacted"
+    );
+    let next_turn = out
+        .iter()
+        .position(|o| matches!(o, AgentOut::Event(Event::TurnStarted { turn, .. }) if *turn == turns[2].id))
+        .unwrap();
+    let meter = out[..next_turn].iter().rev().find_map(|o| match o {
         AgentOut::Event(Event::Status {
             context: Some(c), ..
         }) => Some(c.used_tokens),
         _ => None,
     });
     assert_eq!(
-        after,
+        meter,
         Some(3054),
         "the context still shows its size before the summary"
+    );
+    let next = out
+        .iter()
+        .skip_while(|o| !matches!(o, AgentOut::Event(Event::TurnStarted { turn, .. }) if *turn == turns[2].id))
+        .find_map(|o| match o {
+            AgentOut::Event(Event::Status {
+                context: Some(c), ..
+            }) => Some(c.used_tokens),
+            _ => None,
+        })
+        .unwrap();
+    assert!(next > 3054, "{next}");
+    assert_eq!(
+        item.body,
+        ItemBody::Compaction {
+            trigger: Some("manual".into()),
+            pre_tokens: Some(19896),
+            post_tokens: Some(next),
+            duration_ms: Some(4215),
+            error: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_failed_compaction_says_why_in_its_turn() {
+    let mut entries = load("compact");
+    entries[25]["msg"]["compact_result"] = json!("failed");
+    entries[25]["msg"]["compact_error"] = json!("Conversation too long to summarize.");
+    entries.drain(26..30);
+    let out = replay_entries("compact", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    let item = turns[1]
+        .items
+        .iter()
+        .find(|i| matches!(i.body, ItemBody::Compaction { .. }))
+        .expect("no compaction in the /compact turn");
+    assert!(
+        matches!(&item.body, ItemBody::Compaction { error: Some(e), post_tokens: None, .. } if e == "Conversation too long to summarize."),
+        "{item:#?}"
     );
 }

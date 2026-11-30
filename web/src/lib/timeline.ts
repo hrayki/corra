@@ -34,7 +34,7 @@ export type Entry =
   | { type: 'item'; item: ItemView }
   | { type: 'request'; request: RequestView }
   | { type: 'notice'; level: NoticeLevel; text: string; ts: number }
-  | { type: 'compacted'; trigger?: string }
+  | { type: 'compacted'; trigger?: string; pre_tokens?: number; duration_ms?: number }
 
 export type TurnView = {
   id: string
@@ -73,6 +73,11 @@ export const isWork = (e: Entry) =>
 
 const isThought = (e: Entry) => e.type === 'item' && e.item.body.type === 'reasoning'
 
+export const isCompaction = (e: Entry) => e.type === 'compacted' || (e.type === 'item' && e.item.body.type === 'compaction')
+
+export const isCompactCommand = (input: InputPart[]) =>
+  input.length === 1 && input[0].type === 'text' && input[0].text.trim() === '/compact'
+
 export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
 
 export function folds(turn: string, entries: Entry[]): Fold[] {
@@ -91,7 +96,7 @@ export function folds(turn: string, entries: Entry[]): Fold[] {
     out.push({ lead, work: [...body.slice(0, last + 1), ...trailing], rest: body.slice(last + 1) })
   }
   for (const e of entries)
-    if (e.type === 'item' && e.item.body.type === 'user_message' && e.item.id !== `${turn}:input`) {
+    if ((e.type === 'item' && e.item.body.type === 'user_message' && e.item.id !== `${turn}:input`) || isCompaction(e)) {
       close()
       lead = e
       cur = []
@@ -230,7 +235,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
     }
     case 'compacted': {
       const t = lastTurn(v)
-      const entry: Entry = { type: 'compacted', trigger: e.trigger }
+      const entry: Entry = { type: 'compacted', trigger: e.trigger, pre_tokens: e.pre_tokens, duration_ms: e.duration_ms }
       if (t) t.entries.push(entry)
       else v.preface.push(entry)
       break
