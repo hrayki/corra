@@ -669,7 +669,7 @@ impl Hub {
 
     pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
         if let Some(m) = t.machine {
-            if self.runner_connected(m) {
+            if self.runner_connected(m) && !self.providers.is_starting(m) {
                 self.prepare_paired(t.project, m).await?;
                 return Ok(m);
             }

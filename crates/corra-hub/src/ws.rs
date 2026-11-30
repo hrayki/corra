@@ -152,6 +152,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         git_token: hub.git_token(machine),
         managed: hub.makes_machine(machine),
     });
+    hub.runner_up.notify_waiters();
     if takes {
         hub.redeliver_to(machine);
     }

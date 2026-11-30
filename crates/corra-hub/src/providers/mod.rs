@@ -191,6 +191,9 @@ pub async fn await_runner(
     let began = tokio::time::Instant::now();
     let mut checked = began;
     loop {
+        let up = hub.runner_up.notified();
+        tokio::pin!(up);
+        up.as_mut().enable();
         if hub.runner_connected(machine) {
             return Ok(());
         }
@@ -209,7 +212,7 @@ pub async fn await_runner(
                 _ => {}
             }
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(250), up).await;
     }
 }
 
@@ -313,19 +316,27 @@ impl Providers {
             .collect()
     }
 
-    pub async fn start_for_project(&self, hub: &Arc<Hub>, p: &Project) -> Result<MachineId> {
+    fn ready(&self, hub: &Hub, p: &Project) -> Result<Option<MachineId>> {
+        let up = |m: MachineId| hub.runner_connected(m) && !self.is_starting(m);
         if let Some(m) = p.default_machine
-            && hub.runner_connected(m)
+            && up(m)
         {
-            return Ok(m);
+            return Ok(Some(m));
         }
-        for m in hub.db.machines()? {
-            if m.project == Some(p.id) && hub.runner_connected(m.id) {
-                return Ok(m.id);
-            }
-        }
+        Ok(hub
+            .db
+            .machines()?
+            .into_iter()
+            .find(|m| m.project == Some(p.id) && up(m.id))
+            .map(|m| m.id))
+    }
+
+    pub async fn start_for_project(&self, hub: &Arc<Hub>, p: &Project) -> Result<MachineId> {
         let starting = {
             let mut s = hub.starting.lock().unwrap();
+            if let Some(m) = self.ready(hub, p)? {
+                return Ok(m);
+            }
             match s.get(&p.id) {
                 Some(n) => Some(n.clone()),
                 None => {
@@ -336,13 +347,21 @@ impl Providers {
             }
         };
         if let Some(n) = starting {
-            let _ = tokio::time::timeout(Duration::from_secs(900), n.notified()).await;
-            for m in hub.db.machines()? {
-                if m.project == Some(p.id) && hub.runner_connected(m.id) {
-                    return Ok(m.id);
-                }
+            let started = n.notified();
+            tokio::pin!(started);
+            started.as_mut().enable();
+            let still = hub
+                .starting
+                .lock()
+                .unwrap()
+                .get(&p.id)
+                .is_some_and(|x| Arc::ptr_eq(x, &n));
+            if still {
+                let _ = tokio::time::timeout(Duration::from_secs(900), started).await;
             }
-            bail!("the project's machine didn't start");
+            return self
+                .ready(hub, p)?
+                .ok_or_else(|| anyhow!("the project's machine didn't start"));
         }
         let result = self.wake_or_create(hub, p).await;
         if let Some(n) = hub.starting.lock().unwrap().remove(&p.id) {
@@ -378,12 +397,22 @@ impl Providers {
             );
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
-        let asleep = hub.db.machines()?.into_iter().find(|m| {
+        let ours = |m: &Machine| {
             m.project == Some(p.id)
                 && m.provider == p.provider
                 && self.kind_name(&m.provider, m.kind.as_deref()) == kind
-                && m.status == MachineStatus::Asleep
-        });
+        };
+        if let Some(m) = hub.db.machines()?.into_iter().find(|m| {
+            ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
+        }) && self.await_offline(hub, provider.as_ref(), p, m.id).await?
+        {
+            return Ok(m.id);
+        }
+        let asleep = hub
+            .db
+            .machines()?
+            .into_iter()
+            .find(|m| ours(m) && m.status == MachineStatus::Asleep);
         let (m, woke) = match asleep {
             Some(m) => (m, true),
             None => {
@@ -445,6 +474,10 @@ impl Providers {
         hub.db
             .kv_set(&format!("awake_since:{}", m.id), &now_ms().to_string())?;
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
+        let kit = hub.clone();
+        tokio::spawn(async move {
+            let _ = crate::kit::current(&kit).await;
+        });
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
             hub.db.set_machine_status(m.id, MachineStatus::Failed)?;
             hub.publish_machine(m.id);
@@ -453,6 +486,56 @@ impl Providers {
         }
         crate::kit::prepare(hub, p, m.id).await?;
         Ok(m.id)
+    }
+
+    async fn await_offline(
+        &self,
+        hub: &Arc<Hub>,
+        provider: &dyn Provider,
+        p: &Project,
+        m: MachineId,
+    ) -> Result<bool> {
+        self.starting.lock().unwrap().insert(m);
+        let _starting = Starting(self.starting.clone(), m);
+        let _stage = ProjectStageGuard(hub.clone(), p.id);
+        hub.set_project_stage(p.id, Some("Waiting for the machine to reconnect…".into()));
+        let mut checked: Option<tokio::time::Instant> = None;
+        loop {
+            let up = hub.runner_up.notified();
+            tokio::pin!(up);
+            up.as_mut().enable();
+            if hub.runner_connected(m) {
+                return Ok(true);
+            }
+            let Some(cur) = hub.db.machine(m)? else {
+                return Ok(false);
+            };
+            match cur.status {
+                MachineStatus::Connected => {}
+                MachineStatus::Offline => {
+                    let quiet = now_ms() - cur.last_seen.unwrap_or(cur.created_at);
+                    let overdue = quiet >= crate::lifecycle::LOST_AFTER_MS;
+                    if overdue || checked.is_none_or(|c| c.elapsed() >= STATUS_EVERY) {
+                        checked = Some(tokio::time::Instant::now());
+                        let gone = crate::lifecycle::provider_gone(hub, provider, &cur).await?;
+                        let still = hub
+                            .db
+                            .machine(m)?
+                            .is_some_and(|x| x.status == MachineStatus::Offline);
+                        if (gone || quiet >= crate::lifecycle::DEAD_AFTER_MS)
+                            && still
+                            && !hub.runner_connected(m)
+                        {
+                            tracing::warn!(machine = %cur.name, "a machine a message waited for was lost");
+                            crate::lifecycle::lost(hub, &cur).await;
+                            return Ok(false);
+                        }
+                    }
+                }
+                _ => return Ok(false),
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(250), up).await;
+        }
     }
 
     pub async fn destroy_machine(&self, hub: &Hub, id: MachineId) -> Result<()> {
