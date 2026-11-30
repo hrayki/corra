@@ -161,3 +161,46 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     assert_eq!(ok["agent"], "antigravity");
     assert_eq!(ok["following"], true);
 }
+
+#[tokio::test]
+async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let mut p = hub
+        .create_project(NewProject {
+            name: "defaults".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    p.settings = AgentSettings {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        permission_mode: None,
+    };
+    hub.db.update_project(&p).unwrap();
+    let say = || vec![InputPart::Text { text: "hi".into() }];
+    let claude = hub
+        .create_thread(
+            p.id,
+            AgentKind::Claude,
+            None,
+            AgentSettings::default(),
+            say(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claude.settings.model.as_deref(), Some("opus"));
+    assert_eq!(claude.settings.effort.as_deref(), Some("high"));
+    let agy = hub
+        .create_thread(
+            p.id,
+            AgentKind::Antigravity,
+            None,
+            AgentSettings::default(),
+            say(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(agy.settings.model, None);
+    assert_eq!(agy.settings.effort, None);
+}

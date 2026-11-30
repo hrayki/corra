@@ -5,12 +5,10 @@ import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { addPending, call, state } from '../lib/store'
 import { InputBox, SendButton, SettingsPickers, useInput } from './Composer'
-import { AgentIcon, Menu, StatusMark, statusTone, statusWord, type MenuItem } from './bits'
+import { AgentIcon, Menu, type MenuItem } from './bits'
+import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { machineLook, projectMachine } from '../lib/machines'
-import { shownStatus } from '../lib/status'
-import { unread } from '../lib/seen'
-import { ago } from '../lib/format'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
@@ -229,7 +227,7 @@ export function NewThread(props: { project?: string }) {
                   <span class="num rounded-md bg-warn/15 px-1.5 text-[11.5px] font-medium text-warn">{needsYou().length}</span>
                 </h2>
                 <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                  <For each={needsYou()}>{(t) => <Line t={t} project />}</For>
+                  <For each={needsYou()}>{(t) => <ThreadLine t={t} project />}</For>
                 </div>
               </section>
             </Show>
@@ -237,7 +235,7 @@ export function NewThread(props: { project?: string }) {
               <section>
                 <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {current()}</h2>
                 <div class="overflow-hidden rounded-xl border border-line bg-raised">
-                  <For each={recentHere()}>{(t) => <Line t={t} />}</For>
+                  <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
                 </div>
               </section>
             </Show>
@@ -245,34 +243,5 @@ export function NewThread(props: { project?: string }) {
         </div>
       </Show>
     </div>
-  )
-}
-
-function Line(props: { t: Thread; project?: boolean }) {
-  const shown = () => shownStatus(props.t.status, unread(props.t), false)
-  const word = () => (props.t.settled_at && shown() === 'idle' ? 'Settled' : statusWord[shown()])
-  return (
-    <a
-      href={`#/t/${props.t.id}`}
-      class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 hover:bg-ink/[0.03] max-md:py-3"
-    >
-      <Show when={props.project} fallback={<AgentIcon agent={props.t.agent} size={14} />}>
-        <StatusMark status={shown()} />
-      </Show>
-      <span class="min-w-0 flex-1">
-        <span class="block truncate text-[14px]">{props.t.title}</span>
-        <Show when={props.project}>
-          <span class="block truncate text-[12.5px] text-mute">
-            {state.projects[props.t.project]?.name ?? 'Other'} · <span class={statusTone[shown()]}>{word()}</span>
-          </span>
-        </Show>
-      </span>
-      <Show when={!props.project && word()}>
-        <span class={`shrink-0 text-[12.5px] font-medium ${props.t.settled_at && shown() === 'idle' ? 'text-faint' : statusTone[shown()]}`}>
-          {word()}
-        </span>
-      </Show>
-      <span class="num shrink-0 text-[12px] text-faint">{ago(props.t.updated_at)}</span>
-    </a>
   )
 }
