@@ -18,7 +18,7 @@ import { setPanel } from '../lib/panel'
 import { Btn, Thumbs } from './bits'
 import { ToolDetail, toolSummary } from './tools'
 import { AgentRow, ThreadRow } from './Agents'
-import { isAgentCall, startedThread } from '../lib/agents'
+import { isAgentCall, runningHere, startedThread } from '../lib/agents'
 import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { Markdown } from './Markdown'
@@ -238,11 +238,12 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
   )
 }
 
-const agentsIn = (es: Entry[]) => es.filter((e) => e.type === 'item' && (isAgentCall(e.item) || !!startedThread(e.item)))
+const liftedIn = (es: Entry[], live: boolean) =>
+  es.filter((e) => e.type === 'item' && (!!startedThread(e.item) || (live && runningHere(e.item))))
 
 function Fold(props: { thread: string; label: string; steps: number; entries: Entry[]; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
-  const agents = createMemo(() => agentsIn(props.entries))
+  const lifted = createMemo(() => liftedIn(props.entries, false))
   createEffect(() => {
     const t = findTarget()
     if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
@@ -270,9 +271,9 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
           <For each={props.entries}>{props.render}</For>
         </div>
       </Show>
-      <Show when={!open() && agents().length > 0}>
+      <Show when={!open() && lifted().length > 0}>
         <div class="mt-3 space-y-3">
-          <For each={agents()}>{props.render}</For>
+          <For each={lifted()}>{props.render}</For>
         </div>
       </Show>
     </div>
@@ -300,9 +301,9 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
               <For each={folded()}>{props.render}</For>
             </div>
           </Show>
-          <Show when={!open() && agentsIn(folded()).length > 0}>
+          <Show when={!open() && liftedIn(folded(), true).length > 0}>
             <div class="mt-3 space-y-3">
-              <For each={agentsIn(folded())}>{props.render}</For>
+              <For each={liftedIn(folded(), true)}>{props.render}</For>
             </div>
           </Show>
         </div>
