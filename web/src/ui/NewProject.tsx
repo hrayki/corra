@@ -10,7 +10,7 @@ import { ago } from '../lib/format'
 import { providerOf } from '../lib/catalog'
 import { Btn, Menu, inputClass } from './bits'
 import { envSecrets, freeLabel, saveEnv, savedEnv } from '../lib/envs'
-import { MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
+import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
 
 type RepoRow = { full_name: string; private: boolean; description: string | null; pushed_at: string }
 
@@ -55,6 +55,7 @@ export function NewProject() {
   const [kindName, setKindName] = createSignal<string>('')
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]
+  const [size, setSize] = createSignal('4x8')
 
   const filtered = createMemo(() => {
     const needle = q().trim().toLowerCase()
@@ -120,6 +121,7 @@ export function NewProject() {
         repos: picked(),
         provider: p.key.startsWith('machine:') ? undefined : p.key,
         kind: p.key.startsWith('machine:') ? undefined : kind()?.name,
+        size: !p.key.startsWith('machine:') && kind()?.limits ? size() : undefined,
         machine: p.key.startsWith('machine:') ? p.key.slice(8) : undefined,
         setup: setup() ?? undefined,
         env,
@@ -218,6 +220,7 @@ export function NewProject() {
                     selectedKind={kind()}
                     onSelectKind={(k) => setKindName(k)}
                   />
+                  <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setSize} />}</Show>
                 </div>
                 <Show when={kind()?.about}>
                   <p class="mt-1.5 text-[12.5px] text-faint">{kind()!.about}</p>

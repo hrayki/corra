@@ -30,3 +30,10 @@ export function sizeLabel(size: string) {
   const [c, m] = size.split('x')
   return m ? `${c} cores, ${m} GB` : size
 }
+
+export function parseSize(size: string) {
+  const [c, m] = size.split('x').map((x) => parseInt(x, 10))
+  return { cpu: c > 0 ? c : 4, memory_gb: m > 0 ? m : 8 }
+}
+
+export const cpuLabel = (n: number) => (n === 1 ? '1 CPU' : `${n} CPUs`)

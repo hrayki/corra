@@ -73,7 +73,13 @@ const range = (xs: number[]) => {
 }
 
 function kindLine(k: KindInfo) {
-  const parts = [k.sizes.length ? `${range(k.sizes.map((s) => s.cpu))} cores, ${range(k.sizes.map((s) => s.memory_gb))} GB` : 'Any size']
+  const parts = [
+    k.limits
+      ? `Up to ${Math.max(...k.limits.cpus)} CPUs, ${Math.max(...k.limits.memory_gb)} GB`
+      : k.sizes.length
+        ? `${range(k.sizes.map((s) => s.cpu))} cores, ${range(k.sizes.map((s) => s.memory_gb))} GB`
+        : 'Any size',
+  ]
   parts.push(k.kvm ? 'Has KVM' : 'No KVM')
   if (k.max_hours) parts.push(`${k.max_hours} hours at most`)
   return parts.join(' · ')

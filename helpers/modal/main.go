@@ -8,9 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modal-labs/libmodal/modal-go"
-	pb "github.com/modal-labs/libmodal/modal-go/proto/modal_proto"
-	"google.golang.org/grpc"
+	modal "github.com/modal-labs/modal-client/go"
 )
 
 type request struct {
@@ -28,7 +26,8 @@ type request struct {
 	TimeoutS  int               `json:"timeout_s"`
 	Env       map[string]string `json:"env"`
 	Command   []string          `json:"command"`
-	VM        bool              `json:"vm"`
+	Runtime   string            `json:"runtime"`
+	Docker    bool              `json:"docker"`
 }
 
 func dnsReset(path string) string {
@@ -44,7 +43,7 @@ func resetDNS(ctx context.Context, sb *modal.Sandbox) error {
 	if err != nil {
 		return err
 	}
-	code, err := p.Wait(ctx)
+	code, err := p.Wait(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -52,6 +51,24 @@ func resetDNS(ctx context.Context, sb *modal.Sandbox) error {
 		return fmt.Errorf("exit code %d", code)
 	}
 	return nil
+}
+
+func createParams(req request, timeout time.Duration) *modal.SandboxCreateParams {
+	p := &modal.SandboxCreateParams{
+		CPU:            req.CPU,
+		CPULimit:       req.CPULimit,
+		MemoryMiB:      req.MemoryMiB,
+		MemoryLimitMiB: req.MemLimit,
+		Runtime:        modal.SandboxRuntime(req.Runtime),
+		Timeout:        timeout,
+		Env:            req.Env,
+		Command:        req.Command,
+		Tags:           req.Tags,
+	}
+	if req.Docker {
+		p.ExperimentalOptions = map[string]any{"enable_docker": true}
+	}
+	return p
 }
 
 func fail(err error) {
@@ -67,18 +84,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
 	defer cancel()
 
-	vmInterceptor := func(ctx context.Context, method string, r, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-		if c, ok := r.(*pb.SandboxCreateRequest); ok && req.VM {
-			if d := c.GetDefinition(); d != nil {
-				d.SetRuntime("vm")
-			}
-		}
-		return invoker(ctx, method, r, reply, cc, opts...)
-	}
 	client, err := modal.NewClientWithOptions(&modal.ClientParams{
-		TokenID:               os.Getenv("MODAL_TOKEN_ID"),
-		TokenSecret:           os.Getenv("MODAL_TOKEN_SECRET"),
-		GRPCUnaryInterceptors: []grpc.UnaryClientInterceptor{vmInterceptor},
+		TokenID:     os.Getenv("MODAL_TOKEN_ID"),
+		TokenSecret: os.Getenv("MODAL_TOKEN_SECRET"),
 	})
 	if err != nil {
 		fail(err)
@@ -100,7 +108,7 @@ func main() {
 		if len(req.Commands) > 0 {
 			img = img.DockerfileCommands(req.Commands, nil)
 		}
-		built, err := img.Build(ctx, app)
+		built, err := img.Build(ctx, app, nil)
 		if err != nil {
 			fail(err)
 		}
@@ -110,7 +118,7 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		img, err := client.Images.FromID(ctx, req.ImageID)
+		img, err := client.Images.FromID(ctx, req.ImageID, nil)
 		if err != nil {
 			fail(err)
 		}
@@ -118,23 +126,9 @@ func main() {
 		if timeout == 0 {
 			timeout = 24 * time.Hour
 		}
-		sb, err := client.Sandboxes.Create(ctx, app, img, &modal.SandboxCreateParams{
-			CPU:            req.CPU,
-			CPULimit:       req.CPULimit,
-			MemoryMiB:      req.MemoryMiB,
-			MemoryLimitMiB: req.MemLimit,
-			Timeout:        timeout,
-			Env:            req.Env,
-			Command:        req.Command,
-		})
+		sb, err := client.Sandboxes.Create(ctx, app, img, createParams(req, timeout))
 		if err != nil {
 			fail(err)
-		}
-		if len(req.Tags) > 0 {
-			if err := sb.SetTags(ctx, req.Tags); err != nil {
-				sb.Terminate(ctx, nil)
-				fail(err)
-			}
 		}
 		out["sandbox_id"] = sb.SandboxID
 	case "list":
@@ -160,7 +154,7 @@ func main() {
 		}
 		out["ok"] = true
 	case "status":
-		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID)
+		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID, nil)
 		if err != nil {
 			if strings.Contains(err.Error(), "not found") {
 				out["status"] = "gone"
@@ -168,7 +162,11 @@ func main() {
 			}
 			fail(err)
 		}
-		code, err := sb.Poll(ctx)
+		code, err := sb.Poll(ctx, nil)
+		if err != nil && strings.Contains(err.Error(), "not found") {
+			out["status"] = "gone"
+			break
+		}
 		if err != nil {
 			fail(err)
 		}
@@ -179,7 +177,7 @@ func main() {
 			out["exit_code"] = *code
 		}
 	case "terminate":
-		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID)
+		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID, nil)
 		if err != nil {
 			if strings.Contains(err.Error(), "not found") {
 				out["ok"] = true
@@ -192,14 +190,17 @@ func main() {
 		}
 		out["ok"] = true
 	case "snapshot":
-		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID)
+		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID, nil)
 		if err != nil {
 			fail(err)
 		}
 		if err := resetDNS(ctx, sb); err != nil {
 			fmt.Fprintf(os.Stderr, "couldn't check /etc/resolv.conf before the snapshot: %v\n", err)
 		}
-		img, err := sb.SnapshotFilesystem(ctx, 10*time.Minute)
+		img, err := sb.SnapshotFilesystem(ctx, &modal.SandboxSnapshotFilesystemParams{
+			Timeout: 10 * time.Minute,
+			TTL:     modal.NoExpiryTTL,
+		})
 		if err != nil {
 			fail(err)
 		}

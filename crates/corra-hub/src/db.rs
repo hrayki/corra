@@ -554,6 +554,16 @@ impl Db {
         })
     }
 
+    pub fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET kind = ?2, size = ?3 WHERE id = ?1",
+                params![id.to_string(), kind, size],
+            )
+            .map(|_| ())
+        })
+    }
+
     pub fn set_machine_name(&self, id: MachineId, name: &str) -> Result<()> {
         self.with(|c| {
             c.execute(

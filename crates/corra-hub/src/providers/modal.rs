@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Provider, ProviderStatus,
-    boot_command,
+    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
+    ProviderStatus, boot_command,
 };
 use crate::hub::Hub;
 
@@ -107,27 +107,33 @@ fn base_registry() -> String {
         .to_string()
 }
 
+const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32];
+const MEMORY_GB: &[u32] = &[2, 4, 8, 16, 32, 64];
+
+pub fn create_request(image: &str, req: &CreateRequest, hub_id: &str) -> Value {
+    let env: serde_json::Map<String, Value> =
+        req.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    let container = req.kind == "container";
+    json!({
+        "op": "create",
+        "image_id": image,
+        "runtime": if container { "gvisor" } else { "vm" },
+        "docker": container,
+        "cpu": 0.25,
+        "cpu_limit": req.size.cpu as f64,
+        "memory_mib": 1024,
+        "memory_limit_mib": req.size.memory_gb * 1024,
+        "timeout_s": 24 * 3600,
+        "env": env,
+        "command": boot_command(),
+        "tags": { "corra-hub": hub_id, "corra-machine": req.machine.to_string() },
+    })
+}
+
 impl Modal {
     async fn start(&self, hub: &Hub, image: &str, req: CreateRequest) -> Result<String> {
-        let env: serde_json::Map<String, Value> =
-            req.env.into_iter().map(|(k, v)| (k, json!(v))).collect();
         let v = self
-            .call(
-                hub,
-                json!({
-                    "op": "create",
-                    "image_id": image,
-                    "vm": true,
-                    "cpu": 0.25,
-                    "cpu_limit": req.size.cpu as f64 / 2.0,
-                    "memory_mib": 1024,
-                    "memory_limit_mib": req.size.memory_gb * 1024,
-                    "timeout_s": 24 * 3600,
-                    "env": env,
-                    "command": boot_command(),
-                    "tags": { "corra-hub": super::hub_id(hub), "corra-machine": req.machine.to_string() },
-                }),
-            )
+            .call(hub, create_request(image, &req, &super::hub_id(hub)))
             .await?;
         Ok(v["sandbox_id"]
             .as_str()
@@ -161,9 +167,27 @@ impl Provider for Modal {
             kinds: vec![
                 Kind {
                     name: "vm",
-                    label: "VM sandbox",
-                    about: "Starts small and bursts up to the project's size, billed on what it uses.",
+                    label: "VM",
+                    about: "A full Linux machine: Docker, FUSE and systemd all work.",
                     sizes: &[],
+                    limits: Some(Limits {
+                        cpus: CPUS,
+                        memory_gb: MEMORY_GB,
+                    }),
+                    sleeps: "Its disk is snapshotted and the machine shut down.",
+                    max_hours: Some(24),
+                    kvm: false,
+                }
+                .into(),
+                Kind {
+                    name: "container",
+                    label: "Container",
+                    about: "A lighter gVisor container: Docker runs only with --network host, no FUSE or systemd, and no GPUs in corra yet.",
+                    sizes: &[],
+                    limits: Some(Limits {
+                        cpus: CPUS,
+                        memory_gb: MEMORY_GB,
+                    }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),
                     kvm: false,
@@ -211,6 +235,10 @@ impl Provider for Modal {
     }
 
     fn sleeps(&self) -> bool {
+        true
+    }
+
+    fn kinds_share_disk(&self) -> bool {
         true
     }
 

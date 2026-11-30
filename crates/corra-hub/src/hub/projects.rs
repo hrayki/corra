@@ -102,7 +102,7 @@ impl Hub {
     ) -> Result<()> {
         let before = (
             p.provider.clone(),
-            self.providers.kind_name(&p.provider, p.kind.as_deref()),
+            self.providers.disk_kind(&p.provider, p.kind.as_deref()),
         );
         if let Some(pr) = provider {
             if self.providers.get(&pr).is_none() {
@@ -136,17 +136,23 @@ impl Hub {
         if p.kind.is_none() && !kinds.is_empty() && p.default_machine.is_none() {
             p.kind = kinds.first().map(|k| k.name.clone());
         }
+        let kind = self.providers.kind(&p.provider, p.kind.as_deref());
         if let Some(sz) = size.filter(|s| !s.trim().is_empty()) {
+            if let Some(l) = kind.as_ref().and_then(|k| k.limits.as_ref()) {
+                crate::providers::check_limits(l, sz.trim())?;
+            }
             p.size = sz.trim().to_string();
         }
-        if let Some(k) = self.providers.kind(&p.provider, p.kind.as_deref())
-            && !k.sizes.is_empty()
-        {
-            p.size = crate::providers::fit(&k.sizes, &p.size);
+        if let Some(k) = kind {
+            if let Some(l) = &k.limits {
+                p.size = crate::providers::fit_limits(l, &p.size);
+            } else if !k.sizes.is_empty() {
+                p.size = crate::providers::fit(&k.sizes, &p.size);
+            }
         }
         let after = (
             p.provider.clone(),
-            self.providers.kind_name(&p.provider, p.kind.as_deref()),
+            self.providers.disk_kind(&p.provider, p.kind.as_deref()),
         );
         if after != before
             && self

@@ -29,6 +29,27 @@ fn kinds_line(providers: &[ProviderInfo]) -> String {
     )
 }
 
+fn size_line(providers: &[ProviderInfo]) -> String {
+    let list = |xs: &[u32]| {
+        xs.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = "Cores x GB of memory, like 4x8.".to_string();
+    for p in providers {
+        if let Some(l) = p.kinds.iter().find_map(|k| k.limits.as_ref()) {
+            out.push_str(&format!(
+                " On {}, a ceiling: CPUs {}; GB {}.",
+                p.name,
+                list(&l.cpus),
+                list(&l.memory_gb)
+            ));
+        }
+    }
+    out
+}
+
 pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let providers = hub.providers.info(hub);
     let makers: Vec<&str> = providers
@@ -38,10 +59,11 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         .collect();
     let all_providers: Vec<&str> = providers.iter().map(|p| p.name.as_str()).collect();
     let kind = json!({ "type": "string", "description": kinds_line(&providers) });
+    let size = json!({ "type": "string", "description": size_line(&providers) });
     let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
     let project_settings = |mut props: Value| {
         let more = json!({
-            "size": { "type": "string", "description": "Cores x GB of memory, like 4x8." },
+            "size": size,
             "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. Replaces the list." },
             "setup": { "type": "string", "description": "The setup from the setup repo's corra/setups/ to run on its machine; empty for none." },
             "env": { "type": "array", "items": { "type": "string" }, "description": "The saved env vars from Settings it gets, each by its label, or by its variable name when only one saved env var sets it. Replaces the list." },
