@@ -119,6 +119,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                 t.status,
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
             )
+            && !hub.start_pending(&t)?
         {
             hub.hub_notice(
                 t.id,
