@@ -203,8 +203,21 @@ function Trash() {
   )
   const [error, setError] = createSignal('')
   const run = (p: Promise<unknown>) => p.catch((e) => setError((e as Error).message))
+  const trashDays = () => {
+    const v = state.settings.retention_days
+    if (v === undefined || v === null) return 30
+    const n = Number(String(v).trim())
+    return Number.isInteger(n) && n > 0 ? n : 0
+  }
   return (
-    <Section title="Trash" hint="Threads you moved to the trash. They stay here until you delete them or the trash is emptied.">
+    <Section
+      title="Trash"
+      hint={
+        trashDays()
+          ? `Deleted ${trashDays()} days after they were trashed, or when you delete them. Pinned ones stay until you do.`
+          : 'They stay until you delete them.'
+      }
+    >
       <Card>
         <For each={threads()} fallback={<div class="px-3.5 py-3 text-[13px] text-mute">The trash is empty.</div>}>
           {(t) => (
