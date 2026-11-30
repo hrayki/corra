@@ -242,7 +242,7 @@ function HubBadge() {
 const block = 'overflow-hidden rounded-xl border border-line bg-raised'
 
 const hoverBtn =
-  'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint opacity-0 group-hover:opacity-100 hover:bg-ink/[0.06] hover:text-ink focus-visible:opacity-100 max-md:opacity-100'
+  'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/[0.06] hover:text-ink max-md:size-11'
 
 function MachineTag(props: { m: Machine }) {
   const laptop = () => paired(props.m.provider)
@@ -251,7 +251,7 @@ function MachineTag(props: { m: Machine }) {
     laptop() ? `${props.m.name}: ${machineWord(props.m)}` : `${providerLabel(props.m.provider)} machine: ${machineWord(props.m)}`
   return (
     <span
-      class="flex min-w-[13px] shrink-[4] items-center gap-1 overflow-hidden text-[11.5px] font-medium"
+      class="flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium"
       classList={{ 'text-ok': props.m.status === 'connected', 'text-mute': props.m.status !== 'connected' }}
       title={tip()}
     >
@@ -274,10 +274,25 @@ function Block(props: {
   flag?: Shown
   children: JSX.Element
 }) {
+  const actions = () => !!props.settingsHref || !!props.newHref
+  const buttons = () => (
+    <>
+      <Show when={props.settingsHref}>
+        <a href={props.settingsHref} aria-label={`${props.title}'s settings`} title={`${props.title}'s settings`} class={hoverBtn}>
+          <SlidersHorizontal size={13} />
+        </a>
+      </Show>
+      <Show when={props.newHref}>
+        <a href={props.newHref} aria-label={`New thread in ${props.title}`} title={`New thread in ${props.title}`} class={hoverBtn}>
+          <Plus size={14} />
+        </a>
+      </Show>
+    </>
+  )
   return (
     <section class={block}>
       <div
-        class="group flex h-9 items-center gap-1.5 pr-1 pl-3"
+        class="group flex h-9 items-center gap-1.5 pr-1 pl-3 max-md:h-11"
         classList={{ 'border-b border-line/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
       >
         <button
@@ -305,16 +320,23 @@ function Block(props: {
             <span class="num shrink-0 text-[11.5px] text-faint">{props.count}</span>
           </Show>
         </button>
-        {props.side}
-        <Show when={props.settingsHref}>
-          <a href={props.settingsHref} aria-label={`${props.title}'s settings`} title={`${props.title}'s settings`} class={hoverBtn}>
-            <SlidersHorizontal size={13} />
-          </a>
-        </Show>
-        <Show when={props.newHref}>
-          <a href={props.newHref} aria-label={`New thread in ${props.title}`} title={`New thread in ${props.title}`} class={hoverBtn}>
-            <Plus size={14} />
-          </a>
+        <div class="grid min-w-14 shrink-[4] items-center justify-items-end *:col-start-1 *:row-start-1 max-md:min-w-[13px]">
+          <Show when={props.side}>
+            <div
+              class="flex min-w-[13px] max-w-full md:pr-2"
+              classList={{ 'md:group-hover:opacity-0 md:group-has-[:focus-visible]:opacity-0': actions() }}
+            >
+              {props.side}
+            </div>
+          </Show>
+          <Show when={actions()}>
+            <div class="flex shrink-0 gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:hidden">
+              {buttons()}
+            </div>
+          </Show>
+        </div>
+        <Show when={actions()}>
+          <div class="flex shrink-0 md:hidden">{buttons()}</div>
         </Show>
       </div>
       <div>{props.children}</div>
