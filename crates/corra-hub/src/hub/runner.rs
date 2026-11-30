@@ -436,9 +436,6 @@ impl Hub {
 
     pub fn close_stale_requests(&self) -> Result<()> {
         for t in self.db.threads()? {
-            if t.status != ThreadStatus::Waiting {
-                continue;
-            }
             let ids = self.open_request_ids(t.id)?;
             for id in ids.into_iter().filter(|id| id.starts_with("hub-")) {
                 self.append(
@@ -592,6 +589,9 @@ impl Hub {
             )?;
             let _ = tx.send(response);
             return Ok(());
+        }
+        if request.starts_with("hub-") {
+            bail!("That request is no longer waiting.");
         }
         let t = self
             .db
