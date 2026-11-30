@@ -923,14 +923,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let p = places(home.path(), "http://127.0.0.1:1", true);
         let versions = p.claude_versions();
-        let sleep = std::fs::read("/bin/sleep").unwrap();
+        let shell = std::fs::read("/bin/sh").unwrap();
         for v in ["2.1.1", "2.1.2", "2.1.3", "2.1.4"] {
-            put(&versions.join(v), &sleep);
+            put(&versions.join(v), &shell);
         }
         put(&versions.join("notes"), b"x");
         let mut held = loop {
             match std::process::Command::new(versions.join("2.1.1"))
-                .arg("30")
+                .args(["-c", "sleep 30; exit"])
                 .spawn()
             {
                 Ok(c) => break c,
