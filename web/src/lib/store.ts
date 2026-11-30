@@ -28,6 +28,7 @@ export type LiveStatus = {
   background?: number
   agents?: string[]
   continue_at?: number
+  continue_off?: boolean
   rate_limit?: { rate_limit_info?: { unifiedWindows?: Record<string, { utilization: number; resetsAt: number; status: string }> } }
 }
 

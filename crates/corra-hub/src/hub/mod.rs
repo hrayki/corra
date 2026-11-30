@@ -406,9 +406,14 @@ impl Hub {
     pub fn live_status(&self, thread: ThreadId) -> Option<Value> {
         let mut status = self.live_status.lock().unwrap().get(&thread).cloned();
         if let Some(at) = crate::schedule::planned_continue(self, thread) {
-            status.get_or_insert_default().insert(
+            let s = status.get_or_insert_default();
+            s.insert(
                 "continue_at".into(),
                 crate::schedule::continue_time(at).into(),
+            );
+            s.insert(
+                "continue_off".into(),
+                crate::schedule::resume_off(self, thread).into(),
             );
         }
         status.map(Value::Object)

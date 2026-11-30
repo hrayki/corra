@@ -844,6 +844,10 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             Value::Null
         }
         AppCall::Interrupt { thread } => json!({ "unsent": hub.interrupt(thread)? }),
+        AppCall::SetResume { thread, on } => {
+            crate::schedule::set_resume(hub, thread, on)?;
+            Value::Null
+        }
         AppCall::StopAgent { thread, tool } => {
             hub.stop_task(thread, tool)?;
             Value::Null

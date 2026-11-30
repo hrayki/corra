@@ -573,3 +573,59 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
     );
     assert!(hub.db.open_turn(thread).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does() {
+    use corra_hub::schedule::{continue_limited, planned_continue, set_resume};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    assert!(set_resume(&hub, thread, false).is_err());
+    let limited = |id: &str, reset: i64| {
+        turn(&hub, thread, id, None);
+        hub.append(
+            thread,
+            None,
+            now_ms(),
+            Event::TurnCompleted {
+                turn: id.into(),
+                outcome: TurnOutcome::Failed,
+                usage: None,
+                error: Some("You've hit your limit".into()),
+                anchor: None,
+                resets_at: Some(reset),
+            },
+        )
+        .unwrap();
+    };
+    let reset = now_ms() + 10 * 60 * 1000;
+    limited("a", reset);
+    set_resume(&hub, thread, false).unwrap();
+    assert_eq!(hub.live_status(thread).unwrap()["continue_off"], true);
+    continue_limited(&hub, reset + 61_000).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        0,
+        "a resume switched off still sent"
+    );
+    assert_eq!(
+        planned_continue(&hub, thread),
+        None,
+        "the plan outlived its reset"
+    );
+
+    let reset = now_ms() + 10 * 60 * 1000;
+    limited("b", reset);
+    assert_eq!(
+        hub.live_status(thread).unwrap()["continue_off"],
+        false,
+        "a new limit kept the old switch"
+    );
+    set_resume(&hub, thread, false).unwrap();
+    set_resume(&hub, thread, true).unwrap();
+    continue_limited(&hub, reset + 61_000).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        1,
+        "a resume switched back on didn't send"
+    );
+}

@@ -1,9 +1,10 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onMount, untrack, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import ArrowUp from 'lucide-solid/icons/arrow-up'
 import Square from 'lucide-solid/icons/square'
 import X from 'lucide-solid/icons/x'
 import Paperclip from 'lucide-solid/icons/paperclip'
 import Pencil from 'lucide-solid/icons/pencil'
+import RotateCw from 'lucide-solid/icons/rotate-cw'
 import ImageIcon from 'lucide-solid/icons/image'
 import { addPending, call, dropPending, settlePending, state, stopThread, takeRestored } from '../lib/store'
 import type { InputPart } from '../proto/InputPart'
@@ -13,6 +14,8 @@ import { Picture } from './bits'
 import { SettingsPickers, rememberChoices } from './Pickers'
 import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/drafts'
 import { paired } from '../lib/catalog'
+import { clock } from '../lib/format'
+import { pushToast } from '../lib/toast'
 
 export { SettingsPickers }
 
@@ -331,7 +334,12 @@ export function Composer(props: { thread: Thread }) {
           }
           onSubmit={(now) => void send(now)}
           commands={state.views[props.thread.id]?.slashCommands}
-          left={pickers.mode}
+          left={
+            <>
+              {pickers.mode}
+              <ResumeChip thread={props.thread.id} />
+            </>
+          }
           right={
             <>
               {pickers.model}
@@ -456,6 +464,49 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           <p class="px-2 pt-0.5 pb-1 text-[12px] text-bad">{error()}</p>
         </Show>
       </section>
+    </Show>
+  )
+}
+
+function ResumeChip(props: { thread: string }) {
+  const at = () => state.live[props.thread]?.continue_at ?? 0
+  const off = () => !!state.live[props.thread]?.continue_off
+  const [now, setNow] = createSignal(Date.now())
+  const tick = window.setInterval(() => setNow(Date.now()), 20_000)
+  onCleanup(() => clearInterval(tick))
+  const [saving, setSaving] = createSignal(false)
+  const toggle = async () => {
+    setSaving(true)
+    try {
+      await call({ op: 'set_resume', thread: props.thread, on: off() })
+    } catch (e) {
+      pushToast((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Show when={at() > now()}>
+      <button
+        type="button"
+        aria-pressed={!off()}
+        disabled={saving()}
+        title={
+          off()
+            ? `Corra won't continue this thread on its own. Tap to have it continue at ${clock(at())}.`
+            : `Corra continues this thread at ${clock(at())}, once the usage limit has reset. Tap to turn that off.`
+        }
+        class="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12.5px] whitespace-nowrap max-md:h-9"
+        classList={{
+          'border-accent/40 bg-accent/10 font-medium text-accent': !off(),
+          'border-line text-mute hover:border-faint hover:text-ink': off(),
+        }}
+        onClick={() => void toggle()}
+      >
+        <RotateCw size={12} class="shrink-0" />
+        <span class="max-md:hidden">Resume at {clock(at())}</span>
+        <span class="md:hidden">{clock(at())}</span>
+      </button>
     </Show>
   )
 }
