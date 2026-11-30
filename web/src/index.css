@@ -164,7 +164,10 @@ input:focus-visible {
 }
 .md ol {
   list-style: decimal;
-  padding-left: 1.5em;
+  padding-left: calc(var(--digits, 1) * 1ch + 0.9em);
+}
+.md ol > li::marker {
+  font-variant-numeric: tabular-nums;
 }
 .md li {
   margin: 0.2em 0;

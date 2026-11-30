@@ -20,6 +20,12 @@ function copyButton(text: () => string) {
 function decorate(el: HTMLElement, base?: string, skipHighlight = false) {
   if (!skipHighlight) void highlightIn(el)
   markFiles(el, base)
+  for (const ol of el.querySelectorAll('ol')) {
+    const first = Number(ol.getAttribute('start') ?? 1)
+    const start = Number.isFinite(first) ? first : 1
+    const last = start + ol.querySelectorAll(':scope > li').length - 1
+    ol.style.setProperty('--digits', String(Math.max(String(start).length, String(last).length)))
+  }
   for (const pre of el.querySelectorAll('pre')) {
     if (pre.parentElement?.classList.contains('codewrap')) continue
     const wrap = document.createElement('div')
