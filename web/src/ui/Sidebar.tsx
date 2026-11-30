@@ -318,13 +318,16 @@ function Block(props: {
           <Show when={props.side}>
             <div
               class="flex min-w-[13px] max-w-full md:pr-2"
-              classList={{ 'md:group-hover:opacity-0 md:group-has-[:focus-visible]:opacity-0': actions() }}
+              classList={{
+                'md:group-hover:pointer-events-none md:group-hover:opacity-0 md:group-has-[:focus-visible]:pointer-events-none md:group-has-[:focus-visible]:opacity-0':
+                  actions(),
+              }}
             >
               {props.side}
             </div>
           </Show>
           <Show when={actions()}>
-            <div class="flex shrink-0 gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:hidden">
+            <div class="relative z-10 flex shrink-0 gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:hidden">
               {buttons()}
             </div>
           </Show>
