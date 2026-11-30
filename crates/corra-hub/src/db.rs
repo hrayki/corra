@@ -1019,6 +1019,21 @@ impl Db {
         )
     }
 
+    pub fn request_resolution(
+        &self,
+        thread: ThreadId,
+        id: &str,
+    ) -> Result<Option<RequestResponse>> {
+        let found = self.stored_events(
+            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') = ?2 ORDER BY seq LIMIT 1",
+            params![thread.to_string(), id],
+        )?;
+        Ok(found.into_iter().find_map(|e| match e.event {
+            Event::RequestResolved { response, .. } => Some(response),
+            _ => None,
+        }))
+    }
+
     pub fn open_turn(&self, thread: ThreadId) -> Result<Option<String>> {
         let Some(Event::TurnStarted { turn, .. }) =
             self.last_turns_started(thread, 1)?.pop().map(|e| e.event)

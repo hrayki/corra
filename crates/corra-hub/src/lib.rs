@@ -58,8 +58,8 @@ pub fn build(opts: Options) -> Result<Built> {
     if let Err(e) = hub.move_manager_keys() {
         tracing::warn!("couldn't move the manager keys into the saved env vars: {e:#}");
     }
-    if let Err(e) = hub.close_stale_requests() {
-        tracing::warn!("couldn't close the requests left from before the restart: {e:#}");
+    if let Err(e) = hub.restore_requests() {
+        tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }
     lifecycle::spawn(hub.clone());
     update::spawn(hub.clone());

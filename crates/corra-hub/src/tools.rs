@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Hub, HubRef};
+use crate::hub::{Approval, CallRef, Hub, HubRef, Waiter};
 
 const ASK_UNLESS_MAIN_ALLOWED: &[&str] = &["github.pr.merge"];
 
@@ -214,9 +214,25 @@ pub fn defs_for(hub: &HubRef, _project: &Project, machine: MachineId) -> Vec<Too
     defs
 }
 
+pub fn asks(action: &str) -> bool {
+    ASK_UNLESS_MAIN_ALLOWED.contains(&action)
+}
+
 pub async fn call(
     hub: &HubRef,
     machine: MachineId,
+    thread: ThreadId,
+    turn: &str,
+    action: &str,
+    input: Value,
+) -> Result<Value> {
+    call_routed(hub, machine, None, thread, turn, action, input).await
+}
+
+pub async fn call_routed(
+    hub: &HubRef,
+    machine: MachineId,
+    route: Option<&CallRef>,
     thread: ThreadId,
     turn: &str,
     action: &str,
@@ -237,27 +253,60 @@ pub async fn call(
         bail!("unknown tool {action}");
     }
     if action == "secret.request" {
-        return secret_request(hub, machine, thread, turn, &input).await;
+        return secret_request(hub, machine, route, thread, turn, &input).await;
     }
     let mut input = input;
     if let Some(obj) = input.as_object_mut() {
         obj.remove("sha");
     }
-    if ASK_UNLESS_MAIN_ALLOWED.contains(&action) && !p.allow_main && !p.trusted {
+    if asks(action) && !p.allow_main && !p.trusted {
         let shown = crate::github::merge_request(hub, &p, &input).await?;
-        input["sha"] = shown["sha"].clone();
-        match hub.ask(thread, turn, action, &shown).await? {
-            RequestResponse::Allow { .. } => {}
-            RequestResponse::Deny { message } => {
-                bail!(
-                    "{}",
-                    message.unwrap_or_else(|| "The user declined this.".into())
-                )
-            }
-            _ => bail!("The request was cancelled."),
+        for k in ["repo", "sha", "method"] {
+            input[k] = shown[k].clone();
         }
+        allowed(
+            hub.ask_with(thread, turn, action, &shown, input.clone(), route)
+                .await?,
+        )?;
     }
     run(hub, &t, &p, action, input).await
+}
+
+fn allowed(answer: RequestResponse) -> Result<()> {
+    match answer {
+        RequestResponse::Allow { .. } => Ok(()),
+        RequestResponse::Deny { message } => bail!(
+            "{}",
+            message.unwrap_or_else(|| "The user declined this.".into())
+        ),
+        _ => bail!("The request was cancelled."),
+    }
+}
+
+pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> {
+    let dropped = || anyhow!("the request was dropped");
+    match waiter {
+        Waiter::Secret(rx) => {
+            let machine = a.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+            let name = a.input["name"].as_str().unwrap_or_default();
+            store_secret(hub, machine, name, rx.await.map_err(|_| dropped())?).await
+        }
+        Waiter::Answer(rx) => {
+            if !asks(&a.action) {
+                bail!("unknown tool {}", a.action);
+            }
+            allowed(rx.await.map_err(|_| dropped())?)?;
+            let t = hub
+                .db
+                .thread(a.thread)?
+                .ok_or_else(|| anyhow!("no such thread"))?;
+            let p = hub
+                .db
+                .project(t.project)?
+                .ok_or_else(|| anyhow!("no such project"))?;
+            run(hub, &t, &p, &a.action, a.input).await
+        }
+    }
 }
 
 pub fn secret_name(name: &str) -> bool {
@@ -272,6 +321,7 @@ pub fn secret_name(name: &str) -> bool {
 async fn secret_request(
     hub: &HubRef,
     machine: MachineId,
+    route: Option<&CallRef>,
     thread: ThreadId,
     turn: &str,
     input: &Value,
@@ -284,7 +334,17 @@ async fn secret_request(
     if why.is_empty() {
         bail!("why is required: say what the secret is and what you'll do with it");
     }
-    let Some(value) = hub.ask_secret(thread, turn, name, why).await? else {
+    let value = hub.ask_secret_with(thread, turn, name, why, route).await?;
+    store_secret(hub, machine, name, value).await
+}
+
+async fn store_secret(
+    hub: &HubRef,
+    machine: MachineId,
+    name: &str,
+    value: Option<String>,
+) -> Result<Value> {
+    let Some(value) = value else {
         bail!("The user declined to give {name}.");
     };
     let sent = hub

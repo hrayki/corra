@@ -17,6 +17,8 @@ pub enum RunnerMsg {
         takes: bool,
         #[serde(default)]
         prompt: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waiting: Vec<WaitingCall>,
     },
     Event {
         thread: ThreadId,
@@ -74,6 +76,13 @@ pub enum RunnerMsg {
         action: String,
         input: Value,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaitingCall {
+    pub id: u64,
+    pub thread: ThreadId,
+    pub request: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +176,10 @@ pub enum HubMsg {
         ok: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         err: Option<String>,
+    },
+    CallWaits {
+        id: u64,
+        request: String,
     },
 }
 

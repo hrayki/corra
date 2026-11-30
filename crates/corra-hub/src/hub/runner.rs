@@ -242,29 +242,10 @@ impl Hub {
             else {
                 continue;
             };
-            if of != turn || action == "git.push" {
+            if of != turn || action == "git.push" || !self.hub_request_pending(&id) {
                 continue;
             }
-            let secret = self.secret_requests.lock().unwrap().remove(&id);
-            let ask = self.hub_requests.lock().unwrap().remove(&id);
-            if secret.is_none() && ask.is_none() {
-                continue;
-            }
-            self.append(
-                thread,
-                None,
-                now_ms(),
-                Event::RequestResolved {
-                    id,
-                    response: RequestResponse::Cancelled,
-                },
-            )?;
-            if let Some(tx) = secret {
-                let _ = tx.send(None);
-            }
-            if let Some(tx) = ask {
-                let _ = tx.send(RequestResponse::Cancelled);
-            }
+            self.cancel_hub_request(thread, &id)?;
         }
         Ok(())
     }
@@ -274,58 +255,6 @@ impl Hub {
             return;
         };
         crate::schedule::note_cache_use(self, thread, tokens, at);
-    }
-
-    pub async fn ask(
-        &self,
-        thread: ThreadId,
-        turn: &str,
-        action: &str,
-        input: &Value,
-    ) -> Result<RequestResponse> {
-        let id = format!("hub-{}", new_id());
-        let (tx, rx) = oneshot::channel();
-        self.hub_requests.lock().unwrap().insert(id.clone(), tx);
-        self.append(
-            thread,
-            None,
-            now_ms(),
-            Event::Request {
-                id: id.clone(),
-                turn: turn.to_string(),
-                request: AgentRequest::HubAction {
-                    action: action.to_string(),
-                    input: input.clone(),
-                },
-            },
-        )?;
-        rx.await.map_err(|_| anyhow!("the request was dropped"))
-    }
-
-    pub async fn ask_secret(
-        &self,
-        thread: ThreadId,
-        turn: &str,
-        name: &str,
-        why: &str,
-    ) -> Result<Option<String>> {
-        let id = format!("hub-{}", new_id());
-        let (tx, rx) = oneshot::channel();
-        self.secret_requests.lock().unwrap().insert(id.clone(), tx);
-        self.append(
-            thread,
-            None,
-            now_ms(),
-            Event::Request {
-                id,
-                turn: turn.to_string(),
-                request: AgentRequest::HubAction {
-                    action: "secret.request".into(),
-                    input: serde_json::json!({ "name": name, "why": why }),
-                },
-            },
-        )?;
-        rx.await.map_err(|_| anyhow!("the request was dropped"))
     }
 
     pub fn answer_secret(&self, thread: ThreadId, request: String, value: String) -> Result<()> {
@@ -360,23 +289,13 @@ impl Hub {
             )?;
             return Ok(());
         }
-        let Some(tx) = self.secret_requests.lock().unwrap().remove(&request) else {
+        if !request.starts_with("hub-") {
             bail!("that request is no longer waiting");
-        };
-        self.append(
-            thread,
-            None,
-            now_ms(),
-            Event::RequestResolved {
-                id: request,
-                response: RequestResponse::Allow { always: false },
-            },
-        )?;
-        let _ = tx.send(Some(value));
-        Ok(())
+        }
+        self.answer_hub_secret(thread, request, value)
     }
 
-    fn request_open(&self, thread: ThreadId, request: &str) -> Result<bool> {
+    pub(crate) fn request_open(&self, thread: ThreadId, request: &str) -> Result<bool> {
         Ok(self
             .db
             .open_requests(thread)?
@@ -384,7 +303,7 @@ impl Hub {
             .any(|e| matches!(&e.event, Event::Request { id, .. } if id == request)))
     }
 
-    fn open_request_ids(&self, thread: ThreadId) -> Result<Vec<String>> {
+    pub(crate) fn open_request_ids(&self, thread: ThreadId) -> Result<Vec<String>> {
         Ok(self
             .db
             .open_requests(thread)?
@@ -399,11 +318,9 @@ impl Hub {
     pub fn close_open_turn(&self, thread: ThreadId) -> Result<bool> {
         let open = self.db.open_turn(thread)?;
         for id in self.open_request_ids(thread)? {
-            if let Some(tx) = self.secret_requests.lock().unwrap().remove(&id) {
-                let _ = tx.send(None);
-            }
-            if let Some(tx) = self.hub_requests.lock().unwrap().remove(&id) {
-                let _ = tx.send(RequestResponse::Cancelled);
+            if id.starts_with("hub-") {
+                self.cancel_hub_request(thread, &id)?;
+                continue;
             }
             self.append(
                 thread,
@@ -432,29 +349,6 @@ impl Hub {
             },
         )?;
         Ok(true)
-    }
-
-    pub fn close_stale_requests(&self) -> Result<()> {
-        for t in self.db.threads()? {
-            let ids = self.open_request_ids(t.id)?;
-            for id in ids.into_iter().filter(|id| id.starts_with("hub-")) {
-                self.append(
-                    t.id,
-                    None,
-                    now_ms(),
-                    Event::RequestResolved {
-                        id,
-                        response: RequestResponse::Cancelled,
-                    },
-                )?;
-                self.hub_notice(
-                    t.id,
-                    NoticeLevel::Warning,
-                    "The hub restarted while this waited for a yes, so the request was cancelled. Ask the agent to try again.",
-                );
-            }
-        }
-        Ok(())
     }
 
     pub fn runner_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
@@ -560,38 +454,8 @@ impl Hub {
         request: String,
         response: RequestResponse,
     ) -> Result<()> {
-        if let Some(tx) = self.secret_requests.lock().unwrap().remove(&request) {
-            let response = match response {
-                RequestResponse::Allow { .. } => RequestResponse::Cancelled,
-                other => other,
-            };
-            self.append(
-                thread,
-                None,
-                now_ms(),
-                Event::RequestResolved {
-                    id: request,
-                    response,
-                },
-            )?;
-            let _ = tx.send(None);
-            return Ok(());
-        }
-        if let Some(tx) = self.hub_requests.lock().unwrap().remove(&request) {
-            self.append(
-                thread,
-                None,
-                now_ms(),
-                Event::RequestResolved {
-                    id: request,
-                    response: response.clone(),
-                },
-            )?;
-            let _ = tx.send(response);
-            return Ok(());
-        }
         if request.starts_with("hub-") {
-            bail!("That request is no longer waiting.");
+            return self.answer_hub(thread, request, response);
         }
         let t = self
             .db

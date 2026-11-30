@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod calls;
 pub mod files;
 pub mod git;
 pub mod kit;
@@ -113,8 +114,7 @@ struct Runner {
     stop_waiters: HashMap<ThreadId, Vec<oneshot::Sender<()>>>,
     agent_tx: mpsc::UnboundedSender<(ThreadId, AgentOut)>,
     hub_tx: mpsc::UnboundedSender<HubCall>,
-    calls: HashMap<u64, oneshot::Sender<Result<serde_json::Value, String>>>,
-    next_call: u64,
+    calls: calls::Calls,
     sync: Option<sync::SyncRef>,
     hub_url: String,
     token: String,
@@ -147,8 +147,7 @@ pub async fn run(cli: Options) -> Result<()> {
         stop_waiters: HashMap::new(),
         agent_tx,
         hub_tx,
-        calls: HashMap::new(),
-        next_call: 1,
+        calls: calls::Calls::default(),
         sync: cli.sync.then(|| sync::Syncer::new(&cli.hub, &token)),
         hub_url: cli.hub.clone(),
         token: token.clone(),
@@ -398,6 +397,7 @@ async fn run_connection(
         threads: runner.hello_threads(),
         takes: true,
         prompt: true,
+        waiting: runner.calls.waiting(),
     };
     sink.send(Message::Text(serde_json::to_string(&hello)?.into()))
         .await?;
@@ -450,6 +450,7 @@ async fn run_connection(
                     for (thread, error) in ended {
                         out_tx.send(RunnerMsg::ThreadEnded { thread, error });
                     }
+                    runner.calls.welcomed();
                     welcomed = true;
                     runner.set_connected(true);
                     continue;
@@ -500,9 +501,7 @@ async fn run_connection(
                 runner.switch();
             }
             Some(c) = hub_rx.recv() => {
-                let id = runner.next_call;
-                runner.next_call += 1;
-                runner.calls.insert(id, c.reply);
+                let id = runner.calls.add(c.thread, c.reply);
                 out_tx.send(RunnerMsg::Call { id, thread: c.thread, turn: c.turn, action: c.action, input: c.input });
             }
         }
@@ -511,9 +510,7 @@ async fn run_connection(
         }
     };
     writer.abort();
-    for (_, reply) in runner.calls.drain() {
-        let _ = reply.send(Err("lost the connection to corra's hub".into()));
-    }
+    runner.calls.disconnected();
     result
 }
 
@@ -828,13 +825,15 @@ impl Runner {
                 });
             }
             HubMsg::CallResult { id, ok, err } => {
-                if let Some(reply) = self.calls.remove(&id) {
-                    let _ = reply.send(match err {
+                self.calls.finish(
+                    id,
+                    match err {
                         Some(e) => Err(e),
                         None => Ok(ok.unwrap_or(serde_json::Value::Null)),
-                    });
-                }
+                    },
+                );
             }
+            HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
         }
     }
 
