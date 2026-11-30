@@ -252,11 +252,13 @@ pub fn history(s: &FoundSession) -> Result<Vec<(i64, Event)>> {
             last_ts = ts;
         }
         if v["type"] == "system" && v["subtype"] == "compact_boundary" {
+            let meta = &v["compactMetadata"];
             events.push((
                 last_ts,
                 Event::Compacted {
-                    trigger: None,
-                    pre_tokens: None,
+                    trigger: meta["trigger"].as_str().map(String::from),
+                    pre_tokens: meta["preTokens"].as_u64(),
+                    duration_ms: meta["durationMs"].as_u64(),
                 },
             ));
             continue;

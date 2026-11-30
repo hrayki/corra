@@ -235,6 +235,16 @@ struct AgentMeta {
     shown: Option<std::time::Instant>,
 }
 
+struct Compacting {
+    id: String,
+    turn: String,
+    began: std::time::Instant,
+    trigger: Option<String>,
+    pre_tokens: Option<u64>,
+    duration_ms: Option<u64>,
+    done: bool,
+}
+
 struct BackgroundTask {
     id: String,
     turn: String,
@@ -278,6 +288,7 @@ struct State {
     task_ids: HashMap<String, String>,
     running_tasks: Vec<String>,
     agents: HashMap<String, AgentMeta>,
+    compaction: Option<Compacting>,
 }
 
 impl State {
@@ -324,6 +335,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         task_ids: HashMap::new(),
         running_tasks: vec![],
         agents: HashMap::new(),
+        compaction: None,
     };
     let session = match (&ctx.spec.resume_session, &ctx.spec.fork_of) {
         (Some(id), _) => SessionRef::Resume(id.clone()),
@@ -909,8 +921,37 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 },
             );
         }
+        "status" => {
+            if msg["status"] == "compacting" {
+                if st.compaction.as_ref().is_none_or(|c| c.done) {
+                    begin_compaction(ctx, st, msg);
+                }
+            } else if msg["compact_result"] == "failed"
+                && let Some(c) = st.compaction.take_if(|c| !c.done)
+            {
+                let error = msg["compact_error"]
+                    .as_str()
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or("Claude Code couldn't compact the conversation.");
+                show_compaction(ctx, &c, None, Some(error.to_string()));
+            }
+        }
         "compact_boundary" => {
             let meta = &msg["compact_metadata"];
+            if st.compaction.as_ref().is_none_or(|c| c.done) {
+                begin_compaction(ctx, st, msg);
+            }
+            if let Some(c) = st.compaction.as_mut() {
+                c.trigger = meta["trigger"].as_str().map(String::from);
+                c.pre_tokens = meta["pre_tokens"].as_u64();
+                c.duration_ms = meta["duration_ms"]
+                    .as_u64()
+                    .or_else(|| Some(c.began.elapsed().as_millis() as u64));
+                c.done = true;
+            }
+            if let Some(c) = &st.compaction {
+                show_compaction(ctx, c, None, None);
+            }
             if let Some(after) = meta["post_tokens"].as_u64() {
                 emit(
                     ctx,
@@ -925,13 +966,6 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     },
                 );
             }
-            emit(
-                ctx,
-                Event::Compacted {
-                    trigger: meta["trigger"].as_str().map(String::from),
-                    pre_tokens: meta["pre_tokens"].as_u64(),
-                },
-            );
         }
         "api_retry" => {
             let attempt = msg["attempt"].as_u64().unwrap_or(0);
@@ -1165,6 +1199,74 @@ fn show_agent(ctx: &SessionCtx, st: &mut State, tool: &str, now: bool) {
     );
 }
 
+fn begin_compaction(ctx: &SessionCtx, st: &mut State, msg: &Value) {
+    let Some(turn) = st.turn.clone().or_else(|| st.last_turn.clone()) else {
+        return;
+    };
+    let c = Compacting {
+        id: format!(
+            "compact:{}",
+            msg["uuid"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| now_ms().to_string())
+        ),
+        turn,
+        began: std::time::Instant::now(),
+        trigger: None,
+        pre_tokens: None,
+        duration_ms: None,
+        done: false,
+    };
+    emit(
+        ctx,
+        Event::ItemStarted {
+            turn: c.turn.clone(),
+            item: compaction_item(&c, None, None),
+        },
+    );
+    st.compaction = Some(c);
+}
+
+fn compaction_item(c: &Compacting, post_tokens: Option<u64>, error: Option<String>) -> Item {
+    Item {
+        id: c.id.clone(),
+        parent: None,
+        body: ItemBody::Compaction {
+            trigger: c.trigger.clone(),
+            pre_tokens: c.pre_tokens,
+            post_tokens,
+            duration_ms: c.duration_ms.or_else(|| {
+                error
+                    .is_some()
+                    .then(|| c.began.elapsed().as_millis() as u64)
+            }),
+            error,
+        },
+    }
+}
+
+fn show_compaction(
+    ctx: &SessionCtx,
+    c: &Compacting,
+    post_tokens: Option<u64>,
+    error: Option<String>,
+) {
+    emit(
+        ctx,
+        Event::ItemCompleted {
+            turn: c.turn.clone(),
+            item: compaction_item(c, post_tokens, error),
+        },
+    );
+}
+
+fn context_seen(ctx: &SessionCtx, st: &mut State, used: u64) {
+    if let Some(c) = st.compaction.take_if(|c| c.done) {
+        show_compaction(ctx, &c, Some(used), None);
+    }
+}
+
 fn running_agents(ctx: &SessionCtx, st: &State) {
     let tools = st
         .running_tasks
@@ -1351,6 +1453,7 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                             agents: None,
                         },
                     );
+                    context_seen(ctx, st, used);
                 }
             }
         }
@@ -1398,6 +1501,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     agents: None,
                 },
             );
+            context_seen(ctx, st, used);
         }
     }
     if let Some(err) = msg["error"].as_str() {
