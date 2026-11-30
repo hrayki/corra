@@ -126,3 +126,23 @@ kept in `crates/corra-runner/tests/replays/`. `cargo test -p corra-runner record
 them.
 
 [DESIGN.md](DESIGN.md) says how it fits together, and [SECURITY.md](SECURITY.md) what it protects. MIT licensed.
+
+### Trying a change
+
+    scripts/dev-hub up            # a throwaway hub, the app in front of it, and a runner with a scripted Claude
+    scripts/dev-hub seed          # sample projects in every machine state, threads in every status
+    scripts/shots '#/' settings   # screenshots of app routes at 1440 and 390 wide, light and dark
+    scripts/dev-hub down          # stops what up started
+
+`up` builds the hub and the runner when they're out of date, starts all three from an empty environment with their
+data and homes in a new temporary folder, and prints the app's address and the ids it made. The app's dev server talks
+only to that hub, whatever `CORRA_HUB` says. The runner is paired as `devbox`, with a project `demo` and one thread.
+Its Claude is `scripts/dev/fake-claude.mjs`, which speaks Claude Code's stream-json: a message with `quick` gets a
+one-line reply, `question` a question card, `approve` a file write that waits for approval, `agent` a background agent,
+and anything else eight tool steps a few seconds apart (`FAKE_STEP_MS`). `up --no-runner` leaves the runner out.
+
+No runner answers for the seeded machines, so the hub soon marks the awake one as not answering;
+`scripts/dev-hub reset-machines` puts them back as seeded, and `scripts/shots` does that before each page. `scripts/shots`
+saves into a new folder, prints it, and flags page errors and anything wider than the screen. It takes routes like
+`'#/'`, `settings`, `t/ID` or a whole URL; `scripts/dev-hub routes` lists the seeded ones. For another hub, give it
+`--app URL`, and `--key-file FILE` if that hub needs signing in. `scripts/dev-hub status` shows what runs.

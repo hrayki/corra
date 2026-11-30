@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=$PWD
+pointer=$repo/.dev/hub.env
+names=(runner vite hub)
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/dev-hub up [--no-runner] [--no-build] [--seed] [--port PORT]
+       scripts/dev-hub down | status | seed | reset-machines | routes
+       scripts/dev-hub send TEXT
+       scripts/dev-hub call OP [JSON]
+EOF
+  exit 2
+}
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
+
+load() {
+  [[ -f $pointer ]] || die "no dev hub is up in this checkout; start one with scripts/dev-hub up"
+  state=$(sed -n 's/^STATE=//p' "$pointer")
+  [[ -f $state/hub.env ]] || die "$pointer points at $state, which is gone; remove $pointer"
+  source "$state/hub.env"
+  node=$NODE
+}
+
+helper() {
+  "$node" "$repo/scripts/dev/hub.mjs" "$state" "$@"
+}
+
+ours() {
+  local name=$1 pid
+  pid=$(cat "$state/pids/$name" 2>/dev/null) || return 1
+  [[ -n $pid && -r /proc/$pid/environ ]] || return 1
+  tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "CORRA_DEV_HUB=$state" || return 1
+  echo "$pid"
+}
+
+marked() {
+  local f pid
+  for f in /proc/[0-9]*/environ; do
+    pid=${f#/proc/}
+    pid=${pid%/environ}
+    [[ $pid == "$$" ]] && continue
+    tr '\0' '\n' 2>/dev/null <"$f" | grep -qxF "CORRA_DEV_HUB=$state" && echo "$pid"
+  done
+  return 0
+}
+
+stop() {
+  local name=$1 pid pgid
+  if ! pid=$(ours "$name"); then
+    [[ -f $state/pids/$name ]] && echo "$name: not running"
+    return 0
+  fi
+  pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
+  if [[ $pgid == "$pid" ]]; then kill -TERM -- "-$pid" 2>/dev/null || true; else kill -TERM "$pid" 2>/dev/null || true; fi
+  for _ in $(seq 1 40); do
+    [[ -d /proc/$pid ]] || break
+    sleep 0.25
+  done
+  if [[ -d /proc/$pid ]]; then
+    if [[ $pgid == "$pid" ]]; then kill -KILL -- "-$pid" 2>/dev/null || true; else kill -KILL "$pid" 2>/dev/null || true; fi
+    echo "$name: PID $pid killed"
+  else
+    echo "$name: PID $pid stopped"
+  fi
+}
+
+stop_all() {
+  local name pid left
+  for name in "${names[@]}"; do stop "$name"; done
+  left=$(marked)
+  for pid in $left; do kill -TERM "$pid" 2>/dev/null || true; done
+  [[ -n $left ]] && sleep 1
+  for pid in $(marked); do kill -KILL "$pid" 2>/dev/null || true; done
+  [[ -z $left ]] || echo "stopped what was left of its processes: $(echo $left)"
+  rm -f "$state/bin/corra-hub" "$state/bin/corra-runner"
+}
+
+busy() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+wait_http() {
+  local url=$1 want=$2 got
+  for _ in $(seq 1 120); do
+    if got=$(curl -sf -m 2 "$url" 2>/dev/null) && [[ $got == *"$want"* ]]; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+start() {
+  local name=$1 dir=$2
+  shift 2
+  (cd "$dir" && exec setsid "$@" >>"$state/logs/$name.log" 2>&1 </dev/null) &
+  echo $! >"$state/pids/$name"
+}
+
+failed() {
+  echo "$1; its log:" >&2
+  tail -n 20 "$state/logs/$2.log" >&2 || true
+  stop_all >&2
+  rm -f "$pointer"
+  exit 1
+}
+
+demo_repo() {
+  local dir=$1
+  shift
+  mkdir -p "$dir"
+  "$@"
+  local g=(env -i PATH=/usr/bin:/bin HOME="$state/home" git -C "$dir" -c user.name=dev-hub -c user.email=dev-hub@example.invalid)
+  "${g[@]}" init -q -b main
+  "${g[@]}" add -A
+  "${g[@]}" commit -q -m "Initial files"
+}
+
+app_files() {
+  local p=$state/home/projects/demo/app
+  mkdir -p "$p/web/src/ui" "$p/src"
+  printf '# app\n\nA demo app for the dev hub. The UI is in `web/src/ui/`, the server in `src/main.rs`.\n' >"$p/README.md"
+  printf 'fn main() {\n    println!("hello from app");\n}\n' >"$p/src/main.rs"
+  {
+    printf "import { For } from 'solid-js'\n\ntype Project = { id: string; name: string }\n\n"
+    for i in $(seq 5 39); do echo "// filler line $i"; done
+    printf '\nexport function Sidebar(props: { projects: Project[] }) {\n  return (\n    <nav class="sidebar">\n'
+    printf '      <For each={props.projects}>{(p) => <a href={`#/p/${p.id}`}>{p.name}</a>}</For>\n'
+    printf '    </nav>\n  )\n}\n'
+  } >"$p/web/src/ui/Sidebar.tsx"
+}
+
+lib_files() {
+  local p=$state/home/projects/demo/lib
+  printf '# lib\n\nShared helpers for the demo app.\n' >"$p/README.md"
+  printf 'pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n' >"$p/lib.rs"
+}
+
+up() {
+  local runner=1 build=1 seed=0 port=""
+  while (($#)); do
+    case $1 in
+      --no-runner) runner=0 ;;
+      --no-build) build=0 ;;
+      --seed) seed=1 ;;
+      --port)
+        port=${2:?--port needs a number}
+        shift
+        ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  if [[ -f $pointer ]]; then
+    state=$(sed -n 's/^STATE=//p' "$pointer")
+    for name in "${names[@]}"; do
+      ours "$name" >/dev/null && die "a dev hub is already up ($state); stop it with scripts/dev-hub down"
+    done
+  fi
+
+  node=$(node -p process.execPath)
+  local nodedir
+  nodedir=$(dirname "$node")
+  local target
+  target=$(cargo metadata --no-deps --format-version 1 | "$node" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).target_directory))')
+  if ((build)); then
+    echo "building corra-hub and corra-runner"
+    cargo build -q -p corra-hub -p corra-runner
+  fi
+  for b in corra-hub corra-runner; do
+    [[ -x $target/debug/$b ]] || die "$target/debug/$b isn't built; run without --no-build"
+  done
+  if [[ ! -d web/node_modules ]]; then
+    echo "installing the app's dependencies"
+    (cd web && pnpm install --frozen-lockfile >/dev/null)
+  fi
+
+  local hub_port app_port
+  if [[ -n $port ]]; then
+    hub_port=$port
+    app_port=$((port + 1))
+    busy "$hub_port" && die "port $hub_port is taken"
+    busy "$app_port" && die "port $app_port is taken"
+  else
+    for p in $(seq 7830 2 7898); do
+      if ! busy "$p" && ! busy $((p + 1)); then
+        hub_port=$p
+        app_port=$((p + 1))
+        break
+      fi
+    done
+    [[ -n ${hub_port:-} ]] || die "no free pair of ports between 7830 and 7899"
+  fi
+
+  state=$(mktemp -d "${TMPDIR:-/tmp}/corra-dev-hub.XXXXXX")
+  mkdir -p "$state"/{bin,data,logs,pids,home,home-hub,home-vite}
+  local hub_url=http://127.0.0.1:$hub_port app_url=http://127.0.0.1:$app_port
+  printf 'STATE=%s\nHUB_URL=%s\nAPP_URL=%s\nNODE=%s\n' "$state" "$hub_url" "$app_url" "$node" >"$state/hub.env"
+  mkdir -p "$repo/.dev"
+  printf 'STATE=%s\n' "$state" >"$pointer"
+  cp "$target/debug/corra-hub" "$target/debug/corra-runner" "$state/bin/"
+
+  local base=(env -i LANG=C.UTF-8 CORRA_DEV_HUB="$state")
+  if ((runner)); then
+    "${base[@]}" PATH=/usr/bin:/bin HOME="$state/home-hub" "$state/bin/corra-hub" --data "$state/data" \
+      machine add devbox --token-file "$state/token" >/dev/null
+  fi
+
+  echo "starting the hub on $hub_url"
+  start hub "$state" "${base[@]}" PATH=/usr/bin:/bin HOME="$state/home-hub" RUST_LOG=corra_hub=info \
+    CORRA_RELEASES=http://127.0.0.1:9/no-releases \
+    "$state/bin/corra-hub" --data "$state/data" serve --listen "127.0.0.1:$hub_port" --dev-no-auth
+  wait_http "$hub_url/healthz" "" || failed "the hub didn't answer on $hub_url" hub
+
+  echo "starting the app on $app_url"
+  start vite "$repo/web" "${base[@]}" PATH="$nodedir:/usr/bin:/bin" HOME="$state/home-vite" CORRA_HUB="$hub_url" \
+    "$node" node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$app_port" --strictPort
+  wait_http "$app_url/auth/state" '"signed_in":true' || failed "the app's dev server didn't reach the hub" vite
+
+  if ((runner)); then
+    demo_repo "$state/home/projects/demo/app" app_files
+    demo_repo "$state/home/projects/demo/lib" lib_files
+    echo "starting a runner paired as devbox, with the scripted Claude"
+    local fake=()
+    [[ -n ${FAKE_STEP_MS:-} ]] && fake+=(FAKE_STEP_MS="$FAKE_STEP_MS")
+    [[ -n ${FAKE_AGENT_MS:-} ]] && fake+=(FAKE_AGENT_MS="$FAKE_AGENT_MS")
+    start runner "$state/home" "${base[@]}" PATH="$nodedir:/usr/bin:/bin" HOME="$state/home" USER="$(id -un)" \
+      SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info "${fake[@]}" \
+      CORRA_CLAUDE_BIN="$repo/scripts/dev/fake-claude.mjs" \
+      "$state/bin/corra-runner" --hub "$hub_url" --token-file "$state/token"
+    local machine project thread
+    machine=$(helper wait-machine devbox) || failed "the runner didn't connect" runner
+    project=$(helper call create_project "{\"name\":\"demo\",\"repos\":[\"dev-hub/app\",\"dev-hub/lib\"],\"machine\":\"$machine\"}" id) ||
+      failed "the hub didn't make the demo project" hub
+    thread=$(helper call create_thread "{\"project\":\"$project\",\"agent\":\"claude\",\"settings\":{},\"input\":[{\"type\":\"text\",\"text\":\"quick hello\"}]}" id) ||
+      failed "the hub didn't start the demo thread" hub
+    helper wait-thread "$thread" idle || failed "the first turn didn't finish" runner
+    printf 'MACHINE=%s\nPROJECT=%s\nTHREAD=%s\n' "$machine" "$project" "$thread" >"$state/ids.env"
+  fi
+  ((seed)) && helper seed
+
+  echo
+  echo "dev hub up; state in $state"
+  echo "  app     $app_url"
+  echo "  hub     $hub_url (--dev-no-auth, data in $state/data)"
+  echo "  logs    $state/logs/"
+  if ((runner)); then
+    echo "  runner  devbox $machine, HOME=$state/home"
+    echo "  demo    project $project: $app_url/#/project/$project"
+    echo "  thread  $app_url/#/t/$thread"
+    echo "          send it: quick | question | approve | agent | anything else for 8 steps"
+  fi
+  ((seed)) || echo "  seed sample projects and threads with scripts/dev-hub seed"
+  return 0
+}
+
+status() {
+  load
+  echo "state in $state"
+  local name pid
+  for name in "${names[@]}"; do
+    if pid=$(ours "$name"); then
+      echo "  $name: PID $pid"
+    elif [[ -f $state/pids/$name ]]; then
+      echo "  $name: stopped"
+    fi
+  done
+  echo "  app $APP_URL, hub $HUB_URL"
+  if [[ -f $state/ids.env ]]; then
+    source "$state/ids.env"
+    echo "  demo thread $APP_URL/#/t/$THREAD"
+  fi
+  if curl -s -m 2 -o /dev/null "$HUB_URL/healthz"; then
+    helper status
+  else
+    echo "the hub doesn't answer"
+  fi
+}
+
+[[ $# -gt 0 ]] || usage
+cmd=$1
+shift
+case $cmd in
+  up) up "$@" ;;
+  down)
+    load
+    stop_all
+    rm -f "$pointer"
+    echo "logs and data kept in $state"
+    ;;
+  status) status ;;
+  seed)
+    load
+    helper seed
+    echo "reload the app to see them"
+    ;;
+  reset-machines)
+    load
+    helper reset-machines
+    echo "seeded machines and their threads are back as seeded"
+    ;;
+  routes)
+    load
+    helper routes
+    ;;
+  send)
+    load
+    [[ -f $state/ids.env ]] || die "this dev hub has no runner"
+    source "$state/ids.env"
+    text=$("$node" -e 'console.log(JSON.stringify(process.argv[1]))' "${1:?send what?}")
+    helper call send "{\"thread\":\"$THREAD\",\"input\":[{\"type\":\"text\",\"text\":$text}]}" >/dev/null
+    echo "sent to $APP_URL/#/t/$THREAD"
+    ;;
+  call)
+    load
+    helper call "$@"
+    ;;
+  *) usage ;;
+esac
