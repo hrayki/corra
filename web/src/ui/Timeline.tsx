@@ -584,9 +584,15 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       </Match>
       <Match when={b().type === 'user_message'}>
         <div class="flex flex-col items-end gap-1">
-          <div data-find={found()} class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] whitespace-pre-wrap">
-            <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
-          </div>
+          <Thumbs parts={(b() as { content: InputPart[] }).content} class="mb-1" />
+          <Show when={(b() as { content: InputPart[] }).content.some((p) => p.type === 'text')}>
+            <div
+              data-find={found()}
+              class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
+            >
+              <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
+            </div>
+          </Show>
           <Show when={props.item.at}>
             {(ts) => (
               <time class="num pr-0.5 text-[11.5px] text-faint" title={fullTimestamp(ts())}>
