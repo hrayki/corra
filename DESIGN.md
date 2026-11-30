@@ -28,14 +28,19 @@ The README says what corra is. This is how it fits together.
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: what
-it is, its keys, and the kinds of machine it makes, each with its sizes, how it sleeps and any time limit. The app and
-the manager's tools read those descriptions, so nothing outside a provider's own file names it. A project runs on:
+it is, its keys, and the kinds of machine it makes, each with its sizes or CPU and memory limits, how it sleeps and any
+time limit. The app and the manager's tools read those descriptions, so nothing outside a provider's own file names it.
+A project runs on:
 
-- **Modal** (VM mode): asks for a quarter of a core and 1 GB and bursts up to the project's size, so it's billed on
-  what it uses. Asleep, it's a snapshot of its disk. A machine lives 24 hours at most, so one still awake is put to
-  sleep before then, even mid-turn. Modal writes a machine's DNS servers into `/etc/resolv.conf` on every boot and
-  can't write through a link, so before a Modal machine sleeps its helper turns that file back into a plain one.
-- **A machine paired by hand**: any Linux computer running the runner. The hub never starts or stops it.
+- **Modal**: a VM (full Linux: Docker, FUSE, systemd) or a lighter gVisor container, the project's kind. It asks for a
+  quarter of a core and 1 GB and grows on demand up to the project's limit, CPUs and memory picked separately, so it's
+  billed per second on what it uses. Asleep, it's a snapshot of its disk with no expiry. A snapshot starts as either
+  kind, so a change to the kind or limit applies at the next wake, on the same disk. A machine lives 24 hours at most,
+  so one still awake is put to sleep before then, even mid-turn. Modal writes a machine's DNS servers into
+  `/etc/resolv.conf` on every boot and can't write through a link, so before a Modal machine sleeps its helper turns
+  that file back into a plain one.
+- **A machine paired by hand**: any Linux computer running the runner. The hub never starts or stops it. Removing it in
+  Settings revokes its token and disconnects its runner; its threads keep their history.
 
 The first thread (or Wake on the project's page) makes the machine: the runner downloads itself from the hub, clones the
 repos through it and applies the setup kit, streaming each boot and setup stage live to open apps. After 15 idle
@@ -70,8 +75,11 @@ own `AGENTS.md`.
 
 ## Keys and permissions
 
-Signing in is one access key, for browsers and phones, and changing it signs them all out. A phone browser can also
-scan a QR code from Settings that holds the hub's address and a one-time code.
+Signing in is one access key, for browsers and phones, and changing it signs them all out. A phone can also sign in
+without the key: Add a device in Settings shows a QR code with the hub's address and a one-time code. Settings lists
+every signed-in browser and device by the browser and system the hub reads from its User-Agent, how it signed in (the
+key, a pairing code, or `corra-hub device add`) and when it was last used. Signing one out ends it at once: its open
+apps close and show the sign-in page.
 
 The hub keeps the keys: GitHub, Modal and the env vars. A machine holds only the Claude token, its own hub token and
 the project's env vars, so those should be test keys with spending caps.
@@ -89,7 +97,7 @@ Gemini API key in Settings lifts that. That's because Google allows a Google AI 
 client only while a person drives the session: not when another agent or a background queue writes the prompts, which
 can get the account suspended (a Google maintainer's answer in google-antigravity/antigravity-cli issue #1493, November
 2026). Google's guidance on this is still changing, so this may be revisited; `Hub::hands_off` is the one place in the
-hub that applies it.
+hub that applies it. For the same reason, Claude titles Antigravity's threads for now.
 
 A machine's token lets it connect as a runner, download the runner and its setup kit (`shared/` and its own projects'
 setups only), read and write the session files of its own threads and its project's, and use git through the hub for its
@@ -160,19 +168,20 @@ like the lease. Each version's files are kept in `launcher/releases/<version>/` 
 `SHA256SUMS` at every start, so only a version that has never run is fetched from GitHub. Once a new version is kept,
 every copy except it and the one before is deleted.
 
-The hub checks the newest release hourly and when Settings opens. Update asks the launcher to switch, over a Unix socket
-that only the launcher and the hub can open. The launcher fetches and checks the new version while the old hub runs, and
-records it as on trial. It then sends the old hub SIGTERM, so the old hub hands over the lease as on a deploy, and
-starts the new one. If the download takes more than 10 minutes, it doesn't switch. On trial, a version must answer
-`/healthz` with its own version in `x-corra-version` within 3 minutes, then stay up a minute. Otherwise the launcher
-records why, with the hub's last 40 log lines, and goes back to the version before. A hub won't open a database whose
-schema is newer than its own: it exits with status 65 before Litestream starts, and with a bucket it restores the
-database itself first so it can check. The launcher then goes back to the newer version it came from and records why.
-Each hub reports its schema in `x-corra-schema` beside its version, so the launcher refuses a rollback to a version with
-an older schema, and Settings doesn't offer one. Outside a trial, a hub that exits is started again after 2 seconds,
-doubling up to a minute, so a bad version never takes the container down with it. The launcher is the container's PID 1:
-it reaps orphaned processes, passes SIGTERM on once (Litestream gives up its last copy on a second one), and kills
-what's left of the hub's process group.
+The hub checks the newest release hourly and when Settings opens. It tells every open app when a newer release is out,
+and an app that connects gets the last answer, so the sidebar shows an update button that opens the same confirm as
+Settings. Update asks the launcher to switch, over a Unix socket that only the launcher and the hub can open. The
+launcher fetches and checks the new version while the old hub runs, and records it as on trial. It then sends the old
+hub SIGTERM, so the old hub hands over the lease as on a deploy, and starts the new one. If the download takes more than
+10 minutes, it doesn't switch. On trial, a version must answer `/healthz` with its own version in `x-corra-version`
+within 3 minutes, then stay up a minute. Otherwise the launcher records why, with the hub's last 40 log lines, and goes
+back to the version before. A hub won't open a database whose schema is newer than its own: it exits with status 65
+before Litestream starts, and with a bucket it restores the database itself first so it can check. The launcher then
+goes back to the newer version it came from and records why. Each hub reports its schema in `x-corra-schema` beside its
+version, so the launcher refuses a rollback to a version with an older schema, and Settings doesn't offer one. Outside a
+trial, a hub that exits is started again after 2 seconds, doubling up to a minute, so a bad version never takes the
+container down with it. The launcher is the container's PID 1: it reaps orphaned processes, passes SIGTERM on once
+(Litestream gives up its last copy on a second one), and kills what's left of the hub's process group.
 
 ## Threads
 
@@ -184,7 +193,9 @@ saved work and settings, as when it's deleted by hand, unless it's pinned or a f
 it.
 A thread can move between machines with its uncommitted work, fork from any turn, or rewind to before one, which puts
 back the files it changed since. Any Claude Code session on a machine can come in as a thread, with its history; the
-next message resumes the same session.
+next message resumes the same session. A new thread is named after its first message by Claude Haiku, run on its
+machine, whichever agent the thread uses. Until then, or without Claude credentials, it carries the message's first
+line, and a rename made meanwhile wins.
 
 The model, effort and mode pickers show each agent's own ids and names: Claude Code's models and efforts from its
 `initialize` reply, Antigravity's from its session. Claude Code reports only its current mode, so corra lists its mode
@@ -205,18 +216,21 @@ thread, with Send again.
 
 A background agent that keeps working after a turn ends doesn't open a new turn: its steps join the turn that started it
 and the thread stays idle. Each subagent is a step in its turn that opens its run, read-only and laid out like a turn:
-what it was asked, its steps and its result.
-Background agents and commands still running are listed at the end of the thread, each with a Stop. A message sent
-mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires windows past their
-reset time: for Claude Code, the runner proxies API requests locally to read `anthropic-ratelimit-unified-*` response
-headers during turns; for Antigravity, the runner runs `agy --print /usage --output-format json` after completed turns
-(throttled). Drafts and read marks are kept per device, in the browser. A thread opens
-on its last four turns with large tool inputs and outputs slimmed and loaded on demand when expanded; earlier ones load
-as you scroll up. Find (Ctrl+F) searches every message in the thread, mine and the agent's, including those
-folded into its work, but not tool calls, their output or thoughts. The hub reads the whole log for it, a chunk at a
-time and with no index, and returns the newest thousand matches. Going to a match loads the earlier turns down to it and
-opens whatever folds or shortens it. Matches are marked with the CSS Custom Highlight API, so the messages' HTML isn't
-touched.
+what it was asked, its steps and its result. Its row shows its type, model, tool count, tokens and time, as Claude Code
+reports them. Background agents and commands still running are listed at the end of the thread, each with a Stop; a
+command a subagent started shows only in its run. A compaction shows as a divider in the thread: while it runs, then
+with the context's size before and after and how long it took. The size after is what the next request sends, since
+Claude Code's own figure leaves out the system prompt and tools. A bare `/compact` turn shows only the divider. A
+message sent mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires
+windows past their reset time: for Claude Code, the runner proxies API requests locally to read
+`anthropic-ratelimit-unified-*` response headers during turns; for Antigravity, the runner runs `agy --print /usage
+--output-format json` after completed turns (throttled). Drafts and read marks are kept per device, in the browser. A
+thread opens on its last four turns with large tool inputs and outputs slimmed and loaded on demand when expanded;
+earlier ones load as you scroll up. Find (Ctrl+F) searches every message in the thread, mine and the agent's, including
+those folded into its work, but not tool calls, their output or thoughts. The hub reads the whole log for it, a chunk at
+a time and with no index, and returns the newest thousand matches. Going to a match loads the earlier turns down to it
+and opens whatever folds or shortens it. Matches are marked with the CSS Custom Highlight API, so the messages' HTML
+isn't touched.
 
 A command or agent that finishes in the background can wake Claude Code, which answers in a turn of its own that says
 what woke it.
