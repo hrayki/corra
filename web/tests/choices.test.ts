@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { pickerState } from '../src/lib/choices.ts'
+import { modelLabel, pickerState } from '../src/lib/choices.ts'
 import type { Choice } from '../src/proto/Choice.ts'
 
 const efforts: Choice[] = [
@@ -80,4 +80,11 @@ test('an Antigravity thread normalizes accept-edits, offers bypassPermissions, a
 
   const unsupported = pickerState({ agent: 'antigravity', settings: { permission_mode: 'auto' }, models: [], modes, mode: 'plan' })
   assert.equal(unsupported.mode.id, 'plan')
+})
+
+test("an agent's model id reads as its family and version", () => {
+  assert.equal(modelLabel('claude-haiku-5-5'), 'Haiku 5.5')
+  assert.equal(modelLabel('claude-opus-5'), 'Opus 5')
+  assert.equal(modelLabel('haiku'), 'Haiku')
+  assert.equal(modelLabel(undefined), undefined)
 })

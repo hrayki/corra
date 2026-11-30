@@ -8,6 +8,11 @@ export type AgentInfo = {
   kind?: string
   prompt: string
   background: boolean
+  model?: string
+  effort?: string
+  tokens?: number
+  tools: number
+  took?: number
   state: AgentState
   started?: number
   ended?: number
@@ -16,6 +21,7 @@ export type AgentInfo = {
 }
 
 type ToolBody = Extract<ItemView['body'], { type: 'tool_call' }>
+type InfoBody = Extract<ItemView['body'], { type: 'agent_info' }>
 
 export const isAgentCall = (it: ItemView) => it.body.type === 'tool_call' && (it.body.name === 'Agent' || it.body.name === 'Task')
 
@@ -42,18 +48,29 @@ function field(b: ToolBody, k: string): unknown {
 }
 
 const TRAILER = /\n*agentId: [\s\S]*$/
+const RECEIPT = /^Async agent launched successfully/
+
+export const isAgentStep = (k: ItemView) => !k.id.startsWith('task:') && k.body.type !== 'agent_info'
+
+const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
 
 export function agentInfo(it: ItemView, kids: ItemView[], running: string[] | undefined, now: number): AgentInfo {
   const b = it.body as ToolBody
-  const background = field(b, 'run_in_background') === true
+  const meta = kids.find((k) => k.body.type === 'agent_info')?.body as InfoBody | undefined
+  const background = meta?.background ?? (field(b, 'run_in_background') === true || RECEIPT.test(b.output?.text ?? ''))
   const task = kids.find((k) => k.id.startsWith('task:'))
-  const steps = kids.filter((k) => k !== task)
+  const steps = kids.filter(isAgentStep)
   const info: AgentInfo = {
     id: it.id,
     description: String(field(b, 'description') ?? 'Agent'),
-    kind: typeof field(b, 'subagent_type') === 'string' ? String(field(b, 'subagent_type')) : undefined,
+    kind: meta?.kind ?? text(field(b, 'subagent_type')),
     prompt: String(field(b, 'prompt') ?? ''),
     background,
+    model: meta?.model ?? text(field(b, 'model')),
+    effort: text(field(b, 'effort')),
+    tokens: meta?.tokens,
+    tools: meta?.tool_uses ?? steps.filter((k) => k.body.type === 'tool_call').length,
+    took: meta?.duration_ms ?? undefined,
     state: 'running',
     started: it.at,
     latest: steps.at(-1),
