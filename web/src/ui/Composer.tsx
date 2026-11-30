@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import ArrowUp from 'lucide-solid/icons/arrow-up'
 import Square from 'lucide-solid/icons/square'
 import X from 'lucide-solid/icons/x'
@@ -24,12 +24,14 @@ type Image = { media_type: string; data: string }
 export function useInput(key?: () => string) {
   const [text, setTextRaw] = createSignal('')
   const [images, setImagesRaw] = createSignal<Image[]>([])
+  const [opened, setOpened] = createSignal(0)
   if (key)
     createEffect(
       on(key, (k) => {
         const d = loadDraft(k)
         setTextRaw(d.text)
         setImagesRaw(d.images)
+        setOpened((n) => n + 1)
       }),
     )
   const setText = (t: string) => {
@@ -71,7 +73,7 @@ export function useInput(key?: () => string) {
     setText('')
     setImages([])
   }
-  return { text, setText, images, setImages, onPaste, onDrop, parts, clear, addFile }
+  return { text, setText, images, setImages, onPaste, onDrop, parts, clear, addFile, opened }
 }
 
 export function InputBox(props: {
@@ -92,6 +94,16 @@ export function InputBox(props: {
     ta.scrollTop = document.activeElement === ta && ta.selectionEnd === ta.value.length ? ta.scrollHeight : top
   }
   createEffect(on([props.input.text, props.input.images], () => queueMicrotask(resize)))
+  createEffect(
+    on(props.input.opened, () =>
+      queueMicrotask(() => {
+        if (!ta) return
+        resize()
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+        ta.scrollTop = ta.scrollHeight
+      }),
+    ),
+  )
   onMount(() => props.autofocus && requestAnimationFrame(() => ta?.focus()))
   const matches = createMemo(() => {
     const t = props.input.text()
@@ -99,27 +111,63 @@ export function InputBox(props: {
     const q = t.slice(1).toLowerCase()
     return props.commands.filter((c) => c.toLowerCase().startsWith(q)).slice(0, 8)
   })
+  const [active, setActive] = createSignal(0)
+  const [dismissed, setDismissed] = createSignal<string | null>(null)
+  createEffect(on(matches, () => setActive(0)))
+  createEffect(on(props.input.text, (t) => t !== dismissed() && setDismissed(null)))
+  const menu = () => matches().length > 0 && props.input.text() !== dismissed()
+  const listId = createUniqueId()
+  const optionId = (i: number) => `${listId}-${i}`
+  const pick = (c: string) => {
+    const next = `/${c} `
+    props.input.setText(next)
+    ta.value = next
+    ta.focus()
+    ta.setSelectionRange(next.length, next.length)
+  }
+  const menuKey = (e: KeyboardEvent) => {
+    if (!menu() || e.isComposing) return false
+    const n = matches().length
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+    } else if (e.key === 'Escape') {
+      setDismissed(props.input.text())
+      e.stopPropagation()
+    } else if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !TOUCH)) {
+      pick(matches()[Math.min(active(), n - 1)])
+    } else return false
+    e.preventDefault()
+    return true
+  }
   return (
     <div class="relative">
-      <Show when={matches().length > 0}>
-        <div class="absolute right-0 bottom-full left-0 mb-2 overflow-hidden rounded-xl border border-line bg-raised p-1 shadow-[var(--shadow)]">
+      <Show when={menu()}>
+        <div
+          id={listId}
+          role="listbox"
+          aria-label="Commands"
+          class="absolute right-0 bottom-full left-0 mb-2 overflow-hidden rounded-xl border border-line bg-raised p-1 shadow-[var(--shadow)]"
+        >
           <For each={matches()}>
-            {(c) => (
-              <button
-                class="block w-full rounded-lg px-2.5 py-1.5 text-left font-mono text-[12.5px] hover:bg-ink/5"
-                onClick={() => {
-                  props.input.setText(`/${c} `)
-                  ta.focus()
-                }}
+            {(c, i) => (
+              <div
+                id={optionId(i())}
+                role="option"
+                aria-selected={active() === i()}
+                class="cursor-pointer rounded-lg px-2.5 py-1.5 font-mono text-[12.5px] max-md:py-3"
+                classList={{ 'bg-ink/5': active() === i() }}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseMove={() => setActive(i())}
+                onClick={() => pick(c)}
               >
                 /{c}
-              </button>
+              </div>
             )}
           </For>
         </div>
       </Show>
       <div
-        class="flex max-h-[40dvh] flex-col rounded-2xl border border-line bg-raised shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100 focus-within:border-faint"
+        class="flex flex-col rounded-2xl border border-line bg-raised shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100 focus-within:border-faint"
         onDrop={props.input.onDrop}
         onDragOver={(e) => e.preventDefault()}
       >
@@ -146,12 +194,15 @@ export function InputBox(props: {
           data-composer
           autofocus={props.autofocus}
           rows={1}
-          class="block min-h-0 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-relaxed placeholder:text-faint"
+          aria-controls={menu() ? listId : undefined}
+          aria-activedescendant={menu() ? optionId(active()) : undefined}
+          class="block max-h-[40dvh] w-full resize-none overflow-y-auto bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-relaxed placeholder:text-faint"
           placeholder={props.placeholder}
           value={props.input.text()}
           onInput={(e) => props.input.setText(e.currentTarget.value)}
           onPaste={props.input.onPaste}
           onKeyDown={(e) => {
+            if (menuKey(e)) return
             if (e.key !== 'Enter' || e.isComposing) return
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault()
