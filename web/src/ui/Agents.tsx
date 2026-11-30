@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
 import Bot from 'lucide-solid/icons/bot'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
@@ -7,10 +7,9 @@ import { call, state } from '../lib/store'
 import { setPanel } from '../lib/panel'
 import { ago, duration } from '../lib/format'
 import { agentInfo, findCall, isAgentCall, kidsOf, startedThread, type AgentInfo } from '../lib/agents'
-import type { ItemView } from '../lib/timeline'
+import type { Entry, ItemView, TurnView } from '../lib/timeline'
 import { toolSummary } from './tools'
-import { EntryView } from './Timeline'
-import { Markdown } from './Markdown'
+import { TurnBlock } from './Timeline'
 import { Btn, StatusMark, statusWord } from './bits'
 
 function useLiveClock(active: () => boolean) {
@@ -118,16 +117,42 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
     found() ? agentInfo(found()!.item, kids().get(props.tool) ?? [], state.live[props.thread]?.agents, now()) : undefined,
   )
   const steps = () => (kids().get(props.tool) ?? []).filter((k) => !k.id.startsWith('task:'))
-  const count = () => steps().filter((s) => s.body.type === 'tool_call').length
-  const [whole, setWhole] = createSignal(false)
-  const [clipped, setClipped] = createSignal(false)
-  let asked: HTMLDivElement | undefined
-  createEffect(
-    on(
-      () => a()?.prompt,
-      () => requestAnimationFrame(() => asked && setClipped(asked.scrollHeight > asked.clientHeight + 1)),
-    ),
-  )
+  const wrapped = new WeakMap<ItemView, Entry>()
+  const entryOf = (it: ItemView) => {
+    let e = wrapped.get(it)
+    if (!e) {
+      e = { type: 'item', item: it }
+      wrapped.set(it, e)
+    }
+    return e
+  }
+  const result = createMemo(() => {
+    const b = base()
+    const last = steps().at(-1)
+    if (!b?.result || b.state === 'running' || last?.body.type === 'agent_message') return undefined
+    return b.result
+  })
+  const resultEntry = createMemo<Entry | undefined>(() => {
+    const text = result()
+    return text ? { type: 'item', item: { id: `${props.tool}:result`, body: { type: 'agent_message', text }, done: true } } : undefined
+  })
+  const turn = createMemo<TurnView | undefined>(() => {
+    const b = base()
+    if (!b) return undefined
+    const entries = steps().map(entryOf)
+    const r = resultEntry()
+    if (r) entries.push(r)
+    return {
+      id: props.tool,
+      input: b.prompt ? [{ type: 'text', text: b.prompt }] : [],
+      settings: {},
+      started: b.started ?? 0,
+      ended: b.state === 'running' ? undefined : b.ended,
+      outcome: b.state === 'running' ? undefined : b.state === 'done' ? 'completed' : b.state === 'failed' ? 'failed' : 'interrupted',
+      entries,
+      after: [],
+    }
+  })
   const [stopping, setStopping] = createSignal(false)
   const stop = () => {
     setStopping(true)
@@ -159,42 +184,18 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
               </Btn>
             </Show>
           </div>
-          <Show when={info().prompt}>
-            <section>
-              <div class="mb-1.5 text-[12px] text-faint">Asked</div>
-              <div class="rounded-xl bg-panel px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap">
-                <div ref={asked} classList={{ 'line-clamp-6': !whole() }}>
-                  {info().prompt}
-                </div>
-                <Show when={clipped() || whole()}>
-                  <button class="mt-1 text-[12.5px] font-medium text-mute hover:text-ink" onClick={() => setWhole(!whole())}>
-                    {whole() ? 'Show less' : 'Show more'}
-                  </button>
-                </Show>
-              </div>
-            </section>
-          </Show>
-          <section>
-            <div class="mb-2 text-[12px] text-faint">
-              {count() === 0 ? (info().state === 'running' ? 'Starting' : 'No steps') : `${count()} ${count() === 1 ? 'step' : 'steps'}`}
-            </div>
-            <div class="space-y-2.5 border-l border-line pl-4">
-              <For each={steps()}>
-                {(s) => <EntryView thread={props.thread} entry={{ type: 'item', item: s }} kids={kids()} cwd={props.cwd} />}
-              </For>
-              <Show when={info().state === 'running'}>
-                <div class="flex items-center gap-2 text-[13px] text-mute">
-                  <span class="size-2 rounded-full bg-accent pulse" />
-                  Working
-                </div>
-              </Show>
-            </div>
-          </section>
-          <Show when={info().result}>
-            <section>
-              <div class="mb-1.5 text-[12px] text-faint">Result</div>
-              <Markdown text={info().result!} />
-            </section>
+          <Show when={turn()}>
+            {(t) => (
+              <TurnBlock
+                thread={props.thread}
+                turn={t()}
+                last={info().state === 'running'}
+                root={props.tool}
+                kids={kids()}
+                cwd={props.cwd}
+                readonly
+              />
+            )}
           </Show>
         </div>
       )}

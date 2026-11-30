@@ -29,9 +29,18 @@ export { Markdown }
 const NOTE = '[corra] '
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
-export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean; cwd?: string }) {
-  const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent)))
+export function TurnBlock(props: {
+  thread: string
+  turn: TurnView
+  last: boolean
+  cwd?: string
+  root?: string
+  kids?: Map<string, ItemView[]>
+  readonly?: boolean
+}) {
+  const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent && e.item.parent !== props.root)))
   const children = createMemo(() => {
+    if (props.kids) return props.kids
     const m = new Map<string, ItemView[]>()
     for (const e of props.turn.entries) {
       if (e.type === 'item' && e.item.parent) {
@@ -113,7 +122,7 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
           </div>
         }
       >
-        <UserMessage thread={props.thread} turn={props.turn} />
+        <UserMessage thread={props.thread} turn={props.turn} readonly={props.readonly} />
       </Show>
       <Show when={!done() || top().length > 0}>
         <div class="space-y-3">
@@ -387,7 +396,7 @@ function HubNote(props: { text: string; find?: string }) {
   )
 }
 
-function UserMessage(props: { thread: string; turn: TurnView }) {
+function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean }) {
   const text = () => props.turn.input.find((p) => p.type === 'text') as Extract<InputPart, { type: 'text' }> | undefined
   const texts = () => props.turn.input.filter((p) => p.type === 'text')
   const busy = () => {
@@ -468,7 +477,7 @@ function UserMessage(props: { thread: string; turn: TurnView }) {
           <div class="flex flex-wrap items-center justify-end gap-1.5">
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
-              <Show when={state.threads[props.thread]?.agent !== 'antigravity'}>
+              <Show when={state.threads[props.thread]?.agent !== 'antigravity' && !props.readonly}>
                 <button
                   type="button"
                   class={actionBtn}
