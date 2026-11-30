@@ -214,7 +214,10 @@ export function ProjectPage(props: { id: string }) {
                     </Menu>
                   </Show>
                 </div>
-                <div class="flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:mt-3 sm:col-start-2 sm:row-start-1">
+                <div
+                  class="flex flex-wrap items-center gap-1.5 max-sm:order-last sm:col-start-2 sm:row-start-1"
+                  classList={{ 'max-sm:mt-3': !!machine()?.update_pending || canWake() || canSleep() || (!!machine() && makes()) }}
+                >
                   <Show when={machine()?.update_pending}>
                     <Btn
                       kind="plain"
