@@ -1,12 +1,16 @@
-import { Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { Dynamic } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import Laptop from 'lucide-solid/icons/laptop'
 import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { addPending, call, state } from '../lib/store'
 import { InputBox, SendButton, SettingsPickers, useInput } from './Composer'
-import { Menu, type MenuItem } from './bits'
+import { AgentIcon, Menu, StatusMark, statusTone, statusWord, type MenuItem } from './bits'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
+import { machineLook, projectMachine } from '../lib/machines'
+import { shownStatus } from '../lib/status'
+import { unread } from '../lib/seen'
+import { ago } from '../lib/format'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
@@ -19,6 +23,11 @@ const AGENTS: { id: AgentKind; name: string; hint: string }[] = [
   { id: 'antigravity', name: 'Antigravity', hint: 'Google, Gemini' },
 ]
 
+const lastKey = (a: AgentKind) => (a === 'claude' ? 'corra_last_settings' : `corra_last_settings_${a}`)
+
+const lastUsed = (a: AgentKind): AgentSettings =>
+  JSON.parse(localStorage.getItem(lastKey(a)) ?? 'null') ?? { effort: 'high', permission_mode: 'default' }
+
 export function NewThread(props: { project?: string }) {
   const names = createMemo(() => [...new Set(Object.values(state.projects).map((p) => p.name))].sort((a, b) => a.localeCompare(b)))
   const [name, setName] = createSignal<string | undefined>(props.project ?? localStorage.getItem('corra_last_project') ?? undefined)
@@ -30,35 +39,32 @@ export function NewThread(props: { project?: string }) {
     return t ? state.projects[t.project]?.name : undefined
   }
   const current = () => (name() && names().includes(name()!) ? name()! : (recent() ?? names()[0]))
-  const targets = createMemo<Target[]>(() => {
-    const n = current()
-    if (!n) return []
-    const out: Target[] = []
-    for (const p of Object.values(state.projects)) {
-      if (p.name !== n) continue
-      if (providerOf(p.provider)?.creates_machines)
-        out.push({ key: `hub:${p.provider}`, project: p, label: `${providerLabel(p.provider)} machine`, laptop: false })
-      else {
-        const m = p.default_machine ? state.machines[p.default_machine] : undefined
-        if (m) out.push({ key: `hub:${m.id}`, project: p, machine: m.id, label: m.name, laptop: true })
-      }
-    }
-    return out
+  const target = createMemo<Target | undefined>(() => {
+    const p = Object.values(state.projects).find((x) => x.name === current())
+    if (!p) return undefined
+    if (providerOf(p.provider)?.creates_machines)
+      return { key: `hub:${p.provider}`, project: p, label: `${providerLabel(p.provider)} machine`, laptop: false }
+    const m = p.default_machine ? state.machines[p.default_machine] : undefined
+    return m ? { key: `hub:${m.id}`, project: p, machine: m.id, label: m.name, laptop: true } : undefined
   })
-  const [targetKey, setTargetKey] = createSignal<string>(localStorage.getItem('corra_last_target') ?? '')
-  const target = () => targets().find((t) => t.key === targetKey()) ?? targets()[0]
+  const machine = () => {
+    const t = target()
+    if (!t) return undefined
+    return t.laptop ? state.machines[t.machine!] : projectMachine(t.project)
+  }
   const [agent, setAgentRaw] = createSignal<AgentKind>(
     localStorage.getItem('corra_last_agent') === 'antigravity' ? 'antigravity' : 'claude',
   )
-  const defaults = (a: AgentKind): AgentSettings =>
-    JSON.parse(localStorage.getItem(a === 'claude' ? 'corra_last_settings' : `corra_last_settings_${a}`) ?? 'null') ?? {
-      effort: 'high',
-      permission_mode: 'default',
-    }
-  const [settings, setSettings] = createSignal<AgentSettings>(defaults(agent()))
+  const [picked, setPicked] = createSignal<AgentSettings>({})
+  const projectDefaults = (): AgentSettings => {
+    const s = target()?.project.settings
+    if (agent() !== 'claude' || !s) return {}
+    return { ...(s.model ? { model: s.model } : {}), ...(s.effort ? { effort: s.effort } : {}) }
+  }
+  const settings = (): AgentSettings => ({ ...lastUsed(agent()), ...projectDefaults(), ...picked() })
   const setAgent = (a: AgentKind) => {
     setAgentRaw(a)
-    setSettings(defaults(a))
+    setPicked({})
   }
   const [error, setError] = createSignal('')
   const [busy, setBusy] = createSignal(false)
@@ -72,9 +78,8 @@ export function NewThread(props: { project?: string }) {
     setBusy(true)
     try {
       localStorage.setItem('corra_last_project', t.project.name)
-      localStorage.setItem('corra_last_target', t.key)
       localStorage.setItem('corra_last_agent', agent())
-      localStorage.setItem(agent() === 'claude' ? 'corra_last_settings' : `corra_last_settings_${agent()}`, JSON.stringify(settings()))
+      localStorage.setItem(lastKey(agent()), JSON.stringify({ ...lastUsed(agent()), ...picked() }))
       const thread = await call<Thread>({
         op: 'create_thread',
         project: t.project.id,
@@ -104,7 +109,8 @@ export function NewThread(props: { project?: string }) {
     items.push({ label: 'New project…', onSelect: () => (location.hash = '#/new-project') })
     return items
   })
-  const pill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
+  const pill =
+    'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint max-md:h-10'
   const pickers = SettingsPickers({
     get settings() {
       return settings()
@@ -112,87 +118,161 @@ export function NewThread(props: { project?: string }) {
     get agent() {
       return agent()
     },
-    onChange: (s) => setSettings({ ...settings(), ...s }),
+    onChange: (s) => setPicked({ ...picked(), ...s }),
   })
   const ready = () => state.loaded
 
+  const needsYou = createMemo(() =>
+    Object.values(state.threads)
+      .filter((t) => !t.hidden_at && !t.settled_at && (t.status === 'waiting' || t.status === 'error'))
+      .sort((a, b) => b.updated_at - a.updated_at),
+  )
+  const recentHere = createMemo(() => {
+    const p = target()?.project
+    if (!p) return []
+    const shown = new Set(needsYou().map((t) => t.id))
+    return Object.values(state.threads)
+      .filter((t) => t.project === p.id && !t.hidden_at && !shown.has(t.id))
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .slice(0, 3)
+  })
+
   return (
-    <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-4 py-8 sm:px-6">
-      <a
-        href="#/"
-        aria-label="Back to threads"
-        class="absolute top-2.5 left-2 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
-      >
-        <ArrowLeft size={18} />
-      </a>
-      <div class="w-full max-w-2xl">
-        <Show
-          when={names().length > 0}
-          fallback={
-            <Show when={ready()}>
-              <div class="text-center">
-                <h1 class="text-[20px] font-semibold tracking-tight text-balance">No projects yet</h1>
-                <p class="mx-auto mt-2 max-w-sm text-[13.5px] text-mute">Make one from a GitHub repo to start a thread.</p>
-                <div class="mt-5 flex justify-center">
-                  <a class="text-[13px] underline decoration-line underline-offset-4" href="#/new-project">
-                    New project
-                  </a>
-                </div>
+    <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
+      <div class="flex h-14 shrink-0 items-center gap-1 px-2 md:hidden">
+        <a href="#/" aria-label="Back to threads" class="flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5">
+          <ArrowLeft size={18} />
+        </a>
+        <h1 class="text-[16px] font-semibold">New thread</h1>
+      </div>
+      <Show
+        when={names().length > 0}
+        fallback={
+          <Show when={ready()}>
+            <div class="m-auto px-4 py-8 text-center">
+              <h2 class="text-[20px] font-semibold tracking-tight text-balance">No projects yet</h2>
+              <p class="mx-auto mt-2 max-w-sm text-[13.5px] text-mute">Make one from a GitHub repo to start a thread.</p>
+              <div class="mt-5 flex justify-center">
+                <a class="text-[13px] underline decoration-line underline-offset-4" href="#/new-project">
+                  New project
+                </a>
               </div>
-            </Show>
-          }
-        >
-          <div class="mb-3 flex flex-wrap items-center gap-2">
-            <Menu
-              label="Agent"
-              class={pill}
-              items={AGENTS.map((a) => ({ label: a.name, hint: a.hint, checked: agent() === a.id, onSelect: () => setAgent(a.id) }))}
-            >
-              <span class="text-mute">Agent</span>
-              <span class="font-medium">{AGENTS.find((a) => a.id === agent())!.name}</span>
-              <ChevronDown size={13} class="text-faint" />
-            </Menu>
-            <Menu label="Project" items={projectItems()} class={pill}>
-              <span class="text-mute">Project</span>
-              <span class="font-medium">{current()}</span>
-              <ChevronDown size={13} class="text-faint" />
-            </Menu>
-            <Show when={targets().length > 0} fallback={<span class="text-[12.5px] text-mute">This project has nowhere to run yet.</span>}>
-              <Menu
-                label="Where it runs"
-                class={pill}
-                items={targets().map((t) => ({ label: t.label, checked: t.key === target()?.key, onSelect: () => setTargetKey(t.key) }))}
-              >
-                <span class="text-mute">Runs on</span>
-                {target()?.laptop ? <Laptop size={14} class="text-mute" /> : <Cloud size={14} class="text-mute" />}
-                <span class="font-medium">{target()?.label}</span>
-                <Show when={targets().length > 1}>
-                  <ChevronDown size={13} class="text-faint" />
-                </Show>
+            </div>
+          </Show>
+        }
+      >
+        <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:flex-none md:pt-[12vh] md:pb-12">
+          <div class="shrink-0 max-md:order-2 max-md:pt-2 max-md:pb-3">
+            <div class="mb-3 flex items-center gap-2">
+              <Menu label="Project" items={projectItems()} class={pill}>
+                <span class="text-mute max-md:hidden">Project</span>
+                <span class="max-w-40 truncate font-medium">{current()}</span>
+                <ChevronDown size={13} class="text-faint" />
               </Menu>
+              <Show when={target()} fallback={<span class="text-[12.5px] text-mute">This project has nowhere to run yet.</span>}>
+                <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
+                  <span class="text-mute max-md:hidden">on</span>
+                  <Show
+                    when={machine()}
+                    fallback={
+                      <span class="flex min-w-0 items-center gap-1 text-mute">
+                        <Cloud size={14} class="shrink-0" />
+                        <span class="truncate">{target()!.label}</span>
+                      </span>
+                    }
+                  >
+                    {(m) => (
+                      <span class={`flex min-w-0 items-center gap-1 font-medium ${machineLook(m()).tone}`}>
+                        <Dynamic component={machineLook(m()).icon} size={14} class="shrink-0" />
+                        <span class="truncate">{target()!.laptop ? m().name : machineLook(m()).word}</span>
+                      </span>
+                    )}
+                  </Show>
+                </span>
+              </Show>
+              <Menu
+                label="Agent"
+                align="end"
+                class={`${pill} ml-auto shrink-0`}
+                items={AGENTS.map((a) => ({ label: a.name, hint: a.hint, checked: agent() === a.id, onSelect: () => setAgent(a.id) }))}
+              >
+                <AgentIcon agent={agent()} size={14} />
+                <span class="font-medium">{AGENTS.find((a) => a.id === agent())!.name}</span>
+                <ChevronDown size={13} class="text-faint" />
+              </Menu>
+            </div>
+            <InputBox
+              input={input}
+              autofocus
+              placeholder="What should the agent do?"
+              onSubmit={() => void start()}
+              left={pickers.mode}
+              right={
+                <>
+                  {pickers.model}
+                  <SendButton label="Start" disabled={!input.parts().length || !target() || busy()} onClick={start} />
+                </>
+              }
+            />
+            <Show when={target()?.project.path}>
+              <p class="mt-2 px-1 font-mono text-[11.5px] text-faint">{target()!.project.path}</p>
+            </Show>
+            <Show when={error()}>
+              <div class="mt-3 text-[12.5px] text-bad">{error()}</div>
             </Show>
           </div>
-          <InputBox
-            input={input}
-            autofocus
-            placeholder="What should the agent do?"
-            onSubmit={() => void start()}
-            left={pickers.mode}
-            right={
-              <>
-                {pickers.model}
-                <SendButton label="Start" disabled={!input.parts().length || !target() || busy()} onClick={start} />
-              </>
-            }
-          />
-          <Show when={target()?.project.path}>
-            <p class="mt-2 px-1 font-mono text-[11.5px] text-faint">{target()!.project.path}</p>
-          </Show>
-        </Show>
-        <Show when={error()}>
-          <div class="mt-3 text-[12.5px] text-bad">{error()}</div>
-        </Show>
-      </div>
+          <div class="space-y-6 max-md:order-1 max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pb-4 md:mt-10">
+            <Show when={needsYou().length}>
+              <section>
+                <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
+                  Needs you
+                  <span class="num rounded-md bg-warn/15 px-1.5 text-[11.5px] font-medium text-warn">{needsYou().length}</span>
+                </h2>
+                <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                  <For each={needsYou()}>{(t) => <Line t={t} project />}</For>
+                </div>
+              </section>
+            </Show>
+            <Show when={recentHere().length}>
+              <section>
+                <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {current()}</h2>
+                <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                  <For each={recentHere()}>{(t) => <Line t={t} />}</For>
+                </div>
+              </section>
+            </Show>
+          </div>
+        </div>
+      </Show>
     </div>
+  )
+}
+
+function Line(props: { t: Thread; project?: boolean }) {
+  const shown = () => shownStatus(props.t.status, unread(props.t), false)
+  const word = () => (props.t.settled_at && shown() === 'idle' ? 'Settled' : statusWord[shown()])
+  return (
+    <a
+      href={`#/t/${props.t.id}`}
+      class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 hover:bg-ink/[0.03] max-md:py-3"
+    >
+      <Show when={props.project} fallback={<AgentIcon agent={props.t.agent} size={14} />}>
+        <StatusMark status={shown()} />
+      </Show>
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-[14px]">{props.t.title}</span>
+        <Show when={props.project}>
+          <span class="block truncate text-[12.5px] text-mute">
+            {state.projects[props.t.project]?.name ?? 'Other'} · <span class={statusTone[shown()]}>{word()}</span>
+          </span>
+        </Show>
+      </span>
+      <Show when={!props.project && word()}>
+        <span class={`shrink-0 text-[12.5px] font-medium ${props.t.settled_at && shown() === 'idle' ? 'text-faint' : statusTone[shown()]}`}>
+          {word()}
+        </span>
+      </Show>
+      <span class="num shrink-0 text-[12px] text-faint">{ago(props.t.updated_at)}</span>
+    </a>
   )
 }
