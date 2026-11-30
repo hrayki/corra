@@ -65,6 +65,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     });
 
     let mut shutdown = hub.subscribe_shutdown();
+    let mut removed = hub.subscribe_removed();
     if *shutdown.borrow() {
         writer.abort();
         return Ok(());
@@ -97,9 +98,11 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             "runner speaks protocol {protocol}, hub {PROTOCOL_VERSION}"
         ));
     }
+    if !hub.db.set_machine_connected(machine)? {
+        writer.abort();
+        return Err(anyhow!("the machine was removed"));
+    }
     hub.db.set_machine_info(machine, &info)?;
-    hub.db
-        .set_machine_status(machine, MachineStatus::Connected)?;
 
     let threads: Vec<_> = threads
         .into_iter()
@@ -167,6 +170,12 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             }
             let msg = tokio::select! {
                 _ = shutdown.changed() => break,
+                _ = removed.changed() => {
+                    if hub.is_removed(machine) {
+                        break;
+                    }
+                    continue;
+                }
                 next = tokio::time::timeout(Duration::from_secs(60), stream.next()) => match next {
                     Ok(Some(m)) => m,
                     Ok(None) => break,
@@ -390,6 +399,8 @@ pub async fn app_ws(
         })
 }
 
+pub const SIGNED_OUT: u16 = 4401;
+
 pub struct Client {
     pub id: u64,
     pub session: String,
@@ -402,16 +413,27 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
     });
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<()>();
     let mut sub = hub.apps.subscribe();
     let subs: Arc<std::sync::Mutex<HashSet<ThreadId>>> = Default::default();
 
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(Duration::from_secs(25));
         loop {
             tokio::select! {
                 m = rx.recv() => {
                     let Some(m) = m else { break };
                     if sink.send(Message::Text(m.into())).await.is_err() { break }
+                }
+                closed = &mut close_rx => {
+                    if closed.is_ok() {
+                        let frame = axum::extract::ws::CloseFrame {
+                            code: SIGNED_OUT,
+                            reason: "signed out".into(),
+                        };
+                        let _ = sink.send(Message::Close(Some(frame))).await;
+                    }
+                    break;
                 }
                 _ = ping.tick() => {
                     if sink.send(Message::Ping(Default::default())).await.is_err() { break }
@@ -423,11 +445,13 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
     let fwd_tx = tx.clone();
     let fwd_subs = subs.clone();
     let fwd_client = client.clone();
-    let forwarder = tokio::spawn(async move {
+    let mut forwarder = tokio::spawn(async move {
         loop {
             match sub.recv().await {
                 Ok(out) => {
                     let msg = match &*out {
+                        Outbound::SignedOut(s) if *s == fwd_client.session => return true,
+                        Outbound::SignedOut(_) => continue,
                         Outbound::All(m) => m,
                         Outbound::Session(s, m) => {
                             if *s != fwd_client.session {
@@ -445,19 +469,27 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
                     if let Ok(s) = serde_json::to_string(msg)
                         && fwd_tx.send(s).is_err()
                     {
-                        break;
+                        return false;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => break,
-                Err(broadcast::error::RecvError::Closed) => break,
+                Err(broadcast::error::RecvError::Lagged(_)) => return false,
+                Err(broadcast::error::RecvError::Closed) => return false,
             }
         }
     });
 
     let mut shutdown = hub.subscribe_shutdown();
+    let mut signed_out = false;
     let result: Result<()> = async {
         if *shutdown.borrow() {
             return Ok(());
+        }
+        if client.session != "dev" {
+            if !crate::auth::session_exists(&hub, &client.session) {
+                signed_out = true;
+                return Ok(());
+            }
+            crate::auth::touch_session(&hub, &client.session);
         }
         send_json(&tx, &hub.snapshot()?);
         for status in hub.project_status_messages() {
@@ -473,6 +505,10 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
             }
             let msg = tokio::select! {
                 _ = shutdown.changed() => break,
+                kicked = &mut forwarder => {
+                    signed_out = kicked.unwrap_or(false);
+                    break;
+                }
                 next = stream.next() => match next {
                     Some(m) => m,
                     None => break,
@@ -523,15 +559,22 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
                 };
                 send_json(&tx2, &reply);
             });
-            if forwarder.is_finished() {
-                break;
-            }
         }
         Ok(())
     }
     .await;
     forwarder.abort();
-    writer.abort();
+    if signed_out {
+        let _ = close_tx.send(());
+        if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+            .await
+            .is_err()
+        {
+            writer.abort();
+        }
+    } else {
+        writer.abort();
+    }
     for t in subs.lock().unwrap().drain() {
         hub.watch(t, false);
     }
@@ -577,6 +620,7 @@ async fn handle_app_call(
             crate::notify::test(hub, &client.session);
             Value::Null
         }
+        AppCall::Sessions => crate::auth::list_sessions(hub, Some(&client.session))?,
         AppCall::Subscribe {
             thread,
             after_seq,
@@ -970,7 +1014,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             crate::update::switch(&version).await?;
             Value::Null
         }
-        AppCall::Sessions => crate::auth::list_sessions(hub)?,
+        AppCall::Sessions => crate::auth::list_sessions(hub, None)?,
         AppCall::RevokeSession { session } => {
             crate::auth::revoke_session(hub, &session)?;
             Value::Null
@@ -1024,6 +1068,10 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 .filter(|n| is_credential(n))
                 .collect::<Vec<_>>()
         ),
+        AppCall::RemoveMachine { machine } => {
+            crate::lifecycle::remove_paired(hub, machine).await?;
+            Value::Null
+        }
         AppCall::DestroyMachine { machine } => {
             hub.providers.destroy_machine(hub, machine).await?;
             for t in hub.db.threads_on_machine(machine)? {

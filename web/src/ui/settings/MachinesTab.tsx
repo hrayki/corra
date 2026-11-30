@@ -42,6 +42,10 @@ function Machines() {
     if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
     return parts.join(' · ')
   }
+  const remove = (id: string) =>
+    call({ op: 'remove_machine', machine: id }).catch((e) => {
+      setError((e as Error).message)
+    })
   const updateRunner = async (id: string) => {
     setError('')
     setUpdating((u) => ({ ...u, [id]: true }))
@@ -83,6 +87,16 @@ function Machines() {
                 <Btn small disabled={!!updating()[m.id]} onClick={() => void updateRunner(m.id)}>
                   {updating()[m.id] ? 'Updating…' : 'Update runner'}
                 </Btn>
+              </Show>
+              <Show when={paired(m.provider) && !gone(m)}>
+                <InlineConfirm
+                  label="Remove"
+                  confirmLabel="Remove"
+                  danger
+                  class="max-md:h-10"
+                  title="Signs its runner out and removes it from corra. Its threads keep their history."
+                  onConfirm={() => remove(m.id)}
+                />
               </Show>
               <Show when={gone(m)}>
                 <Btn

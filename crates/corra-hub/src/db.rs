@@ -544,6 +544,22 @@ impl Db {
         })
     }
 
+    pub fn set_machine_connected(&self, id: MachineId) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET status = ?2, last_seen = ?3 WHERE id = ?1 AND status NOT IN (?4, ?5)",
+                params![
+                    id.to_string(),
+                    MachineStatus::Connected.as_str(),
+                    now_ms(),
+                    MachineStatus::Destroyed.as_str(),
+                    MachineStatus::Destroying.as_str()
+                ],
+            )
+            .map(|n| n == 1)
+        })
+    }
+
     pub fn set_machine_info(&self, id: MachineId, info: &MachineInfo) -> Result<()> {
         self.with(|c| {
             c.execute(

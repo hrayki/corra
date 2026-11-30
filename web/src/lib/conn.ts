@@ -2,6 +2,8 @@ import { createSignal, type Accessor } from 'solid-js'
 import type { AppCall } from '../proto/AppCall'
 import type { HubToApp } from '../proto/HubToApp'
 
+export const SIGNED_OUT = 4401
+
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; text: string; sent: boolean; again: boolean }
 export type ConnState = 'connecting' | 'open' | 'closed'
 
@@ -20,6 +22,7 @@ export class Conn {
   private onOpen: () => void
   private onRefused?: () => void
   private onState?: (s: ConnState) => void
+  private onSignedOut?: () => void
 
   constructor(
     url: () => string,
@@ -27,6 +30,7 @@ export class Conn {
     onOpen: () => void,
     onRefused?: () => void,
     onState?: (s: ConnState) => void,
+    onSignedOut?: () => void,
   ) {
     const [s, set] = createSignal<ConnState>('connecting')
     this.state = s
@@ -40,6 +44,7 @@ export class Conn {
     this.onOpen = onOpen
     this.onRefused = onRefused
     this.onState = onState
+    this.onSignedOut = onSignedOut
     this.open()
   }
 
@@ -77,8 +82,10 @@ export class Conn {
       }
       this.onMessage(msg)
     }
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return
+      const signedOut = ev?.code === SIGNED_OUT
+      if (signedOut) this.stopped = true
       this.setState('closed')
       for (const [id, p] of [...this.pending]) {
         if (!p.sent && !this.stopped) continue
@@ -91,6 +98,10 @@ export class Conn {
         }
       }
       this.queue.sort((a, b) => a - b)
+      if (signedOut) {
+        this.onSignedOut?.()
+        return
+      }
       if (!opened && ++this.fails === 3) this.onRefused?.()
       if (this.stopped) return
       setTimeout(() => this.open(), this.backoff)

@@ -263,6 +263,9 @@ pub enum AppCall {
     DestroyMachine {
         machine: MachineId,
     },
+    RemoveMachine {
+        machine: MachineId,
+    },
     UpdateProject {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]

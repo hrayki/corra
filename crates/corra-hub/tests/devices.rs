@@ -1,0 +1,384 @@
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
+use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::*;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+const IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+async fn serve(dir: &std::path::Path) -> (String, HubRef) {
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    (addr.to_string(), hub)
+}
+
+async fn app(addr: &str, token: &str) -> Ws {
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/app?token={token}"))
+        .await
+        .unwrap();
+    ws
+}
+
+async fn ask(ws: &mut Ws, id: u64, call: Value) -> Result<Value, String> {
+    let mut req = call;
+    req["id"] = json!(id);
+    ws.send(Message::Text(req.to_string().into()))
+        .await
+        .unwrap();
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(20), ws.next())
+            .await
+            .expect("the hub went quiet")
+            .expect("the hub hung up")
+            .unwrap();
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(&t).unwrap();
+        if v["t"] == "reply" && v["id"] == id {
+            return match v["err"].as_str() {
+                Some(e) => Err(e.to_string()),
+                None => Ok(v["ok"].clone()),
+            };
+        }
+    }
+}
+
+async fn closed_with(ws: &mut Ws) -> Option<CloseCode> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("the connection stayed open")
+        {
+            Some(Ok(Message::Close(frame))) => return frame.map(|f| f.code),
+            Some(Ok(_)) => continue,
+            Some(Err(_)) | None => return None,
+        }
+    }
+}
+
+fn sessions_by_id(list: &Value) -> std::collections::HashMap<String, Value> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap().to_string(), s.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_signed_out_session_loses_its_open_app_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let phone = corra_hub::auth::create_device_session(&hub.db, "phone").unwrap();
+    let mut me = app(&addr, &mine).await;
+    let mut lost = app(&addr, &phone).await;
+
+    let list = ask(&mut me, 1, json!({ "op": "sessions" })).await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    ask(
+        &mut me,
+        2,
+        json!({ "op": "revoke_session", "session": hash_token(&phone) }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(closed_with(&mut lost).await, Some(CloseCode::from(4401)));
+    let again = tokio_tungstenite::connect_async(format!("ws://{addr}/app?token={phone}")).await;
+    assert!(again.is_err(), "a revoked token opened the app again");
+    let list = ask(&mut me, 3, json!({ "op": "sessions" })).await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+}
+
+#[tokio::test]
+async fn signing_out_through_the_api_closes_that_devices_app_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let phone = corra_hub::auth::create_device_session(&hub.db, "phone").unwrap();
+    let mut open = app(&addr, &phone).await;
+    let r = reqwest::Client::new()
+        .post(format!("http://{addr}/auth/logout"))
+        .bearer_auth(&phone)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    assert_eq!(closed_with(&mut open).await, Some(CloseCode::from(4401)));
+    assert!(!corra_hub::auth::session_valid(&hub, &phone));
+}
+
+#[tokio::test]
+async fn the_list_marks_the_callers_own_session_and_reads_old_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let other = corra_hub::auth::create_device_session(&hub.db, "pixel").unwrap();
+    let far = now_ms() + 86_400_000;
+    let old_browser = "a".repeat(64);
+    let old_phone = "b".repeat(64);
+    hub.db
+        .kv_set(
+            &format!("session:{old_browser}"),
+            &json!({ "kind": "browser", "name": "Chrome on Linux", "created": 1, "expires": far })
+                .to_string(),
+        )
+        .unwrap();
+    hub.db
+        .kv_set(
+            &format!("session:{old_phone}"),
+            &json!({
+                "kind": "device",
+                "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple",
+                "created": 2,
+                "expires": far,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let mut ws = app(&addr, &mine).await;
+    let list = ask(&mut ws, 1, json!({ "op": "sessions" })).await.unwrap();
+    assert_eq!(list[0]["id"], hash_token(&mine), "{list}");
+    let rows = sessions_by_id(&list);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[&hash_token(&mine)]["current"], true);
+    assert_eq!(rows[&hash_token(&mine)]["title"], "laptop");
+    assert!(rows[&hash_token(&mine)]["used"].as_i64().is_some());
+    assert_eq!(rows[&hash_token(&other)]["current"], false);
+    assert_eq!(rows[&hash_token(&other)]["method"], "cli");
+    assert_eq!(rows[&old_browser]["title"], "Chrome on Linux");
+    assert_eq!(rows[&old_browser]["method"], "key");
+    assert_eq!(rows[&old_browser]["form"], "desktop");
+    assert_eq!(rows[&old_phone]["title"], "iPhone");
+    assert_eq!(rows[&old_phone]["method"], "pair");
+    assert_eq!(rows[&old_phone]["form"], "phone");
+
+    let mut theirs = app(&addr, &other).await;
+    let list = ask(&mut theirs, 1, json!({ "op": "sessions" }))
+        .await
+        .unwrap();
+    let rows = sessions_by_id(&list);
+    assert_eq!(rows[&hash_token(&other)]["current"], true);
+    assert_eq!(rows[&hash_token(&mine)]["current"], false);
+}
+
+#[tokio::test]
+async fn a_paired_device_is_named_from_its_own_user_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let http = reqwest::Client::new();
+    let code: Value = http
+        .post(format!("http://{addr}/auth/pair/start"))
+        .bearer_auth(&mine)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paired: Value = http
+        .post(format!("http://{addr}/auth/pair/finish"))
+        .header("user-agent", IPHONE)
+        .json(&json!({ "code": code["code"], "name": "<b>Totally my laptop</b>" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = paired["token"].as_str().unwrap();
+
+    let mut ws = app(&addr, &mine).await;
+    let list = ask(&mut ws, 1, json!({ "op": "sessions" })).await.unwrap();
+    let row = &sessions_by_id(&list)[&hash_token(token)];
+    assert_eq!(row["title"], "Safari on iPhone");
+    assert_eq!(row["method"], "pair");
+    assert_eq!(row["form"], "phone");
+}
+
+async fn runner(addr: &str, token: &str) -> Ws {
+    let mut req = format!("ws://{addr}/runner").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let hello = RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo::default(),
+        threads: vec![],
+        takes: true,
+        prompt: true,
+        waiting: vec![],
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("no welcome")
+            .expect("the hub hung up")
+            .unwrap();
+        if let Message::Text(t) = m
+            && matches!(serde_json::from_str(&t).unwrap(), HubMsg::Welcome { .. })
+        {
+            return ws;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let token = new_token("cm");
+    let machine = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "desk".into(),
+            provider: "existing".into(),
+            project: None,
+            size: "existing".into(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .unwrap()
+        .id;
+    let project = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            machine: Some(machine),
+            path: Some("/tmp/p".into()),
+            provider: Some("existing".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let thread = Thread {
+        id: new_id(),
+        project: project.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine),
+        session_id: None,
+        cwd: "/tmp/p".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+    };
+    hub.db.insert_thread(&thread).unwrap();
+
+    let mut box_ws = runner(&addr, &token).await;
+    let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let mut ws = app(&addr, &me).await;
+    ask(
+        &mut ws,
+        1,
+        json!({ "op": "remove_machine", "machine": machine.to_string() }),
+    )
+    .await
+    .unwrap();
+
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), box_ws.next())
+            .await
+            .expect("the removed machine's runner stayed connected")
+        {
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+            Some(Ok(_)) => continue,
+        }
+    }
+    let mut req = format!("ws://{addr}/runner").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    match tokio_tungstenite::connect_async(req).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => {
+            assert_eq!(r.status(), 401)
+        }
+        other => panic!("the old token was let back in: {:?}", other.map(|_| ())),
+    }
+    assert!(hub.auth_machine_token(&token).unwrap().is_none());
+    assert!(!hub.runner_connected(machine));
+    assert_eq!(
+        hub.db.machine(machine).unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert!(hub.db.thread(thread.id).unwrap().is_some());
+
+    let again = ask(
+        &mut ws,
+        2,
+        json!({ "op": "remove_machine", "machine": machine.to_string() }),
+    )
+    .await;
+    assert!(again.is_err());
+}
+
+#[tokio::test]
+async fn a_machine_corra_made_cant_be_removed_as_paired() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let token = new_token("cm");
+    let machine = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "cloud".into(),
+            provider: "modal".into(),
+            project: None,
+            size: "4x8".into(),
+            token_hash: hash_token(&token),
+            provider_ref: Some("sb-1".into()),
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .unwrap()
+        .id;
+    let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let mut ws = app(&addr, &me).await;
+    let r = ask(
+        &mut ws,
+        1,
+        json!({ "op": "remove_machine", "machine": machine.to_string() }),
+    )
+    .await;
+    assert!(r.is_err());
+    assert_ne!(
+        hub.db.machine(machine).unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert!(hub.auth_machine_token(&token).unwrap().is_some());
+}

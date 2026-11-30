@@ -751,6 +751,7 @@ impl Hub {
             let machine = self.db.machine(m)?;
             if let Some(machine) = machine
                 && machine.provider == "existing"
+                && machine.status != MachineStatus::Destroyed
             {
                 bail!("{} is offline", machine.name);
             }

@@ -32,8 +32,8 @@ export async function signInWithKey(key: string) {
   await post('/auth/key', { key })
 }
 
-export async function pairDevice(code: string, name: string) {
-  const { token } = await post<{ token: string }>('/auth/pair/finish', { code, name })
+export async function pairDevice(code: string) {
+  const { token } = await post<{ token: string }>('/auth/pair/finish', { code })
   localStorage.setItem('corra_token', token)
 }
 
