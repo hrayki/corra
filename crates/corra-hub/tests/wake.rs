@@ -378,6 +378,49 @@ async fn the_continue_that_wakes_a_machine_reaches_it_without_a_stopped_notice()
 }
 
 #[tokio::test]
+async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm"));
+    hub.db.set_machine_sleep_ref(m, Some("snap")).unwrap();
+    let t = thread(&hub, &p, m);
+    fake.release.notify_one();
+    hub.send(t, text("hello"), None, false).await.unwrap();
+
+    until("the wake", || fake.token.lock().unwrap().is_some()).await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    let setup = loop {
+        match heard(&mut ws).await {
+            HubMsg::Request {
+                id,
+                body: RunnerRequest::Prepare { .. },
+            } => break id,
+            HubMsg::Prompt { .. } | HubMsg::Start { .. } | HubMsg::Send { .. } => {
+                panic!("the message reached the machine before its setup")
+            }
+            _ => {}
+        }
+    };
+    let early = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if let HubMsg::Prompt { .. } | HubMsg::Start { .. } | HubMsg::Send { .. } =
+                heard(&mut ws).await
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        early.is_err(),
+        "the message reached the machine while its setup ran"
+    );
+    set_up(&mut ws, setup).await;
+    assert_eq!(message_for(&mut ws, t).await, text("hello"));
+}
+
+#[tokio::test]
 async fn a_message_waits_for_its_offline_machine_instead_of_making_another() {
     for was in [MachineStatus::Offline, MachineStatus::Connected] {
         let dir = tempfile::tempdir().unwrap();

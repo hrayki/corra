@@ -316,19 +316,27 @@ impl Providers {
             .collect()
     }
 
-    pub async fn start_for_project(&self, hub: &Arc<Hub>, p: &Project) -> Result<MachineId> {
+    fn ready(&self, hub: &Hub, p: &Project) -> Result<Option<MachineId>> {
+        let up = |m: MachineId| hub.runner_connected(m) && !self.is_starting(m);
         if let Some(m) = p.default_machine
-            && hub.runner_connected(m)
+            && up(m)
         {
-            return Ok(m);
+            return Ok(Some(m));
         }
-        for m in hub.db.machines()? {
-            if m.project == Some(p.id) && hub.runner_connected(m.id) {
-                return Ok(m.id);
-            }
-        }
+        Ok(hub
+            .db
+            .machines()?
+            .into_iter()
+            .find(|m| m.project == Some(p.id) && up(m.id))
+            .map(|m| m.id))
+    }
+
+    pub async fn start_for_project(&self, hub: &Arc<Hub>, p: &Project) -> Result<MachineId> {
         let starting = {
             let mut s = hub.starting.lock().unwrap();
+            if let Some(m) = self.ready(hub, p)? {
+                return Ok(m);
+            }
             match s.get(&p.id) {
                 Some(n) => Some(n.clone()),
                 None => {
@@ -339,13 +347,21 @@ impl Providers {
             }
         };
         if let Some(n) = starting {
-            let _ = tokio::time::timeout(Duration::from_secs(900), n.notified()).await;
-            for m in hub.db.machines()? {
-                if m.project == Some(p.id) && hub.runner_connected(m.id) {
-                    return Ok(m.id);
-                }
+            let started = n.notified();
+            tokio::pin!(started);
+            started.as_mut().enable();
+            let still = hub
+                .starting
+                .lock()
+                .unwrap()
+                .get(&p.id)
+                .is_some_and(|x| Arc::ptr_eq(x, &n));
+            if still {
+                let _ = tokio::time::timeout(Duration::from_secs(900), started).await;
             }
-            bail!("the project's machine didn't start");
+            return self
+                .ready(hub, p)?
+                .ok_or_else(|| anyhow!("the project's machine didn't start"));
         }
         let result = self.wake_or_create(hub, p).await;
         if let Some(n) = hub.starting.lock().unwrap().remove(&p.id) {
@@ -458,6 +474,10 @@ impl Providers {
         hub.db
             .kv_set(&format!("awake_since:{}", m.id), &now_ms().to_string())?;
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
+        let kit = hub.clone();
+        tokio::spawn(async move {
+            let _ = crate::kit::current(&kit).await;
+        });
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
             hub.db.set_machine_status(m.id, MachineStatus::Failed)?;
             hub.publish_machine(m.id);
