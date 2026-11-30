@@ -1,7 +1,7 @@
 import { batch } from 'solid-js'
 import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
-import { createStore, produce } from 'solid-js/store'
+import { createStore, produce, reconcile } from 'solid-js/store'
 import { Conn, type ConnState } from './conn'
 import { checkBuild } from './version'
 import { apply, applyDelta, buildView, emptyView, patchItemDetail, type ThreadView } from './timeline'
@@ -196,7 +196,7 @@ function showHistory(thread: string, events: StoredEvent[], from: number | null)
   raw.set(thread, events)
   const hadTurn = events.some((e) => e.kind === 'turn_started' || (e.kind === 'item_completed' && e.item.type === 'user_message'))
   batch(() => {
-    setState('views', thread, buildView(events, from !== null))
+    setState('views', thread, reconcile(buildView(events, from !== null), { key: 'id', merge: true }))
     setState('earlier', thread, from)
     setState('loading', thread, false)
     if (hadTurn && state.pending[thread]?.length) setState('pending', thread, (l) => (l ?? []).filter((p) => p.queued))
