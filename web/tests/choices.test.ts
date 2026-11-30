@@ -41,14 +41,17 @@ test("a thread saved with a full model id shows Claude Code's own name for it", 
 test('before Claude Code has listed its models, a thread shows the id it was saved with', () => {
   const s = pickerState({ agent: 'claude', settings: { model: 'claude-opus-5-5', effort: 'high' }, models: [] })
   assert.equal(s.modelName, 'claude-opus-5-5')
-  assert.equal(s.effortName, '')
+  assert.equal(s.effortName, 'High')
+  assert.equal(pickerState({ agent: 'claude', settings: { model: 'opus', effort: 'xhigh' }, models: [] }).modelName, 'Opus')
   assert.ok(!s.modes.some((m) => m.id === 'auto'))
-  assert.equal(pickerState({ agent: 'claude', settings: {}, models: [] }).modelName, 'Default model')
+  assert.equal(pickerState({ agent: 'claude', settings: {}, models: [] }).modelName, 'Default')
 })
 
-test('a thread with no model is on Claude Code’s default', () => {
+test('a thread on Claude Code’s default shows the model the default runs', () => {
   const s = pickerState({ agent: 'claude', settings: {}, models: claude })
-  assert.equal(s.modelName, 'Default (recommended)')
+  assert.equal(s.model?.id, 'default')
+  assert.equal(s.modelName, 'Sonnet')
+  assert.equal(pickerState({ agent: 'claude', settings: { model: 'default' }, models: claude }).modelName, 'Sonnet')
 })
 
 test('auto is offered only with a model that supports it, and a thread in auto still says so', () => {

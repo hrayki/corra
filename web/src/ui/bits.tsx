@@ -72,6 +72,15 @@ export function StatusMark(props: { status: ThreadStatus | 'done'; class?: strin
   )
 }
 
+export const statusTone: Record<ThreadStatus | 'done', string> = {
+  waiting: 'text-warn',
+  error: 'text-bad',
+  running: 'text-accent',
+  starting: 'text-accent',
+  done: 'text-done',
+  idle: '',
+}
+
 export const statusWord: Record<ThreadStatus | 'done', string> = {
   idle: '',
   done: 'Done',

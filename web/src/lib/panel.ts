@@ -7,9 +7,20 @@ export type Panel =
   | { kind: 'terminal' }
   | { kind: 'agent'; tool: string }
 
-const [panel, setPanel] = createSignal<Panel | null>(null)
+const TAB = 'corra_panel_tab'
+const [panel, setPanelSignal] = createSignal<Panel | null>(null)
 const [panelWidthSignal, setPanelWidthSignal] = createSignal(Number(localStorage.getItem('corra_panel_w')) || 560)
-export { panel, setPanel }
+export { panel }
+
+export function setPanel(p: Panel | null) {
+  if (p && p.kind !== 'agent') localStorage.setItem(TAB, p.kind)
+  setPanelSignal(p)
+}
+
+export function lastTab(): Panel {
+  const t = localStorage.getItem(TAB)
+  return { kind: t === 'files' || t === 'terminal' ? t : 'diff' }
+}
 
 export function openFile(ref: { path: string; line?: number }) {
   setPanel({ kind: 'files', path: ref.path, line: ref.line })

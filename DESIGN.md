@@ -174,7 +174,9 @@ next message resumes the same session.
 
 The model, effort and mode pickers show each agent's own ids and names: Claude Code's models and efforts from its
 `initialize` reply, Antigravity's from its session. Claude Code reports only its current mode, so corra lists its mode
-ids with Claude Code's own titles. The new-thread page uses the last list it saw for each agent.
+ids with Claude Code's own titles. The new-thread page uses the last list it saw for each agent. A project can set the
+model and effort its new Claude Code threads start with; the new-thread page puts them ahead of the last pick, and
+Antigravity threads don't use them.
 
 A message sent while the agent is mid-turn goes one of two ways. Sent now, it reaches the agent at once: Claude Code
 reads it at its next step, and Antigravity takes it as a second prompt into the running turn; one Antigravity refuses is
@@ -188,7 +190,8 @@ goes back into the composer of the device that pressed Stop. A message the agent
 thread, with Send again.
 
 A background agent that keeps working after a turn ends doesn't open a new turn: its steps join the turn that started it
-and the thread stays idle. Each subagent shows as a row that opens what it was asked, its steps and its result.
+and the thread stays idle. Each subagent is a step in its turn that opens its run, read-only and laid out like a turn:
+what it was asked, its steps and its result.
 Background agents and commands still running are listed at the end of the thread, each with a Stop. A message sent
 mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires windows past their
 reset time: for Claude Code, the runner proxies API requests locally to read `anthropic-ratelimit-unified-*` response

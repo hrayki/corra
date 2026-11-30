@@ -1,5 +1,8 @@
 import { call, state } from './store'
+import Cloud from 'lucide-solid/icons/cloud'
+import Laptop from 'lucide-solid/icons/laptop'
 import { paired } from './catalog'
+import { agoText } from './format'
 import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
 import type { Project } from '../proto/Project'
@@ -14,6 +17,16 @@ const WORD: Partial<Record<MachineStatus, string>> = {
 }
 
 export const machineWord = (m: Machine) => WORD[m.status] ?? m.status
+
+export function machineLook(m: Machine) {
+  return {
+    word: machineWord(m),
+    icon: paired(m.provider) ? Laptop : Cloud,
+    tone: m.status === 'connected' ? 'text-ok' : m.status === 'failed' ? 'text-bad' : 'text-mute',
+  }
+}
+
+export const seenAgo = (ts: number) => `seen ${agoText(ts)}`
 
 export function projectMachine(p: Project): Machine | undefined {
   if (paired(p.provider)) {

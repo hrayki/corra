@@ -29,9 +29,18 @@ export { Markdown }
 const NOTE = '[corra] '
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
-export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean; cwd?: string }) {
-  const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent)))
+export function TurnBlock(props: {
+  thread: string
+  turn: TurnView
+  last: boolean
+  cwd?: string
+  root?: string
+  kids?: Map<string, ItemView[]>
+  readonly?: boolean
+}) {
+  const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent && e.item.parent !== props.root)))
   const children = createMemo(() => {
+    if (props.kids) return props.kids
     const m = new Map<string, ItemView[]>()
     for (const e of props.turn.entries) {
       if (e.type === 'item' && e.item.parent) {
@@ -101,7 +110,8 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
   return (
     <section
       data-turn={props.turn.id}
-      class="group/turn pb-7"
+      tabIndex={-1}
+      class="group/turn pb-7 outline-none"
       style={{ 'content-visibility': props.last || sought() ? 'visible' : 'auto', 'contain-intrinsic-size': 'auto 220px' }}
     >
       <Show
@@ -112,7 +122,7 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
           </div>
         }
       >
-        <UserMessage thread={props.thread} turn={props.turn} />
+        <UserMessage thread={props.thread} turn={props.turn} readonly={props.readonly} />
       </Show>
       <Show when={!done() || top().length > 0}>
         <div class="space-y-3">
@@ -216,21 +226,19 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
       </Show>
       <Show when={done() && top().length > 0 && (props.turn.ended || (firstFold() < 0 && took()))}>
         <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">
-          <Show when={props.turn.ended}>
-            {(ts) => (
-              <time class="num" title={fullTimestamp(ts())}>
-                {timeOfDay(ts())}
-              </time>
-            )}
-          </Show>
           <Show when={firstFold() < 0 && took()}>
-            <Show when={props.turn.ended}>
-              <span>·</span>
-            </Show>
             <span>
               {props.turn.outcome === 'interrupted' ? 'Stopped · ' : ''}
               {took()}
             </span>
+          </Show>
+          <Show when={props.turn.ended}>
+            {(ts) => (
+              <time class={`num ${stamp}`} title={fullTimestamp(ts())}>
+                <Show when={firstFold() < 0 && took()}>· </Show>
+                {timeOfDay(ts())}
+              </time>
+            )}
           </Show>
         </div>
       </Show>
@@ -345,6 +353,8 @@ function CopyButton(props: { text: () => string; label?: string }) {
   )
 }
 
+const stamp = 'transition-opacity duration-100 opacity-0 group-hover/turn:opacity-100 group-focus-within/turn:opacity-100'
+
 const actionRow =
   'flex flex-wrap items-center gap-0.5 transition-opacity duration-100 md:opacity-0 md:group-hover/turn:opacity-100 md:focus-within:opacity-100'
 
@@ -386,7 +396,7 @@ function HubNote(props: { text: string; find?: string }) {
   )
 }
 
-function UserMessage(props: { thread: string; turn: TurnView }) {
+function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean }) {
   const text = () => props.turn.input.find((p) => p.type === 'text') as Extract<InputPart, { type: 'text' }> | undefined
   const texts = () => props.turn.input.filter((p) => p.type === 'text')
   const busy = () => {
@@ -467,7 +477,7 @@ function UserMessage(props: { thread: string; turn: TurnView }) {
           <div class="flex flex-wrap items-center justify-end gap-1.5">
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
-              <Show when={state.threads[props.thread]?.agent !== 'antigravity'}>
+              <Show when={state.threads[props.thread]?.agent !== 'antigravity' && !props.readonly}>
                 <button
                   type="button"
                   class={actionBtn}
@@ -491,7 +501,7 @@ function UserMessage(props: { thread: string; turn: TurnView }) {
               </Show>
             </div>
             <Show when={props.turn.started > 0}>
-              <time class="num pr-0.5 text-[11.5px] text-faint" title={fullTimestamp(props.turn.started)}>
+              <time class={`num pr-0.5 text-[11.5px] text-faint ${stamp}`} title={fullTimestamp(props.turn.started)}>
                 {timeOfDay(props.turn.started)}
               </time>
             </Show>
@@ -525,7 +535,8 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
           const n = e() as { level: string; text: string; ts: number }
           return (
             <div
-              class="flex items-baseline justify-between gap-3 rounded-xl px-3.5 py-2 text-[13px]"
+              tabIndex={-1}
+              class="group/note flex items-baseline justify-between gap-3 rounded-xl px-3.5 py-2 text-[13px] outline-none"
               classList={{
                 'bg-bad/5 text-bad': n.level === 'error' && !isLimit(n.text),
                 'bg-warn/10 text-ink': n.level === 'warning' || (n.level === 'error' && isLimit(n.text)),
@@ -534,7 +545,10 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
             >
               <span class="min-w-0 flex-1">{n.text}</span>
               <Show when={n.ts > 0}>
-                <time class="num shrink-0 text-[11px] text-faint" title={fullTimestamp(n.ts)}>
+                <time
+                  class="num shrink-0 text-[11px] text-faint opacity-0 transition-opacity duration-100 group-hover/note:opacity-100 group-focus/note:opacity-100"
+                  title={fullTimestamp(n.ts)}
+                >
                   {timeOfDay(n.ts)}
                 </time>
               </Show>
@@ -596,7 +610,7 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
           </Show>
           <Show when={props.item.at}>
             {(ts) => (
-              <time class="num pr-0.5 text-[11.5px] text-faint" title={fullTimestamp(ts())}>
+              <time class={`num pr-0.5 text-[11.5px] text-faint ${stamp}`} title={fullTimestamp(ts())}>
                 {timeOfDay(ts())}
               </time>
             )}

@@ -21,6 +21,8 @@ export const AGENT_NAMES: Record<AgentKind, string> = { claude: 'Claude Code', a
 
 const RANKS = ['low', 'medium', 'high', 'xhigh', 'max']
 
+const EFFORTS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max' }
+
 export function normalizeModeId(id: string | undefined): string | undefined {
   return id === 'accept-edits' ? 'acceptEdits' : id
 }
@@ -41,6 +43,8 @@ export function findModel(list: Choice[], id: string | undefined): Choice | unde
     list.find((c) => c.resolved_model === id)
   )
 }
+
+const plain = (id: string | undefined) => (id && /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id)
 
 export type PickerInput = {
   agent: AgentKind
@@ -66,12 +70,14 @@ export function pickerState(p: PickerInput) {
   const stored = normalizeModeId(p.settings.permission_mode) ?? 'default'
   const liveMode = normalizeModeId(p.mode)
   const mode = all.find((m) => m.id === stored) ?? all.find((m) => m.id === liveMode) ?? all[0]
+  const named =
+    model?.id === 'default' ? (p.models.find((c) => c.id !== 'default' && c.resolved_model === model.resolved_model) ?? model) : model
   return {
     model,
-    modelName: model?.name ?? p.settings.model ?? (p.agent === 'claude' ? undefined : p.model) ?? 'Default model',
+    modelName: named?.name ?? plain(p.settings.model ?? (p.agent === 'claude' ? undefined : p.model)) ?? 'Default',
     efforts,
     effort,
-    effortName: efforts.find((c) => c.id === effort)?.name ?? '',
+    effortName: efforts.find((c) => c.id === effort)?.name ?? (efforts.length ? '' : (EFFORTS[effort] ?? plain(effort) ?? '')),
     modes,
     mode,
   }

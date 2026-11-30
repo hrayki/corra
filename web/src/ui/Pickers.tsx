@@ -2,11 +2,15 @@ import { Show, createMemo } from 'solid-js'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
+import ShieldOff from 'lucide-solid/icons/shield-off'
 import { AGENT_NAMES, fitEffort, pickerState } from '../lib/choices'
 import { Menu } from './bits'
 
 const pill =
   'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-line px-2 text-[12.5px] text-mute hover:border-faint hover:text-ink max-md:h-9'
+
+const bypassPill =
+  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-warn/40 bg-warn/10 px-2 text-[12.5px] font-medium text-warn hover:border-warn/70 max-md:h-9'
 
 const choiceKey = (agent: AgentKind, what: 'models' | 'modes' | 'default') => `corra_${agent}_${what}`
 
@@ -57,7 +61,7 @@ export function SettingsPickers(props: {
       <Menu
         label="Permissions"
         side="top"
-        class={pill}
+        class={st().mode.id === 'bypassPermissions' ? bypassPill : pill}
         items={st().modes.map((m) => ({
           label: m.name,
           detail: m.hint,
@@ -65,7 +69,11 @@ export function SettingsPickers(props: {
           onSelect: () => props.onChange({ permission_mode: m.id }),
         }))}
       >
-        <span classList={{ 'text-warn': st().mode.id === 'bypassPermissions' }}>{st().mode.name}</span>
+        <Show when={st().mode.id === 'bypassPermissions'}>
+          <ShieldOff size={12} class="shrink-0" />
+        </Show>
+        <span class="max-md:hidden">{st().mode.name}</span>
+        <span class="md:hidden">{st().mode.name.split(' ')[0]}</span>
       </Menu>
     ),
     model: (

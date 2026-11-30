@@ -276,7 +276,11 @@ impl Hub {
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let mut s = p.settings.clone();
+        let mut s = if agent == AgentKind::Claude {
+            p.settings.clone()
+        } else {
+            AgentSettings::default()
+        };
         s.permission_mode = None;
         s.merge(&settings);
         let now = now_ms();

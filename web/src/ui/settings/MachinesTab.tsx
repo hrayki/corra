@@ -3,7 +3,8 @@ import Laptop from 'lucide-solid/icons/laptop'
 import Cloud from 'lucide-solid/icons/cloud'
 import { call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
-import { ago } from '../../lib/format'
+import { agoText } from '../../lib/format'
+import { machineLook, machineWord, seenAgo } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
 import { Btn, inputClass } from '../bits'
 import { Card, InlineConfirm, Section } from './shared'
@@ -36,7 +37,7 @@ function Machines() {
     parts.push(paired(m.provider) ? 'Paired' : providerLabel(m.provider))
     if (m.project && state.projects[m.project]) parts.push(state.projects[m.project].name)
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
-    parts.push(m.status === 'connected' ? 'awake' : m.status === 'offline' && m.last_seen ? `seen ${ago(m.last_seen)} ago` : m.status)
+    if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
     return parts.join(' · ')
   }
   const updateRunner = async (id: string) => {
@@ -69,15 +70,7 @@ function Machines() {
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2 text-[13.5px] font-medium">
                   <span class="truncate">{m.name}</span>
-                  <span
-                    class="size-1.5 shrink-0 rounded-full"
-                    classList={{
-                      'bg-ok': m.status === 'connected',
-                      'bg-accent pulse': m.status === 'creating' || m.status === 'destroying',
-                      'bg-faint': m.status === 'offline' || m.status === 'asleep',
-                      'bg-bad': m.status === 'failed',
-                    }}
-                  />
+                  <span class={`shrink-0 text-[12px] font-medium ${machineLook(m).tone}`}>{machineWord(m)}</span>
                   <Show when={m.update_pending}>
                     <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
                   </Show>
@@ -225,7 +218,7 @@ function Trash() {
               <div class="min-w-0 flex-1">
                 <div class="truncate text-[13.5px]">{t.title}</div>
                 <div class="text-[12px] text-faint">
-                  {state.projects[t.project]?.name ?? 'No project'} · trashed {ago(t.hidden_at!)} ago
+                  {state.projects[t.project]?.name ?? 'No project'} · trashed {agoText(t.hidden_at!)}
                 </div>
               </div>
               <Btn small onClick={() => void run(call({ op: 'update_thread', thread: t.id, hidden: false }))}>

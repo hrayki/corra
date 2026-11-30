@@ -1,12 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal, type JSX } from 'solid-js'
+import { Dynamic } from 'solid-js/web'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import PanelLeftClose from 'lucide-solid/icons/panel-left-close'
 import Settings from 'lucide-solid/icons/settings'
 import Search from 'lucide-solid/icons/search'
-import Cloud from 'lucide-solid/icons/cloud'
 import KeyRound from 'lucide-solid/icons/key-round'
-import Laptop from 'lucide-solid/icons/laptop'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import Pin from 'lucide-solid/icons/pin'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
@@ -15,7 +14,7 @@ import { state } from '../lib/store'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentIcon, StatusMark, openContextMenu, statusWord } from './bits'
+import { AgentIcon, StatusMark, openContextMenu, statusTone, statusWord } from './bits'
 import { UsageMeter } from './UsagePopover'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
@@ -26,7 +25,7 @@ import { toggleSidebar } from '../lib/layout'
 import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
-import { machineWord, projectMachine } from '../lib/machines'
+import { machineLook, projectMachine } from '../lib/machines'
 
 const FOLDED = 'corra:sidebar-folded'
 const SHOWN = 6
@@ -246,17 +245,12 @@ const hoverBtn =
 
 function MachineTag(props: { m: Machine }) {
   const laptop = () => paired(props.m.provider)
-  const label = () => (laptop() ? props.m.name : machineWord(props.m))
-  const tip = () =>
-    laptop() ? `${props.m.name}: ${machineWord(props.m)}` : `${providerLabel(props.m.provider)} machine: ${machineWord(props.m)}`
+  const look = () => machineLook(props.m)
+  const tip = () => `${laptop() ? props.m.name : `${providerLabel(props.m.provider)} machine`}: ${look().word}`
   return (
-    <span
-      class="flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium"
-      classList={{ 'text-ok': props.m.status === 'connected', 'text-mute': props.m.status !== 'connected' }}
-      title={tip()}
-    >
-      {laptop() ? <Laptop size={13} class="shrink-0" /> : <Cloud size={13} class="shrink-0" />}
-      <span class="truncate">{label()}</span>
+    <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${look().tone}`} title={tip()}>
+      <Dynamic component={look().icon} size={13} class="shrink-0" />
+      <span class="truncate">{laptop() ? props.m.name : look().word}</span>
     </span>
   )
 }
@@ -344,15 +338,6 @@ function Block(props: {
   )
 }
 
-const TONE: Record<Shown, string> = {
-  waiting: 'text-warn',
-  error: 'text-bad',
-  running: 'text-accent',
-  starting: 'text-accent',
-  done: 'text-done',
-  idle: '',
-}
-
 const FLAG: Partial<Record<Shown, string>> = {
   waiting: 'A thread here needs you',
   error: 'A thread here failed',
@@ -392,7 +377,7 @@ function Row(props: { t: Thread; active: boolean; project?: string }) {
         <Show when={word()}>
           <span class="inline-flex shrink-0 items-center gap-1">
             <StatusMark status={shown()} class="-mx-[2px]" />
-            <span class={`font-medium ${TONE[shown()]}`}>{word()}</span>
+            <span class={`font-medium ${statusTone[shown()]}`}>{word()}</span>
           </span>
         </Show>
         <Show when={props.project}>
