@@ -23,8 +23,8 @@ const AGENTS: { id: AgentKind; name: string; hint: string }[] = [
 
 const lastKey = (a: AgentKind) => (a === 'claude' ? 'corra_last_settings' : `corra_last_settings_${a}`)
 
-const lastUsed = (a: AgentKind): AgentSettings =>
-  JSON.parse(localStorage.getItem(lastKey(a)) ?? 'null') ?? { effort: 'high', permission_mode: 'default' }
+const lastMode = (a: AgentKind): string =>
+  (JSON.parse(localStorage.getItem(lastKey(a)) ?? 'null') as AgentSettings | null)?.permission_mode ?? 'default'
 
 export function NewThread(props: { project?: string }) {
   const names = createMemo(() => [...new Set(Object.values(state.projects).map((p) => p.name))].sort((a, b) => a.localeCompare(b)))
@@ -54,12 +54,11 @@ export function NewThread(props: { project?: string }) {
     localStorage.getItem('corra_last_agent') === 'antigravity' ? 'antigravity' : 'claude',
   )
   const [picked, setPicked] = createSignal<AgentSettings>({})
-  const projectDefaults = (): AgentSettings => {
-    const s = target()?.project.settings
-    if (agent() !== 'claude' || !s) return {}
-    return { ...(s.model ? { model: s.model } : {}), ...(s.effort ? { effort: s.effort } : {}) }
+  const projectPick = (): AgentSettings => {
+    const k = target()?.project.picks?.find((x) => x.agent === agent())
+    return { ...(k?.model ? { model: k.model } : {}), ...(k?.effort ? { effort: k.effort } : {}) }
   }
-  const settings = (): AgentSettings => ({ ...lastUsed(agent()), ...projectDefaults(), ...picked() })
+  const settings = (): AgentSettings => ({ permission_mode: lastMode(agent()), ...projectPick(), ...picked() })
   const setAgent = (a: AgentKind) => {
     setAgentRaw(a)
     setPicked({})
@@ -77,7 +76,7 @@ export function NewThread(props: { project?: string }) {
     try {
       localStorage.setItem('corra_last_project', t.project.name)
       localStorage.setItem('corra_last_agent', agent())
-      localStorage.setItem(lastKey(agent()), JSON.stringify({ ...lastUsed(agent()), ...picked() }))
+      localStorage.setItem(lastKey(agent()), JSON.stringify({ permission_mode: settings().permission_mode }))
       const thread = await call<Thread>({
         op: 'create_thread',
         project: t.project.id,

@@ -1095,6 +1095,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         provider: r.get(4)?,
         size: r.get(5)?,
         settings: parse(r.get(6)?),
+        picks: vec![],
         path: r.get(8)?,
         setup: r.get(9)?,
         env: parse(r.get(10)?),

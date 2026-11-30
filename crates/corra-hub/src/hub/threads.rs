@@ -282,12 +282,18 @@ impl Hub {
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let mut s = if agent == AgentKind::Claude {
-            p.settings.clone()
-        } else {
-            AgentSettings::default()
+        let mut s = match self.pick(project, agent) {
+            Some(k) => AgentSettings {
+                model: k.model,
+                effort: k.effort,
+                permission_mode: None,
+            },
+            None if agent == AgentKind::Claude => AgentSettings {
+                permission_mode: None,
+                ..p.settings.clone()
+            },
+            None => AgentSettings::default(),
         };
-        s.permission_mode = None;
         s.merge(&settings);
         let now = now_ms();
         let t = Thread {

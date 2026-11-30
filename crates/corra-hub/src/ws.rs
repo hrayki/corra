@@ -648,6 +648,15 @@ async fn handle_app_call(
             Value::Null
         }
         call @ (AppCall::CreateThread { .. } | AppCall::ForkThread { .. }) => {
+            if let AppCall::CreateThread {
+                project,
+                agent,
+                settings,
+                ..
+            } = &call
+            {
+                hub.record_pick(*project, *agent, settings);
+            }
             let v = exec_call(hub, call).await?;
             if let Some(id) = v["id"].as_str().and_then(|s| s.parse::<ThreadId>().ok())
                 && subs.lock().unwrap().insert(id)
@@ -656,7 +665,23 @@ async fn handle_app_call(
             }
             v
         }
-        other => exec_call(hub, other).await?,
+        other => {
+            if let AppCall::Send {
+                thread,
+                settings: Some(s),
+                ..
+            }
+            | AppCall::UpdateThread {
+                thread,
+                settings: Some(s),
+                ..
+            } = &other
+                && let Ok(Some(t)) = hub.db.thread(*thread)
+            {
+                hub.record_pick(t.project, t.agent, s);
+            }
+            exec_call(hub, other).await?
+        }
     })
 }
 

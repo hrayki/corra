@@ -21,7 +21,6 @@ import { Btn, Menu } from './bits'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
-import { SettingsPickers } from './Pickers'
 import { ThreadLine } from './ThreadLine'
 import { MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
 
@@ -109,13 +108,6 @@ export function ProjectPage(props: { id: string }) {
   const settledCount = createMemo(
     () => Object.values(state.threads).filter((t) => t.project === props.id && !t.hidden_at && t.settled_at).length,
   )
-  const defaults = SettingsPickers({
-    get settings() {
-      return { model: p()?.settings.model, effort: p()?.settings.effort }
-    },
-    agent: 'claude',
-    onChange: (s) => void update({ settings: { ...p()!.settings, ...s } }),
-  })
   const row = 'grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-line px-4 py-3.5 first:border-t-0 sm:grid-cols-[132px_1fr]'
   const label = 'text-[13px] font-medium sm:pt-1'
   const help = 'mt-1.5 text-[12.5px] text-mute'
@@ -485,16 +477,6 @@ export function ProjectPage(props: { id: string }) {
                   </Show>
                 </div>
                 <p class={help}>Saved once in Settings, then attached here. Attaching one for a variable already here swaps it.</p>
-              </div>
-            </div>
-
-            <div class={row}>
-              <span class={label}>Defaults</span>
-              <div>
-                <div class="flex flex-wrap items-center gap-2">{defaults.model}</div>
-                <p class={help}>
-                  New Claude Code threads in {p()!.name} start with this model and effort. Permissions are picked per thread.
-                </p>
               </div>
             </div>
 

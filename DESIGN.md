@@ -186,9 +186,9 @@ next message resumes the same session.
 
 The model, effort and mode pickers show each agent's own ids and names: Claude Code's models and efforts from its
 `initialize` reply, Antigravity's from its session. Claude Code reports only its current mode, so corra lists its mode
-ids with Claude Code's own titles. The new-thread page uses the last list it saw for each agent. A project can set the
-model and effort its new Claude Code threads start with; the new-thread page puts them ahead of the last pick, and
-Antigravity threads don't use them.
+ids with Claude Code's own titles. The new-thread page uses the last list it saw for each agent. A new thread starts
+with the model and effort last set in any thread of its project for that agent, or the agent's own default if none was
+set.
 
 A message sent while the agent is mid-turn goes one of two ways. Sent now, it reaches the agent at once: Claude Code
 reads it at its next step, and Antigravity takes it as a second prompt into the running turn; one Antigravity refuses is
