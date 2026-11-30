@@ -4,7 +4,9 @@ import SquarePen from 'lucide-solid/icons/square-pen'
 import PanelLeftClose from 'lucide-solid/icons/panel-left-close'
 import Settings from 'lucide-solid/icons/settings'
 import Search from 'lucide-solid/icons/search'
-import ChevronRight from 'lucide-solid/icons/chevron-right'
+import Cloud from 'lucide-solid/icons/cloud'
+import KeyRound from 'lucide-solid/icons/key-round'
+import Laptop from 'lucide-solid/icons/laptop'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import Pin from 'lucide-solid/icons/pin'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
@@ -12,6 +14,7 @@ import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import { state } from '../lib/store'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
+import type { Machine } from '../proto/Machine'
 import { AgentIcon, StatusMark, openContextMenu, statusWord } from './bits'
 import { UsageMeter } from './UsagePopover'
 import { threadActions } from './actions'
@@ -22,6 +25,8 @@ import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
 import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
+import { paired, providerLabel } from '../lib/catalog'
+import { machineWord, projectMachine } from '../lib/machines'
 
 const FOLDED = 'corra:sidebar-folded'
 const SHOWN = 6
@@ -124,21 +129,24 @@ export function Sidebar() {
           </button>
         </div>
       </div>
-      <nav class="min-h-0 overflow-y-auto px-2.5 pt-1 pb-4" classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}>
+      <nav
+        class="min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
+        classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}
+      >
         <Show when={pinned().length}>
-          <Group title="Pinned" icon={<Pin size={13.5} />}>
-            <div class="mt-0.5 space-y-1">
-              <For each={pinned()}>{(t) => <Card t={t} active={current() === t.id} project={projectName(t)} />}</For>
-            </div>
-          </Group>
+          <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
+            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={projectName(t)} />}</For>
+          </Block>
         </Show>
         <For each={groups()}>
           {(g) => {
             const open = () => !folded()[g.name]
             const listed = () => (more()[g.name] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t)))
             const hidden = () => g.open.length - listed().length
+            const p = () => hubProject(g.name)
+            const machine = () => (p() ? projectMachine(p()!) : undefined)
             return (
-              <Group
+              <Block
                 title={g.name}
                 folded={!open()}
                 activeCollapsed={!open() && g.hasCurrent}
@@ -146,23 +154,22 @@ export function Sidebar() {
                 flag={open() ? undefined : g.flag}
                 onFold={() => setFolded((f) => ({ ...f, [g.name]: !f[g.name] }))}
                 newHref={`#/new/${encodeURIComponent(g.name)}`}
-                settingsHref={hubProject(g.name) ? `#/project/${hubProject(g.name)!.id}` : undefined}
-                trusted={!!hubProject(g.name)?.trusted}
+                settingsHref={p() ? `#/project/${p()!.id}` : undefined}
+                trusted={!!p()?.trusted}
+                side={<Show when={machine()}>{(m) => <MachineTag m={m()} />}</Show>}
               >
                 <Show when={open()}>
-                  <div class="mt-0.5 space-y-1">
-                    <For each={listed()}>{(t) => <Card t={t} active={current() === t.id} />}</For>
-                  </div>
+                  <For each={listed()}>{(t) => <Row t={t} active={current() === t.id} />}</For>
                   <Show when={hidden() > 0 || more()[g.name]}>
                     <button
-                      class="mt-0.5 flex h-8 w-full items-center rounded-lg px-2.5 text-[12.5px] text-faint hover:text-ink max-md:h-10"
+                      class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
                       onClick={() => setMore((m) => ({ ...m, [g.name]: !m[g.name] }))}
                     >
                       {more()[g.name] ? 'Show fewer' : `Show ${hidden()} more`}
                     </button>
                   </Show>
                 </Show>
-              </Group>
+              </Block>
             )
           }}
         </For>
@@ -174,10 +181,12 @@ export function Sidebar() {
       </nav>
       <Show when={settledOpen()}>
         <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-line">
-          <div class="min-h-0 space-y-1 overflow-y-auto px-2.5 py-2.5">
-            <For each={settled()} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
-              {(t) => <Card t={t} active={current() === t.id} project={projectName(t)} />}
-            </For>
+          <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
+            <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
+              <div class={block}>
+                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={projectName(t)} />}</For>
+              </div>
+            </Show>
           </div>
         </div>
       </Show>
@@ -230,12 +239,31 @@ function HubBadge() {
   )
 }
 
-const hoverBtn =
-  'flex size-7 items-center justify-center rounded-md text-faint opacity-0 group-hover:opacity-100 hover:bg-ink/[0.06] hover:text-ink focus-visible:opacity-100 max-md:opacity-100'
+const block = 'overflow-hidden rounded-xl border border-line bg-raised'
 
-function Group(props: {
+const hoverBtn =
+  'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint opacity-0 group-hover:opacity-100 hover:bg-ink/[0.06] hover:text-ink focus-visible:opacity-100 max-md:opacity-100'
+
+function MachineTag(props: { m: Machine }) {
+  const laptop = () => paired(props.m.provider)
+  const label = () => (laptop() ? props.m.name : machineWord(props.m))
+  const tip = () =>
+    laptop() ? `${props.m.name}: ${machineWord(props.m)}` : `${providerLabel(props.m.provider)} machine: ${machineWord(props.m)}`
+  return (
+    <span
+      class="flex min-w-[13px] shrink-[4] items-center gap-1 overflow-hidden text-[11.5px] font-medium"
+      classList={{ 'text-ok': props.m.status === 'connected', 'text-mute': props.m.status !== 'connected' }}
+      title={tip()}
+    >
+      {laptop() ? <Laptop size={13} class="shrink-0" /> : <Cloud size={13} class="shrink-0" />}
+      <span class="truncate">{label()}</span>
+    </span>
+  )
+}
+
+function Block(props: {
   title: string
-  icon?: JSX.Element
+  side?: JSX.Element
   folded?: boolean
   activeCollapsed?: boolean
   count?: number
@@ -247,46 +275,22 @@ function Group(props: {
   children: JSX.Element
 }) {
   return (
-    <section class="mt-3 first:mt-0">
+    <section class={block}>
       <div
-        class="group flex h-9 items-center gap-1.5 rounded-lg pr-1 pl-2 transition-colors duration-100"
-        classList={{ 'bg-ink/[0.075]': !!props.activeCollapsed }}
+        class="group flex h-9 items-center gap-1.5 pr-1 pl-3"
+        classList={{ 'border-b border-line/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
       >
         <button
-          class="flex min-w-0 flex-1 items-center gap-2 text-left"
+          class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
           aria-expanded={props.onFold ? !props.folded : undefined}
           disabled={!props.onFold}
           onClick={() => props.onFold?.()}
         >
-          <Show
-            when={props.onFold}
-            fallback={
-              <Show when={props.icon}>
-                <span class="flex size-4 shrink-0 items-center justify-center text-faint">{props.icon}</span>
-              </Show>
-            }
-          >
-            <ChevronRight
-              size={13}
-              class="shrink-0 text-faint transition-transform duration-100 group-hover:text-mute"
-              classList={{ 'rotate-90': !props.folded }}
-            />
-          </Show>
-          <span
-            class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] transition-colors duration-100"
-            classList={{
-              'text-ink': !!props.activeCollapsed,
-              'text-mute group-hover:text-ink': !props.activeCollapsed,
-            }}
-          >
-            {props.title}
-          </span>
+          <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
           <Show when={props.trusted}>
-            <span
-              class="shrink-0 text-[11px] font-medium text-warn"
-              title="Manager: the hub's own keys, every repo, and the tools that manage corra"
-            >
-              manager
+            <span class="flex shrink-0 text-warn" title="Manager: the hub's own keys, every repo, and the tools that manage corra">
+              <KeyRound size={12} aria-hidden="true" />
+              <span class="sr-only">Manager</span>
             </span>
           </Show>
           <Show when={props.flag && FLAG[props.flag]}>
@@ -298,9 +302,10 @@ function Group(props: {
             )}
           </Show>
           <Show when={props.count !== undefined}>
-            <span class="num ml-auto pr-1 text-[11.5px] text-faint">{props.count}</span>
+            <span class="num shrink-0 text-[11.5px] text-faint">{props.count}</span>
           </Show>
         </button>
+        {props.side}
         <Show when={props.settingsHref}>
           <a href={props.settingsHref} aria-label={`${props.title}'s settings`} title={`${props.title}'s settings`} class={hoverBtn}>
             <SlidersHorizontal size={13} />
@@ -312,7 +317,7 @@ function Group(props: {
           </a>
         </Show>
       </div>
-      {props.children}
+      <div>{props.children}</div>
     </section>
   )
 }
@@ -332,7 +337,7 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function Card(props: { t: Thread; active: boolean; project?: string }) {
+function Row(props: { t: Thread; active: boolean; project?: string }) {
   const shown = () => shownStatus(props.t.status, unread(props.t), props.active)
   const word = () => (shown() === 'error' && limitedNow(state.usage[props.t.agent]) ? 'Limited' : statusWord[shown()])
   const strong = () => shown() === 'waiting' || shown() === 'done'
@@ -346,12 +351,12 @@ function Card(props: { t: Thread; active: boolean; project?: string }) {
         )
       }
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 flex-col gap-1.5 rounded-lg px-3 py-2.5 transition-colors duration-100 max-md:py-3"
-      classList={{ 'bg-ink/[0.075]': props.active }}
+      class="group/card flex min-w-0 flex-col gap-0.5 border-t border-line/60 px-3 py-2 transition-colors duration-100 first:border-t-0 max-md:py-3"
+      classList={{ 'bg-ink/[0.045]': props.active, 'hover:bg-ink/[0.03]': !props.active }}
       title={props.project ? `${props.t.title} · ${props.project}` : undefined}
     >
       <span
-        class="truncate text-[14.5px] leading-[21px] transition-colors duration-100"
+        class="truncate text-[14px] leading-5 transition-colors duration-100"
         classList={{
           'text-faint group-hover/card:text-mute': !!props.t.settled_at && !props.active,
           'font-medium text-ink': strong() || props.active,
@@ -360,8 +365,8 @@ function Card(props: { t: Thread; active: boolean; project?: string }) {
       >
         {props.t.title}
       </span>
-      <span class="flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px] text-faint">
-        <AgentIcon agent={props.t.agent} size={15} title={AGENT_NAMES[props.t.agent]} />
+      <span class="flex h-[18px] min-w-0 items-center gap-1.5 text-[12px] text-mute">
+        <AgentIcon agent={props.t.agent} size={13} title={AGENT_NAMES[props.t.agent]} />
         <Show when={word()}>
           <span class="inline-flex shrink-0 items-center gap-1">
             <StatusMark status={shown()} class="-mx-[2px]" />
@@ -371,7 +376,7 @@ function Card(props: { t: Thread; active: boolean; project?: string }) {
         <Show when={props.project}>
           <span class="min-w-0 truncate text-faint">{props.project}</span>
         </Show>
-        <span class="num ml-auto shrink-0 text-[12px] text-faint">{ago(props.t.updated_at)}</span>
+        <span class="num ml-auto shrink-0 text-[12px] text-mute">{ago(props.t.updated_at)}</span>
       </span>
     </a>
   )

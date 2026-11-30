@@ -15,6 +15,7 @@ import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn, Menu } from './bits'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
+import { machineWord } from '../lib/machines'
 import { MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, formPill, projectPlaces, type SetupRow } from './ProjectForm'
 
 type RuntimeInfo = {
@@ -72,15 +73,7 @@ export function ProjectPage(props: { id: string }) {
   const status = () => {
     const m = machine()
     if (!m) return 'No machine yet: press Wake or start a thread to make one.'
-    const word = {
-      connected: 'Awake',
-      asleep: 'Asleep',
-      creating: 'Starting',
-      offline: 'Not answering',
-      failed: 'Failed',
-      destroying: 'Being removed',
-    }[m.status as string]
-    const parts = [word ?? m.status]
+    const parts = [machineWord(m)]
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
     if (m.last_seen) parts.push(`seen ${ago(m.last_seen)} ago`)
     return parts.join(' · ')
