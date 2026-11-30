@@ -437,7 +437,7 @@ export function b64bytes(s: string): Uint8Array {
 
 let connGen = 0
 
-function startConn(url: () => string, onRefused?: () => void) {
+function startConn(url: () => string, onRefused?: () => void, onSignedOut?: () => void) {
   conn?.close()
   const gen = ++connGen
   conn = new Conn(
@@ -450,6 +450,7 @@ function startConn(url: () => string, onRefused?: () => void) {
     (s) => {
       if (gen === connGen) setState('conn', s)
     },
+    onSignedOut,
   )
   setState('conn', conn.state())
 }
@@ -467,8 +468,13 @@ export async function boot() {
     return
   }
   if (!auth.signed_in) {
+    localStorage.removeItem('corra_token')
     setState('boot', 'signin')
     return
+  }
+  const signedOut = () => {
+    localStorage.removeItem('corra_token')
+    setState('boot', 'signin')
   }
   startConn(
     () => {
@@ -476,13 +482,17 @@ export async function boot() {
       return `${sameOrigin()}/app${token ? `?token=${encodeURIComponent(token)}` : ''}`
     },
     () => {
-      void fetch('/auth/state', { credentials: 'include' })
+      const token = localStorage.getItem('corra_token')
+      void fetch('/auth/state', { credentials: 'include', headers: token ? { authorization: `Bearer ${token}` } : {} })
         .then((r) => r.json())
         .then((a) => {
-          if (!a.signed_in && !localStorage.getItem('corra_token')) setState('boot', 'signin')
+          if (a.signed_in) return
+          conn?.close()
+          signedOut()
         })
         .catch(() => {})
     },
+    signedOut,
   )
   setState('boot', 'ready')
 }

@@ -29,6 +29,7 @@ pub enum Outbound {
     All(HubToApp),
     Thread(ThreadId, HubToApp),
     Session(String, HubToApp),
+    SignedOut(String),
 }
 
 pub struct RunnerConn {
@@ -85,6 +86,7 @@ pub struct Hub {
     pub git_pending: GitPendingMap,
     pub project_stages: Mutex<HashMap<ProjectId, String>>,
     shutdown: watch::Sender<bool>,
+    removed: watch::Sender<u64>,
     me: Weak<Hub>,
     next_id: AtomicU64,
 }
@@ -129,6 +131,7 @@ impl Hub {
     ) -> HubRef {
         let (apps, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
+        let (removed, _) = watch::channel(0);
         Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
@@ -141,6 +144,7 @@ impl Hub {
             git_pending: Mutex::new(HashMap::new()),
             project_stages: Mutex::new(HashMap::new()),
             shutdown,
+            removed,
             data,
             db,
             runners: Mutex::new(HashMap::new()),
@@ -176,6 +180,21 @@ impl Hub {
 
     pub fn begin_shutdown(&self) {
         let _ = self.shutdown.send(true);
+    }
+
+    pub fn subscribe_removed(&self) -> watch::Receiver<u64> {
+        self.removed.subscribe()
+    }
+
+    pub fn kick_removed(&self) {
+        self.removed.send_modify(|n| *n += 1);
+    }
+
+    pub fn is_removed(&self, machine: MachineId) -> bool {
+        !matches!(
+            self.db.machine(machine),
+            Ok(Some(m)) if !matches!(m.status, MachineStatus::Destroyed | MachineStatus::Destroying)
+        )
     }
 
     pub fn auth_machine_token(&self, token: &str) -> Result<Option<MachineAuth>> {

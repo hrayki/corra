@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use corra_proto::*;
 
-use crate::hub::Hub;
+use crate::hub::{Hub, hash_token, new_token};
 
 fn idle_ms() -> i64 {
     std::env::var("CORRA_IDLE_MINUTES")
@@ -335,6 +335,43 @@ async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
     settle_threads(hub, machine, notice);
     hub.activity.lock().unwrap().remove(&machine);
     hub.compact_woke.lock().unwrap().remove(&machine);
+}
+
+pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
+    let m = hub
+        .db
+        .machine(machine)?
+        .ok_or_else(|| anyhow!("no such machine"))?;
+    if matches!(
+        m.status,
+        MachineStatus::Destroyed | MachineStatus::Destroying
+    ) {
+        anyhow::bail!("{} is already removed", m.name);
+    }
+    if !hub
+        .providers
+        .get(&m.provider)
+        .is_some_and(|p| !p.creates_machines())
+    {
+        anyhow::bail!("{} isn't a paired machine", m.name);
+    }
+    stop_sessions(hub, machine).await;
+    hub.db
+        .set_machine_token(machine, &hash_token(&new_token("removed")))?;
+    hub.db
+        .set_machine_status(machine, MachineStatus::Destroyed)?;
+    let _ = hub.secrets.delete(&format!("machine_token.{machine}"));
+    hub.kick_removed();
+    hub.publish_machine(machine);
+    settle_threads(
+        hub,
+        machine,
+        Some("Its machine was removed from corra, so the agent stopped."),
+    );
+    hub.activity.lock().unwrap().remove(&machine);
+    hub.compact_woke.lock().unwrap().remove(&machine);
+    tracing::info!(machine = %m.name, "removed a paired machine");
+    Ok(())
 }
 
 pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {

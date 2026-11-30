@@ -25,7 +25,7 @@ export function Gate(props: { onDone: () => void }) {
       setBusy(false)
     }
   }
-  const pair = run(() => pairDevice(code(), navigator.userAgent.slice(0, 60)))
+  const pair = run(() => pairDevice(code()))
   const signIn = run(() => signInWithKey(key()))
   onMount(() => {
     if (codeFromHash()) void pair()
@@ -73,7 +73,7 @@ export function Gate(props: { onDone: () => void }) {
           <Match when={mode() === 'pair'}>
             <h1 class="text-[20px] font-semibold tracking-tight">Pair this device</h1>
             <p class="mt-1.5 text-[13.5px] text-mute">
-              On a device that's signed in, open Settings and make a pairing code. Scan its QR code, or type the code here.
+              On a device that's signed in, open Settings and press Add a device. Scan its QR code, or type the code here.
             </p>
             <input
               class={`${inputClass} mt-5 h-10 w-full font-mono tracking-[0.3em] uppercase`}

@@ -1,5 +1,10 @@
-import { For, Show, createEffect, createResource, createSignal, on, onCleanup, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createResource, createSignal, on, onCleanup, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
+import Smartphone from 'lucide-solid/icons/smartphone'
+import Tablet from 'lucide-solid/icons/tablet'
+import Laptop from 'lucide-solid/icons/laptop'
+import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
+import QrCode from 'lucide-solid/icons/qr-code'
 import Bell from 'lucide-solid/icons/bell'
 import Server from 'lucide-solid/icons/server'
 import History from 'lucide-solid/icons/rotate-ccw-clock'
@@ -10,7 +15,7 @@ import { renderSVG } from 'uqr'
 import { call, state, updateSettings } from '../../lib/store'
 import { newPairingCode, signOut } from '../../lib/auth'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
-import { ago } from '../../lib/format'
+import { agoText } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import type { HubVersion } from '../../proto/HubVersion'
@@ -464,7 +469,46 @@ function Version() {
   )
 }
 
-type SessionRow = { id: string; kind: string; name: string; created: number; expires: number; push?: boolean }
+type SessionRow = {
+  id: string
+  current: boolean
+  method: 'key' | 'pair' | 'cli'
+  title: string
+  form?: 'phone' | 'tablet' | 'desktop' | null
+  created: number
+  used?: number | null
+  expires: number
+  push?: boolean
+}
+
+const METHODS: Record<SessionRow['method'], string> = {
+  key: 'Signed in with the key',
+  pair: 'Paired with a code',
+  cli: 'Added on the hub',
+}
+
+function DeviceIcon(props: { form?: SessionRow['form'] }) {
+  return (
+    <Switch fallback={<MonitorSmartphone size={15} />}>
+      <Match when={props.form === 'phone'}>
+        <Smartphone size={15} />
+      </Match>
+      <Match when={props.form === 'tablet'}>
+        <Tablet size={15} />
+      </Match>
+      <Match when={props.form === 'desktop'}>
+        <Laptop size={15} />
+      </Match>
+    </Switch>
+  )
+}
+
+function sessionDetail(s: SessionRow): string {
+  const parts = [METHODS[s.method] ?? 'Signed in', agoText(s.created)]
+  if (s.used && !s.current) parts.push(`last used ${agoText(s.used)}`)
+  if (s.push) parts.push('notifications on')
+  return parts.join(' · ')
+}
 
 function Devices() {
   const [code, setCode] = createSignal('')
@@ -473,59 +517,75 @@ function Devices() {
     () => state.conn === 'open',
     (up) => (up ? call<SessionRow[]>({ op: 'sessions' }) : Promise.resolve([] as SessionRow[])),
   )
-  const label = (s: SessionRow) => (s.kind === 'device' ? s.name || 'A device' : 'A browser')
+  const addDevice = async () => {
+    setError('')
+    try {
+      setCode(await newPairingCode())
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  const signOutHere = () => signOut().then(() => location.reload())
   return (
-    <Section title="Devices & sessions" hint="Pair a phone with a one-time code, or sign out any browser or device connected to this hub.">
+    <Section title="Devices & sessions" hint="Browsers and devices signed in to this hub. Signing one out also ends its notifications.">
       <Card>
-        <div class="px-3.5 py-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <Btn
-              onClick={async () => {
-                setError('')
-                try {
-                  setCode(await newPairingCode())
-                } catch (e) {
-                  setError((e as Error).message)
-                }
-              }}
-            >
-              Make a pairing code
-            </Btn>
-            <Show when={code()}>
-              <span class="num font-mono text-[18px] tracking-[0.3em]">{code()}</span>
-            </Show>
-            <div class="flex-1" />
-            <Btn kind="ghost" onClick={() => void signOut().then(() => location.reload())}>
-              Sign out this browser
-            </Btn>
-          </div>
-          <Show when={code()}>
-            <div
-              class="mt-4 size-44 rounded-xl bg-white p-2.5 text-black [&_svg]:size-full"
-              innerHTML={renderSVG(`${location.origin}/#/pair/${code()}`, { border: 0, pixelSize: 6 })}
-            />
-          </Show>
-        </div>
-        <For each={sessions() ?? []}>
+        <For each={sessions() ?? []} fallback={<p class="px-3.5 py-3 text-[13px] text-mute">{sessions.loading ? 'Loading…' : 'None.'}</p>}>
           {(s) => (
             <div class="flex items-center gap-3 px-3.5 py-2.5">
+              <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
+                <DeviceIcon form={s.form} />
+              </span>
               <div class="min-w-0 flex-1">
-                <div class="truncate text-[13.5px]">{label(s)}</div>
-                <div class="text-[12.5px] text-mute">
-                  Signed in {ago(s.created)}
-                  {s.push ? ' · notifications on' : ''}
+                <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span class="min-w-0 truncate text-[13.5px] font-medium">{s.title}</span>
+                  <Show when={s.current}>
+                    <span class="shrink-0 rounded-md bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent">This device</span>
+                  </Show>
                 </div>
+                <div class="text-[12.5px] text-mute">{sessionDetail(s)}</div>
               </div>
               <InlineConfirm
                 label="Sign out"
                 confirmLabel="Sign out"
                 danger
-                onConfirm={() => call({ op: 'revoke_session', session: s.id }).then(() => refetch())}
+                class="max-md:h-10"
+                onConfirm={() =>
+                  (s.current ? signOutHere() : call({ op: 'revoke_session', session: s.id }).then(() => refetch())).catch((e) =>
+                    setError((e as Error).message),
+                  )
+                }
               />
             </div>
           )}
         </For>
       </Card>
+      <Show
+        when={code()}
+        fallback={
+          <Btn small kind="ghost" class="mt-2 -ml-2.5 max-md:h-10" onClick={() => void addDevice()}>
+            <QrCode size={14} />
+            Add a device
+          </Btn>
+        }
+      >
+        <div class="mt-3 flex flex-wrap items-center gap-4 rounded-xl border border-line px-3.5 py-3.5">
+          <div
+            class="size-36 shrink-0 rounded-lg bg-white p-2 text-black [&_svg]:size-full"
+            innerHTML={renderSVG(`${location.origin}/#/pair/${code()}`, { border: 0, pixelSize: 6 })}
+          />
+          <div class="min-w-0 flex-1 basis-56">
+            <div class="text-[13.5px] font-medium">Add a device</div>
+            <p class="mt-1 text-[12.5px] text-mute">
+              Scan this with the phone's camera, or open corra on it, choose Use a pairing code and type the code. It works once, within 10
+              minutes.
+            </p>
+            <div class="num mt-2.5 font-mono text-[18px] tracking-[0.3em]">{code()}</div>
+            <Btn small kind="ghost" class="mt-2 -ml-2.5 max-md:h-10" onClick={() => (setCode(''), void refetch())}>
+              Done
+            </Btn>
+          </div>
+        </div>
+      </Show>
       <Show when={error()}>
         <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
       </Show>

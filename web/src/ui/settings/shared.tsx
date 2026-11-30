@@ -34,6 +34,8 @@ export function InlineConfirm(props: {
   danger?: boolean
   disabled?: boolean
   icon?: JSX.Element
+  class?: string
+  title?: string
   onConfirm: () => Promise<unknown> | void
 }) {
   const [asking, setAsking] = createSignal(false)
@@ -55,7 +57,7 @@ export function InlineConfirm(props: {
         <Show
           when={props.icon}
           fallback={
-            <Btn small kind="ghost" disabled={props.disabled} onClick={() => setAsking(true)}>
+            <Btn small kind="ghost" class={props.class} title={props.title} disabled={props.disabled} onClick={() => setAsking(true)}>
               {props.label}
             </Btn>
           }
@@ -67,10 +69,10 @@ export function InlineConfirm(props: {
       }
     >
       <span class="inline-flex items-center gap-1">
-        <Btn small kind={props.danger ? 'danger' : 'primary'} disabled={busy()} onClick={() => void go()}>
+        <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
           {busy() ? '…' : (props.confirmLabel ?? props.label)}
         </Btn>
-        <Btn small kind="ghost" disabled={busy()} onClick={() => setAsking(false)}>
+        <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => setAsking(false)}>
           Cancel
         </Btn>
       </span>

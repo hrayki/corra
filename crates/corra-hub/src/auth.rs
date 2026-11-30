@@ -13,7 +13,7 @@ use corra_proto::now_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::hub::{HubRef, hash_token, new_token};
+use crate::hub::{HubRef, Outbound, hash_token, new_token};
 
 const COOKIE: &str = "corra_session";
 const SESSION_DAYS: i64 = 365;
@@ -149,7 +149,7 @@ pub fn session_valid(hub: &HubRef, token: &str) -> bool {
     }
 }
 
-pub fn list_sessions(hub: &HubRef) -> Result<Value> {
+pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
     let mut out = vec![];
     for key in hub.db.kv_keys("session:")? {
         let Some(v) = hub.db.kv_get(&key)? else {
@@ -162,25 +162,56 @@ pub fn list_sessions(hub: &HubRef) -> Result<Value> {
             let _ = crate::notify::unsubscribe(hub, id);
             continue;
         }
+        let d = describe_session(&v);
         out.push(json!({
             "id": id,
+            "current": current == Some(id),
             "push": crate::notify::subscribed(hub, id),
-            "kind": v["kind"],
-            "name": v["name"],
+            "method": d.method,
+            "title": d.title,
+            "form": d.form,
             "created": v["created"],
+            "used": v["used"],
             "expires": v["expires"],
         }));
     }
-    out.sort_by_key(|v| -v["created"].as_i64().unwrap_or(0));
+    out.sort_by_key(|v| {
+        (
+            !v["current"].as_bool().unwrap_or(false),
+            -v["created"].as_i64().unwrap_or(0),
+        )
+    });
     Ok(json!(out))
+}
+
+pub fn session_exists(hub: &HubRef, id: &str) -> bool {
+    matches!(hub.db.kv_get(&format!("session:{id}")), Ok(Some(_)))
+}
+
+pub fn touch_session(hub: &HubRef, id: &str) {
+    let key = format!("session:{id}");
+    let Ok(Some(v)) = hub.db.kv_get(&key) else {
+        return;
+    };
+    let Ok(mut v) = serde_json::from_str::<Value>(&v) else {
+        return;
+    };
+    v["used"] = json!(now_ms());
+    let _ = hub.db.kv_set(&key, &v.to_string());
+}
+
+fn end_session(hub: &HubRef, id: &str) -> Result<()> {
+    let _ = crate::notify::unsubscribe(hub, id);
+    hub.db.kv_delete(&format!("session:{id}"))?;
+    hub.publish(Outbound::SignedOut(id.to_string()));
+    Ok(())
 }
 
 pub fn revoke_session(hub: &HubRef, id: &str) -> Result<()> {
     if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         anyhow::bail!("no such session");
     }
-    let _ = crate::notify::unsubscribe(hub, id);
-    hub.db.kv_delete(&format!("session:{id}"))
+    end_session(hub, id)
 }
 
 pub fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
@@ -188,26 +219,157 @@ pub fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
     let expires = now_ms() + SESSION_DAYS * 86_400_000;
     db.kv_set(
         &format!("session:{}", hash_token(&token)),
-        &json!({ "kind": "device", "name": name, "created": now_ms(), "expires": expires })
-            .to_string(),
+        &json!({
+            "kind": "device",
+            "method": "cli",
+            "name": name,
+            "created": now_ms(),
+            "expires": expires,
+        })
+        .to_string(),
     )?;
     Ok(token)
 }
 
-fn create_session(hub: &HubRef, kind: &str, name: &str) -> Result<String> {
+fn create_session(
+    hub: &HubRef,
+    kind: &str,
+    method: &str,
+    name: &str,
+    ua: Option<&str>,
+) -> Result<String> {
     let name: String = name
         .trim()
         .chars()
         .filter(|c| !c.is_control())
         .take(80)
         .collect();
+    let device = ua.map(parse_ua).unwrap_or_default();
     let token = new_token("cs");
     let expires = now_ms() + SESSION_DAYS * 86_400_000;
     hub.db.kv_set(
         &format!("session:{}", hash_token(&token)),
-        &json!({ "kind": kind, "name": name, "created": now_ms(), "expires": expires }).to_string(),
+        &json!({
+            "kind": kind,
+            "method": method,
+            "name": name,
+            "browser": device.browser,
+            "os": device.os,
+            "form": device.form,
+            "created": now_ms(),
+            "expires": expires,
+        })
+        .to_string(),
     )?;
     Ok(token)
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct UaDevice {
+    pub browser: Option<&'static str>,
+    pub os: Option<&'static str>,
+    pub form: Option<&'static str>,
+}
+
+pub fn parse_ua(ua: &str) -> UaDevice {
+    let has = |s: &str| ua.contains(s);
+    let full = has("Chrome/") || has("Firefox/") || has("Safari/") || has("Mobile");
+    let (os, form) = if has("iPhone") || has("iPod") {
+        (Some("iPhone"), Some("phone"))
+    } else if has("iPad") {
+        (Some("iPad"), Some("tablet"))
+    } else if has("Android") {
+        let tablet = full && !has("Mobile");
+        (
+            Some("Android"),
+            Some(if tablet { "tablet" } else { "phone" }),
+        )
+    } else if has("CrOS") {
+        (Some("ChromeOS"), Some("desktop"))
+    } else if has("Windows") {
+        (Some("Windows"), Some("desktop"))
+    } else if has("Macintosh") || has("Mac OS X") {
+        (Some("macOS"), Some("desktop"))
+    } else if has("Linux") || has("X11") {
+        (Some("Linux"), Some("desktop"))
+    } else {
+        (None, None)
+    };
+    let ios = matches!(os, Some("iPhone" | "iPad"));
+    let browser = if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
+        Some("Edge")
+    } else if has("OPR/") || has("OPiOS/") {
+        Some("Opera")
+    } else if has("SamsungBrowser/") {
+        Some("Samsung Internet")
+    } else if has("Firefox/") || has("FxiOS/") {
+        Some("Firefox")
+    } else if has("CriOS/") || has("Chrome/") || has("Chromium/") {
+        Some("Chrome")
+    } else if has("Safari/") || (ios && has("AppleWebKit/")) {
+        Some("Safari")
+    } else {
+        None
+    };
+    UaDevice { browser, os, form }
+}
+
+pub struct SessionLook {
+    pub method: &'static str,
+    pub title: String,
+    pub form: Option<String>,
+}
+
+pub fn describe_session(v: &Value) -> SessionLook {
+    let s = |k: &str| v[k].as_str().filter(|x| !x.is_empty()).map(str::to_string);
+    let name = s("name").unwrap_or_default();
+    let raw_ua = name.starts_with("Mozilla/");
+    let method = match v["method"].as_str() {
+        Some("key") => "key",
+        Some("pair") => "pair",
+        Some("cli") => "cli",
+        _ if v["kind"] == "browser" => "key",
+        _ if raw_ua => "pair",
+        _ => "cli",
+    };
+    let (mut browser, mut os, mut form) = (s("browser"), s("os"), s("form"));
+    if browser.is_none() && os.is_none() {
+        if raw_ua {
+            let d = parse_ua(&name);
+            browser = d.browser.map(String::from);
+            os = d.os.map(String::from);
+            form = d.form.map(String::from);
+        } else if v["kind"] == "browser"
+            && let Some((b, o)) = name.split_once(" on ")
+        {
+            browser = Some(b.to_string()).filter(|b| b != "a browser");
+            os = match o {
+                "unknown system" => None,
+                "Mac OS" => Some("macOS".into()),
+                o => Some(o.to_string()),
+            };
+            form = os.as_deref().map(|o| {
+                match o {
+                    "iPhone" | "Android" => "phone",
+                    _ => "desktop",
+                }
+                .to_string()
+            });
+        }
+    }
+    let title = match (&browser, &os) {
+        _ if v["kind"] == "device" && !raw_ua && !name.is_empty() => name.clone(),
+        (Some(b), Some(o)) => format!("{b} on {o}"),
+        (None, Some(o)) => o.clone(),
+        (Some(b), None) => b.clone(),
+        (None, None) if method == "key" => "A browser".into(),
+        (None, None) => "A device".into(),
+    };
+    SessionLook {
+        method,
+        title,
+        form,
+    }
 }
 
 fn session_cookie(auth: &Auth, token: String) -> Cookie<'static> {
@@ -290,19 +452,15 @@ pub async fn key_login(
         s.auth.failed(&client);
         return err(StatusCode::UNAUTHORIZED, "That isn't the hub's key.");
     }
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
     if let Some(name) = body.device {
         let name: String = name.chars().take(60).collect();
-        return match create_session(&s.hub, "device", &name) {
+        return match create_session(&s.hub, "device", "key", &name, ua) {
             Ok(t) => Json(json!({ "token": t })).into_response(),
             Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
     }
-    let name = headers
-        .get("user-agent")
-        .and_then(|v| v.to_str().ok())
-        .map(browser_name)
-        .unwrap_or_else(|| "a browser".into());
-    match create_session(&s.hub, "browser", &name) {
+    match create_session(&s.hub, "browser", "key", "", ua) {
         Ok(t) => (
             jar.add(session_cookie(&s.auth, t)),
             Json(json!({ "ok": true })),
@@ -312,24 +470,19 @@ pub async fn key_login(
     }
 }
 
-fn browser_name(ua: &str) -> String {
-    let os = ["Android", "iPhone", "Mac OS", "Windows", "Linux"]
+pub async fn logout(State(s): State<AppState>, jar: CookieJar, headers: HeaderMap) -> Response {
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    for token in [jar.get(COOKIE).map(|c| c.value()), bearer]
         .into_iter()
-        .find(|o| ua.contains(o))
-        .unwrap_or("unknown system");
-    let app = ["Firefox", "Edg", "Chrome", "Safari"]
-        .into_iter()
-        .find(|b| ua.contains(b))
-        .map(|b| if b == "Edg" { "Edge" } else { b })
-        .unwrap_or("a browser");
-    format!("{app} on {os}")
-}
-
-pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> Response {
-    if let Some(c) = jar.get(COOKIE) {
-        let id = hash_token(c.value());
-        let _ = s.hub.db.kv_delete(&format!("session:{id}"));
-        let _ = crate::notify::unsubscribe(&s.hub, &id);
+        .flatten()
+    {
+        let id = hash_token(token);
+        if session_exists(&s.hub, &id) {
+            let _ = end_session(&s.hub, &id);
+        }
     }
     (
         jar.remove(Cookie::build((COOKIE, "")).path("/").build()),
@@ -357,7 +510,6 @@ pub async fn pair_start(State(s): State<AppState>, jar: CookieJar, headers: Head
 #[derive(Deserialize)]
 pub struct PairFinish {
     code: String,
-    name: String,
 }
 
 pub async fn pair_finish(
@@ -382,8 +534,124 @@ pub async fn pair_finish(
             "That code isn't valid or has expired.",
         );
     }
-    match create_session(&s.hub, "device", &body.name) {
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
+    match create_session(&s.hub, "device", "pair", "", ua) {
         Ok(t) => Json(json!({ "token": t })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn look(
+        ua: &str,
+    ) -> (
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<&'static str>,
+    ) {
+        let d = parse_ua(ua);
+        (d.browser, d.os, d.form)
+    }
+
+    #[test]
+    fn real_user_agents_name_their_browser_and_system() {
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            (Some("Chrome"), Some("Linux"), Some("desktop"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+            ),
+            (Some("Safari"), Some("iPhone"), Some("phone"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1"
+            ),
+            (Some("Chrome"), Some("iPhone"), Some("phone"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+            ),
+            (Some("Safari"), Some("iPhone"), Some("phone"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            ),
+            (Some("Chrome"), Some("Android"), Some("phone"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            (Some("Chrome"), Some("Android"), Some("tablet"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (Linux; Android 14; SAMSUNG SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36"
+            ),
+            (Some("Samsung Internet"), Some("Android"), Some("phone"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
+            ),
+            (Some("Safari"), Some("macOS"), Some("desktop"))
+        );
+        assert_eq!(
+            look(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+            ),
+            (Some("Edge"), Some("Windows"), Some("desktop"))
+        );
+        assert_eq!(
+            look("Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"),
+            (Some("Firefox"), Some("Linux"), Some("desktop"))
+        );
+        assert_eq!(look("curl/8.5.0"), (None, None, None));
+    }
+
+    #[test]
+    fn sessions_from_before_the_method_was_stored_still_read() {
+        let old = |v: Value| {
+            let d = describe_session(&v);
+            (d.method, d.title, d.form)
+        };
+        assert_eq!(
+            old(json!({ "kind": "browser", "name": "Chrome on Linux" })),
+            ("key", "Chrome on Linux".into(), Some("desktop".into()))
+        );
+        assert_eq!(
+            old(json!({ "kind": "browser", "name": "Safari on Mac OS" })),
+            ("key", "Safari on macOS".into(), Some("desktop".into()))
+        );
+        assert_eq!(
+            old(json!({ "kind": "browser", "name": "a browser on unknown system" })),
+            ("key", "A browser".into(), None)
+        );
+        assert_eq!(
+            old(
+                json!({ "kind": "device", "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple" })
+            ),
+            ("pair", "iPhone".into(), Some("phone".into()))
+        );
+        assert_eq!(
+            old(
+                json!({ "kind": "device", "name": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML" })
+            ),
+            ("pair", "Android".into(), Some("phone".into()))
+        );
+        assert_eq!(
+            old(json!({ "kind": "device", "name": "pixel" })),
+            ("cli", "pixel".into(), None)
+        );
     }
 }

@@ -7,7 +7,7 @@ class FakeSocket {
   readyState = 0
   sent: string[] = []
   onopen?: () => void
-  onclose?: () => void
+  onclose?: (ev?: { code: number }) => void
   onmessage?: (ev: { data: string }) => void
   constructor() {
     FakeSocket.all.push(this)
@@ -20,9 +20,9 @@ class FakeSocket {
     this.readyState = 1
     this.onopen?.()
   }
-  drop() {
+  drop(code = 1006) {
     this.readyState = 3
-    this.onclose?.()
+    this.onclose?.({ code })
   }
   reply(id: number, ok: unknown) {
     this.onmessage?.({ data: JSON.stringify({ t: 'reply', id, ok }) })
@@ -113,5 +113,30 @@ test('onState reports connection transitions without firing synchronously during
   latest().open()
   assert.deepEqual(seen, ['open:open', 'closed:closed', 'connecting:connecting', 'open:open'])
   conn.close()
+  mock.timers.reset()
+})
+
+test('a close saying the session was signed out stops reconnecting and fails what was waiting', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  let signedOut = 0
+  let refused = 0
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+    () => refused++,
+    undefined,
+    () => signedOut++,
+  )
+  latest().open()
+  const waiting = conn.call({ op: 'sessions' })
+  latest().drop(4401)
+  await assert.rejects(waiting)
+  mock.timers.tick(60_000)
+  assert.equal(FakeSocket.all.length, 1)
+  assert.equal(signedOut, 1)
+  assert.equal(refused, 0)
+  assert.equal(conn.state(), 'closed')
   mock.timers.reset()
 })
