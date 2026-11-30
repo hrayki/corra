@@ -74,3 +74,24 @@ export function inside(cwd: string, path: string): string {
   if (root && path.startsWith(root + '/')) return path.slice(root.length + 1)
   return path
 }
+
+export function filesEndingIn(files: string[], path: string): string[] {
+  const rel = path.replace(/^\.\//, '')
+  if (!rel || /^(\/|~|\.\.\/)/.test(rel)) return []
+  return files.filter((f) => f === rel || f.endsWith('/' + rel))
+}
+
+export function rankFiles(files: string[], query: string, limit = 50): string[] {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return []
+  const last = terms[terms.length - 1]
+  const hits: [number, number, string][] = []
+  for (const f of files) {
+    const l = f.toLowerCase()
+    if (!terms.every((t) => l.includes(t))) continue
+    const base = l.slice(l.lastIndexOf('/') + 1)
+    hits.push([base === last ? 0 : base.startsWith(last) ? 1 : base.includes(last) ? 2 : 3, f.length, f])
+  }
+  hits.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]))
+  return hits.slice(0, limit).map((h) => h[2])
+}

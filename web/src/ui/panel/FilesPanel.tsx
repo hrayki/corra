@@ -1,9 +1,12 @@
-import { For, Match, Show, Switch, createEffect, createResource, createSignal, on } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
+import ArrowLeft from 'lucide-solid/icons/arrow-left'
+import ChevronRight from 'lucide-solid/icons/chevron-right'
 import FileIcon from 'lucide-solid/icons/file'
 import FolderIcon from 'lucide-solid/icons/folder'
+import Search from 'lucide-solid/icons/search'
 import { call, state } from '../../lib/store'
 import { panel } from '../../lib/panel'
-import { inside } from '../../lib/filelinks'
+import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { providerOf } from '../../lib/catalog'
 import { CodeBlock } from '../tools'
 import { Markdown } from '../Markdown'
@@ -14,10 +17,22 @@ type Opened = { path: string; line?: number; find?: boolean }
 
 export function FilesPanel(props: { thread: string }) {
   const [open, setOpen] = createSignal<Opened | null>(null)
+  const [shown, setShown] = createSignal<string | null>(null)
   const [selected, setSelected] = createSignal<string | null>(null)
+  const [reading, setReading] = createSignal(false)
+  const [q, setQ] = createSignal('')
   const show = (o: Opened) => {
-    setOpen(o)
+    if (o.line !== undefined || (o.path !== shown() && o.path !== open()?.path)) {
+      setOpen(o)
+      setShown(null)
+    }
     setSelected(o.path)
+    setReading(true)
+  }
+  const reveal = (dir: string) => {
+    setQ('')
+    setSelected(dir)
+    setReading(false)
   }
   const connected = () => machineOf(props.thread)?.status === 'connected'
   const makes = () => !!providerOf(projectOf(props.thread)?.provider)?.creates_machines
@@ -26,28 +41,170 @@ export function FilesPanel(props: { thread: string }) {
       if (p?.kind === 'files' && p.path) show({ path: inside(state.threads[props.thread]?.cwd ?? '', p.path), line: p.line, find: true })
     }),
   )
+  const away = 'invisible pointer-events-none'
   return (
     <Show when={!makes() || connected()} fallback={<WakeNotice thread={props.thread} />}>
-      <div class="flex h-full max-sm:flex-col">
-        <div class="w-56 shrink-0 overflow-auto border-line py-1.5 max-sm:max-h-48 max-sm:w-full max-sm:border-b sm:border-r">
-          <Dir thread={props.thread} path="" depth={0} onOpen={(path) => show({ path })} selected={selected()} />
+      <div class="relative h-full">
+        <div class="absolute inset-0 flex flex-col" classList={{ [away]: reading() }}>
+          <FindBox thread={props.thread} q={q()} setQ={setQ} onOpen={(path) => show({ path })} />
+          <div class="min-h-0 flex-1 overflow-auto py-1.5" classList={{ hidden: !!q().trim() }}>
+            <Dir thread={props.thread} path="" depth={0} onOpen={(path) => show({ path })} selected={selected()} />
+          </div>
         </div>
-        <div class="min-w-0 flex-1 overflow-auto">
-          <Show when={open()} fallback={<p class="p-5 text-[13px] text-mute">Pick a file to read it.</p>} keyed>
-            {(o) => (
+        <Show when={open()} keyed>
+          {(o) => (
+            <div class="absolute inset-0 overflow-auto" classList={{ [away]: !reading() }}>
               <FileView
                 thread={props.thread}
                 path={o.path}
                 line={o.line}
                 find={o.find}
-                onShown={setSelected}
+                onShown={(path) => {
+                  setShown(path)
+                  setSelected(path)
+                }}
                 onPick={(path) => show({ path, line: o.line })}
+                onBack={() => setReading(false)}
+                onReveal={reveal}
               />
-            )}
-          </Show>
-        </div>
+            </div>
+          )}
+        </Show>
       </div>
     </Show>
+  )
+}
+
+async function projectFiles(thread: string): Promise<string[]> {
+  const repos = ['.', ...(projectOf(thread)?.repos.map((r) => r.name) ?? [])]
+  const lists = await Promise.all(
+    repos.map((repo) =>
+      call<{ code: number; stdout: string }>({ op: 'git', thread, repo, args: ['ls-files', '--cached', '--others', '--exclude-standard'] })
+        .then((r) => (r.code === 0 ? r.stdout.split('\n').filter(Boolean) : []).map((f) => (repo === '.' ? f : `${repo}/${f}`)))
+        .catch(() => [] as string[]),
+    ),
+  )
+  return [...new Set(lists.flat())].sort()
+}
+
+function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; onOpen: (path: string) => void }) {
+  const [want, setWant] = createSignal(false)
+  const [files, { refetch }] = createResource(
+    () => (want() ? props.thread : false),
+    (t) => projectFiles(t as string),
+  )
+  const results = createMemo(() => rankFiles(files() ?? [], props.q))
+  const [active, setActive] = createSignal(0)
+  createEffect(on(results, () => setActive(0)))
+  const key = (e: KeyboardEvent) => {
+    const n = results().length
+    if (e.key === 'ArrowDown' && n) setActive((active() + 1) % n)
+    else if (e.key === 'ArrowUp' && n) setActive((active() - 1 + n) % n)
+    else if (e.key === 'Enter' && results()[active()]) props.onOpen(results()[active()])
+    else if (e.key === 'Escape' && props.q) props.setQ('')
+    else return
+    e.preventDefault()
+  }
+  return (
+    <>
+      <div class="shrink-0 px-2.5 pt-2.5 pb-1">
+        <div class="flex h-8 items-center gap-2 rounded-lg bg-ink/[0.045] px-2.5 text-mute focus-within:bg-ink/[0.075]">
+          <Search size={13} class="shrink-0" />
+          <input
+            aria-label="Find a file"
+            placeholder="Find a file"
+            class="min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-faint"
+            value={props.q}
+            onInput={(e) => props.setQ(e.currentTarget.value)}
+            onFocus={() => (want() ? void refetch() : setWant(true))}
+            onKeyDown={key}
+          />
+        </div>
+      </div>
+      <Show when={props.q.trim()}>
+        <div class="min-h-0 flex-1 overflow-auto py-1.5">
+          <For
+            each={results()}
+            fallback={
+              <p class="px-3 py-1.5 text-[12.5px] text-faint">
+                {files.loading ? 'Loading' : files.error ? String((files.error as Error).message) : 'No files match.'}
+              </p>
+            }
+          >
+            {(path, i) => {
+              const slash = path.lastIndexOf('/')
+              return (
+                <button
+                  class="flex w-full min-w-0 items-baseline gap-2 px-3 py-[5px] text-left text-[12.5px] hover:bg-ink/5"
+                  classList={{ 'bg-ink/[0.06]': i() === active() }}
+                  onMouseMove={() => setActive(i())}
+                  onClick={() => props.onOpen(path)}
+                >
+                  <span class="shrink-0">{path.slice(slash + 1)}</span>
+                  <span class="min-w-0 truncate text-[11.5px] text-faint">{path.slice(0, Math.max(slash, 0))}</span>
+                </button>
+              )
+            }}
+          </For>
+        </div>
+      </Show>
+    </>
+  )
+}
+
+function Crumbs(props: { path: string; onReveal: (dir: string) => void }) {
+  const parts = () => props.path.split('/').filter(Boolean)
+  const local = () => !/^[/~]/.test(props.path)
+  return (
+    <div
+      ref={(el) =>
+        createEffect(
+          on(
+            () => props.path,
+            () => queueMicrotask(() => (el.scrollLeft = el.scrollWidth)),
+          ),
+        )
+      }
+      class="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto font-mono text-[12px] whitespace-nowrap"
+    >
+      <For each={parts()}>
+        {(part, i) => {
+          const last = () => i() === parts().length - 1
+          const label = () => (i() === 0 && props.path.startsWith('/') ? `/${part}` : part)
+          return (
+            <>
+              <Show when={i() > 0}>
+                <ChevronRight size={12} class="shrink-0 text-faint" />
+              </Show>
+              <Show
+                when={!last() && local()}
+                fallback={
+                  <span class="px-1 py-0.5" classList={{ 'text-ink': last(), 'text-mute': !last() }}>
+                    {label()}
+                  </span>
+                }
+              >
+                <button
+                  class="rounded px-1 py-0.5 text-mute hover:bg-ink/5 hover:text-ink"
+                  title={`Show ${parts()
+                    .slice(0, i() + 1)
+                    .join('/')} in the files`}
+                  onClick={() =>
+                    props.onReveal(
+                      parts()
+                        .slice(0, i() + 1)
+                        .join('/'),
+                    )
+                  }
+                >
+                  {label()}
+                </button>
+              </Show>
+            </>
+          )
+        }}
+      </For>
+    </div>
   )
 }
 
@@ -77,7 +234,7 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
 function Node(props: { thread: string; e: Entry; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
   const [expanded, setExpanded] = createSignal(false)
   createEffect(() => {
-    if (props.e.dir && props.selected?.startsWith(props.path + '/')) setExpanded(true)
+    if (props.e.dir && (props.selected === props.path || props.selected?.startsWith(props.path + '/'))) setExpanded(true)
   })
   return (
     <>
@@ -110,17 +267,8 @@ type FileData = { text?: string; base64?: string; size: number; truncated: boole
 type Found = (FileData & { path: string }) | { matches: string[] }
 
 async function locate(thread: string, path: string): Promise<string[]> {
-  const rel = path.replace(/^\.\//, '')
-  if (!rel || /^(\/|~|\.\.\/)|[*?[\]\\]/.test(rel)) return []
-  const repos = ['.', ...(projectOf(thread)?.repos.map((r) => r.name) ?? [])]
-  const found = await Promise.all(
-    repos.map((repo) =>
-      call<{ code: number; stdout: string }>({ op: 'git', thread, repo, args: ['ls-files', '--', `:(glob)**/${rel}`] })
-        .then((r) => (r.code === 0 ? r.stdout.split('\n').filter(Boolean) : []).map((f) => (repo === '.' ? f : `${repo}/${f}`)))
-        .catch(() => []),
-    ),
-  )
-  return [...new Set(found.flat())]
+  if (!filesEndingIn([path], path).length) return []
+  return filesEndingIn(await projectFiles(thread), path)
 }
 
 function FileView(props: {
@@ -130,6 +278,8 @@ function FileView(props: {
   find?: boolean
   onShown: (path: string) => void
   onPick: (path: string) => void
+  onBack: () => void
+  onReveal: (dir: string) => void
 }) {
   const [file] = createResource(
     () => props.path,
@@ -166,7 +316,17 @@ function FileView(props: {
   }
   return (
     <div>
-      <div class="sticky top-0 z-10 border-b border-line bg-bg px-4 py-2 font-mono text-[12px] text-mute">{path()}</div>
+      <div class="sticky top-0 z-10 flex h-10 items-center gap-1 border-b border-line bg-bg pr-3 pl-1.5">
+        <button
+          aria-label="Back to the files"
+          title="Back to the files"
+          class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink"
+          onClick={() => props.onBack()}
+        >
+          <ArrowLeft size={15} />
+        </button>
+        <Crumbs path={path()} onReveal={props.onReveal} />
+      </div>
       <Switch fallback={<p class="p-4 text-[13px] text-mute">Loading</p>}>
         <Match when={file.state === 'errored'}>
           <p class="p-4 text-[13px] text-mute">{String((file.error as Error | undefined)?.message ?? file.error)}</p>
