@@ -16,6 +16,7 @@ import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentIcon, StatusMark, openContextMenu, statusTone, statusWord } from './bits'
 import { UsageMeter } from './UsagePopover'
+import { UpdateButton } from './UpdateButton'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
 import { route } from '../lib/route'
@@ -99,6 +100,7 @@ export function Sidebar() {
           <img src="/favicon.svg" alt="" class="size-6" />
         </a>
         <UsageMeter />
+        <UpdateButton />
         <div class="flex-1" />
         <a href="#/new-project" aria-label="New project" title="New project" class={headBtn}>
           <FolderPlus size={17} />

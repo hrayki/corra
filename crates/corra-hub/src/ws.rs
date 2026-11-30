@@ -498,6 +498,9 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
         for usage in hub.usage_messages() {
             send_json(&tx, &usage);
         }
+        if let Some(update) = crate::update::told() {
+            send_json(&tx, &update);
+        }
 
         loop {
             if *shutdown.borrow() {

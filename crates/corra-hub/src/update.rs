@@ -3,11 +3,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::app::HubToApp;
 use corra_proto::{HubFailure, HubVersion, now_ms};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::hub::{Hub, HubRef};
+use crate::hub::{Hub, HubRef, Outbound};
 
 pub const VERSION: &str = match option_env!("CORRA_VERSION") {
     Some(v) => v,
@@ -32,6 +33,8 @@ static LATEST: Mutex<Latest> = Mutex::new(Latest {
     at: None,
     error: None,
 });
+
+static TOLD: Mutex<Option<HubToApp>> = Mutex::new(None);
 
 fn launcher() -> Option<PathBuf> {
     std::env::var_os("CORRA_LAUNCHER")
@@ -67,6 +70,7 @@ pub fn spawn(hub: HubRef) {
         tokio::time::sleep(Duration::from_secs(30)).await;
         loop {
             check(&hub.http, &releases(), CHECK_WITHIN).await;
+            tell(&hub).await;
             tokio::time::sleep(EVERY).await;
         }
     });
@@ -106,6 +110,44 @@ async fn check(http: &reqwest::Client, releases: &str, within: Duration) {
             l.error = Some(format!("{e:#}"));
         }
     }
+}
+
+pub fn told() -> Option<HubToApp> {
+    launcher()?;
+    let told = TOLD.lock().unwrap().clone();
+    Some(told.unwrap_or(HubToApp::HubUpdate {
+        version: None,
+        changes: None,
+    }))
+}
+
+fn offer(latest: Option<&str>, failed: Option<&str>) -> Option<String> {
+    latest
+        .filter(|v| newer(v, VERSION) && failed != Some(*v))
+        .map(str::to_string)
+}
+
+async fn tell(hub: &Hub) {
+    if launcher().is_none() {
+        return;
+    }
+    let latest = LATEST.lock().unwrap().version.clone();
+    let failed = match latest.as_deref().filter(|v| newer(v, VERSION)) {
+        Some(_) => ask(json!({ "op": "status" }), Duration::from_secs(10))
+            .await
+            .ok()
+            .and_then(|v| v["state"]["failed"]["version"].as_str().map(str::to_string)),
+        None => None,
+    };
+    let version = offer(latest.as_deref(), failed.as_deref());
+    let msg = HubToApp::HubUpdate {
+        changes: version
+            .as_deref()
+            .and_then(|to| changes(&releases(), VERSION, to)),
+        version,
+    };
+    *TOLD.lock().unwrap() = Some(msg.clone());
+    hub.publish(Outbound::All(msg));
 }
 
 async fn ask(req: Value, wait: Duration) -> Result<Value> {
@@ -178,6 +220,7 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
         let _one = CHECKING.lock().await;
         if stale() {
             check(&hub.http, &releases(), CHECK_WITHIN).await;
+            tell(hub).await;
         }
     }
     {
@@ -278,6 +321,18 @@ mod tests {
             "{:?}",
             l.error
         );
+    }
+
+    #[test]
+    fn a_release_that_failed_to_start_is_not_offered_again() {
+        let next = "2999.01.01-000000-abc1234";
+        assert_eq!(offer(Some(next), None).as_deref(), Some(next));
+        assert_eq!(offer(Some(next), Some(next)), None);
+        assert_eq!(
+            offer(Some(next), Some("2998.01.01-000000-0000000")).as_deref(),
+            Some(next)
+        );
+        assert_eq!(offer(None, None), None);
     }
 
     #[test]
