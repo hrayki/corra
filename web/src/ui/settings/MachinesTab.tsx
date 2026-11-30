@@ -1,12 +1,16 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js'
 import Laptop from 'lucide-solid/icons/laptop'
 import Cloud from 'lucide-solid/icons/cloud'
+import ChevronUp from 'lucide-solid/icons/chevron-up'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
+import Undo2 from 'lucide-solid/icons/undo-2'
+import Trash2 from 'lucide-solid/icons/trash'
 import { call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { agoText } from '../../lib/format'
 import { machineLook, machineWord, seenAgo } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
-import { Btn, inputClass } from '../bits'
+import { Btn, IconBtn, inputClass } from '../bits'
 import { Card, InlineConfirm, Section } from './shared'
 
 export function MachinesTab() {
@@ -103,44 +107,98 @@ function Machines() {
   )
 }
 
+const WHOLE = /^[1-9][0-9]*$/
+
+function DaysField(props: {
+  label: string
+  saved: string
+  invalid: string
+  save: (v: string) => Promise<unknown>
+  onError: (e: string) => void
+}) {
+  const [draft, setDraft] = createSignal<string | null>(null)
+  let seq = 0
+  const shown = () => draft() ?? props.saved
+  const commit = async (v: string) => {
+    if (v && !WHOLE.test(v)) {
+      props.onError(props.invalid)
+      return
+    }
+    props.onError('')
+    const mine = ++seq
+    setDraft(v)
+    try {
+      await props.save(v)
+      if (mine === seq) setDraft(null)
+    } catch (e) {
+      props.onError((e as Error).message)
+    }
+  }
+  const typed = () => {
+    const v = draft()?.trim()
+    if (v === undefined) return
+    if (v === props.saved) setDraft(null)
+    else void commit(v)
+  }
+  const step = (by: number) => {
+    const v = shown().trim()
+    const base = WHOLE.test(v) ? Number(v) : WHOLE.test(props.saved) ? Number(props.saved) : 0
+    const next = base + by
+    void commit(next < 1 ? '' : String(next))
+  }
+  const arrow = 'flex flex-1 items-center justify-center rounded-[5px] text-mute hover:bg-ink/5 hover:text-ink'
+  return (
+    <div class="relative">
+      <input
+        aria-label={props.label}
+        class={`${inputClass} w-24 pr-8 text-right tabular-nums max-md:h-11 max-md:pr-10`}
+        inputmode="numeric"
+        placeholder="never"
+        value={shown()}
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onBlur={typed}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') typed()
+          else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault()
+            step(e.key === 'ArrowUp' ? 1 : -1)
+          }
+        }}
+      />
+      <div class="absolute inset-y-0.5 right-0.5 flex w-6 flex-col max-md:w-9">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="One day more"
+          title="One day more"
+          class={arrow}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => step(1)}
+        >
+          <ChevronUp size={12} stroke-width={2.4} />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="One day less"
+          title="One day less"
+          class={arrow}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => step(-1)}
+        >
+          <ChevronDown size={12} stroke-width={2.4} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function Data() {
   const [status] = createResource(() => call<{ db_bytes: number | null }>({ op: 'db_stats' }))
-  const [days, setDays] = createSignal<string | null>(null)
-  const [settleDays, setSettleDays] = createSignal<string | null>(null)
   const [error, setError] = createSignal('')
-  const value = () => days() ?? String(state.settings.retention_days ?? '30')
-  const settleValue = () => settleDays() ?? String(state.settings.auto_settle_days ?? '3')
-  const saveRetention = async () => {
-    const v = value().trim()
-    if (v && !/^[1-9][0-9]*$/.test(v)) {
-      setError('A whole number of days, or blank to keep them.')
-      return
-    }
-    setError('')
-    try {
-      await updateSettings({ retention_days: v })
-      setDays(null)
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
-  const saveSettle = async () => {
-    const v = settleValue().trim()
-    if (v && !/^[1-9][0-9]*$/.test(v)) {
-      setError('A whole number of days, or blank to never auto-settle.')
-      return
-    }
-    setError('')
-    try {
-      await updateSettings({ auto_settle_days: v })
-      setSettleDays(null)
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
   const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`)
   return (
-    <Section title="Data" hint="Threads, their events and session files all live in the hub's database.">
+    <Section title="Data">
       <Card>
         <div class="flex items-center gap-3 px-3.5 py-3 text-[13px]">
           <span class="flex-1">Database</span>
@@ -149,37 +207,27 @@ function Data() {
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 text-[13px]">
           <span class="flex-1">Auto-settle idle threads after</span>
           <div class="flex items-center gap-2">
-            <input
-              aria-label="Auto-settle idle threads after days"
-              class={`${inputClass} w-20 text-right tabular-nums`}
-              inputmode="numeric"
-              placeholder="never"
-              value={settleValue()}
-              onInput={(e) => setSettleDays(e.currentTarget.value)}
-              onKeyDown={(e) => e.key === 'Enter' && void saveSettle()}
+            <DaysField
+              label="Auto-settle idle threads after days"
+              saved={String(state.settings.auto_settle_days ?? '3')}
+              invalid="A whole number of days, or blank to never auto-settle."
+              save={(v) => updateSettings({ auto_settle_days: v })}
+              onError={setError}
             />
             <span class="text-mute">days</span>
-            <Btn small disabled={settleDays() === null} onClick={() => void saveSettle()}>
-              Save
-            </Btn>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 text-[13px]">
           <span class="flex-1">Empty the trash after</span>
           <div class="flex items-center gap-2">
-            <input
-              aria-label="Empty the trash after days"
-              class={`${inputClass} w-20 text-right tabular-nums`}
-              inputmode="numeric"
-              placeholder="never"
-              value={value()}
-              onInput={(e) => setDays(e.currentTarget.value)}
-              onKeyDown={(e) => e.key === 'Enter' && void saveRetention()}
+            <DaysField
+              label="Empty the trash after days"
+              saved={String(state.settings.retention_days ?? '30')}
+              invalid="A whole number of days, or blank to keep them."
+              save={(v) => updateSettings({ retention_days: v })}
+              onError={setError}
             />
             <span class="text-mute">days</span>
-            <Btn small disabled={days() === null} onClick={() => void saveRetention()}>
-              Save
-            </Btn>
           </div>
         </div>
       </Card>
@@ -196,38 +244,30 @@ function Trash() {
   )
   const [error, setError] = createSignal('')
   const run = (p: Promise<unknown>) => p.catch((e) => setError((e as Error).message))
-  const trashDays = () => {
-    const v = state.settings.retention_days
-    if (v === undefined || v === null) return 30
-    const n = Number(String(v).trim())
-    return Number.isInteger(n) && n > 0 ? n : 0
-  }
   return (
-    <Section
-      title="Trash"
-      hint={
-        trashDays()
-          ? `Deleted ${trashDays()} days after they were trashed, or when you delete them. Pinned ones stay until you do.`
-          : 'They stay until you delete them.'
-      }
-    >
+    <Section title="Trash">
       <Card>
         <For each={threads()} fallback={<div class="px-3.5 py-3 text-[13px] text-mute">The trash is empty.</div>}>
           {(t) => (
-            <div class="flex items-center gap-2 px-3.5 py-2.5">
+            <div class="flex items-center gap-1 py-2.5 pr-2 pl-3.5">
               <div class="min-w-0 flex-1">
                 <div class="truncate text-[13.5px]">{t.title}</div>
                 <div class="text-[12px] text-faint">
                   {state.projects[t.project]?.name ?? 'No project'} · trashed {agoText(t.hidden_at!)}
                 </div>
               </div>
-              <Btn small onClick={() => void run(call({ op: 'update_thread', thread: t.id, hidden: false }))}>
-                Restore
-              </Btn>
+              <IconBtn
+                label="Restore"
+                class="max-md:size-10"
+                onClick={() => void run(call({ op: 'update_thread', thread: t.id, hidden: false }))}
+              >
+                <Undo2 size={15} />
+              </IconBtn>
               <InlineConfirm
                 label="Delete"
                 confirmLabel="Delete forever"
                 danger
+                icon={<Trash2 size={15} />}
                 onConfirm={() => run(call({ op: 'delete_thread', thread: t.id }))}
               />
             </div>
