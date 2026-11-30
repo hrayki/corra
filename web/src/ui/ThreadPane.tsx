@@ -1,17 +1,16 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
+import { Dynamic } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import FileDiff from 'lucide-solid/icons/file-diff'
-import FolderTree from 'lucide-solid/icons/folder-tree'
-import SquareTerminal from 'lucide-solid/icons/square-terminal'
+import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
-import Laptop from 'lucide-solid/icons/laptop'
 import Cloud from 'lucide-solid/icons/cloud'
 import Search from 'lucide-solid/icons/search'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread, state } from '../lib/store'
-import { panel, setPanel } from '../lib/panel'
+import { lastTab, panel, setPanel } from '../lib/panel'
+import { machineLook, projectMachine } from '../lib/machines'
 import { dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -52,9 +51,9 @@ export function ThreadPane(props: { id: string }) {
   onCleanup(() => closeThread(props.id))
   const thread = () => state.threads[props.id]
   const view = () => state.views[props.id]
-  const machine = () => (thread()?.machine ? state.machines[thread()!.machine!] : undefined)
   const project = () => (thread() ? state.projects[thread()!.project] : undefined)
-  const where = () => machine()?.name ?? 'No machine yet'
+  const machine = () =>
+    (thread()?.machine ? state.machines[thread()!.machine!] : undefined) ?? (project() ? projectMachine(project()!) : undefined)
   const cwd = () => {
     const c = thread()?.cwd ?? ''
     const home = machine()?.info?.home
@@ -220,10 +219,22 @@ export function ThreadPane(props: { id: string }) {
                 <span class="text-faint">·</span>
                 <span class="max-sm:hidden">{thread()!.agent === 'antigravity' ? 'Antigravity' : 'Claude Code'}</span>
                 <span class="text-faint max-sm:hidden">·</span>
-                <span class="inline-flex items-center gap-1">
-                  {machine() && paired(machine()!.provider) ? <Laptop size={12} /> : <Cloud size={12} />}
-                  {where()}
-                </span>
+                <Show
+                  when={machine()}
+                  fallback={
+                    <span class="inline-flex items-center gap-1">
+                      <Cloud size={12} />
+                      No machine yet
+                    </span>
+                  }
+                >
+                  {(m) => (
+                    <span class={`inline-flex items-center gap-1 ${machineLook(m()).tone}`} title={m().name}>
+                      <Dynamic component={machineLook(m()).icon} size={12} />
+                      {paired(m().provider) ? m().name : machineLook(m()).word}
+                    </span>
+                  )}
+                </Show>
                 <Show when={branchInfo()}>
                   {(b) => (
                     <>
@@ -279,32 +290,20 @@ export function ThreadPane(props: { id: string }) {
               <Search size={16} />
             </IconBtn>
             <button
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink"
-              classList={{ 'bg-ink/5 text-ink': panel()?.kind === 'diff' }}
-              title={totals().n ? `${totals().n} uncommitted ${totals().n === 1 ? 'file' : 'files'}` : 'Changes'}
-              onClick={() => setPanel(panel()?.kind === 'diff' ? null : { kind: 'diff' })}
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-10"
+              classList={{ 'bg-ink/5 text-ink': !!panel() }}
+              aria-label="Changes, files and terminal"
+              aria-expanded={!!panel()}
+              title={totals().n ? `${totals().n} uncommitted ${totals().n === 1 ? 'file' : 'files'}` : 'Changes, files and terminal'}
+              onClick={() => setPanel(panel() ? null : lastTab())}
             >
-              <FileDiff size={16} />
+              <PanelRight size={16} />
+              <span class="max-sm:hidden">Changes</span>
               <Show when={totals().n > 0}>
                 <span class="num font-mono text-[11.5px] text-ok">+{totals().a}</span>
                 <span class="num font-mono text-[11.5px] text-bad">−{totals().r}</span>
               </Show>
             </button>
-            <IconBtn
-              label="Files"
-              active={panel()?.kind === 'files'}
-              onClick={() => setPanel(panel()?.kind === 'files' ? null : { kind: 'files' })}
-            >
-              <FolderTree size={16} />
-            </IconBtn>
-            <IconBtn
-              label="Terminal"
-              class="max-sm:hidden"
-              active={panel()?.kind === 'terminal'}
-              onClick={() => setPanel(panel()?.kind === 'terminal' ? null : { kind: 'terminal' })}
-            >
-              <SquareTerminal size={16} />
-            </IconBtn>
             <Menu
               label="Thread actions"
               align="end"

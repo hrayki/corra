@@ -502,8 +502,8 @@ function QuestionForm(props: {
                   const on = () => picked()[qi()].includes(o.label)
                   return (
                     <button
-                      class="rounded-xl border bg-bg/60 px-3 py-2 text-left text-[13px] transition-colors duration-100"
-                      classList={{ 'border-accent': on(), 'border-line hover:border-faint': !on() }}
+                      class="rounded-xl border bg-bg/60 px-3 py-2 text-left text-[13px] transition-colors duration-100 max-md:min-h-11"
+                      classList={{ 'border-ink ring-1 ring-ink': on(), 'border-line hover:border-faint': !on() }}
                       aria-pressed={on()}
                       onClick={() => toggle(qi(), o.label, q.multi_select)}
                     >
@@ -525,7 +525,7 @@ function QuestionForm(props: {
           </div>
         )}
       </For>
-      <Btn kind="primary" disabled={!ready() || props.disabled} onClick={() => props.onAnswer(answers())}>
+      <Btn kind="primary" class="max-md:h-11 max-md:w-full" disabled={!ready() || props.disabled} onClick={() => props.onAnswer(answers())}>
         Answer
       </Btn>
     </div>
