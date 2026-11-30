@@ -42,9 +42,10 @@ repos through it and applies the setup kit, streaming each boot and setup stage 
 minutes, or an hour while an app shows the thread or a question waits, the hub puts it to sleep, and the project's page
 can also wake or sleep it on demand. The next message wakes it as it was: dependencies, caches, files outside git;
 running programs aren't kept. A machine that dies comes back with the next message: from its last sleep on Modal, or
-fresh if it never slept. Resetting from the project's page deletes the machine and its disk, and deleting the project
-removes the project, its machine and its threads. Every ten minutes the hub deletes any machine on its providers that it
-doesn't know.
+fresh if it never slept. A message for a machine that has lost its connection waits for its runner to come back; once
+its provider says it's gone, or after ten minutes, the machine counts as dead. Resetting from the project's page deletes
+the machine and its disk, and deleting the project removes the project, its machine and its threads. Every ten minutes
+the hub deletes any machine on its providers that it doesn't know.
 
 Once a day, when the runner starts or later while no turn runs, it checks the newest Claude Code and Antigravity. It
 updates only what corra installed: on a machine the hub made, Claude Code in its installer's own layout
@@ -55,13 +56,14 @@ page shows each agent's version and whether an update is running or failed.
 
 ## The setup kit
 
-The hub downloads the setup repo from GitHub, keeps its `corra/` folder and serves it to machines at `/runner/kit`.
-The runner copies `shared/AGENTS.md` to `~/.claude/CLAUDE.md`, links the skills, merges the settings, then runs
+The hub downloads the setup repo from GitHub, keeps its `corra/` folder and serves it to machines at `/runner/kit`. The
+runner copies `shared/AGENTS.md` to `~/.claude/CLAUDE.md`, links the skills, merges the settings, then runs
 `shared/setup` and the project's setup with its env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. At a wake it runs
 them again only if the kit or the project's setup changed, or immediately when Re-run setup is pressed on the project's
-page. The hub saves the last setup result and output so the project's page can show the setup log, and if setup fails,
-threads and the project page surface the failure. Each machine gets `shared/` and only the setups of the projects it
-serves, so one project's `AGENTS.md` stays off other projects' machines.
+page. A message that wakes the machine reaches the agent only after that's done. The hub saves the last setup result and
+output so the project's page can show the setup log, and if setup fails, threads and the project page surface the
+failure. Each machine gets `shared/` and only the setups of the projects it serves, so one project's `AGENTS.md` stays
+off other projects' machines.
 
 The project's folder gets an `AGENTS.md` of corra's: the list of its repos if there's more than one, then the setup's
 own `AGENTS.md`.
