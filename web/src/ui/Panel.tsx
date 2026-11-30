@@ -1,5 +1,6 @@
 import { ErrorBoundary, Show, createSignal, lazy, type JSX } from 'solid-js'
 import X from 'lucide-solid/icons/x'
+import RotateCw from 'lucide-solid/icons/rotate-cw'
 import FileDiff from 'lucide-solid/icons/file-diff'
 import FolderTree from 'lucide-solid/icons/folder-tree'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
@@ -7,7 +8,7 @@ import Bot from 'lucide-solid/icons/bot'
 import { call, state } from '../lib/store'
 import { lazyPart } from '../lib/version'
 import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth } from '../lib/panel'
-import { totals } from '../lib/changes'
+import { refreshChanges, totals } from '../lib/changes'
 import { providerOf } from '../lib/catalog'
 import { AgentPanel } from './Agents'
 import { DiffPanel } from './panel/DiffPanel'
@@ -149,6 +150,16 @@ export function SidePanel(props: { thread: string }) {
             </Tab>
           </Show>
         </div>
+        <Show when={tab() === 'diff' && !(panel() as { turn?: string }).turn}>
+          <button
+            aria-label="Check for changes again"
+            title="Check again"
+            class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
+            onClick={() => void refreshChanges(props.thread)}
+          >
+            <RotateCw size={15} />
+          </button>
+        </Show>
         <button
           aria-label="Close panel"
           title="Close"

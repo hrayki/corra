@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fileInCode, fileInHref, inside, joinPath } from '../src/lib/filelinks.ts'
+import { fileInCode, fileInHref, filesEndingIn, inside, joinPath, rankFiles } from '../src/lib/filelinks.ts'
 
 test('code spans an agent writes for files become links', () => {
   assert.deepEqual(fileInCode('crates/corra-hub/src/ws.rs:1220'), { path: 'crates/corra-hub/src/ws.rs', line: 1220 })
@@ -55,4 +55,27 @@ test('paths are resolved against the folder they were written in', () => {
   assert.equal(joinPath('docs', '/etc/hosts'), '/etc/hosts')
   assert.equal(inside('/srv/app/', '/srv/app/web/a.ts'), 'web/a.ts')
   assert.equal(inside('/srv/app', '/srv/app-old/a.ts'), '/srv/app-old/a.ts')
+})
+
+test('a path an agent writes from inside a repo finds the file under the project folder', () => {
+  const files = ['app/web/src/ui/Sidebar.tsx', 'app/web/src/ui/OldSidebar.tsx', 'app/README.md', 'lib/README.md', 'AGENTS.md']
+  assert.deepEqual(filesEndingIn(files, 'web/src/ui/Sidebar.tsx'), ['app/web/src/ui/Sidebar.tsx'])
+  assert.deepEqual(filesEndingIn(files, 'Sidebar.tsx'), ['app/web/src/ui/Sidebar.tsx'])
+  assert.deepEqual(filesEndingIn(files, './README.md'), ['app/README.md', 'lib/README.md'])
+  assert.deepEqual(filesEndingIn(files, 'AGENTS.md'), ['AGENTS.md'])
+  assert.deepEqual(filesEndingIn(files, '/etc/hosts'), [])
+  assert.deepEqual(filesEndingIn(files, '../other/README.md'), [])
+})
+
+test('finding a file puts the file named like the query before paths that only contain it', () => {
+  const files = ['app/src/sidebar/index.ts', 'app/web/src/ui/Sidebar.tsx', 'app/web/src/ui/SidebarItem.tsx', 'docs/sidebar.md']
+  assert.deepEqual(rankFiles(files, 'sidebar.tsx'), ['app/web/src/ui/Sidebar.tsx'])
+  assert.deepEqual(rankFiles(files, 'sidebar'), [
+    'docs/sidebar.md',
+    'app/web/src/ui/Sidebar.tsx',
+    'app/web/src/ui/SidebarItem.tsx',
+    'app/src/sidebar/index.ts',
+  ])
+  assert.deepEqual(rankFiles(files, 'ui item'), ['app/web/src/ui/SidebarItem.tsx'])
+  assert.deepEqual(rankFiles(files, '  '), [])
 })

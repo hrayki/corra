@@ -1,12 +1,10 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import RotateCw from 'lucide-solid/icons/rotate-cw'
 import { call, state } from '../../lib/store'
 import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals, type ChangedFile } from '../../lib/changes'
 import { ago } from '../../lib/format'
-import { IconBtn } from '../bits'
 import { WakeNotice, machineOf } from '../Panel'
 
 type Range = { repo: string; from: string; to: string }
@@ -45,22 +43,20 @@ function Uncommitted(props: { thread: string; focus?: string }) {
   return (
     <div>
       <WakeNotice thread={props.thread} compact />
-      <div class="flex items-center gap-2 border-b border-line px-3 py-2 text-[12px] text-mute">
-        <span class="min-w-0 flex-1 truncate">
-          <Show when={c()?.error && c()!.at} fallback={count() ? 'Uncommitted changes, against the last commit' : ''}>
-            Its machine is asleep. These are the changes it showed {ago(c()!.at)} ago.
-          </Show>
-        </span>
-        <IconBtn label="Check again" onClick={() => void refreshChanges(props.thread)}>
-          <RotateCw size={14} />
-        </IconBtn>
-      </div>
+      <Show when={c()?.error && c()!.at}>
+        <p class="border-b border-line px-3 py-2 text-[12px] text-mute">
+          Its machine is asleep. These are the changes it showed {ago(c()!.at)} ago.
+        </p>
+      </Show>
       <Show
         when={count()}
         fallback={
-          <p class="p-5 text-[13px] text-mute">
-            {c()?.error && !c()!.at ? plainGit(c()!.error!) : c() ? 'Nothing uncommitted. Everything is in a commit.' : 'Loading'}
-          </p>
+          <Show
+            when={c() && !c()!.error}
+            fallback={<p class="p-5 text-[13px] text-mute">{c()?.error && !c()!.at ? plainGit(c()!.error!) : 'Loading'}</p>}
+          >
+            <p class="py-16 text-center text-[13px] text-faint">No changes</p>
+          </Show>
         }
       >
         <For each={c()!.repos.filter((r) => r.files.length)}>
