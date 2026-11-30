@@ -15,6 +15,7 @@ import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn, Menu } from './bits'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
+import { machineWord, projectMachine } from '../lib/machines'
 import { MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, formPill, projectPlaces, type SetupRow } from './ProjectForm'
 
 type RuntimeInfo = {
@@ -55,12 +56,7 @@ export function ProjectPage(props: { id: string }) {
       await call({ op: 'update_project', project: props.id, ...fields })
       void refetchRuntime()
     })
-  const machine = createMemo(
-    () =>
-      Object.values(state.machines)
-        .filter((m) => m.project === props.id && m.status !== 'destroyed')
-        .sort((a, b) => b.created_at - a.created_at)[0],
-  )
+  const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
   const stage = () => liveStatus()?.stage ?? runtime()?.stage
@@ -71,18 +67,10 @@ export function ProjectPage(props: { id: string }) {
 
   const status = () => {
     const m = machine()
-    if (!m) return 'No machine yet: press Wake or start a thread to make one.'
-    const word = {
-      connected: 'Awake',
-      asleep: 'Asleep',
-      creating: 'Starting',
-      offline: 'Not answering',
-      failed: 'Failed',
-      destroying: 'Being removed',
-    }[m.status as string]
-    const parts = [word ?? m.status]
+    if (!m) return makes() ? 'No machine yet: press Wake or start a thread to make one.' : 'Its machine is gone: pick another below.'
+    const parts = [machineWord(m)]
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
-    if (m.last_seen) parts.push(`seen ${ago(m.last_seen)} ago`)
+    if (m.last_seen) parts.push(ago(m.last_seen) === 'now' ? 'seen just now' : `seen ${ago(m.last_seen)} ago`)
     return parts.join(' · ')
   }
   const places = createMemo(() => projectPlaces())
@@ -160,7 +148,9 @@ export function ProjectPage(props: { id: string }) {
                 </Show>
               </div>
               <p class="mt-0.5 text-[12.5px] text-faint">
-                It sleeps after 15 idle minutes, with its disk kept, and wakes with the next message.
+                {makes()
+                  ? 'It sleeps after 15 idle minutes, with its disk kept, and wakes with the next message.'
+                  : 'Paired by hand, so corra never starts or stops it.'}
               </p>
               <div class="mt-2 flex flex-wrap items-center gap-2">
                 <PlaceAndKindPicker
@@ -449,7 +439,8 @@ export function ProjectPage(props: { id: string }) {
               <div>
                 <div class="text-[13.5px] font-medium text-ink">Delete project</div>
                 <p class="text-[12.5px] text-faint">
-                  Removes this project, its cloud machine, and {threadCount() === 1 ? 'its 1 thread' : `all ${threadCount()} threads`}.
+                  Removes this project{makes() ? ', its cloud machine,' : ''} and{' '}
+                  {threadCount() === 1 ? 'its 1 thread' : `all ${threadCount()} threads`}.
                 </p>
               </div>
               <Show when={!confirmDelete()}>
@@ -462,8 +453,10 @@ export function ProjectPage(props: { id: string }) {
             <Show when={confirmDelete()}>
               <div class="mt-3 rounded-lg border border-bad/30 bg-bad/5 p-3 text-[12.5px]">
                 <p class="text-ink">
-                  Delete <span class="font-medium">{p()!.name}</span> permanently? Anything unpushed on its cloud machine and all its thread
-                  history will be deleted.
+                  Delete <span class="font-medium">{p()!.name}</span> permanently?{' '}
+                  {makes()
+                    ? 'Anything unpushed on its cloud machine and all its thread history will be deleted.'
+                    : `All its thread history will be deleted; the files on ${machine()?.name ?? 'its machine'} stay.`}
                 </p>
                 <div class="mt-2 flex gap-2">
                   <Btn kind="danger" disabled={busy()} onClick={() => void deleteProject()}>

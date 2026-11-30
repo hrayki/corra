@@ -1,4 +1,29 @@
-import { call } from './store'
+import { call, state } from './store'
+import { paired } from './catalog'
+import type { Machine } from '../proto/Machine'
+import type { MachineStatus } from '../proto/MachineStatus'
+import type { Project } from '../proto/Project'
+
+const WORD: Partial<Record<MachineStatus, string>> = {
+  connected: 'Awake',
+  asleep: 'Asleep',
+  creating: 'Starting',
+  offline: 'Not answering',
+  failed: 'Failed',
+  destroying: 'Being removed',
+}
+
+export const machineWord = (m: Machine) => WORD[m.status] ?? m.status
+
+export function projectMachine(p: Project): Machine | undefined {
+  if (paired(p.provider)) {
+    const m = p.default_machine ? state.machines[p.default_machine] : undefined
+    return m?.status === 'destroyed' ? undefined : m
+  }
+  return Object.values(state.machines)
+    .filter((m) => m.project === p.id && m.status !== 'destroyed')
+    .sort((a, b) => b.created_at - a.created_at)[0]
+}
 
 export type DirList = {
   path: string
