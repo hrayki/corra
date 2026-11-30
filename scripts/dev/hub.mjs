@@ -115,6 +115,7 @@ const ANSWER =
   'Pushed to `fix-flaky-login`; CI is green.'
 
 const tool = (name, input, output, status = 'completed') => ({ name, input, output, status })
+const agent = (input, output, info, kids, status = 'completed') => ({ ...tool('Agent', input, output, status), info, kids })
 
 const THREADS = [
   {
@@ -139,6 +140,12 @@ const THREADS = [
             '     1\tself.addEventListener("push", (e) => {\n     2\t  const data = e.data?.json()\n     3\t})',
           ),
           tool('Grep', { pattern: 'pushManager', output_mode: 'files_with_matches' }, 'src/lib/notify.ts\nsrc/sw.ts'),
+          agent(
+            { description: 'Check push support on Android', prompt: 'Find which Android browsers support Web Push today.', model: 'haiku' },
+            'Async agent launched successfully. (This tool result is internal metadata.)\nagentId: a5eed',
+            { background: true, model: 'claude-haiku-5-5', kind: 'general-purpose', tokens: 20400, tool_uses: 4 },
+            [tool('WebSearch', { query: 'web push android chrome firefox support' }, 'Chrome, Firefox and Samsung Internet support it.')],
+          ),
           tool('Bash', { command: 'pnpm test -- notify', description: 'Run the notification tests' }, null, 'running'),
         ],
         open: true,
@@ -192,6 +199,15 @@ const THREADS = [
       {
         text: 'The login test fails about one run in ten. Find out why and fix it.',
         items: [
+          agent(
+            { description: 'Find where the session cookie is written', prompt: 'Find every place the session cookie is written.', subagent_type: 'Explore' },
+            'It is written only in `saveSession()` in web/src/auth/session.ts, after an await.\nagentId: a5eed2\n<usage>subagent_tokens: 48210\ntool_uses: 12\nduration_ms: 184000</usage>',
+            { background: false, model: 'claude-haiku-5-5', kind: 'Explore', tokens: 48210, tool_uses: 12, duration_ms: 184000 },
+            [
+              tool('Grep', { pattern: 'session=' }, 'web/src/auth/session.ts:22'),
+              tool('Read', { file_path: '~/projects/website/website/web/src/auth/session.ts' }, '    22\tdocument.cookie = `session=${token}`'),
+            ],
+          ),
           { text: "I'll run it in a loop to catch the failure." },
           tool(
             'Bash',
@@ -483,6 +499,21 @@ function threadEvents(t, now) {
         status: 'running',
       }
       push({ kind: 'item_started', turn, item })
+      for (const k of it.kids ?? [])
+        push({
+          kind: 'item_completed',
+          turn,
+          item: {
+            id: `toolu_seed${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            parent: item.id,
+            type: 'tool_call',
+            name: k.name,
+            input: k.input,
+            status: k.status,
+            output: { text: k.output ?? '', is_error: false },
+          },
+        })
+      if (it.info) push({ kind: 'item_completed', turn, item: { id: `agent:${item.id}`, parent: item.id, type: 'agent_info', ...it.info } })
       if (it.status !== 'running')
         push({ kind: 'item_completed', turn, item: { ...item, status: it.status, output: { text: it.output ?? '', is_error: false } } })
       lastTool = item.id

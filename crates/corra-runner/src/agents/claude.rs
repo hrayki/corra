@@ -223,6 +223,18 @@ struct StreamState {
     block_count: usize,
 }
 
+#[derive(Default)]
+struct AgentMeta {
+    turn: String,
+    background: bool,
+    model: Option<String>,
+    kind: Option<String>,
+    tokens: Option<u64>,
+    tool_uses: Option<u64>,
+    duration_ms: Option<u64>,
+    shown: Option<std::time::Instant>,
+}
+
 struct BackgroundTask {
     id: String,
     turn: String,
@@ -265,6 +277,7 @@ struct State {
     foreground_tasks: std::collections::HashSet<String>,
     task_ids: HashMap<String, String>,
     running_tasks: Vec<String>,
+    agents: HashMap<String, AgentMeta>,
 }
 
 impl State {
@@ -310,6 +323,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         foreground_tasks: Default::default(),
         task_ids: HashMap::new(),
         running_tasks: vec![],
+        agents: HashMap::new(),
     };
     let session = match (&ctx.spec.resume_session, &ctx.spec.fork_of) {
         (Some(id), _) => SessionRef::Resume(id.clone()),
@@ -940,6 +954,26 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     running_agents(ctx, st);
                 }
             }
+            if msg["task_type"] == "local_agent"
+                && let Some(tool) = msg["tool_use_id"].as_str()
+            {
+                let turn = st
+                    .tools
+                    .get(tool)
+                    .map(|t| t.turn.clone())
+                    .or_else(|| st.turn.clone())
+                    .or_else(|| st.last_turn.clone())
+                    .unwrap_or_default();
+                let m = st.agents.entry(tool.to_string()).or_default();
+                if m.turn.is_empty() {
+                    m.turn = turn;
+                }
+                m.background = msg["is_backgrounded"] != false;
+                if let Some(k) = msg["subagent_type"].as_str() {
+                    m.kind = Some(k.to_string());
+                }
+                show_agent(ctx, st, tool, true);
+            }
             let owner = msg["parent_task_id"].as_str().and_then(|p| {
                 st.background_tasks
                     .values()
@@ -981,9 +1015,38 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             }
             running_agents(ctx, st);
         }
+        "task_progress" => {
+            if let Some(tool) = msg["tool_use_id"].as_str()
+                && let Some(m) = st.agents.get_mut(tool)
+            {
+                agent_usage(m, &msg["usage"]);
+                show_agent(ctx, st, tool, false);
+            }
+        }
+        "task_updated" => {
+            let task = msg["task_id"].as_str().unwrap_or_default();
+            if msg["patch"]["is_backgrounded"] == true
+                && let Some(tool) = st
+                    .task_ids
+                    .iter()
+                    .find(|(_, id)| id.as_str() == task)
+                    .map(|(tool, _)| tool.clone())
+                && let Some(m) = st.agents.get_mut(&tool)
+            {
+                m.background = true;
+                show_agent(ctx, st, &tool, true);
+            }
+        }
         "task_notification" => {
             let task = msg["task_id"].as_str().unwrap_or_default();
             let tool = msg["tool_use_id"].as_str().map(String::from);
+            if let Some(t) = &tool
+                && let Some(m) = st.agents.get_mut(t)
+            {
+                agent_usage(m, &msg["usage"]);
+                show_agent(ctx, st, t, true);
+                st.agents.remove(t);
+            }
             let info = tool.as_ref().and_then(|t| st.background_tasks.remove(t));
             if st.foreground_tasks.remove(task) {
                 return;
@@ -1022,6 +1085,84 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         }
         _ => {}
     }
+}
+
+fn agent_usage(m: &mut AgentMeta, u: &Value) {
+    if let Some(n) = u["total_tokens"].as_u64() {
+        m.tokens = Some(n);
+    }
+    if let Some(n) = u["tool_uses"].as_u64() {
+        m.tool_uses = Some(n);
+    }
+    if let Some(n) = u["duration_ms"].as_u64() {
+        m.duration_ms = Some(n);
+    }
+}
+
+fn agent_result(ctx: &SessionCtx, st: &mut State, tool: &str, turn: &str, r: &Value) {
+    if !r.is_object() {
+        return;
+    }
+    let m = st.agents.entry(tool.to_string()).or_default();
+    if m.turn.is_empty() {
+        m.turn = turn.to_string();
+    }
+    if let Some(x) = r["resolvedModel"].as_str() {
+        m.model = Some(x.to_string());
+    }
+    if let Some(x) = r["agentType"].as_str() {
+        m.kind = Some(x.to_string());
+    }
+    let done = match r["status"].as_str() {
+        Some("async_launched") => {
+            m.background = true;
+            false
+        }
+        Some("completed") => {
+            m.background = false;
+            m.tokens = r["totalTokens"].as_u64().or(m.tokens);
+            m.tool_uses = r["totalToolUseCount"].as_u64().or(m.tool_uses);
+            m.duration_ms = r["totalDurationMs"].as_u64().or(m.duration_ms);
+            true
+        }
+        _ => false,
+    };
+    show_agent(ctx, st, tool, true);
+    if done {
+        st.agents.remove(tool);
+    }
+}
+
+fn show_agent(ctx: &SessionCtx, st: &mut State, tool: &str, now: bool) {
+    let Some(m) = st.agents.get_mut(tool) else {
+        return;
+    };
+    if m.turn.is_empty()
+        || (!now
+            && m.shown
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(15)))
+    {
+        return;
+    }
+    m.shown = Some(std::time::Instant::now());
+    emit(
+        ctx,
+        Event::ItemCompleted {
+            turn: m.turn.clone(),
+            item: Item {
+                id: format!("agent:{tool}"),
+                parent: Some(tool.to_string()),
+                body: ItemBody::AgentInfo {
+                    background: m.background,
+                    model: m.model.clone(),
+                    kind: m.kind.clone(),
+                    tokens: m.tokens,
+                    tool_uses: m.tool_uses,
+                    duration_ms: m.duration_ms,
+                },
+            },
+        },
+    );
 }
 
 fn running_agents(ctx: &SessionCtx, st: &State) {
@@ -1219,6 +1360,14 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
 
 fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
     let parent = parent_of(msg);
+    if let Some(p) = &parent
+        && let Some(a) = st.agents.get_mut(p)
+        && a.model.is_none()
+        && let Some(model) = msg["message"]["model"].as_str()
+    {
+        a.model = Some(model.to_string());
+        show_agent(ctx, st, p, true);
+    }
     let turn = turn_for(ctx, st, &parent);
     let m = &msg["message"];
     let mid = m["id"].as_str().unwrap_or_default().to_string();
@@ -1415,6 +1564,9 @@ fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         } else {
             ToolStatus::Completed
         };
+        if name == "Agent" || name == "Task" {
+            agent_result(ctx, st, &id, &turn, &msg["tool_use_result"]);
+        }
         if !is_error {
             track_tasks(
                 ctx,

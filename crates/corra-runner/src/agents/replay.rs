@@ -471,6 +471,43 @@ async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
     assert_eq!(last_background, Some(0), "still says an agent is working");
 }
 
+#[tokio::test]
+async fn a_background_agent_reports_its_model_type_and_totals_on_its_call() {
+    let mut entries = load("background_agent");
+    for e in &mut entries {
+        if let Some(content) = e["msg"]["message"]["content"].as_array_mut() {
+            for block in content {
+                if block["name"] == "Agent"
+                    && let Some(input) = block["input"].as_object_mut()
+                {
+                    input.remove("run_in_background");
+                }
+            }
+        }
+    }
+    let out = replay_entries("background_agent", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    let first = &turns[0];
+    let agent = &first.items[first.position(|i| tool(i, "Agent"))].id;
+    let info = first
+        .items
+        .iter()
+        .find(|i| i.id == format!("agent:{agent}"))
+        .expect("no details for the agent");
+    assert_eq!(info.parent.as_ref(), Some(agent));
+    assert_eq!(
+        info.body,
+        ItemBody::AgentInfo {
+            background: true,
+            model: Some("claude-haiku-5-5".into()),
+            kind: Some("general-purpose".into()),
+            tokens: Some(10837),
+            tool_uses: Some(1),
+            duration_ms: Some(16968),
+        }
+    );
+}
+
 fn moved(name: &str, lines: std::ops::Range<usize>, to: usize) -> Vec<Value> {
     let mut entries = load(name);
     let taken: Vec<Value> = entries.drain(lines).collect();

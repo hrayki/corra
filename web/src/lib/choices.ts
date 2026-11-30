@@ -21,7 +21,7 @@ export const AGENT_NAMES: Record<AgentKind, string> = { claude: 'Claude Code', a
 
 const RANKS = ['low', 'medium', 'high', 'xhigh', 'max']
 
-const EFFORTS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max' }
+export const EFFORTS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max' }
 
 export function normalizeModeId(id: string | undefined): string | undefined {
   return id === 'accept-edits' ? 'acceptEdits' : id
@@ -45,6 +45,13 @@ export function findModel(list: Choice[], id: string | undefined): Choice | unde
 }
 
 const plain = (id: string | undefined) => (id && /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id)
+
+export function modelLabel(id: string | undefined, models: Choice[] = []): string | undefined {
+  if (!id) return undefined
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id)
+  if (m) return `${plain(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
+  return findModel(models, id)?.name ?? plain(id)
+}
 
 export type PickerInput = {
   agent: AgentKind

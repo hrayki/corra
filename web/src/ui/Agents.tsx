@@ -5,8 +5,9 @@ import ChevronRight from 'lucide-solid/icons/chevron-right'
 import MessagesSquare from 'lucide-solid/icons/messages-square'
 import { call, state } from '../lib/store'
 import { setPanel } from '../lib/panel'
-import { ago, duration } from '../lib/format'
-import { agentInfo, findCall, isAgentCall, kidsOf, startedThread, type AgentInfo } from '../lib/agents'
+import { ago, duration, tokens } from '../lib/format'
+import { EFFORTS, modelLabel } from '../lib/choices'
+import { agentInfo, findCall, isAgentCall, isAgentStep, kidsOf, startedThread, type AgentInfo } from '../lib/agents'
 import type { Entry, ItemView, TurnView } from '../lib/timeline'
 import { toolSummary } from './tools'
 import { TurnBlock } from './Timeline'
@@ -37,7 +38,7 @@ function lastStep(it: ItemView | undefined, cwd?: string): string {
 }
 
 function stateLine(a: AgentInfo, now: number): string {
-  const took = a.started ? duration((a.ended ?? now) - a.started) : ''
+  const took = a.state !== 'running' && a.took ? duration(a.took) : a.started ? duration((a.ended ?? now) - a.started) : ''
   switch (a.state) {
     case 'running':
       return took ? `Working ${took}` : 'Working'
@@ -48,6 +49,16 @@ function stateLine(a: AgentInfo, now: number): string {
     case 'stopped':
       return took ? `Stopped after ${took}` : 'Stopped'
   }
+}
+
+function stats(a: AgentInfo): string[] {
+  return [a.tools ? `${a.tools} ${a.tools === 1 ? 'tool' : 'tools'}` : '', a.tokens ? `${tokens(a.tokens)} tokens` : ''].filter(Boolean)
+}
+
+function who(a: AgentInfo, thread?: string, effort = false): string {
+  const model = modelLabel(a.model, thread ? state.views[thread]?.models : undefined)
+  const e = effort && a.effort ? (EFFORTS[a.effort] ?? a.effort) : ''
+  return [a.kind, [model, e].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
 }
 
 function Face(props: { agent: boolean; size?: 'sm' | 'lg' }) {
@@ -85,8 +96,8 @@ export function AgentRow(props: { thread?: string; item: ItemView; kids?: Map<st
       <span class="min-w-0 flex-1 leading-[1.45]">
         <span class="flex items-baseline gap-2 text-[13px]">
           <span class="min-w-0 truncate font-medium text-ink">{a().description}</span>
-          <Show when={a().kind}>
-            <span class="shrink-0 text-[12px] text-faint">{a().kind}</span>
+          <Show when={who(a(), props.thread)}>
+            <span class="min-w-0 shrink-[100] truncate text-[12px] text-faint">{who(a(), props.thread)}</span>
           </Show>
         </span>
         <span class="flex items-baseline gap-1.5 text-[12.5px] text-mute">
@@ -94,7 +105,7 @@ export function AgentRow(props: { thread?: string; item: ItemView; kids?: Map<st
             <span class="size-1.5 shrink-0 translate-y-[-1px] self-center rounded-full bg-accent pulse" />
           </Show>
           <span class="num shrink-0" classList={{ 'text-bad': a().state === 'failed' }}>
-            {stateLine(a(), now())}
+            {[stateLine(a(), now()), ...stats(a())].join(' · ')}
           </span>
           <Show when={detail()}>
             <span class="min-w-0 truncate text-faint">· {detail()}</span>
@@ -116,7 +127,7 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
   const a = createMemo(() =>
     found() ? agentInfo(found()!.item, kids().get(props.tool) ?? [], state.live[props.thread]?.agents, now()) : undefined,
   )
-  const steps = () => (kids().get(props.tool) ?? []).filter((k) => !k.id.startsWith('task:'))
+  const steps = () => (kids().get(props.tool) ?? []).filter(isAgentStep)
   const wrapped = new WeakMap<ItemView, Entry>()
   const entryOf = (it: ItemView) => {
     let e = wrapped.get(it)
@@ -147,7 +158,7 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
       input: b.prompt ? [{ type: 'text', text: b.prompt }] : [],
       settings: {},
       started: b.started ?? 0,
-      ended: b.state === 'running' ? undefined : b.ended,
+      ended: b.state === 'running' ? undefined : b.took && b.started ? b.started + b.took : b.ended,
       outcome: b.state === 'running' ? undefined : b.state === 'done' ? 'completed' : b.state === 'failed' ? 'failed' : 'interrupted',
       entries,
       after: [],
@@ -174,7 +185,14 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
                   <span class="size-1.5 shrink-0 rounded-full bg-accent pulse" />
                 </Show>
                 <span class="num" classList={{ 'text-bad': info().state === 'failed' }}>
-                  {[info().kind, info().background ? 'in the background' : '', stateLine(info(), now())].filter(Boolean).join(' · ')}
+                  {[
+                    who(info(), props.thread, true),
+                    info().background ? 'in the background' : '',
+                    stateLine(info(), now()),
+                    ...stats(info()),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </span>
               </div>
             </div>
@@ -207,7 +225,7 @@ export function RunningTasks(props: { thread: string; cwd?: string }) {
   const rows = createMemo(() =>
     (state.live[props.thread]?.agents ?? []).flatMap((id) => {
       const f = findCall(state.views[props.thread], id)
-      return f ? [{ ...f, kids: kidsOf(f.turn) }] : []
+      return f && !f.item.parent ? [{ ...f, kids: kidsOf(f.turn) }] : []
     }),
   )
   return (
