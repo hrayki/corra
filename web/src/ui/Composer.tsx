@@ -155,7 +155,7 @@ export function InputBox(props: {
               props.onSubmit(true)
               return
             }
-            if (!e.shiftKey) {
+            if (!e.shiftKey && !TOUCH) {
               e.preventDefault()
               props.onSubmit(false)
               return
