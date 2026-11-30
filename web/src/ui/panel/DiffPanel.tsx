@@ -4,7 +4,7 @@ import { call, state } from '../../lib/store'
 import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals, type ChangedFile } from '../../lib/changes'
-import { ago } from '../../lib/format'
+import { agoText } from '../../lib/format'
 import { WakeNotice, machineOf } from '../Panel'
 
 type Range = { repo: string; from: string; to: string }
@@ -45,7 +45,7 @@ function Uncommitted(props: { thread: string; focus?: string }) {
       <WakeNotice thread={props.thread} compact />
       <Show when={c()?.error && c()!.at}>
         <p class="border-b border-line px-3 py-2 text-[12px] text-mute">
-          Its machine is asleep. These are the changes it showed {ago(c()!.at)} ago.
+          Its machine is asleep. These are the changes it showed {agoText(c()!.at)}.
         </p>
       </Show>
       <Show

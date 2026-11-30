@@ -63,3 +63,5 @@ export function dayLabel(ms: number, now = Date.now()): string {
     ...(target.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
   })
 }
+
+export const agoText = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
