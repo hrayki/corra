@@ -22,7 +22,7 @@ import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
-import { MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
+import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
 
 type RuntimeInfo = {
   stage?: string
@@ -113,6 +113,7 @@ export function ProjectPage(props: { id: string }) {
   const help = 'mt-1.5 text-[12.5px] text-mute'
   const smallBtn =
     'inline-flex h-7 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] text-ink hover:border-faint'
+  const pickBtn = `${smallBtn} max-md:h-10`
 
   return (
     <div class="min-h-0 flex-1 overflow-y-auto">
@@ -186,7 +187,7 @@ export function ProjectPage(props: { id: string }) {
                   <Show when={makes() && kinds().length > 1}>
                     <Menu
                       label="Kind"
-                      class={smallBtn}
+                      class={pickBtn}
                       items={kinds().map((k) => ({
                         label: k.label,
                         checked: k.name === kind()?.name,
@@ -197,7 +198,7 @@ export function ProjectPage(props: { id: string }) {
                       <ChevronDown size={13} class="text-faint" />
                     </Menu>
                   </Show>
-                  <Show when={makes()}>
+                  <Show when={makes() && !kind()?.limits}>
                     <Menu
                       label="Size"
                       class={smallBtn}
@@ -210,6 +211,9 @@ export function ProjectPage(props: { id: string }) {
                       <span>{sizeLabel(p()!.size)}</span>
                       <ChevronDown size={13} class="text-faint" />
                     </Menu>
+                  </Show>
+                  <Show when={makes() && kind()?.limits}>
+                    {(l) => <LimitPicker limits={l()} size={p()!.size} pill={pickBtn} onChange={(size) => void update({ size })} />}
                   </Show>
                 </div>
                 <div
@@ -288,8 +292,11 @@ export function ProjectPage(props: { id: string }) {
                     </For>
                   </p>
                 </Show>
-                <Show when={makes() && kind()?.about}>
-                  <p class="mt-0.5 text-[12px] text-faint sm:col-span-2">{kind()!.about}</p>
+                <Show when={makes() && (kind()?.about || kinds().length > 1 || kind()?.limits)}>
+                  <p class="mt-0.5 text-[12px] text-faint sm:col-span-2">
+                    {kind()?.about}
+                    {kinds().length > 1 || kind()?.limits ? ' A change to its kind or limit applies at its next wake.' : ''}
+                  </p>
                 </Show>
               </div>
             </div>
