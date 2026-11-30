@@ -76,14 +76,21 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
     }),
   )
   const segments = createMemo(() => {
-    const out: ({ steps: Entry[] } | { entry: Entry })[] = []
+    const heads: Entry[] = []
+    const runs = new Map<Entry, Entry[]>()
+    let run: Entry[] | undefined
     for (const e of top()) {
-      const last = out[out.length - 1]
-      if (!isWork(e)) out.push({ entry: e })
-      else if (last && 'steps' in last) last.steps.push(e)
-      else out.push({ steps: [e] })
+      if (!isWork(e)) {
+        heads.push(e)
+        run = undefined
+      } else if (run) run.push(e)
+      else {
+        run = [e]
+        heads.push(e)
+        runs.set(e, run)
+      }
     }
-    return out
+    return { heads, runs }
   })
   const render = (e: Entry) => <EntryView thread={props.thread} entry={e} kids={children()} cwd={props.cwd} />
   const sought = () => {
@@ -113,16 +120,14 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
             when={done()}
             fallback={
               <>
-                <For each={segments()}>
-                  {(seg, i) =>
-                    'steps' in seg ? (
-                      <Steps entries={seg.steps} current={i() === segments().length - 1} render={render} />
-                    ) : (
-                      render(seg.entry)
-                    )
-                  }
+                <For each={segments().heads}>
+                  {(head, i) => (
+                    <Show when={segments().runs.get(head)} fallback={render(head)}>
+                      {(run) => <Steps entries={run()} current={i() === segments().heads.length - 1} render={render} />}
+                    </Show>
+                  )}
                 </For>
-                <Show when={props.last && segments().length === 0}>
+                <Show when={props.last && segments().heads.length === 0}>
                   <Working />
                 </Show>
               </>
