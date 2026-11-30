@@ -11,7 +11,7 @@ import { call, state, updateSettings } from '../../lib/store'
 import { newPairingCode, signOut } from '../../lib/auth'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
 import { ago } from '../../lib/format'
-import { runningLine, when } from '../../lib/hubversion'
+import { runningLine, versionName, when } from '../../lib/hubversion'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import type { HubVersion } from '../../proto/HubVersion'
 import { Btn, inputClass } from '../bits'
@@ -251,7 +251,17 @@ function VersionRow(props: {
         {props.icon}
       </div>
       <div class="min-w-0">
-        <div class="truncate font-mono text-[12px] font-medium sm:text-[12.5px]">{props.version}</div>
+        <Show
+          when={versionName(props.version).when}
+          fallback={<div class="truncate font-mono text-[12px] font-medium sm:text-[12.5px]">{props.version}</div>}
+        >
+          {(when) => (
+            <div class="flex min-w-0 items-baseline gap-1.5" title={props.version}>
+              <span class="truncate text-[13.5px] font-medium">{when()}</span>
+              <span class="shrink-0 font-mono text-[11.5px] text-faint">{versionName(props.version).id}</span>
+            </div>
+          )}
+        </Show>
         <div class="text-[12.5px] text-mute">{props.children}</div>
       </div>
       <div class="col-start-2 mt-1 text-[12.5px] text-mute empty:hidden sm:col-end-4">{props.details}</div>

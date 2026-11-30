@@ -1,6 +1,25 @@
 import type { HubVersion } from '../proto/HubVersion'
 import { ago } from './format.ts'
 
+const NAMED = /^(\d{4})\.(\d{2})\.(\d{2})-(\d{2})(\d{2})(\d{2})-([0-9a-f]{7,40})$/
+
+export function versionName(v: string, now = Date.now(), timeZone?: string): { when?: string; id?: string } {
+  const m = NAMED.exec(v)
+  if (!m) return {}
+  const [, y, mo, d, h, mi, s, id] = m
+  const at = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s))
+  const sameYear = new Date(now).getUTCFullYear() === at.getUTCFullYear()
+  const when = at.toLocaleString([], {
+    day: 'numeric',
+    month: 'short',
+    ...(sameYear ? {} : { year: 'numeric' }),
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone,
+  })
+  return { when, id }
+}
+
 export const when = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
 
 export function runningLine(i: HubVersion): { text: string; bad?: boolean } {
