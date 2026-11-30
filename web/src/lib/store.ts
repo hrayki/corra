@@ -51,7 +51,7 @@ type State = {
   live: Record<string, LiveStatus>
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
-  hubUpdate: { version: string; changes?: string } | null
+  hubUpdate: { version?: string; changes?: string } | null
   settings: Record<string, unknown>
   providers: ProviderInfo[]
   pending: Record<string, { id: number; parts: InputPart[]; queued: boolean; client?: string }[]>
@@ -393,7 +393,7 @@ function onMessage(m: HubToApp) {
       setState('usage', m.usage.agent, m.usage)
       break
     case 'hub_update':
-      setState('hubUpdate', m.version ? { version: m.version, changes: m.changes } : null)
+      setState('hubUpdate', { version: m.version ?? undefined, changes: m.changes ?? undefined })
       break
     case 'queue':
       setState('queues', m.thread, m.items)

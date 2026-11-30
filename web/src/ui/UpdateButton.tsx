@@ -1,8 +1,11 @@
-import { Show, createSignal, onCleanup, type JSX } from 'solid-js'
+import { Show, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
-import { state } from '../lib/store'
+import RefreshCw from 'lucide-solid/icons/refresh-cw'
+import Check from 'lucide-solid/icons/check'
+import { call, state } from '../lib/store'
+import type { HubVersion } from '../proto/HubVersion'
 import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
 import { SwitchConfirm, going } from './HubSwitch'
@@ -13,7 +16,36 @@ export function UpdateButton() {
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
 
-  const update = () => state.hubUpdate
+  const update = () => {
+    const u = state.hubUpdate
+    return u?.version ? { version: u.version, changes: u.changes } : null
+  }
+  const managed = () => state.hubUpdate !== null
+  const [checking, setChecking] = createSignal(false)
+  const [current, setCurrent] = createSignal(false)
+  const [found, setFound] = createSignal(false)
+  let quiet: number | undefined
+  onCleanup(() => clearTimeout(quiet))
+  const checkNow = async () => {
+    if (checking()) return
+    setChecking(true)
+    setCurrent(false)
+    try {
+      const v = await call<HubVersion>({ op: 'hub_version', check: true })
+      if (v.check_error) pushToast(`Couldn't check for updates: ${v.check_error}`)
+      else if (v.update) setFound(true)
+      else {
+        setCurrent(true)
+        pushToast('Corra is up to date.', 'info')
+        clearTimeout(quiet)
+        quiet = window.setTimeout(() => setCurrent(false), 3000)
+      }
+    } catch (e) {
+      pushToast(`Couldn't check for updates: ${(e as Error).message}`)
+    } finally {
+      setChecking(false)
+    }
+  }
   const named = () => versionName(update()?.version ?? '')
   const tip = () => {
     const when = named().when
@@ -40,6 +72,12 @@ export function UpdateButton() {
     setOpen(true)
     document.addEventListener('keydown', onKey)
   }
+  createEffect(() => {
+    if (found() && update() && btn) {
+      setFound(false)
+      toggle()
+    }
+  })
   const style = (): JSX.CSSProperties => {
     const p = pos()
     const vw = window.innerWidth
@@ -52,8 +90,28 @@ export function UpdateButton() {
     }
   }
 
+  const idleTip = () => (checking() ? 'Checking for updates' : current() ? 'Up to date' : 'Check for updates')
   return (
-    <Show when={update() || going()}>
+    <Show
+      when={update() || going()}
+      fallback={
+        <Show when={managed()}>
+          <button
+            type="button"
+            title={idleTip()}
+            aria-label={idleTip()}
+            aria-busy={checking()}
+            disabled={checking()}
+            onClick={() => void checkNow()}
+            class="flex size-9 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-100 hover:bg-ink/[0.06] hover:text-ink disabled:cursor-default max-md:size-10"
+          >
+            <Show when={current()} fallback={<RefreshCw size={15} class={checking() ? 'spin' : ''} />}>
+              <Check size={16} class="text-ok" />
+            </Show>
+          </button>
+        </Show>
+      }
+    >
       <button
         ref={btn}
         type="button"
