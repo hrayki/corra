@@ -820,15 +820,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             json!({ "queued": queued })
         }
         AppCall::DeleteThread { thread } => {
-            let t = hub
-                .db
-                .thread(thread)?
-                .ok_or_else(|| anyhow!("no such thread"))?;
-            if t.hidden_at.is_none() {
-                anyhow::bail!("move the thread to the trash first");
-            }
-            hub.stop_live(&t);
-            hub.remove_thread(thread)?;
+            hub.delete_trashed(thread)?;
             Value::Null
         }
         AppCall::Unqueue { thread, item, send } => {

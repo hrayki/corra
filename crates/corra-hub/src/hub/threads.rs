@@ -763,13 +763,24 @@ impl Hub {
         let mut n = 0;
         for t in threads {
             let old = t.hidden_at.is_some_and(|at| now - at > days * 86_400_000);
-            if old && !needed.contains(&t.id) {
-                self.stop_live(&t);
-                self.remove_thread(t.id)?;
+            if old && t.pinned_at.is_none() && !needed.contains(&t.id) {
+                self.delete_trashed(t.id)?;
                 n += 1;
             }
         }
         Ok(n)
+    }
+
+    pub fn delete_trashed(&self, thread: ThreadId) -> Result<()> {
+        let t = self
+            .db
+            .thread(thread)?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        if t.hidden_at.is_none() {
+            bail!("move the thread to the trash first");
+        }
+        self.stop_live(&t);
+        self.remove_thread(thread)
     }
 
     pub fn auto_settle(&self, now: i64) -> Result<usize> {
