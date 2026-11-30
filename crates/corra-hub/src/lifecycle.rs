@@ -16,6 +16,7 @@ fn idle_ms() -> i64 {
         * 1000
 }
 pub(crate) const LOST_AFTER_MS: i64 = 90 * 1000;
+pub(crate) const DEAD_AFTER_MS: i64 = 10 * 60 * 1000;
 const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 
@@ -157,7 +158,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     continue;
                 }
                 let gone = provider_gone(hub, provider.as_ref(), &m).await?;
-                if (gone || now - m.last_seen.unwrap_or(m.created_at) > 10 * 60 * 1000)
+                if (gone || now - m.last_seen.unwrap_or(m.created_at) > DEAD_AFTER_MS)
                     && !hub.providers.is_starting(m.id)
                 {
                     tracing::warn!(machine = %m.name, "a machine was lost");

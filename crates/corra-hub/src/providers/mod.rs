@@ -513,8 +513,8 @@ impl Providers {
             match cur.status {
                 MachineStatus::Connected => {}
                 MachineStatus::Offline => {
-                    let overdue = now_ms() - cur.last_seen.unwrap_or(cur.created_at)
-                        >= crate::lifecycle::LOST_AFTER_MS;
+                    let quiet = now_ms() - cur.last_seen.unwrap_or(cur.created_at);
+                    let overdue = quiet >= crate::lifecycle::LOST_AFTER_MS;
                     if overdue || checked.is_none_or(|c| c.elapsed() >= STATUS_EVERY) {
                         checked = Some(tokio::time::Instant::now());
                         let gone = crate::lifecycle::provider_gone(hub, provider, &cur).await?;
@@ -522,7 +522,10 @@ impl Providers {
                             .db
                             .machine(m)?
                             .is_some_and(|x| x.status == MachineStatus::Offline);
-                        if (gone || overdue) && still && !hub.runner_connected(m) {
+                        if (gone || quiet >= crate::lifecycle::DEAD_AFTER_MS)
+                            && still
+                            && !hub.runner_connected(m)
+                        {
                             tracing::warn!(machine = %cur.name, "a machine a message waited for was lost");
                             crate::lifecycle::lost(hub, &cur).await;
                             return Ok(false);

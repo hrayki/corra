@@ -446,6 +446,35 @@ async fn a_message_waits_for_its_offline_machine_instead_of_making_another() {
 }
 
 #[tokio::test]
+async fn a_running_machine_offline_for_minutes_is_waited_for_not_destroyed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Offline, &token);
+    hub.db.set_machine_sleep_ref(m, Some("snap")).unwrap();
+    age(dir.path(), m, 3 * 60 * 1000);
+    let t = thread(&hub, &p, m);
+    hub.send(t, text("hello"), None, false).await.unwrap();
+    until("the message waiting for its machine", || {
+        thread_status(&hub, t) == ThreadStatus::Starting
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        Vec::<String>::new(),
+        "a machine its provider says still runs was destroyed"
+    );
+    assert_eq!(status(&hub, m), MachineStatus::Offline);
+
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("hello"));
+    assert_eq!(machines(&hub), 1);
+    assert_eq!(status(&hub, m), MachineStatus::Connected);
+}
+
+#[tokio::test]
 async fn a_runner_back_without_a_running_turn_still_says_it_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
@@ -500,7 +529,7 @@ async fn a_message_for_a_machine_offline_too_long_wakes_it_from_its_last_sleep()
     *fake.status.lock().unwrap() = ProviderStatus::Running;
     let m = machine(&hub, &p, MachineStatus::Offline, &new_token("cm"));
     hub.db.set_machine_sleep_ref(m, Some("snap")).unwrap();
-    age(dir.path(), m, 120_000);
+    age(dir.path(), m, 11 * 60 * 1000);
     let t = thread(&hub, &p, m);
     fake.release.notify_one();
     hub.send(t, text("hello"), None, false).await.unwrap();
