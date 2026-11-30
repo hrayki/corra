@@ -18,7 +18,7 @@ import { setPanel } from '../lib/panel'
 import { Btn, Thumbs } from './bits'
 import { ToolDetail, toolSummary } from './tools'
 import { AgentRow, ThreadRow } from './Agents'
-import { isAgentCall, startedThread } from '../lib/agents'
+import { isAgentCall, runningHere, startedThread } from '../lib/agents'
 import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { Markdown } from './Markdown'
@@ -76,14 +76,21 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
     }),
   )
   const segments = createMemo(() => {
-    const out: ({ steps: Entry[] } | { entry: Entry })[] = []
+    const heads: Entry[] = []
+    const runs = new Map<Entry, Entry[]>()
+    let run: Entry[] | undefined
     for (const e of top()) {
-      const last = out[out.length - 1]
-      if (!isWork(e)) out.push({ entry: e })
-      else if (last && 'steps' in last) last.steps.push(e)
-      else out.push({ steps: [e] })
+      if (!isWork(e)) {
+        heads.push(e)
+        run = undefined
+      } else if (run) run.push(e)
+      else {
+        run = [e]
+        heads.push(e)
+        runs.set(e, run)
+      }
     }
-    return out
+    return { heads, runs }
   })
   const render = (e: Entry) => <EntryView thread={props.thread} entry={e} kids={children()} cwd={props.cwd} />
   const sought = () => {
@@ -113,16 +120,14 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
             when={done()}
             fallback={
               <>
-                <For each={segments()}>
-                  {(seg, i) =>
-                    'steps' in seg ? (
-                      <Steps entries={seg.steps} current={i() === segments().length - 1} render={render} />
-                    ) : (
-                      render(seg.entry)
-                    )
-                  }
+                <For each={segments().heads}>
+                  {(head, i) => (
+                    <Show when={segments().runs.get(head)} fallback={render(head)}>
+                      {(run) => <Steps entries={run()} current={i() === segments().heads.length - 1} render={render} />}
+                    </Show>
+                  )}
                 </For>
-                <Show when={props.last && segments().length === 0}>
+                <Show when={props.last && segments().heads.length === 0}>
                   <Working />
                 </Show>
               </>
@@ -233,11 +238,12 @@ export function TurnBlock(props: { thread: string; turn: TurnView; last: boolean
   )
 }
 
-const agentsIn = (es: Entry[]) => es.filter((e) => e.type === 'item' && (isAgentCall(e.item) || !!startedThread(e.item)))
+const liftedIn = (es: Entry[], live: boolean) =>
+  es.filter((e) => e.type === 'item' && (!!startedThread(e.item) || (live && runningHere(e.item))))
 
 function Fold(props: { thread: string; label: string; steps: number; entries: Entry[]; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
-  const agents = createMemo(() => agentsIn(props.entries))
+  const lifted = createMemo(() => liftedIn(props.entries, false))
   createEffect(() => {
     const t = findTarget()
     if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
@@ -265,9 +271,9 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
           <For each={props.entries}>{props.render}</For>
         </div>
       </Show>
-      <Show when={!open() && agents().length > 0}>
+      <Show when={!open() && lifted().length > 0}>
         <div class="mt-3 space-y-3">
-          <For each={agents()}>{props.render}</For>
+          <For each={lifted()}>{props.render}</For>
         </div>
       </Show>
     </div>
@@ -295,9 +301,9 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
               <For each={folded()}>{props.render}</For>
             </div>
           </Show>
-          <Show when={!open() && agentsIn(folded()).length > 0}>
+          <Show when={!open() && liftedIn(folded(), true).length > 0}>
             <div class="mt-3 space-y-3">
-              <For each={agentsIn(folded())}>{props.render}</For>
+              <For each={liftedIn(folded(), true)}>{props.render}</For>
             </div>
           </Show>
         </div>
@@ -579,9 +585,15 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       </Match>
       <Match when={b().type === 'user_message'}>
         <div class="flex flex-col items-end gap-1">
-          <div data-find={found()} class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] whitespace-pre-wrap">
-            <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
-          </div>
+          <Thumbs parts={(b() as { content: InputPart[] }).content} class="mb-1" />
+          <Show when={(b() as { content: InputPart[] }).content.some((p) => p.type === 'text')}>
+            <div
+              data-find={found()}
+              class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
+            >
+              <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
+            </div>
+          </Show>
           <Show when={props.item.at}>
             {(ts) => (
               <time class="num pr-0.5 text-[11.5px] text-faint" title={fullTimestamp(ts())}>

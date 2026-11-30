@@ -30,6 +30,9 @@ export function startedThread(it: ItemView): string | undefined {
   }
 }
 
+export const runningHere = (it: ItemView) =>
+  isAgentCall(it) && (it.body as ToolBody).status === 'running' && field(it.body as ToolBody, 'run_in_background') !== true
+
 export const isTaskCall = (it: ItemView) =>
   isAgentCall(it) || (it.body.type === 'tool_call' && it.body.name === 'Bash' && field(it.body, 'run_in_background') === true)
 
@@ -56,6 +59,7 @@ export function agentInfo(it: ItemView, kids: ItemView[], running: string[] | un
     latest: steps.at(-1),
   }
   if (background) {
+    if (running?.includes(it.id)) return info
     if (task) {
       info.ended = task.at
       if (task.body.type === 'task_result') {
