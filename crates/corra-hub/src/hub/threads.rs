@@ -597,10 +597,17 @@ impl Hub {
             self.db.update_thread(&t)?;
             self.publish_thread(&t);
         }
+        if let Some(m) = t.machine
+            && self.going_to_sleep(m)
+        {
+            self.set_thread_status(thread, ThreadStatus::Starting)?;
+            self.wait_for_sleep(m).await;
+        }
         if !t.machine.is_some_and(|m| self.runner_connected(m)) {
             self.set_thread_status(thread, ThreadStatus::Starting)?;
         }
         let machine = self.ensure_machine(&mut t).await?;
+        self.touch_machine(machine);
         let failed_key = format!("setup_failed:{}", t.project);
         if let Ok(Some(log)) = self.db.kv_get(&failed_key) {
             let _ = self.db.kv_delete(&failed_key);

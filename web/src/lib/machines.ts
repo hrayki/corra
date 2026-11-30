@@ -17,13 +17,13 @@ const WORD: Partial<Record<MachineStatus, string>> = {
   destroying: 'Being removed',
 }
 
-export const machineWord = (m: Machine) => WORD[m.status] ?? m.status
+export const machineWord = (m: Machine) => (m.sleeping ? 'Going to sleep' : (WORD[m.status] ?? m.status))
 
 export function machineLook(m: Machine) {
   return {
     word: machineWord(m),
     icon: paired(m.provider) ? Laptop : m.provider === 'modal' ? ModalMono : Cloud,
-    tone: m.status === 'connected' ? 'text-ok' : m.status === 'failed' ? 'text-bad' : 'text-mute',
+    tone: m.status === 'connected' && !m.sleeping ? 'text-ok' : m.status === 'failed' ? 'text-bad' : 'text-mute',
   }
 }
 

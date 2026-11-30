@@ -314,6 +314,8 @@ pub struct Machine {
     pub last_seen: Option<i64>,
     #[serde(default)]
     pub update_pending: bool,
+    #[serde(default)]
+    pub sleeping: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

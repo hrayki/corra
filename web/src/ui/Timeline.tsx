@@ -106,7 +106,7 @@ export function TurnBlock(props: {
     }
     return { heads, runs }
   })
-  const render = (e: Entry) => <EntryView thread={props.thread} entry={e} kids={children()} cwd={props.cwd} />
+  const render = (e: Entry) => <EntryView thread={props.thread} entry={e} kids={children()} cwd={props.cwd} ended={done()} />
   const sought = () => {
     const t = findTarget()
     return !!t && t.thread === props.thread && (t.item === `${props.turn.id}:input` || holds(props.turn.entries, t.item))
@@ -337,7 +337,7 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
 
 type CompactionBody = Extract<ItemView['body'], { type: 'compaction' }>
 
-function CompactionLine(props: { body?: Partial<CompactionBody>; running?: boolean; since?: number }) {
+function CompactionLine(props: { body?: Partial<CompactionBody>; running?: boolean; stopped?: boolean; since?: number }) {
   const [now, setNow] = createSignal(Date.now())
   createEffect(() => {
     if (!props.running) return
@@ -348,6 +348,7 @@ function CompactionLine(props: { body?: Partial<CompactionBody>; running?: boole
   const label = () => {
     const b = props.body ?? {}
     if (props.running) return ['Compacting', props.since ? duration(now() - props.since) : ''].filter(Boolean).join(' · ')
+    if (props.stopped) return 'Compaction stopped'
     if (b.error) return `Compaction failed · ${b.error}`
     const size =
       b.pre_tokens && b.post_tokens
@@ -577,11 +578,13 @@ async function forkAt(thread: string, turn: string) {
   }
 }
 
-export function EntryView(props: { thread: string; entry: Entry; kids?: Map<string, ItemView[]>; cwd?: string }) {
+export function EntryView(props: { thread: string; entry: Entry; kids?: Map<string, ItemView[]>; cwd?: string; ended?: boolean }) {
   return (
     <Switch>
       <Match when={props.entry.type === 'item' && props.entry}>
-        {(e) => <ItemBlock thread={props.thread} item={(e() as { item: ItemView }).item} kids={props.kids} cwd={props.cwd} />}
+        {(e) => (
+          <ItemBlock thread={props.thread} item={(e() as { item: ItemView }).item} kids={props.kids} cwd={props.cwd} ended={props.ended} />
+        )}
       </Match>
       <Match when={props.entry.type === 'request' && props.entry}>
         {(e) => <RequestCard thread={props.thread} r={(e() as { request: RequestView }).request} cwd={props.cwd} />}
@@ -622,13 +625,20 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
   )
 }
 
-function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, ItemView[]>; cwd?: string }) {
+function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, ItemView[]>; cwd?: string; ended?: boolean }) {
   const b = () => props.item.body
   const found = () => (!props.item.parent ? props.item.id : undefined)
   return (
     <Switch>
       <Match when={b().type === 'compaction' && (b() as CompactionBody)}>
-        {(c) => <CompactionLine body={c()} running={!props.item.done} since={props.item.at} />}
+        {(c) => (
+          <CompactionLine
+            body={c()}
+            running={!props.item.done && !props.ended}
+            stopped={!props.item.done && props.ended}
+            since={props.item.at}
+          />
+        )}
       </Match>
       <Match when={b().type === 'agent_message'}>
         <div>

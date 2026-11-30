@@ -74,6 +74,8 @@ pub struct Hub {
     pub runner_up: tokio::sync::Notify,
     pub activity: Mutex<HashMap<MachineId, i64>>,
     pub compact_woke: Mutex<HashSet<MachineId>>,
+    pub sleeping: Mutex<HashSet<MachineId>>,
+    pub slept: tokio::sync::Notify,
     pub watching: Mutex<HashMap<ThreadId, usize>>,
     pub terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
     pub quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
@@ -168,6 +170,8 @@ impl Hub {
             runner_up: tokio::sync::Notify::new(),
             activity: Mutex::new(HashMap::new()),
             compact_woke: Mutex::new(HashSet::new()),
+            sleeping: Mutex::new(HashSet::new()),
+            slept: tokio::sync::Notify::new(),
             watching: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -285,6 +289,42 @@ impl Hub {
     pub fn decorate_machine(&self, m: &mut Machine) {
         let want = crate::files::runner_build();
         m.update_pending = Self::machine_update_pending(m, want.as_deref());
+        m.sleeping = self.going_to_sleep(m.id);
+    }
+
+    pub fn going_to_sleep(&self, machine: MachineId) -> bool {
+        self.sleeping.lock().unwrap().contains(&machine)
+    }
+
+    pub async fn wait_for_sleep(&self, machine: MachineId) {
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(45 * 60);
+        loop {
+            let woken = self.slept.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if !self.going_to_sleep(machine) {
+                return;
+            }
+            if tokio::time::timeout_at(until, woken).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn busy_machine(&self, machine: MachineId) -> bool {
+        let threads = self.db.threads_on_machine(machine).unwrap_or_default();
+        let delivering = self.delivering.lock().unwrap();
+        let recent = self
+            .activity
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|at| now_ms() - at < 60_000);
+        recent
+            || threads.iter().any(|t| {
+                matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting)
+                    || delivering.contains_key(&t.id)
+            })
     }
 
     pub fn publish_machine(&self, id: MachineId) {

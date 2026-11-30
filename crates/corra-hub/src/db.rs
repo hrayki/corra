@@ -1147,6 +1147,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         last_seen: r.get(8)?,
         kind: r.get(9)?,
         update_pending: false,
+        sleeping: false,
     })
 }
 

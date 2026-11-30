@@ -77,7 +77,7 @@ export function ProjectPage(props: { id: string }) {
   const kinds = () => providerOf(p()?.provider)?.kinds ?? []
   const kind = () => kindOf(p()?.provider, p()?.kind)
   const canWake = () => makes() && (!machine() || machine()!.status === 'asleep' || machine()!.status === 'failed')
-  const canSleep = () => makes() && machine()?.status === 'connected'
+  const canSleep = () => makes() && machine()?.status === 'connected' && !machine()?.sleeping
 
   const deleteProject = () =>
     run(async () => {
@@ -151,8 +151,8 @@ export function ProjectPage(props: { id: string }) {
               <span
                 class="flex size-10 shrink-0 items-center justify-center rounded-lg"
                 classList={{
-                  'bg-ok/10 text-ok': machine()?.status === 'connected',
-                  'bg-ink/[0.05] text-mute': machine()?.status !== 'connected',
+                  'bg-ok/10 text-ok': machine()?.status === 'connected' && !machine()?.sleeping,
+                  'bg-ink/[0.05] text-mute': machine()?.status !== 'connected' || !!machine()?.sleeping,
                 }}
               >
                 <Show

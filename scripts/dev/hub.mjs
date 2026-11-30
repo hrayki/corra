@@ -403,6 +403,7 @@ const THREADS = [
       },
       { text: '/compact', items: [{ compaction: { trigger: 'manual', pre_tokens: 412000, post_tokens: 21400, duration_ms: 74000 } }] },
       { text: '/compact', items: [{ compaction: { error: 'Conversation too long to summarize.', duration_ms: 3000 } }] },
+      { text: '/compact', items: [{ compaction: {}, running: true }] },
       { text: '/compact', items: [{ compaction: {}, running: true }], open: true },
     ],
   },
