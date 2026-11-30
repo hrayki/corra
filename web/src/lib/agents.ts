@@ -59,6 +59,7 @@ export function agentInfo(it: ItemView, kids: ItemView[], running: string[] | un
     latest: steps.at(-1),
   }
   if (background) {
+    if (running?.includes(it.id)) return info
     if (task) {
       info.ended = task.at
       if (task.body.type === 'task_result') {

@@ -31,6 +31,14 @@ test('a background agent runs until Claude Code reports how it ended, and that e
   assert.deepEqual([done.state, done.result], ['done', 'No errors in the last hour.'])
 })
 
+test('a background agent resumed after it finished shows as working, not with its old result', () => {
+  const launched = call({ description: 'Build harness', run_in_background: true }, 'completed', 'Async agent launched successfully.')
+  const first = said('task:a', 'Background agent completed: The harness is built.', 9000)
+  assert.equal(agentInfo(launched, [first], [], 60_000).state, 'done')
+  const resumed = agentInfo(launched, [first, said('m2', 'Reading the recording', 70_000)], ['toolu_1'], 80_000)
+  assert.deepEqual([resumed.state, resumed.result, resumed.ended], ['running', undefined, undefined])
+})
+
 test('structured task_result sets background agent state and summary without regex scraping', () => {
   const launched = call({ description: 'Run suite', run_in_background: true }, 'completed')
   const structured = {
