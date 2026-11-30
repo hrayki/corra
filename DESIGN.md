@@ -45,12 +45,13 @@ A project runs on:
 The first thread (or Wake on the project's page) makes the machine: the runner downloads itself from the hub, clones the
 repos through it and applies the setup kit, streaming each boot and setup stage live to open apps. After 15 idle
 minutes, or an hour while an app shows the thread or a question waits, the hub puts it to sleep, and the project's page
-can also wake or sleep it on demand. The next message wakes it as it was: dependencies, caches, files outside git;
-running programs aren't kept. A machine that dies comes back with the next message: from its last sleep on Modal, or
-fresh if it never slept. A message for a machine that has lost its connection waits for its runner to come back; once
-its provider says it's gone, or after ten minutes, the machine counts as dead. Resetting from the project's page deletes
-the machine and its disk, and deleting the project removes the project, its machine and its threads. Every ten minutes
-the hub deletes any machine on its providers that it doesn't know.
+can also wake or sleep it on demand. While it goes to sleep, the app says so, and a message that comes in then waits for
+it and wakes it again. The next message wakes it as it was: dependencies, caches, files outside git; running programs
+aren't kept. A machine that dies comes back with the next message: from its last sleep on Modal, or fresh if it never
+slept. A message for a machine that has lost its connection waits for its runner to come back; once its provider says
+it's gone, or after ten minutes, the machine counts as dead. Resetting from the project's page deletes the machine and
+its disk, and deleting the project removes the project, its machine and its threads. Every ten minutes the hub deletes
+any machine on its providers that it doesn't know.
 
 Once a day, when the runner starts or later while no turn runs, it checks the newest Claude Code and Antigravity. It
 updates only what corra installed: on a machine the hub made, Claude Code in its installer's own layout
