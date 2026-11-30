@@ -318,16 +318,91 @@ impl Hub {
         self.publish_thread(&t);
         let hub = self.clone();
         let id = t.id;
+        let seed = t.title.clone();
         tokio::spawn(async move {
-            if let Err(e) = hub.deliver(id, input, None).await {
-                hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"));
-                let _ = hub.set_thread_status(id, ThreadStatus::Error);
-                hub.tell_follower_text(id, &format!("couldn't start: {e:#}"));
+            let first = input.clone();
+            match hub.deliver(id, input, None).await {
+                Ok(()) => hub.name_thread(id, &seed, &first).await,
+                Err(e) => {
+                    hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"));
+                    let _ = hub.set_thread_status(id, ThreadStatus::Error);
+                    hub.tell_follower_text(id, &format!("couldn't start: {e:#}"));
+                }
             }
         });
         Ok(t)
     }
 
+    async fn name_thread(self: &Arc<Self>, id: ThreadId, seed: &str, input: &[InputPart]) {
+        let text = input
+            .iter()
+            .filter_map(|p| match p {
+                InputPart::Text { text } => Some(text.trim()),
+                _ => None,
+            })
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() || text.starts_with('/') {
+            return;
+        }
+        let Some(machine) = self.db.thread(id).ok().flatten().and_then(|t| t.machine) else {
+            return;
+        };
+        let env = match self.agent_env(AgentKind::Claude) {
+            Ok(env) if !env.is_empty() => env,
+            _ => return,
+        };
+        let text: String = text.chars().take(4000).collect();
+        let asked = self
+            .runner_request_timeout(
+                machine,
+                RunnerRequest::Title {
+                    prompt: title_prompt(&text),
+                    env,
+                },
+                std::time::Duration::from_secs(120),
+            )
+            .await;
+        let title = match asked {
+            Ok(v) => v["title"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string(),
+            Err(e) => {
+                tracing::info!(%id, "no title from Claude: {e:#}");
+                return;
+            }
+        };
+        if title.is_empty() || title.chars().count() > 80 {
+            return;
+        }
+        let Ok(Some(mut t)) = self.db.thread(id) else {
+            return;
+        };
+        if t.title != seed {
+            return;
+        }
+        t.title = title;
+        if self.db.update_thread(&t).is_ok() {
+            self.publish_thread(&t);
+        }
+    }
+}
+
+fn title_prompt(text: &str) -> String {
+    format!(
+        "Write a short title for a coding agent's thread, from the first message below, so its owner can find it again weeks later.\n\n\
+         - 3 to 7 words, under 40 characters, in sentence case.\n\
+         - Name what it's about and what the person wants, not how the agent should work.\n\
+         - Don't say the work is done, and don't copy the start of the message.\n\
+         - Reply with the title alone: no quotes, no full stop.\n\n\
+         <message>\n{text}\n</message>"
+    )
+}
+
+impl Hub {
     pub fn queued(&self, thread: ThreadId) -> Vec<Queued> {
         self.thread_kv(thread, "queue")
             .and_then(|s| serde_json::from_str(&s).ok())

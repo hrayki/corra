@@ -257,6 +257,11 @@ pub enum RunnerRequest {
         agent: AgentKind,
     },
     UpdateRunner,
+    Title {
+        prompt: String,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+    },
 }
 
 #[cfg(test)]

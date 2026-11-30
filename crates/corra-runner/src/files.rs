@@ -74,6 +74,9 @@ pub async fn handle(
         RunnerRequest::Folders { path } => {
             tokio::task::spawn_blocking(move || folders(&path)).await?
         }
+        RunnerRequest::Title { prompt, env } => Ok(json!({
+            "title": crate::agents::claude::title(&prompt, env).await?
+        })),
         RunnerRequest::ClaudeSessions => {
             let list = tokio::task::spawn_blocking(crate::agents::import::list_sessions).await?;
             Ok(json!(list))
