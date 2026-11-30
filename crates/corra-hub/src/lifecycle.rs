@@ -143,12 +143,12 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
                 if ends_within(Duration::from_secs(5 * 60)) {
                     tracing::info!(machine = %m.name, "the machine's time is nearly up");
-                    rest(hub, &m, Some("This machine reached its provider's time limit, so corra put it to sleep. Send a message to wake it.")).await;
+                    rest(hub, &m, Some("This machine reached its provider's time limit, so corra put it to sleep. Send a message to wake it."), true).await;
                 } else if !running
                     && (now - last > limit || ends_within(Duration::from_secs(30 * 60)))
                 {
                     tracing::info!(machine = %m.name, "an idle machine goes to sleep");
-                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so corra put the machine to sleep. Send a message to wake it.")).await;
+                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so corra put the machine to sleep. Send a message to wake it."), false).await;
                 }
             }
             MachineStatus::Offline => {
@@ -245,7 +245,7 @@ fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
     }
 }
 
-async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>) {
+async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
     let Some(provider) = hub.providers.get(&m.provider) else {
         return;
     };
@@ -257,9 +257,35 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>) {
         retire(hub, m.id, notice).await;
         return;
     };
+    if !hub.sleeping.lock().unwrap().insert(m.id) {
+        return;
+    }
+    if !force && hub.busy_machine(m.id) {
+        tracing::info!(machine = %m.name, "a message came in, so the machine stays awake");
+        sleep_over(hub, m.id);
+        return;
+    }
+    hub.publish_machine(m.id);
+    sleep_now(hub, m, &provider, &r, notice).await;
+    sleep_over(hub, m.id);
+}
+
+fn sleep_over(hub: &Arc<Hub>, machine: MachineId) {
+    hub.sleeping.lock().unwrap().remove(&machine);
+    hub.publish_machine(machine);
+    hub.slept.notify_waiters();
+}
+
+async fn sleep_now(
+    hub: &Arc<Hub>,
+    m: &Machine,
+    provider: &Arc<dyn crate::providers::Provider>,
+    r: &str,
+    notice: Option<&str>,
+) {
     stop_sessions(hub, m.id).await;
     let old = hub.db.machine_sleep_ref(m.id).ok().flatten();
-    match provider.sleep(hub, &r).await {
+    match provider.sleep(hub, r).await {
         Ok(new) => {
             let _ = hub.db.set_machine_sleep_ref(m.id, Some(&new));
             let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
@@ -399,6 +425,7 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         hub,
         &m,
         Some("The machine was put to sleep. Send a message or press Wake to resume."),
+        true,
     )
     .await;
     hub.set_project_stage(project, None);

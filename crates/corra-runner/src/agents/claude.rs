@@ -704,6 +704,7 @@ fn finish_open_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, erro
     }
     if let Some(turn) = st.turn.take() {
         close_running_tools(ctx, st);
+        st.compaction.take_if(|c| !c.done);
         let (error, resets_at) = match st.api_error.take() {
             Some((kind, text)) if outcome == TurnOutcome::Failed => {
                 (Some(text), limit_reset(st, &kind))
