@@ -209,6 +209,7 @@ struct PendingPermission {
 }
 
 struct ToolInfo {
+    turn: String,
     name: String,
     input: Value,
     parent: Option<String>,
@@ -366,7 +367,9 @@ pub(super) async fn replay(
 }
 
 async fn talk(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Result<()> {
-    match converse(ctx, st, proc).await {
+    let result = converse(ctx, st, proc).await;
+    close_tools(ctx, st.tools.drain());
+    match result {
         Ok(()) => Ok(()),
         Err(e) => {
             let tail = proc.stderr_tail().await;
@@ -436,7 +439,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                 let (turn, outcome, _) = st.ended.take().unwrap();
                 if st.turn.as_deref() == Some(turn.as_str()) {
                     st.turn = None;
-                    close_running_tools(ctx, st, &turn);
+                    close_running_tools(ctx, st);
                     emit(
                         ctx,
                         Event::TurnCompleted {
@@ -620,7 +623,7 @@ fn finish_open_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, erro
         unread(ctx, turn);
     }
     if let Some(turn) = st.turn.take() {
-        close_running_tools(ctx, st, &turn);
+        close_running_tools(ctx, st);
         let (error, resets_at) = match st.api_error.take() {
             Some((kind, text)) if outcome == TurnOutcome::Failed => {
                 (Some(text), limit_reset(st, &kind))
@@ -651,12 +654,21 @@ fn limit_reset(st: &State, kind: &str) -> Option<i64> {
     st.limit_resets.filter(|_| limited)
 }
 
-fn close_running_tools(ctx: &SessionCtx, st: &mut State, turn: &str) {
-    for (id, t) in st.tools.drain() {
+fn close_running_tools(ctx: &SessionCtx, st: &mut State) {
+    let running = &st.background_tasks;
+    let ended: Vec<(String, ToolInfo)> = st
+        .tools
+        .extract_if(|_, t| !t.parent.as_ref().is_some_and(|p| running.contains_key(p)))
+        .collect();
+    close_tools(ctx, ended);
+}
+
+fn close_tools(ctx: &SessionCtx, tools: impl IntoIterator<Item = (String, ToolInfo)>) {
+    for (id, t) in tools {
         emit(
             ctx,
             Event::ItemCompleted {
-                turn: turn.to_string(),
+                turn: t.turn,
                 item: Item {
                     id,
                     parent: t.parent,
@@ -1292,6 +1304,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 st.tools.insert(
                     id.clone(),
                     ToolInfo {
+                        turn: turn.clone(),
                         name: name.clone(),
                         input: input.clone(),
                         parent: parent.clone(),
@@ -1383,7 +1396,7 @@ fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         if block["type"] != "tool_result" {
             continue;
         }
-        let turn = turn_for(ctx, st, &parent_of(msg));
+        let here = turn_for(ctx, st, &parent_of(msg));
         let id = block["tool_use_id"]
             .as_str()
             .unwrap_or_default()
@@ -1391,9 +1404,9 @@ fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         let is_error = block["is_error"].as_bool().unwrap_or(false);
         let (text, images) = tool_result_text(&block["content"]);
         let info = st.tools.remove(&id);
-        let (name, input, parent) = match info {
-            Some(t) => (t.name, t.input, t.parent),
-            None => (String::new(), Value::Null, parent_of(msg)),
+        let (turn, name, input, parent) = match info {
+            Some(t) => (t.turn, t.name, t.input, t.parent),
+            None => (here, String::new(), Value::Null, parent_of(msg)),
         };
         let status = if rejected.contains(&id) {
             ToolStatus::Denied
@@ -1553,7 +1566,7 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
     let Some(turn) = st.turn.take() else {
         return;
     };
-    close_running_tools(ctx, st, &turn);
+    close_running_tools(ctx, st);
     st.streams.clear();
     st.message_blocks.clear();
     let u = &msg["usage"];

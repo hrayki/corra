@@ -471,6 +471,89 @@ async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
     assert_eq!(last_background, Some(0), "still says an agent is working");
 }
 
+fn moved(name: &str, lines: std::ops::Range<usize>, to: usize) -> Vec<Value> {
+    let mut entries = load(name);
+    let taken: Vec<Value> = entries.drain(lines).collect();
+    entries.splice(to..to, taken);
+    entries
+}
+
+fn agent_call(turn: &Turn) -> &Item {
+    let agent = &turn.items[turn.position(|i| tool(i, "Agent"))].id;
+    &turn.items[turn.position(|i| {
+        i.parent.as_ref() == Some(agent) && matches!(i.body, ItemBody::ToolCall { .. })
+    })]
+}
+
+fn running(i: &Item) -> bool {
+    matches!(
+        i.body,
+        ItemBody::ToolCall {
+            status: ToolStatus::Running,
+            ..
+        }
+    )
+}
+
+#[tokio::test]
+async fn a_call_a_background_agent_is_making_as_the_turn_ends_finishes_with_its_result() {
+    let entries = moved("background_agent", 82..85, 80);
+    let out = replay_entries("background_agent", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    let call = agent_call(&turns[0]);
+    assert!(
+        matches!(&call.body, ItemBody::ToolCall { name, input, output: Some(o), status: ToolStatus::Completed }
+            if name == "Bash" && input["command"] == "sleep 15 && echo BG_DONE" && o.text == "BG_DONE"),
+        "{call:#?}"
+    );
+    assert!(
+        !out.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item: Item { id, body: ItemBody::ToolCall { status: ToolStatus::Failed, .. }, .. }, .. }) if *id == call.id)),
+        "the call failed while its agent still ran"
+    );
+    assert_eq!(
+        turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| i.id == call.id)
+            .count(),
+        1,
+        "the call shows in more than one turn: {turns:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_background_agent_leaves_no_call_running() {
+    let mut entries = load("stop_agent");
+    let agent = entries[36]["msg"]["message"]["content"][0]["id"].clone();
+    let mut call = load("background_agent")[82].clone();
+    call["msg"]["parent_tool_use_id"] = agent;
+    entries.insert(52, call);
+    let out = replay_entries("stop_agent", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    let call = agent_call(&turns[0]);
+    assert!(tool(call, "Bash") && !running(call), "{call:#?}");
+    let closed = out.iter().position(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item, .. }) if item.id == call.id)).unwrap();
+    let woke_and_ended = out
+        .iter()
+        .rposition(|o| matches!(o, AgentOut::Event(Event::TurnCompleted { .. })))
+        .unwrap();
+    assert!(
+        closed < woke_and_ended,
+        "the call ran on after the turn that followed the stop"
+    );
+}
+
+#[tokio::test]
+async fn an_exit_leaves_no_call_of_a_background_agent_running() {
+    let mut entries = moved("background_agent", 82..85, 80);
+    entries.truncate(85);
+    entries.push(json!({ "from": "exit" }));
+    let out = replay_entries("background_agent", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    let call = agent_call(&turns[0]);
+    assert!(tool(call, "Bash") && !running(call), "{call:#?}");
+}
+
 #[tokio::test]
 async fn a_background_command_wakes_the_thread_with_its_own_words() {
     let out = replay("background_bash_wake").await;
