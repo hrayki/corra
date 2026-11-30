@@ -15,7 +15,7 @@ fn idle_ms() -> i64 {
         * 60
         * 1000
 }
-const LOST_AFTER_MS: i64 = 90 * 1000;
+pub(crate) const LOST_AFTER_MS: i64 = 90 * 1000;
 const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 
@@ -151,21 +151,15 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 }
             }
             MachineStatus::Offline => {
-                if now - m.last_seen.unwrap_or(m.created_at) < LOST_AFTER_MS {
+                if hub.providers.is_starting(m.id)
+                    || now - m.last_seen.unwrap_or(m.created_at) < LOST_AFTER_MS
+                {
                     continue;
                 }
-                let gone = match hub.db.machine_provider_ref(m.id)? {
-                    Some(r) => match provider.status(hub, &r).await {
-                        Ok(crate::providers::ProviderStatus::Stopped) => {
-                            let _ = hub.db.set_machine_sleep_ref(m.id, Some(&r));
-                            true
-                        }
-                        Ok(crate::providers::ProviderStatus::Gone) => true,
-                        _ => false,
-                    },
-                    None => true,
-                };
-                if gone || now - m.last_seen.unwrap_or(m.created_at) > 10 * 60 * 1000 {
+                let gone = provider_gone(hub, provider.as_ref(), &m).await?;
+                if (gone || now - m.last_seen.unwrap_or(m.created_at) > 10 * 60 * 1000)
+                    && !hub.providers.is_starting(m.id)
+                {
                     tracing::warn!(machine = %m.name, "a machine was lost");
                     lost(hub, &m).await;
                 }
@@ -190,6 +184,24 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) async fn provider_gone(
+    hub: &Arc<Hub>,
+    provider: &dyn crate::providers::Provider,
+    m: &Machine,
+) -> Result<bool> {
+    Ok(match hub.db.machine_provider_ref(m.id)? {
+        Some(r) => match provider.status(hub, &r).await {
+            Ok(crate::providers::ProviderStatus::Stopped) => {
+                let _ = hub.db.set_machine_sleep_ref(m.id, Some(&r));
+                true
+            }
+            Ok(crate::providers::ProviderStatus::Gone) => true,
+            _ => false,
+        },
+        None => true,
+    })
 }
 
 async fn stop_sessions(hub: &Arc<Hub>, machine: MachineId) {
@@ -267,7 +279,7 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>) {
     }
 }
 
-async fn lost(hub: &Arc<Hub>, m: &Machine) {
+pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
     let sleep_ref = hub.db.machine_sleep_ref(m.id).ok().flatten();
     if let Some(s) = &sleep_ref {
         if let (Ok(Some(r)), Some(provider)) = (
