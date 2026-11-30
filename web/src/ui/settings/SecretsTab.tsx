@@ -6,7 +6,7 @@ import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import type { KindInfo } from '../../proto/KindInfo'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
-import { Btn, inputClass } from '../bits'
+import { Btn, ProviderIcon, inputClass } from '../bits'
 import { RepoPicker } from '../RepoPicker'
 import { Card, InlineConfirm, KeyRow, Section, Status, secretNames } from './shared'
 
@@ -90,7 +90,10 @@ function ProviderRow(props: { p: ProviderInfo }) {
       >
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-            <span class="text-[13.5px] font-medium">{props.p.label}</span>
+            <span class="flex items-center gap-2 text-[13.5px] font-medium">
+              <ProviderIcon provider={props.p.name} size={15} />
+              {props.p.label}
+            </span>
             <Status ok={props.p.connected} text={props.p.connected ? 'Connected' : 'Not connected'} />
           </div>
           <div class="mt-0.5 text-[12.5px] text-mute">{props.p.about}</div>

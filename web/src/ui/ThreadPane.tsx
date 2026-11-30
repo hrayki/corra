@@ -16,7 +16,7 @@ import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
 import type { TurnView } from '../lib/timeline'
-import { IconBtn, Menu, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
+import { IconBtn, Menu, ModalMono, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
 import { SidePanel } from './Panel'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
@@ -223,7 +223,7 @@ export function ThreadPane(props: { id: string }) {
                   when={machine()}
                   fallback={
                     <span class="inline-flex items-center gap-1">
-                      <Cloud size={12} />
+                      <Dynamic component={project()?.provider === 'modal' ? ModalMono : Cloud} size={12} />
                       No machine yet
                     </span>
                   }

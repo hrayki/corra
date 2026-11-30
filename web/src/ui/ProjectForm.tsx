@@ -3,10 +3,10 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/store'
 import { makers, paired } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
-import { Menu } from './bits'
+import { Menu, ProviderIcon } from './bits'
 
 export type SetupRow = { name: string; repos: string[]; env: string[] }
-export type ProjectPlace = { key: string; label: string }
+export type ProjectPlace = { key: string; label: string; provider: string }
 
 export const MAIN_POLICY = [
   { value: false, label: 'Wait for you', hint: 'Pushing to the default branch or a tag, and merging, wait for your yes.' },
@@ -16,9 +16,9 @@ export const MAIN_POLICY = [
 export const formPill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
 
 export function projectPlaces(): ProjectPlace[] {
-  const out = makers().map((p) => ({ key: p.name, label: p.label }))
+  const out: ProjectPlace[] = makers().map((p) => ({ key: p.name, label: p.label, provider: p.name }))
   for (const m of Object.values(state.machines)) {
-    if (paired(m.provider) && m.status !== 'destroyed') out.push({ key: `machine:${m.id}`, label: m.name })
+    if (paired(m.provider) && m.status !== 'destroyed') out.push({ key: `machine:${m.id}`, label: m.name, provider: m.provider })
   }
   return out
 }
@@ -32,7 +32,8 @@ export function PlaceAndKindPicker(props: {
   selectedKind?: KindInfo
   onSelectKind: (kind: string) => void
 }) {
-  const currentLabel = () => props.places.find((x) => x.key === props.selectedPlace)?.label ?? props.fallbackLabel ?? ''
+  const current = () => props.places.find((x) => x.key === props.selectedPlace)
+  const currentLabel = () => current()?.label ?? props.fallbackLabel ?? ''
   return (
     <>
       <Show when={props.places.length}>
@@ -41,10 +42,12 @@ export function PlaceAndKindPicker(props: {
           class={formPill}
           items={props.places.map((x) => ({
             label: x.label,
+            icon: <ProviderIcon provider={x.provider} size={14} />,
             checked: x.key === props.selectedPlace,
             onSelect: () => props.onSelectPlace(x.key),
           }))}
         >
+          <Show when={current()}>{(c) => <ProviderIcon provider={c().provider} size={14} class="text-mute" />}</Show>
           <span>{currentLabel()}</span>
           <ChevronDown size={13} class="text-faint" />
         </Menu>

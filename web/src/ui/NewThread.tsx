@@ -5,7 +5,7 @@ import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { addPending, call, state } from '../lib/store'
 import { InputBox, SendButton, SettingsPickers, useInput } from './Composer'
-import { AgentIcon, Menu, type MenuItem } from './bits'
+import { AgentIcon, Menu, ModalMono, type MenuItem } from './bits'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { machineLook, projectMachine } from '../lib/machines'
@@ -173,7 +173,7 @@ export function NewThread(props: { project?: string }) {
                     when={machine()}
                     fallback={
                       <span class="flex min-w-0 items-center gap-1 text-mute">
-                        <Cloud size={14} class="shrink-0" />
+                        <Dynamic component={target()!.project.provider === 'modal' ? ModalMono : Cloud} size={14} class="shrink-0" />
                         <span class="truncate">{target()!.label}</span>
                       </span>
                     }

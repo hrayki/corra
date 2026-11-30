@@ -1,6 +1,4 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js'
-import Laptop from 'lucide-solid/icons/laptop'
-import Cloud from 'lucide-solid/icons/cloud'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Undo2 from 'lucide-solid/icons/undo-2'
@@ -10,7 +8,7 @@ import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { agoText } from '../../lib/format'
 import { machineLook, machineWord, seenAgo } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
-import { Btn, IconBtn, inputClass } from '../bits'
+import { Btn, IconBtn, ProviderIcon, inputClass } from '../bits'
 import { Card, InlineConfirm, Section } from './shared'
 
 export function MachinesTab() {
@@ -69,7 +67,7 @@ function Machines() {
           {(m) => (
             <div class="flex items-center gap-3 px-3.5 py-2.5">
               <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
-                {paired(m.provider) ? <Laptop size={15} /> : <Cloud size={15} />}
+                <ProviderIcon provider={m.provider} size={15} />
               </span>
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2 text-[13.5px] font-medium">

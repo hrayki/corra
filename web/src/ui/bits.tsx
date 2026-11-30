@@ -3,6 +3,9 @@ import { Portal } from 'solid-js/web'
 import type { ThreadStatus } from '../proto/ThreadStatus'
 import type { InputPart } from '../proto/InputPart'
 import type { AgentKind } from '../proto/AgentKind'
+import Cloud from 'lucide-solid/icons/cloud'
+import Laptop from 'lucide-solid/icons/laptop'
+import { paired } from '../lib/catalog'
 
 const CLAUDE_MARK =
   'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z'
@@ -47,6 +50,103 @@ export function AgentIcon(props: { agent: AgentKind; size?: number; class?: stri
         </svg>
       </Show>
     </span>
+  )
+}
+
+const MODAL_SILHOUETTE =
+  'M121.683 75.25L149.997 124L91.4816 224.75C90.3128 226.757 88.155 228 85.8174 228H32.9664C31.7976 228 30.6778 227.691 29.697 227.131C28.7161 226.57 27.8906 225.758 27.3021 224.75L0.876625 179.25C-0.292208 177.243 -0.292208 174.765 0.876625 172.75L57.512 75.25C58.0923 74.2425 58.9259 73.43 59.9068 72.8694C60.8876 72.3088 62.0074 72 63.1762 72H116.027C118.365 72 120.523 73.2431 121.692 75.25H121.683ZM299.125 172.75L242.49 75.25C241.91 74.2425 241.076 73.43 240.095 72.8694C239.114 72.3088 237.995 72 236.826 72H183.975C181.637 72 179.479 73.2431 178.311 75.25L149.997 124L208.512 224.75C209.681 226.757 211.839 228 214.177 228H267.027C268.196 228 269.316 227.691 270.297 227.131C271.278 226.57 272.103 225.758 272.692 224.75L299.117 179.25C300.286 177.243 300.286 174.765 299.117 172.75H299.125Z'
+
+const MODAL_FACES: { d: string; fill: string | number }[] = [
+  {
+    d: 'M89.6018 124H150.005L121.692 75.25C120.523 73.2431 118.365 72 116.027 72H63.1763C62.0074 72 60.8876 72.3088 59.9068 72.8694L89.6018 124Z',
+    fill: 0,
+  },
+  {
+    d: 'M89.6018 124L59.9068 72.8694C58.9259 73.43 58.1005 74.2425 57.512 75.25L0.876625 172.75C-0.292208 174.765 -0.292208 177.235 0.876625 179.25L27.3021 224.75C27.8825 225.758 28.7161 226.57 29.697 227.131L89.5936 124H89.6018Z',
+    fill: 1,
+  },
+  {
+    d: 'M149.997 124H89.5936L29.697 227.131C30.6778 227.691 31.7976 228 32.9664 228H85.8174C88.155 228 90.3128 226.757 91.4816 224.75L149.997 124Z',
+    fill: '#09AF58',
+  },
+  {
+    d: 'M299.125 179.25C299.706 178.243 300 177.121 300 176H240.61L210.915 227.131C211.896 227.691 213.016 228 214.185 228H267.036C269.373 228 271.531 226.757 272.7 224.75L299.125 179.25Z',
+    fill: '#09AF58',
+  },
+  {
+    d: 'M183.975 72C182.806 72 181.686 72.3088 180.705 72.8694L240.602 176H299.992C299.992 174.879 299.698 173.758 299.117 172.75L242.49 75.25C241.321 73.2431 239.163 72 236.826 72H183.967H183.975Z',
+    fill: 2,
+  },
+  {
+    d: 'M210.907 227.131L240.602 176L180.705 72.8694C179.725 73.43 178.899 74.2425 178.311 75.25L149.997 124L208.512 224.75C209.093 225.758 209.926 226.57 210.907 227.131Z',
+    fill: 3,
+  },
+]
+
+const LIGHT = [
+  [0, '#BFF9B4'],
+  [1, '#80EE64'],
+] as const
+const DEEP = [
+  [0, '#80EE64'],
+  [0.18, '#7BEB63'],
+  [0.36, '#6FE562'],
+  [0.55, '#5ADA60'],
+  [0.74, '#3DCA5D'],
+  [0.93, '#18B759'],
+  [1, '#09AF58'],
+] as const
+
+const MODAL_GRADIENTS = [
+  { x1: 127.348, y1: 137, x2: 82.9561, y2: 59.6398, stops: LIGHT },
+  { x1: 7.04774, y1: 214.131, x2: 81.1284, y2: 85.0556, stops: DEEP },
+  { x1: 278.103, y1: 188.561, x2: 204.022, y2: 59.4863, stops: LIGHT },
+  { x1: 232.804, y1: 214.569, x2: 158.724, y2: 85.4864, stops: DEEP },
+]
+
+export function ModalIcon(props: { size?: number; mono?: boolean; class?: string }) {
+  const s = () => props.size ?? 15
+  const id = createUniqueId()
+  return (
+    <svg width={s() * 1.5} height={s()} viewBox="0 72 300 156" class={`shrink-0 ${props.class ?? ''}`} aria-hidden="true">
+      <Show
+        when={!props.mono}
+        fallback={
+          <For each={MODAL_FACES}>
+            {(f) => <path d={f.d} fill="currentColor" opacity={typeof f.fill === 'string' ? 1 : f.fill % 2 ? 0.8 : 0.55} />}
+          </For>
+        }
+      >
+        <defs>
+          <For each={MODAL_GRADIENTS}>
+            {(g, i) => (
+              <linearGradient id={`${id}-${i()}`} x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} gradientUnits="userSpaceOnUse">
+                <For each={g.stops}>{([offset, color]) => <stop offset={offset} stop-color={color} />}</For>
+              </linearGradient>
+            )}
+          </For>
+        </defs>
+        <path d={MODAL_SILHOUETTE} fill="#62DE61" />
+        <For each={MODAL_FACES}>{(f) => <path d={f.d} fill={typeof f.fill === 'number' ? `url(#${id}-${f.fill})` : f.fill} />}</For>
+      </Show>
+    </svg>
+  )
+}
+
+export const ModalMono = (props: { size?: number; class?: string }) => <ModalIcon {...props} mono />
+
+export function ProviderIcon(props: { provider: string; size?: number; mono?: boolean; class?: string }) {
+  return (
+    <Show
+      when={props.provider === 'modal'}
+      fallback={
+        <Show when={paired(props.provider)} fallback={<Cloud size={props.size ?? 15} class={props.class} />}>
+          <Laptop size={props.size ?? 15} class={props.class} />
+        </Show>
+      }
+    >
+      <ModalIcon size={props.size} mono={props.mono} class={props.class} />
+    </Show>
   )
 }
 
@@ -148,7 +248,16 @@ export function IconBtn(props: {
 }
 
 export type MenuItem =
-  | { label: string; hint?: string; detail?: string; danger?: boolean; checked?: boolean; disabled?: boolean; onSelect: () => void }
+  | {
+      label: string
+      hint?: string
+      detail?: string
+      icon?: JSX.Element
+      danger?: boolean
+      checked?: boolean
+      disabled?: boolean
+      onSelect: () => void
+    }
   | 'sep'
   | 'col'
   | { heading: string }
@@ -250,6 +359,9 @@ export function Menu(props: {
                           it.onSelect()
                         }}
                       >
+                        <Show when={it.icon}>
+                          <span class="-mr-1 flex w-5 shrink-0 justify-center text-mute">{it.icon}</span>
+                        </Show>
                         <span class={it.hint ? 'shrink-0' : 'min-w-0 flex-1 truncate'}>
                           {it.label}
                           <Show when={it.detail}>
