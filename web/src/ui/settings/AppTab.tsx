@@ -21,6 +21,7 @@ import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../.
 import type { HubVersion } from '../../proto/HubVersion'
 import { Btn, inputClass } from '../bits'
 import { Card, InlineConfirm, Section } from './shared'
+import { SwitchConfirm, going } from '../HubSwitch'
 
 export function AppTab() {
   const hubUp = () => state.conn === 'open'
@@ -278,15 +279,12 @@ function VersionRow(props: {
 function Version() {
   const [info, { mutate, refetch }] = createResource(() => call<HubVersion>({ op: 'hub_version', check: false }))
   const [checking, setChecking] = createSignal(false)
-  const [going, setGoing] = createSignal<{ to: string; restarting: boolean } | null>(null)
   const [pendingSwitch, setPendingSwitch] = createSignal<{ to: string; back: boolean } | null>(null)
   createEffect(
     on(
       () => state.conn,
       (c) => {
-        if (c !== 'open') return
-        if (going()?.restarting) setGoing(null)
-        void refetch()
+        if (c === 'open') void refetch()
       },
       { defer: true },
     ),
@@ -304,20 +302,6 @@ function Version() {
       setError((e as Error).message)
     }
     setChecking(false)
-  }
-  const executeSwitch = async () => {
-    const req = pendingSwitch()
-    if (!req) return
-    setPendingSwitch(null)
-    setError('')
-    setGoing({ to: req.to, restarting: false })
-    try {
-      await call({ op: 'switch_hub', version: req.to })
-      setGoing({ to: req.to, restarting: true })
-    } catch (e) {
-      setError((e as Error).message)
-      setGoing(null)
-    }
   }
   const managed = () => !!info()?.managed
   const update = () => (managed() ? (info()?.update ?? null) : null)
@@ -448,20 +432,14 @@ function Version() {
       </Card>
       <Show when={pendingSwitch()}>
         {(s) => (
-          <div class="mt-3 rounded-xl border border-warn/40 bg-warn/[0.06] px-3.5 py-3 text-[12.5px]">
-            <div class="text-ink">
-              {s().back ? 'Roll the hub back' : 'Update the hub'} to <span class="font-mono font-medium">{s().to}</span>? The hub restarts
-              and cancels any open approval cards while apps and machines reconnect.
-            </div>
-            <div class="mt-2.5 flex gap-2">
-              <Btn small kind="primary" onClick={() => void executeSwitch()}>
-                {s().back ? 'Roll back now' : 'Update now'}
-              </Btn>
-              <Btn small kind="ghost" onClick={() => setPendingSwitch(null)}>
-                Cancel
-              </Btn>
-            </div>
-          </div>
+          <SwitchConfirm
+            class="mt-3"
+            to={s().to}
+            back={s().back}
+            onCancel={() => setPendingSwitch(null)}
+            onStarted={() => (setPendingSwitch(null), setError(''))}
+            onError={setError}
+          />
         )}
       </Show>
       <p class="mt-2 text-[12.5px] text-bad">{error() || info()?.launcher_error}</p>

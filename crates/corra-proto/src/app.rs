@@ -465,6 +465,14 @@ pub enum HubToApp {
     Usage {
         usage: AgentUsage,
     },
+    HubUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        changes: Option<String>,
+    },
     Notify {
         notice: Value,
     },
