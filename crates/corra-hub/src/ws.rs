@@ -149,6 +149,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         acks,
         runner: crate::files::runner_build(),
         git_token: hub.git_token(machine),
+        managed: hub.makes_machine(machine),
     });
     if takes {
         hub.redeliver_to(machine);
@@ -268,6 +269,7 @@ async fn handle_runner_msg(
         RunnerMsg::AgentUsage { usage } => {
             crate::usage::ingest_usage(hub, usage);
         }
+        RunnerMsg::Agents { agents } => hub.runner_agents(machine, agents)?,
         RunnerMsg::TermOutput { term, data } => {
             let owner = hub.terms.lock().unwrap().get(&term).copied();
             if let Some((thread, m)) = owner

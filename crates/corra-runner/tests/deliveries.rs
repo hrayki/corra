@@ -51,6 +51,7 @@ async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_droppe
             acks: vec![],
             runner: None,
             git_token: None,
+            managed: false,
         },
     )
     .await;
