@@ -183,6 +183,18 @@ impl MachineStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct ModelPick {
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -196,6 +208,8 @@ pub struct Project {
     pub kind: Option<String>,
     pub size: String,
     pub settings: AgentSettings,
+    #[serde(default)]
+    pub picks: Vec<ModelPick>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,

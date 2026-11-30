@@ -71,6 +71,7 @@ impl Hub {
             provider: provider.clone(),
             kind: None,
             size: "4x8".into(),
+            picks: vec![],
             settings: AgentSettings {
                 permission_mode: n.permission_mode,
                 ..Default::default()

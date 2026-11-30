@@ -274,11 +274,57 @@ impl Hub {
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        self.db.projects()
+        let mut ps = self.db.projects()?;
+        for p in &mut ps {
+            p.picks = self.picks(p.id);
+        }
+        Ok(ps)
     }
 
     pub fn publish_project(&self, p: &Project) {
-        self.publish(Outbound::All(HubToApp::Project { project: p.clone() }));
+        let mut project = p.clone();
+        project.picks = self.picks(p.id);
+        self.publish(Outbound::All(HubToApp::Project { project }));
+    }
+
+    pub fn pick(&self, project: ProjectId, agent: AgentKind) -> Option<ModelPick> {
+        let v = self
+            .db
+            .kv_get(&format!("pick:{project}:{}", agent.as_str()))
+            .ok()??;
+        serde_json::from_str(&v).ok()
+    }
+
+    pub fn picks(&self, project: ProjectId) -> Vec<ModelPick> {
+        [AgentKind::Claude, AgentKind::Antigravity]
+            .into_iter()
+            .filter_map(|a| self.pick(project, a))
+            .collect()
+    }
+
+    pub fn record_pick(&self, project: ProjectId, agent: AgentKind, s: &AgentSettings) {
+        if s.model.is_none() && s.effort.is_none() {
+            return;
+        }
+        let mut pick = self.pick(project, agent).unwrap_or(ModelPick {
+            agent,
+            model: None,
+            effort: None,
+        });
+        if s.model.is_some() {
+            pick.model = s.model.clone();
+        }
+        if s.effort.is_some() {
+            pick.effort = s.effort.clone();
+        }
+        if let Ok(v) = serde_json::to_string(&pick) {
+            let _ = self
+                .db
+                .kv_set(&format!("pick:{project}:{}", agent.as_str()), &v);
+        }
+        if let Ok(Some(p)) = self.db.project(project) {
+            self.publish_project(&p);
+        }
     }
 
     pub fn settings(&self) -> Value {
