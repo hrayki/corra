@@ -15,6 +15,16 @@ fn hub(dir: &std::path::Path) -> HubRef {
     .hub
 }
 
+fn project(hub: &HubRef) -> ProjectId {
+    hub.create_project(corra_hub::hub::NewProject {
+        name: "p".into(),
+        provider: Some("existing".into()),
+        ..Default::default()
+    })
+    .unwrap()
+    .id
+}
+
 fn thread(hub: &HubRef, project: ProjectId, hidden_days_ago: Option<i64>, now: i64) -> ThreadId {
     let t = Thread {
         id: new_id(),
@@ -62,14 +72,7 @@ fn gone(hub: &HubRef, t: ThreadId) -> bool {
 async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
-    let p = hub
-        .create_project(corra_hub::hub::NewProject {
-            name: "p".into(),
-            provider: Some("existing".into()),
-            ..Default::default()
-        })
-        .unwrap()
-        .id;
+    let p = project(&hub);
     let now = now_ms();
     let old = thread(&hub, p, Some(40), now);
     let recent = thread(&hub, p, Some(5), now);
@@ -84,8 +87,6 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
         "fork_of",
         &json!({ "session": "s", "thread": parent }).to_string(),
     );
-
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 0, "swept with no setting");
 
     hub.db
         .kv_set("settings", &json!({ "retention_days": "30" }).to_string())
@@ -102,4 +103,49 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     hub.db.update_thread(&f).unwrap();
     assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
     assert!(gone(&hub, parent));
+}
+
+#[tokio::test]
+async fn the_trash_empties_after_30_days_unless_a_thread_is_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let p = project(&hub);
+    let now = now_ms();
+    let old = thread(&hub, p, Some(31), now);
+    let recent = thread(&hub, p, Some(29), now);
+    let visible = thread(&hub, p, None, now);
+    let pinned = thread(&hub, p, Some(40), now);
+    let mut t = hub.db.thread(pinned).unwrap().unwrap();
+    t.pinned_at = Some(now - 50 * DAY);
+    hub.db.update_thread(&t).unwrap();
+
+    assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
+    assert!(gone(&hub, old));
+    for t in [recent, visible, pinned] {
+        assert!(hub.db.thread(t).unwrap().is_some());
+        assert!(!hub.db.file_sizes(t).unwrap().is_empty());
+    }
+    assert!(hub.delete_trashed(visible).is_err());
+    assert!(hub.db.thread(visible).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_trash_set_to_never_keeps_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let p = project(&hub);
+    let now = now_ms();
+    let old = thread(&hub, p, Some(400), now);
+
+    hub.db
+        .kv_set("settings", &json!({ "retention_days": "" }).to_string())
+        .unwrap();
+    assert_eq!(hub.sweep_hidden(now).unwrap(), 0);
+    assert!(hub.db.thread(old).unwrap().is_some());
+
+    hub.set_setting("retention_days", json!("500")).unwrap();
+    assert_eq!(hub.sweep_hidden(now).unwrap(), 0);
+    hub.set_setting("retention_days", json!(null)).unwrap();
+    assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
+    assert!(gone(&hub, old));
 }

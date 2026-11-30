@@ -19,6 +19,9 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
 
+const AUTO_SETTLE_DAYS: i64 = 3;
+const RETENTION_DAYS: i64 = 30;
+
 pub enum Outbound {
     All(HubToApp),
     Thread(ThreadId, HubToApp),
@@ -453,18 +456,22 @@ impl Hub {
         v
     }
 
+    fn days_setting(&self, key: &str, default: i64) -> Option<i64> {
+        match &self.settings()[key] {
+            Value::Null => Some(default),
+            v => v
+                .as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                .filter(|d| *d > 0),
+        }
+    }
+
     pub fn retention_days(&self) -> Option<i64> {
-        let v = &self.settings()["retention_days"];
-        v.as_i64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-            .filter(|d| *d > 0)
+        self.days_setting("retention_days", RETENTION_DAYS)
     }
 
     pub fn auto_settle_days(&self) -> Option<i64> {
-        let v = &self.settings()["auto_settle_days"];
-        v.as_i64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-            .filter(|d| *d > 0)
+        self.days_setting("auto_settle_days", AUTO_SETTLE_DAYS)
     }
 }
 

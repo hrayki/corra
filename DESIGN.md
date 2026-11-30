@@ -162,11 +162,12 @@ what's left of the hub's process group.
 
 ## Threads
 
-A thread is a Claude Code session. The hub keeps its events and session files, so it survives a reset. Settings can
-auto-settle idle unpinned threads after a configured number of days, and sending a message to a settled thread unsettles
-it. Nothing is deleted unless Settings says to delete hidden threads after some number of days: then, once a day, a
-thread hidden that long goes with its events, session files, saved work and settings, unless a fork that hasn't started
-yet still needs it.
+A thread is a Claude Code session. The hub keeps its events and session files, so it survives a reset. An idle unpinned
+thread settles after 3 days, or the number of days set in Settings, where it can also be turned off; sending a message to
+a settled thread unsettles it. A thread in the trash is deleted 30 days after it was trashed, or after the number of days
+set in Settings, where that can also be turned off: once a day, each one that old goes with its events, session files,
+saved work and settings, as when it's deleted by hand, unless it's pinned or a fork that hasn't started yet still needs
+it.
 A thread can move between machines with its uncommitted work, fork from any turn, or rewind to before one, which puts
 back the files it changed since. Any Claude Code session on a machine can come in as a thread, with its history; the
 next message resumes the same session.
