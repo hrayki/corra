@@ -2,6 +2,7 @@ import { call, state } from './store'
 import Cloud from 'lucide-solid/icons/cloud'
 import Laptop from 'lucide-solid/icons/laptop'
 import { paired } from './catalog'
+import { ModalMono } from '../ui/bits'
 import { agoText } from './format'
 import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
@@ -21,7 +22,7 @@ export const machineWord = (m: Machine) => WORD[m.status] ?? m.status
 export function machineLook(m: Machine) {
   return {
     word: machineWord(m),
-    icon: paired(m.provider) ? Laptop : Cloud,
+    icon: paired(m.provider) ? Laptop : m.provider === 'modal' ? ModalMono : Cloud,
     tone: m.status === 'connected' ? 'text-ok' : m.status === 'failed' ? 'text-bad' : 'text-mute',
   }
 }

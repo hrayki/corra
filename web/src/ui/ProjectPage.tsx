@@ -17,7 +17,7 @@ import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
 import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
-import { Btn, Menu } from './bits'
+import { Btn, Menu, ModalIcon, ProviderIcon } from './bits'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
@@ -154,7 +154,12 @@ export function ProjectPage(props: { id: string }) {
                   'bg-ink/[0.05] text-mute': machine()?.status !== 'connected',
                 }}
               >
-                <Dynamic component={look()?.icon ?? (makes() ? Cloud : Laptop)} size={18} />
+                <Show
+                  when={(machine()?.provider ?? p()?.provider) === 'modal'}
+                  fallback={<Dynamic component={look()?.icon ?? (makes() ? Cloud : Laptop)} size={18} />}
+                >
+                  <ModalIcon size={18} />
+                </Show>
               </span>
               <div class="grid min-w-0 flex-1 grid-cols-1 gap-x-3 sm:grid-cols-[1fr_auto]">
                 <div class="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -164,6 +169,7 @@ export function ProjectPage(props: { id: string }) {
                       class="-ml-1 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[14px] font-semibold hover:bg-ink/5"
                       items={places().map((x) => ({
                         label: x.label,
+                        icon: <ProviderIcon provider={x.provider} size={14} />,
                         checked: x.key === placeKey(),
                         onSelect: () =>
                           void update(
