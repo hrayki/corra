@@ -221,8 +221,8 @@ what woke it.
 
 A turn that hits a usage limit fails once, with the time the limit resets, and the thread shows as limited. A minute
 after the reset the hub sends it "Your usage limit has reset. Continue where you left off.", unless it's in the trash,
-waits on me, or has started another turn since; the queue then drains as usual. After two of those in a row hit the
-limit again, it stops.
+waits on me, has started another turn since, or I switched its Resume chip off; the queue then drains as usual. After
+two of those in a row hit the limit again, it stops.
 
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. When enabled in Settings (on by default), the hub sends `/compact` to
