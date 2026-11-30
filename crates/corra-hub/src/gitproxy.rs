@@ -324,35 +324,8 @@ async fn handle(
                                 is_guarded(r, &default).then(|| why.clone())
                             }));
                         };
-                        let (tx, rx) = tokio::sync::watch::channel(None);
-                        s.hub
-                            .git_pending
-                            .lock()
-                            .unwrap()
-                            .insert(key.clone(), rx.clone());
-                        let hub = s.hub.clone();
-                        let input = serde_json::json!({ "repo": full, "push": guarded });
-                        let k = key.clone();
-                        let branch = default.clone();
-                        tokio::spawn(async move {
-                            let answer = match hub.ask(thread, &turn, "git.push", &input).await {
-                                Ok(corra_proto::RequestResponse::Allow { .. }) => {
-                                    let _ = hub.db.kv_set(
-                                        &format!("push_ok:{k}"),
-                                        &corra_proto::now_ms().to_string(),
-                                    );
-                                    Ok(())
-                                }
-                                Ok(corra_proto::RequestResponse::Deny { message }) => Err(message
-                                    .unwrap_or_else(|| {
-                                        format!("the push to {branch} or a tag was declined")
-                                    })),
-                                _ => Err("the push was cancelled".to_string()),
-                            };
-                            let _ = tx.send(Some(answer));
-                            hub.git_pending.lock().unwrap().remove(&k);
-                        });
-                        rx
+                        let shown = serde_json::json!({ "repo": full, "push": guarded });
+                        s.hub.ask_push(thread, &turn, &shown, &key, &default)?
                     }
                 };
                 let mut shutdown = s.hub.subscribe_shutdown();

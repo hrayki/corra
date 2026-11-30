@@ -107,11 +107,16 @@ default branch or a tag waits for my yes in the machine's latest thread, like me
 it waits four minutes, and after a later yes the same push (the same refs, from the same commits to the same commits)
 goes through for an hour. A push that unpacks to more than 256 MB is refused. A merge shows me the pull request's title,
 branches and head commit, and merges only that commit; if the branch has moved since, GitHub refuses and the agent is
-told to ask again. Approvals wait in the hub's memory; when it restarts, any still open are cancelled with a notice in
-their thread. An answer goes only to a request that still waits, and only once, so a second device or a double click is
-refused. When a turn ends, the hub requests it left waiting are cancelled, except a push. Pull requests, checks, issues
-and merging are hub tools. A workflow that runs on any branch still runs that branch's code with the repo's secrets, so
-secrets belong in workflows that run on the default branch or tags.
+told to ask again. The hub keeps each approval in its database with exactly what it allows, so a restart doesn't lose
+it. A runner keeps an agent's call that waits on a yes through a lost connection and names it when it reconnects; the
+hub picks the card up again, and a yes then does what the card showed, once, with the result going back to the agent. A
+push waits again as soon as the hub is up, and the same push run again joins it. A card whose call doesn't come back,
+because the runner restarted or is too old to keep it, is cancelled with a notice when its machine reconnects; an answer
+given before the machine is back waits up to 15 seconds for it. An answer goes only to a request that still waits, and
+only once, so a second device or a double click is refused. When a turn ends, the hub requests it left waiting are
+cancelled, except a push. Pull requests, checks, issues and merging are hub tools. A workflow that runs on any branch
+still runs that branch's code with the repo's secrets, so secrets belong in workflows that run on the default branch or
+tags.
 
 What an agent may do is its own permission mode, Claude Code's or Antigravity's, picked per thread, plus for Claude Code
 the rules in the kit's `claude-settings.json`. Corra adds no approvals of its own: every request the agent makes comes

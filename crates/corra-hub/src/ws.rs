@@ -87,6 +87,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         threads,
         takes,
         prompt,
+        waiting,
     } = serde_json::from_str(&text)?
     else {
         return Err(anyhow!("expected hello"));
@@ -130,6 +131,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             hub.set_thread_status(t.id, ThreadStatus::Idle)?;
         }
     }
+    hub.resume_calls(machine, waiting, &tx)?;
     let old = hub.runners.lock().unwrap().insert(
         machine,
         RunnerConn {
@@ -329,14 +331,20 @@ async fn handle_runner_msg(
                 return Ok(());
             }
             let hub = hub.clone();
-            let tx = tx.clone();
+            let route = crate::hub::CallRoute::new(machine, id, tx.clone());
             tokio::spawn(async move {
-                let r = crate::tools::call(&hub, machine, thread, &turn, &action, input).await;
-                let (ok, err) = match r {
-                    Ok(v) => (Some(v), None),
-                    Err(e) => (None, Some(format!("{e:#}"))),
-                };
-                let _ = tx.send(HubMsg::CallResult { id, ok, err });
+                let r = crate::tools::call_routed(
+                    &hub,
+                    machine,
+                    Some(&route),
+                    thread,
+                    &turn,
+                    &action,
+                    input,
+                )
+                .await;
+                route.reply(r);
+                hub.forget_route(&route);
             });
         }
     }
@@ -842,6 +850,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             request,
             response,
         } => {
+            hub.until_attached(&request).await;
             hub.respond(thread, request, response)?;
             Value::Null
         }
@@ -850,6 +859,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             request,
             value,
         } => {
+            hub.until_attached(&request).await;
             hub.answer_secret(thread, request, value)?;
             Value::Null
         }

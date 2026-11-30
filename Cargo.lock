@@ -562,6 +562,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "tokio-util",
  "tower-http 0.7.1",
  "tracing",

@@ -1,3 +1,4 @@
+mod approvals;
 mod env;
 mod projects;
 mod runner;
@@ -15,6 +16,8 @@ use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+pub use approvals::{Approval, CallRef, CallRoute, Waiter};
 
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
@@ -61,6 +64,8 @@ pub struct Hub {
     pub live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
     pub hub_requests: Mutex<HashMap<String, oneshot::Sender<RequestResponse>>>,
     pub secret_requests: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
+    pub routes: Mutex<HashMap<String, CallRef>>,
+    attached: tokio::sync::Notify,
     answered: Mutex<HashMap<String, Instant>>,
     pub quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
     context_seen: Mutex<HashMap<ThreadId, (u64, i64)>>,
@@ -149,6 +154,8 @@ impl Hub {
             live_status: Mutex::new(HashMap::new()),
             hub_requests: Mutex::new(HashMap::new()),
             secret_requests: Mutex::new(HashMap::new()),
+            routes: Mutex::new(HashMap::new()),
+            attached: tokio::sync::Notify::new(),
             answered: Mutex::new(HashMap::new()),
             quiet_turns: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(HashMap::new()),
