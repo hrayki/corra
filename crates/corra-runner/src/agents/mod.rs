@@ -7,6 +7,7 @@ pub mod mcp;
 mod record;
 #[cfg(test)]
 mod replay;
+pub mod updates;
 
 use corra_proto::*;
 use tokio::sync::mpsc;

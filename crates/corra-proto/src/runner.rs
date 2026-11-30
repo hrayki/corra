@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, MachineInfo, RequestResponse,
-    StartSpec, ThreadId, ThreadStatus,
+    AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, MachineInfo,
+    RequestResponse, StartSpec, ThreadId, ThreadStatus,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +44,9 @@ pub enum RunnerMsg {
     },
     AgentUsage {
         usage: AgentUsage,
+    },
+    Agents {
+        agents: Vec<AgentAvailability>,
     },
     TermOutput {
         term: String,
@@ -102,6 +105,8 @@ pub enum HubMsg {
         runner: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_token: Option<String>,
+        #[serde(default)]
+        managed: bool,
     },
     Ack {
         thread: ThreadId,
@@ -252,4 +257,44 @@ pub enum RunnerRequest {
         agent: AgentKind,
     },
     UpdateRunner,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentAvailability, AgentUpdate};
+
+    #[test]
+    fn an_older_hub_and_stored_machine_info_still_read() {
+        let welcome: HubMsg = serde_json::from_str(
+            r#"{"t":"welcome","machine":"01a223da-7d75-7006-b96f-623a0f665dee","acks":[]}"#,
+        )
+        .unwrap();
+        assert!(matches!(welcome, HubMsg::Welcome { managed: false, .. }));
+
+        let stored: MachineInfo = serde_json::from_str(
+            r#"{"hostname":"h","os":"Ubuntu 24.04","cpus":1,"memory_mb":1024,"runner_version":"0.1.0","home":"/root","agents":[{"kind":"claude","version":"2.1.330 (Claude Code)"},{"kind":"antigravity"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(stored.agents.len(), 2);
+        assert!(stored.agents.iter().all(|a| a.update.is_none()));
+
+        let failed = AgentAvailability {
+            kind: AgentKind::Claude,
+            version: Some("2.1.330".into()),
+            update: Some(AgentUpdate::Failed {
+                to: Some("2.1.332".into()),
+                error: "no space left".into(),
+            }),
+        };
+        let json = serde_json::to_value(&failed).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind":"claude","version":"2.1.330","update":{"state":"failed","to":"2.1.332","error":"no space left"}})
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentAvailability>(json).unwrap(),
+            failed
+        );
+    }
 }

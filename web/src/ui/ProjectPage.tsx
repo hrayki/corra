@@ -20,6 +20,7 @@ import { RepoPicker } from './RepoPicker'
 import { Btn, Menu } from './bits'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine, seenAgo } from '../lib/machines'
+import { agentVersions } from '../lib/agentversions'
 import { SettingsPickers } from './Pickers'
 import { ThreadLine } from './ThreadLine'
 import { MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
@@ -90,6 +91,7 @@ export function ProjectPage(props: { id: string }) {
     return makes() ? `${l} machine` : l
   }
   const look = () => (machine() ? machineLook(machine()!) : undefined)
+  const versions = () => (machine() ? agentVersions(machine()!) : [])
   const details = () => {
     const m = machine()
     if (!m) return makes() ? 'No machine yet: Wake it or start a thread to make one.' : 'Its machine is gone: pick another.'
@@ -212,7 +214,10 @@ export function ProjectPage(props: { id: string }) {
                     </Menu>
                   </Show>
                 </div>
-                <div class="flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:mt-3 sm:col-start-2 sm:row-start-1">
+                <div
+                  class="flex flex-wrap items-center gap-1.5 max-sm:order-last sm:col-start-2 sm:row-start-1"
+                  classList={{ 'max-sm:mt-3': !!machine()?.update_pending || canWake() || canSleep() || (!!machine() && makes()) }}
+                >
                   <Show when={machine()?.update_pending}>
                     <Btn
                       kind="plain"
@@ -267,6 +272,24 @@ export function ProjectPage(props: { id: string }) {
                   </Show>
                   {details()}
                 </p>
+                <Show when={versions().length}>
+                  <p class="num mt-0.5 text-[12px] text-faint sm:col-span-2">
+                    <For each={versions()}>
+                      {(v, i) => (
+                        <>
+                          {i() ? ' · ' : ''}
+                          <span title={v.title}>
+                            {v.name}
+                            <Show when={v.note}>
+                              {', '}
+                              <span classList={{ 'text-warn': v.failed }}>{v.note}</span>
+                            </Show>
+                          </span>
+                        </>
+                      )}
+                    </For>
+                  </p>
+                </Show>
                 <Show when={makes() && kind()?.about}>
                   <p class="mt-0.5 text-[12px] text-faint sm:col-span-2">{kind()!.about}</p>
                 </Show>

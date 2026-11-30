@@ -119,7 +119,11 @@ struct Runner {
     hub_url: String,
     token: String,
     git_token: Option<String>,
-    cached_agents: Option<Vec<AgentAvailability>>,
+    agents: std::sync::Arc<std::sync::Mutex<Option<Vec<AgentAvailability>>>>,
+    keep_agents: bool,
+    managed: bool,
+    agents_job: Option<tokio::task::JoinHandle<()>>,
+    agents_at: Option<tokio::time::Instant>,
     terms: term::Terms,
     bg_tx: mpsc::UnboundedSender<term::OutItem>,
     parked: HashMap<ThreadId, StartSpec>,
@@ -152,7 +156,11 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_url: cli.hub.clone(),
         token: token.clone(),
         git_token: None,
-        cached_agents: None,
+        agents: Default::default(),
+        keep_agents: cli.update,
+        managed: false,
+        agents_job: None,
+        agents_at: None,
         terms: term::Terms::default(),
         parked: HashMap::new(),
         own_build: if cli.update {
@@ -279,34 +287,41 @@ fn machine_info_with_cache(
 }
 
 fn detect_agents(cached: Option<&[AgentAvailability]>) -> Vec<AgentAvailability> {
-    let cached_version = |kind: AgentKind| -> Option<String> {
-        cached
+    let pick = |kind: AgentKind, bin: Option<std::path::PathBuf>| {
+        let known = cached
             .into_iter()
             .flatten()
             .find(|a| a.kind == kind)
-            .and_then(|a| a.version.clone())
-    };
-    let mut agents = vec![];
-    let claude_v =
-        cached_version(AgentKind::Claude).or_else(|| command_version(&agents::claude::find_bin()));
-    if let Some(v) = claude_v {
-        agents.push(AgentAvailability {
-            kind: AgentKind::Claude,
-            version: Some(v),
-        });
-    }
-    let agy_v = match agents::antigravity::installed() {
-        Some(p) => {
-            cached_version(AgentKind::Antigravity).or_else(|| command_version(&p.to_string_lossy()))
+            .cloned();
+        if known.as_ref().is_some_and(|a| a.version.is_some()) {
+            return known;
         }
-        None => None,
+        match bin.and_then(|b| agents::updates::installed_version(&b, VERSION_WAIT)) {
+            Some(v) => Some(AgentAvailability {
+                kind,
+                version: Some(v),
+                update: None,
+            }),
+            None => known,
+        }
     };
-    agents.push(AgentAvailability {
-        kind: AgentKind::Antigravity,
-        version: agy_v,
-    });
+    let claude = std::path::PathBuf::from(agents::claude::find_bin());
+    let mut agents: Vec<AgentAvailability> =
+        pick(AgentKind::Claude, Some(claude)).into_iter().collect();
+    agents.push(
+        pick(AgentKind::Antigravity, agents::antigravity::installed()).unwrap_or(
+            AgentAvailability {
+                kind: AgentKind::Antigravity,
+                version: None,
+                update: None,
+            },
+        ),
+    );
     agents
 }
+
+const VERSION_WAIT: Duration = Duration::from_secs(5);
+const AGENTS_AFTER_CONNECT: Duration = Duration::from_secs(10);
 
 fn kvm() -> bool {
     std::fs::OpenOptions::new()
@@ -345,33 +360,6 @@ fn memory_limit_mb() -> u64 {
     }
 }
 
-fn command_version(cmd: &str) -> Option<String> {
-    let mut child = std::process::Command::new(cmd)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if start.elapsed() < std::time::Duration::from_secs(5) => {
-                std::thread::sleep(std::time::Duration::from_millis(50))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    let mut out = String::new();
-    std::io::Read::read_to_string(child.stdout.as_mut()?, &mut out).ok()?;
-    Some(out.trim().to_string())
-}
-
 async fn run_connection(
     runner: &mut Runner,
     ws: Ws,
@@ -384,12 +372,20 @@ async fn run_connection(
     let (raw_tx, mut out_rx) = mpsc::unbounded_channel::<term::OutItem>();
     let out_tx = OutTx(raw_tx);
 
-    let cached = runner.cached_agents.clone();
+    let cached = runner.agents.lock().unwrap().clone();
     let own_build = runner.own_build.clone().or_else(update::own_build);
-    let info = tokio::task::spawn_blocking(move || machine_info_with_cache(cached, own_build))
-        .await
-        .map_err(|e| anyhow!("machine info failed: {e}"))?;
-    runner.cached_agents = Some(info.agents.clone());
+    let info = tokio::task::spawn_blocking(move || {
+        let fresh = cached.is_none();
+        let mut info = machine_info_with_cache(cached, own_build);
+        if fresh {
+            let record = agents::updates::Record::load(&agents::updates::Places::here(false));
+            info.agents = agents::updates::recall(info.agents, &record);
+        }
+        info
+    })
+    .await
+    .map_err(|e| anyhow!("machine info failed: {e}"))?;
+    *runner.agents.lock().unwrap() = Some(info.agents.clone());
 
     let hello = RunnerMsg::Hello {
         protocol: PROTOCOL_VERSION,
@@ -428,8 +424,12 @@ async fn run_connection(
                     Ok(m) => m,
                     Err(e) => { tracing::warn!("bad hub message: {e}"); continue; }
                 };
-                if let HubMsg::Welcome { acks, runner: build, git_token, .. } = &msg {
+                if let HubMsg::Welcome { acks, runner: build, git_token, managed, .. } = &msg {
                     runner.git_token = git_token.clone();
+                    runner.managed = *managed;
+                    if runner.keep_agents {
+                        runner.agents_at = Some(tokio::time::Instant::now() + AGENTS_AFTER_CONNECT);
+                    }
                     runner.newer = build
                         .clone()
                         .filter(|b| runner.own_build.as_ref().is_some_and(|own| own != b));
@@ -478,6 +478,9 @@ async fn run_connection(
                 }
                 runner.park_idle();
                 runner.update();
+                if welcomed {
+                    runner.keep_agents_current();
+                }
             }
             fetched = async { runner.fetching.as_mut().unwrap().await }, if runner.fetching.is_some() => {
                 runner.fetching = None;
@@ -499,6 +502,10 @@ async fn run_connection(
             }
             _ = async { tokio::time::sleep_until(runner.switch_at.unwrap()).await }, if runner.switch_at.is_some() => {
                 runner.switch();
+            }
+            _ = async { tokio::time::sleep_until(runner.agents_at.unwrap()).await }, if runner.agents_at.is_some() => {
+                runner.agents_at = None;
+                runner.keep_agents_current();
             }
             Some(c) = hub_rx.recv() => {
                 let id = runner.calls.add(c.thread, c.reply);
@@ -951,6 +958,7 @@ impl Runner {
         }
         self.newer.is_some()
             && self.terms.is_empty()
+            && !self.updating_agents()
             && self.sessions.values().all(|s| {
                 s.parking
                     || s.idle_since
@@ -984,6 +992,37 @@ impl Runner {
             Duration::from_secs(2)
         };
         self.switch_at = Some(tokio::time::Instant::now() + delay);
+    }
+
+    fn updating_agents(&self) -> bool {
+        self.agents_job.as_ref().is_some_and(|j| !j.is_finished())
+    }
+
+    fn keep_agents_current(&mut self) {
+        if !self.keep_agents || self.updating_agents() {
+            return;
+        }
+        let places = agents::updates::Places::here(self.managed);
+        let checked = agents::updates::Record::load(&places).checked_at;
+        if !agents::updates::may_start(self.sessions.values().map(|s| s.status), checked, now_ms())
+        {
+            return;
+        }
+        let shared = self.agents.clone();
+        let out = OutTx(self.bg_tx.clone());
+        self.agents_job = Some(tokio::spawn(async move {
+            let Ok(found) = tokio::task::spawn_blocking(agents::updates::Found::here).await else {
+                return;
+            };
+            let start = shared.lock().unwrap().clone().unwrap_or_default();
+            agents::updates::run(&places, &found, start, |now: &[AgentAvailability]| {
+                *shared.lock().unwrap() = Some(now.to_vec());
+                out.send(RunnerMsg::Agents {
+                    agents: now.to_vec(),
+                });
+            })
+            .await;
+        }));
     }
 
     fn switch(&mut self) {

@@ -13,8 +13,6 @@ use tokio::process::Command;
 use super::child::{JsonlChild, with_output};
 use super::{AgentOut, SessionCmd, SessionCtx, mcp};
 
-const MANIFEST: &str =
-    "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 const WAKE_QUIET: Duration = Duration::from_secs(5);
 const BYPASS: &str = "bypassPermissions";
 #[cfg(not(test))]
@@ -43,7 +41,7 @@ pub fn installed() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORRA_AGY_BIN") {
         return Some(PathBuf::from(p));
     }
-    let own = crate::files::home().join(".corra/agy/agy");
+    let own = super::updates::Places::here(false).agy_bin();
     if own.exists() {
         return Some(own);
     }
@@ -205,76 +203,20 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        a => bail!("Antigravity CLI has no build for {a}"),
-    };
-    let client = reqwest::Client::new();
-    let manifest: Value = client
-        .get(format!("{MANIFEST}/linux_{arch}.json"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await
-        .context("reading the Antigravity CLI release manifest")?;
-    let (Some(url), Some(sha)) = (manifest["url"].as_str(), manifest["sha512"].as_str()) else {
-        bail!("the Antigravity CLI release manifest has no download");
-    };
+    let places = super::updates::Places::here(false);
+    let client = super::updates::client();
+    let release = super::updates::agy_latest(&client, &places).await?;
     emit(
         ctx,
         Event::Notice {
             level: NoticeLevel::Info,
             text: format!(
                 "Installing Antigravity CLI {} on this machine.",
-                manifest["version"].as_str().unwrap_or("")
+                release.version
             ),
         },
     );
-    let bytes = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    use sha2::Digest;
-    let got: String = sha2::Sha512::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if !got.eq_ignore_ascii_case(sha) {
-        bail!("the Antigravity CLI download doesn't match its checksum");
-    }
-    let dir = crate::files::home().join(".corra/agy");
-    std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join("agy.new");
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
-    let mut found = false;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        if entry
-            .path()?
-            .file_name()
-            .is_some_and(|n| n == "antigravity")
-        {
-            entry.unpack(&tmp)?;
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        bail!("the Antigravity CLI download has no antigravity binary");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-    }
-    let bin = dir.join("agy");
-    std::fs::rename(&tmp, &bin)?;
-    Ok(bin)
+    super::updates::install_missing_agy(&client, &places, &release).await
 }
 
 fn env_for(cmd: &mut Command, ctx: &SessionCtx) {

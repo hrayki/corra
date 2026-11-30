@@ -46,6 +46,13 @@ fresh if it never slept. Resetting from the project's page deletes the machine a
 removes the project, its machine and its threads. Every ten minutes the hub deletes any machine on its providers that it
 doesn't know.
 
+Once a day, when the runner starts or later while no turn runs, it checks the newest Claude Code and Antigravity. It
+updates only what corra installed: on a machine the hub made, Claude Code in its installer's own layout
+(`~/.local/bin/claude` linked into `~/.local/share/claude/versions/`), and on any machine, Antigravity in
+`~/.corra/agy/`. A download must match its release's checksum and run before one rename puts it in place, so a turn that
+starts meanwhile uses whichever is there. One the user installed is left alone and only shown as behind. The project's
+page shows each agent's version and whether an update is running or failed.
+
 ## The setup kit
 
 The hub downloads the setup repo from GitHub, keeps its `corra/` folder and serves it to machines at `/runner/kit`.

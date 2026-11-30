@@ -485,6 +485,25 @@ impl Hub {
         sent
     }
 
+    pub fn makes_machine(&self, machine: MachineId) -> bool {
+        self.db
+            .machine(machine)
+            .ok()
+            .flatten()
+            .and_then(|m| self.providers.get(&m.provider))
+            .is_some_and(|p| p.creates_machines())
+    }
+
+    pub fn runner_agents(&self, machine: MachineId, agents: Vec<AgentAvailability>) -> Result<()> {
+        let Some(mut info) = self.db.machine(machine)?.and_then(|m| m.info) else {
+            return Ok(());
+        };
+        info.agents = agents;
+        self.db.set_machine_info(machine, &info)?;
+        self.publish_machine(machine);
+        Ok(())
+    }
+
     pub fn runner_supports_prompt(&self, machine: MachineId) -> bool {
         self.runners
             .lock()

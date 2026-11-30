@@ -84,6 +84,8 @@ Any Linux computer can be a machine: `corra-hub machine add NAME --token-file FI
 `corra-runner` there with `CORRA_HUB` set to the hub's address and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`) to its
 token. The runner also reads `CORRA_PARK_MINUTES` (how long an idle Claude Code process is kept, default 30) and, where
 the default doesn't fit, `CORRA_CLAUDE_BIN`.
+The runner keeps Antigravity up to date when it installed it itself, in `~/.corra/agy/`. Claude Code is yours to update;
+the project's page says when a newer one is out.
 
 ## The setup repo
 
