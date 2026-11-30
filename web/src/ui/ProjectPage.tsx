@@ -439,7 +439,8 @@ export function ProjectPage(props: { id: string }) {
               <div>
                 <div class="text-[13.5px] font-medium text-ink">Delete project</div>
                 <p class="text-[12.5px] text-faint">
-                  Removes this project, its cloud machine, and {threadCount() === 1 ? 'its 1 thread' : `all ${threadCount()} threads`}.
+                  Removes this project{makes() ? ', its cloud machine,' : ''} and{' '}
+                  {threadCount() === 1 ? 'its 1 thread' : `all ${threadCount()} threads`}.
                 </p>
               </div>
               <Show when={!confirmDelete()}>
@@ -452,8 +453,10 @@ export function ProjectPage(props: { id: string }) {
             <Show when={confirmDelete()}>
               <div class="mt-3 rounded-lg border border-bad/30 bg-bad/5 p-3 text-[12.5px]">
                 <p class="text-ink">
-                  Delete <span class="font-medium">{p()!.name}</span> permanently? Anything unpushed on its cloud machine and all its thread
-                  history will be deleted.
+                  Delete <span class="font-medium">{p()!.name}</span> permanently?{' '}
+                  {makes()
+                    ? 'Anything unpushed on its cloud machine and all its thread history will be deleted.'
+                    : `All its thread history will be deleted; the files on ${machine()?.name ?? 'its machine'} stay.`}
                 </p>
                 <div class="mt-2 flex gap-2">
                   <Btn kind="danger" disabled={busy()} onClick={() => void deleteProject()}>
