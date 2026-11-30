@@ -8,9 +8,9 @@ the way I do and finds it useful.
 I recommend you **don't** use it. There's no support promise: I keep it up to date as I use it and add what I want.
 You can open an issue or a pull request, but I'll likely pass on anything I don't need myself.
 
-Corra is a hub in the cloud and an installable web app (PWA). In the app I pick repos from my GitHub, and the hub
-starts a Modal VM, clones the repos onto it, sets it up from my setup repo and runs Claude Code or Google's Antigravity
-there. Corra isn't a harness itself.
+Corra is a hub in the cloud and an installable web app (PWA). In the app I pick repos from my GitHub, and the hub starts
+a Modal machine (a VM or a container), clones the repos onto it, sets it up from my setup repo and runs Claude Code or
+Google's Antigravity there. Corra isn't a harness itself.
 
 Corra drives Claude Code through interfaces that aren't documented, so any Claude Code update can break it.
 
@@ -72,11 +72,11 @@ Open the address, sign in with the key, and in Settings add:
   use it), and how long to keep hidden threads.
 - Notifications, in each browser that should get them.
 
-Settings › Version shows which version runs and, when there's a newer release, an Update button. The hub restarts into
-it within a few seconds. A version that doesn't answer `/healthz` within 3 minutes, or stops in its first minute, is
-rolled back automatically, and Settings says why. Roll back, there, returns to the version before, unless that version
-can't open the database the newer one changed. A change to the image itself, the launcher or Litestream, still needs a
-deploy.
+Settings › Version shows which version runs and, when there's a newer release, an Update button; the sidebar shows an
+update icon then too. The hub restarts into it within a few seconds. A version that doesn't answer `/healthz` within 3
+minutes, or stops in its first minute, is rolled back automatically, and Settings says why. Roll back, there, returns to
+the version before, unless that version can't open the database the newer one changed. A change to the image itself, the
+launcher or Litestream, still needs a deploy.
 
 ## A machine of your own
 
@@ -86,6 +86,7 @@ token. The runner also reads `CORRA_PARK_MINUTES` (how long an idle Claude Code 
 the default doesn't fit, `CORRA_CLAUDE_BIN`.
 The runner keeps Antigravity up to date when it installed it itself, in `~/.corra/agy/`. Claude Code is yours to update;
 the project's page says when a newer one is out.
+Settings › Machines removes it: its token stops working and its runner is disconnected.
 
 ## The setup repo
 
