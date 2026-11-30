@@ -12,18 +12,44 @@ fn continue_key(thread: ThreadId) -> String {
     format!("continue:{thread}")
 }
 
+fn off_key(thread: ThreadId) -> String {
+    format!("continue_off:{thread}")
+}
+
 pub fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
     if resets_at > now_ms() && tries(hub, thread) < MAX_TRIES {
         let _ = hub.db.kv_set(&continue_key(thread), &resets_at.to_string());
-        hub.set_live_status(thread, json!({ "continue_at": continue_time(resets_at) }));
+        let _ = hub.db.kv_delete(&off_key(thread));
+        hub.set_live_status(
+            thread,
+            json!({ "continue_at": continue_time(resets_at), "continue_off": false }),
+        );
     }
 }
 
 pub fn cancel_continue(hub: &Hub, thread: ThreadId) {
     if planned_continue(hub, thread).is_some() {
         let _ = hub.db.kv_delete(&continue_key(thread));
-        hub.set_live_status(thread, json!({ "continue_at": 0 }));
+        let _ = hub.db.kv_delete(&off_key(thread));
+        hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }));
     }
+}
+
+pub fn resume_off(hub: &Hub, thread: ThreadId) -> bool {
+    hub.db.kv_get(&off_key(thread)).ok().flatten().is_some()
+}
+
+pub fn set_resume(hub: &Hub, thread: ThreadId, on: bool) -> Result<()> {
+    if planned_continue(hub, thread).is_none() {
+        anyhow::bail!("This thread isn't waiting for a usage limit to reset.");
+    }
+    if on {
+        hub.db.kv_delete(&off_key(thread))?;
+    } else {
+        hub.db.kv_set(&off_key(thread), "1")?;
+    }
+    hub.set_live_status(thread, json!({ "continue_off": !on }));
+    Ok(())
 }
 
 pub fn planned_continue(hub: &Hub, thread: ThreadId) -> Option<i64> {
@@ -54,7 +80,11 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         if continue_time(at) > now {
             continue;
         }
+        let off = resume_off(hub, thread);
         cancel_continue(hub, thread);
+        if off {
+            continue;
+        }
         let Some(t) = hub.db.thread(thread)? else {
             continue;
         };

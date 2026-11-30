@@ -13,7 +13,8 @@ import { call, loadItemDetail, restoreDraft, state } from '../lib/store'
 import { pushToast } from '../lib/toast'
 import { folds, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
-import { clock, duration, fullTimestamp, timeOfDay } from '../lib/format'
+import { clock, duration, epochMs, fullTimestamp, timeOfDay } from '../lib/format'
+import { AGENT_NAMES } from '../lib/choices'
 import { setPanel } from '../lib/panel'
 import { Btn, Thumbs } from './bits'
 import { ToolDetail, toolSummary } from './tools'
@@ -181,9 +182,13 @@ export function TurnBlock(props: {
             'border-warn/40 bg-warn/10 text-ink': limitedTurn(),
           }}
         >
-          {props.turn.error}
-          <Show when={props.last && (state.live[props.thread]?.continue_at ?? 0) > Date.now()}>
-            <div class="mt-1 text-[12.5px] text-mute">Corra continues this thread at {clock(state.live[props.thread]!.continue_at!)}.</div>
+          <Show when={props.turn.resetsAt} fallback={props.turn.error}>
+            {(at) => (
+              <span title={props.turn.error}>
+                You've hit {AGENT_NAMES[state.threads[props.thread]?.agent ?? 'claude']}'s usage limit.{' '}
+                {epochMs(at()) > Date.now() ? `It resets at ${clock(epochMs(at()))}.` : `It reset at ${clock(epochMs(at()))}.`}
+              </span>
+            )}
           </Show>
         </div>
       </Show>

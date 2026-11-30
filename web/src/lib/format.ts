@@ -65,3 +65,5 @@ export function dayLabel(ms: number, now = Date.now()): string {
 }
 
 export const agoText = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
+
+export const epochMs = (t: number) => (t < 1e12 ? t * 1000 : t)

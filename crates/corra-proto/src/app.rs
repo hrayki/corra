@@ -203,6 +203,10 @@ pub enum AppCall {
     Interrupt {
         thread: ThreadId,
     },
+    SetResume {
+        thread: ThreadId,
+        on: bool,
+    },
     StopAgent {
         thread: ThreadId,
         tool: String,
