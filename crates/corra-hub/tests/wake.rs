@@ -1,16 +1,22 @@
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{Hub, HubRef, NewProject};
+use corra_hub::hub::{Hub, HubRef, NewProject, hash_token, new_token};
 use corra_hub::providers::{CreateRequest, Description, Provider, ProviderStatus};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 struct Fake {
     status: Mutex<ProviderStatus>,
     release: tokio::sync::Notify,
+    token: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -36,8 +42,12 @@ impl Provider for Fake {
     async fn create(&self, _hub: &Hub, _req: CreateRequest) -> Result<String> {
         Ok("box-1".into())
     }
-    async fn wake(&self, _hub: &Hub, _sleep_ref: &str, _req: CreateRequest) -> Result<String> {
+    async fn wake(&self, _hub: &Hub, _sleep_ref: &str, req: CreateRequest) -> Result<String> {
         self.release.notified().await;
+        *self.token.lock().unwrap() = req
+            .env
+            .into_iter()
+            .find_map(|(k, v)| (k == "CORRA_TOKEN").then_some(v));
         Ok("box-2".into())
     }
     async fn status(&self, _hub: &Hub, _provider_ref: &str) -> Result<ProviderStatus> {
@@ -46,17 +56,22 @@ impl Provider for Fake {
 }
 
 fn setup(dir: &std::path::Path, status: ProviderStatus) -> (HubRef, Arc<Fake>, Project) {
-    let hub = corra_hub::build(corra_hub::Options {
+    let (built, fake, p) = build(dir, status);
+    (built.state.hub, fake, p)
+}
+
+fn build(dir: &std::path::Path, status: ProviderStatus) -> (corra_hub::Built, Arc<Fake>, Project) {
+    let built = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
     })
-    .unwrap()
-    .state
-    .hub;
+    .unwrap();
+    let hub = built.state.hub.clone();
     let fake = Arc::new(Fake {
         status: Mutex::new(status),
         release: tokio::sync::Notify::new(),
+        token: Mutex::new(None),
     });
     hub.providers.add(fake.clone());
     let p = hub
@@ -66,7 +81,7 @@ fn setup(dir: &std::path::Path, status: ProviderStatus) -> (HubRef, Arc<Fake>, P
             ..Default::default()
         })
         .unwrap();
-    (hub, fake, p)
+    (built, fake, p)
 }
 
 fn status(hub: &HubRef, m: MachineId) -> MachineStatus {
@@ -151,4 +166,244 @@ async fn a_new_machine_that_dies_during_boot_fails_in_seconds() {
         "{err}"
     );
     assert!(began.elapsed() < Duration::from_secs(10));
+}
+
+async fn serve(dir: &std::path::Path) -> (String, HubRef, Arc<Fake>, Project) {
+    let (built, fake, p) = build(dir, ProviderStatus::Stopped);
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/runner", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (url, hub, fake, p)
+}
+
+fn machine(hub: &HubRef, p: &Project, status: MachineStatus, token: &str) -> MachineId {
+    hub.db
+        .insert_machine(NewMachine {
+            name: "m".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: hash_token(token),
+            provider_ref: Some("box-0".into()),
+            status,
+            kind: None,
+        })
+        .unwrap()
+        .id
+}
+
+fn thread(hub: &HubRef, p: &Project, machine: MachineId) -> ThreadId {
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine),
+        session_id: None,
+        cwd: "~/projects/p".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+    };
+    hub.db.insert_thread(&t).unwrap();
+    t.id
+}
+
+fn text(s: &str) -> Vec<InputPart> {
+    vec![InputPart::Text { text: s.into() }]
+}
+
+fn notices(hub: &HubRef, thread: ThreadId) -> Vec<String> {
+    hub.db
+        .events_after(thread, 0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn thread_status(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
+    hub.db.thread(thread).unwrap().unwrap().status
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} never happened");
+}
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn say(ws: &mut Ws, m: &RunnerMsg) {
+    ws.send(Message::Text(serde_json::to_string(m).unwrap().into()))
+        .await
+        .unwrap();
+}
+
+async fn heard(ws: &mut Ws) -> HubMsg {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("the hub went quiet")
+            .expect("the hub hung up")
+            .unwrap();
+        if let Message::Text(t) = m {
+            return serde_json::from_str(&t).unwrap();
+        }
+    }
+}
+
+async fn fresh_runner(url: &str, token: &str) -> Ws {
+    let mut req = url.into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    say(
+        &mut ws,
+        &RunnerMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            info: MachineInfo::default(),
+            threads: vec![],
+            takes: true,
+            prompt: true,
+            waiting: vec![],
+        },
+    )
+    .await;
+    ws
+}
+
+#[tokio::test]
+async fn the_continue_that_wakes_a_machine_reaches_it_without_a_stopped_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm"));
+    hub.db.set_machine_sleep_ref(m, Some("snap")).unwrap();
+    let t = thread(&hub, &p, m);
+    corra_hub::schedule::plan_continue(&hub, t, now_ms() + 1000);
+    fake.release.notify_one();
+    corra_hub::schedule::continue_limited(&hub, now_ms() + 120_000)
+        .await
+        .unwrap();
+
+    until("the wake", || fake.token.lock().unwrap().is_some()).await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    let input = loop {
+        match heard(&mut ws).await {
+            HubMsg::Request {
+                id,
+                body: RunnerRequest::Prepare { .. },
+            } => {
+                say(
+                    &mut ws,
+                    &RunnerMsg::Reply {
+                        id,
+                        ok: Some(serde_json::json!({ "ok": true, "log": "" })),
+                        err: None,
+                    },
+                )
+                .await
+            }
+            HubMsg::Prompt { spec, input, .. } if spec.thread == t => break input,
+            _ => {}
+        }
+    };
+    assert_eq!(input, text(corra_hub::schedule::CONTINUE));
+    assert_eq!(notices(&hub, t), Vec::<String>::new());
+    assert_eq!(thread_status(&hub, t), ThreadStatus::Starting);
+}
+
+#[tokio::test]
+async fn a_runner_back_without_a_running_turn_still_says_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, _fake, p) = serve(dir.path()).await;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Offline, &token);
+    let running = thread(&hub, &p, m);
+    let sent_to = thread(&hub, &p, m);
+    for t in [running, sent_to] {
+        hub.append(
+            t,
+            None,
+            now_ms(),
+            Event::TurnStarted {
+                turn: "turn".into(),
+                input: vec![],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
+        .unwrap();
+    }
+    hub.send(sent_to, text("and this"), None, false)
+        .await
+        .unwrap();
+    until("the message waiting for a machine", || {
+        hub.db.machines().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(thread_status(&hub, sent_to), ThreadStatus::Starting);
+
+    let mut ws = fresh_runner(&url, &token).await;
+    while !matches!(heard(&mut ws).await, HubMsg::Welcome { .. }) {}
+    for t in [running, sent_to] {
+        assert!(
+            notices(&hub, t)
+                .iter()
+                .any(|n| n.contains("the agent stopped mid-turn")),
+            "{:?}",
+            notices(&hub, t)
+        );
+        assert_eq!(hub.db.open_turn(t).unwrap(), None);
+        assert_eq!(thread_status(&hub, t), ThreadStatus::Idle);
+    }
+}
+
+#[tokio::test]
+async fn a_message_on_its_way_to_a_new_machine_isnt_settled_with_the_lost_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_url, hub, _fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Offline, &new_token("cm"));
+    let t = thread(&hub, &p, m);
+    hub.send(t, text("hello"), None, false).await.unwrap();
+    until("the message waiting for a machine", || {
+        hub.db.machines().unwrap().len() == 2
+    })
+    .await;
+
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute(
+            "UPDATE machines SET created_at = ?1 WHERE id = ?2",
+            rusqlite::params![now_ms() - 3600 * 1000, m.to_string()],
+        )
+        .unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status(&hub, m), MachineStatus::Asleep);
+    assert_eq!(notices(&hub, t), Vec::<String>::new());
+    assert_eq!(thread_status(&hub, t), ThreadStatus::Starting);
 }

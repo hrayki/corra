@@ -220,7 +220,8 @@ fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
             if matches!(
                 t.status,
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-            ) {
+            ) && !hub.start_pending(&t).unwrap_or(false)
+            {
                 if let Some(n) = notice {
                     hub.hub_notice(t.id, NoticeLevel::Warning, n);
                 }

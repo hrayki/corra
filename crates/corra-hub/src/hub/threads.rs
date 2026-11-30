@@ -120,6 +120,12 @@ impl Hub {
             || self.deliveries().iter().any(|(_, d)| d.thread == thread)
     }
 
+    pub fn start_pending(&self, t: &Thread) -> Result<bool> {
+        Ok(t.status == ThreadStatus::Starting
+            && self.delivering.lock().unwrap().contains_key(&t.id)
+            && self.db.open_turn(t.id)?.is_none())
+    }
+
     pub fn deliveries(&self) -> Vec<(String, Delivery)> {
         self.db
             .kv_keys("delivery:")
