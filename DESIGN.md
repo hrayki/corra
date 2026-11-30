@@ -171,18 +171,19 @@ every copy except it and the one before is deleted.
 
 The hub checks the newest release hourly and when Settings opens. It tells every open app when a newer release is out,
 and an app that connects gets the last answer, so the sidebar shows an update button that opens the same confirm as
-Settings. Update asks the launcher to switch, over a Unix socket that only the launcher and the hub can open. The
-launcher fetches and checks the new version while the old hub runs, and records it as on trial. It then sends the old
-hub SIGTERM, so the old hub hands over the lease as on a deploy, and starts the new one. If the download takes more than
-10 minutes, it doesn't switch. On trial, a version must answer `/healthz` with its own version in `x-corra-version`
-within 3 minutes, then stay up a minute. Otherwise the launcher records why, with the hub's last 40 log lines, and goes
-back to the version before. A hub won't open a database whose schema is newer than its own: it exits with status 65
-before Litestream starts, and with a bucket it restores the database itself first so it can check. The launcher then
-goes back to the newer version it came from and records why. Each hub reports its schema in `x-corra-schema` beside its
-version, so the launcher refuses a rollback to a version with an older schema, and Settings doesn't offer one. Outside a
-trial, a hub that exits is started again after 2 seconds, doubling up to a minute, so a bad version never takes the
-container down with it. The launcher is the container's PID 1: it reaps orphaned processes, passes SIGTERM on once
-(Litestream gives up its last copy on a second one), and kills what's left of the hub's process group.
+Settings, and otherwise a button that checks for one now. Update asks the launcher to switch, over a Unix socket that
+only the launcher and the hub can open. The launcher fetches and checks the new version while the old hub runs, and
+records it as on trial. It then sends the old hub SIGTERM, so the old hub hands over the lease as on a deploy, and
+starts the new one. If the download takes more than 10 minutes, it doesn't switch. On trial, a version must answer
+`/healthz` with its own version in `x-corra-version` within 3 minutes, then stay up a minute. Otherwise the launcher
+records why, with the hub's last 40 log lines, and goes back to the version before. A hub won't open a database whose
+schema is newer than its own: it exits with status 65 before Litestream starts, and with a bucket it restores the
+database itself first so it can check. The launcher then goes back to the newer version it came from and records why.
+Each hub reports its schema in `x-corra-schema` beside its version, so the launcher refuses a rollback to a version with
+an older schema, and Settings doesn't offer one. Outside a trial, a hub that exits is started again after 2 seconds,
+doubling up to a minute, so a bad version never takes the container down with it. The launcher is the container's PID 1:
+it reaps orphaned processes, passes SIGTERM on once (Litestream gives up its last copy on a second one), and kills
+what's left of the hub's process group.
 
 ## Threads
 
