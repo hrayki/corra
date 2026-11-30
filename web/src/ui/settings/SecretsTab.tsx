@@ -52,10 +52,7 @@ function GitHub() {
 
 function AgentKeys() {
   return (
-    <Section
-      title="Agent credentials"
-      hint="Kept encrypted on the hub; never read back. Claude uses the OAuth token first and falls back to the API key."
-    >
+    <Section title="Agent credentials">
       <Card>
         <KeyRow name="claude.token" label="Claude token" hint="From claude setup-token: your subscription." />
         <KeyRow name="anthropic.api_key" label="Anthropic API key" hint="Billed per use, from the Anthropic Console." />
@@ -131,7 +128,7 @@ function ProviderRow(props: { p: ProviderInfo }) {
 function Providers() {
   const list = () => providers().filter((p) => p.creates_machines)
   return (
-    <Section title="Cloud providers" hint="Where corra creates cloud machines. Projects pick a provider and size on their page.">
+    <Section title="Cloud providers">
       <Card>
         <For each={list()}>{(p) => <ProviderRow p={p} />}</For>
       </Card>
@@ -158,10 +155,7 @@ function EnvVars() {
     }
   }
   return (
-    <Section
-      title="Env vars"
-      hint="Saved once, kept encrypted and never shown again. A project gets the ones attached to it on its page; one can serve several projects, and two can set the same variable for different projects."
-    >
+    <Section title="Env vars">
       <Card>
         <For each={envSecrets() ?? []} fallback={<p class="px-3.5 py-3 text-[13px] text-mute">None yet.</p>}>
           {(e) => <EnvRow e={e} />}

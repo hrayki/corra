@@ -1,7 +1,7 @@
 import { Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
 import { call, state } from '../../lib/store'
 import { refreshCatalog } from '../../lib/catalog'
-import { Btn, inputClass } from '../bits'
+import { Btn, IconBtn, inputClass } from '../bits'
 
 export function Section(props: { title: string; hint?: string; children: JSX.Element }) {
   return (
@@ -33,6 +33,7 @@ export function InlineConfirm(props: {
   confirmLabel?: string
   danger?: boolean
   disabled?: boolean
+  icon?: JSX.Element
   onConfirm: () => Promise<unknown> | void
 }) {
   const [asking, setAsking] = createSignal(false)
@@ -51,9 +52,18 @@ export function InlineConfirm(props: {
     <Show
       when={asking()}
       fallback={
-        <Btn small kind="ghost" disabled={props.disabled} onClick={() => setAsking(true)}>
-          {props.label}
-        </Btn>
+        <Show
+          when={props.icon}
+          fallback={
+            <Btn small kind="ghost" disabled={props.disabled} onClick={() => setAsking(true)}>
+              {props.label}
+            </Btn>
+          }
+        >
+          <IconBtn label={props.label} disabled={props.disabled} class="max-md:size-10" onClick={() => setAsking(true)}>
+            {props.icon}
+          </IconBtn>
+        </Show>
       }
     >
       <span class="inline-flex items-center gap-1">
