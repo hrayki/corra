@@ -514,14 +514,8 @@ async fn install_claude(
     let reported = try_binary(&part).await?;
     let dest = versions.join(version);
     tokio::fs::rename(&part, &dest).await?;
-    let launcher = places.claude_launcher();
-    let before = std::fs::read_link(&launcher)
-        .ok()
-        .and_then(|b| Some(launcher.parent()?.join(b)));
-    point(&launcher, &dest)?;
-    let mut keep = vec![dest];
-    keep.extend(before);
-    prune(&versions, &keep);
+    point(&places.claude_launcher(), &dest)?;
+    prune(&versions, &[dest]);
     Ok(reported)
 }
 
@@ -914,7 +908,10 @@ mod tests {
             installed_version(&p.claude_launcher(), RUN_WAIT).as_deref(),
             Some("2.1.2")
         );
-        assert!(old.exists(), "the build it replaced is kept");
+        assert!(
+            !old.exists(),
+            "the build it replaced goes once nothing runs it"
+        );
         assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
     }
 
