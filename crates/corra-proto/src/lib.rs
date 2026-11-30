@@ -501,6 +501,13 @@ pub struct SizeChoice {
     pub memory_gb: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SizeLimits {
+    pub cpus: Vec<u32>,
+    pub memory_gb: Vec<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct KindInfo {
@@ -508,6 +515,9 @@ pub struct KindInfo {
     pub label: String,
     pub about: String,
     pub sizes: Vec<SizeChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limits: Option<SizeLimits>,
     pub sleeps: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

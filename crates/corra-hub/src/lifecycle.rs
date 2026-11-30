@@ -448,7 +448,7 @@ pub fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
     let Ok(Some(p)) = hub.db.project(project) else {
         return;
     };
-    let current = hub.providers.kind_name(&p.provider, p.kind.as_deref());
+    let current = hub.providers.disk_kind(&p.provider, p.kind.as_deref());
     let old: Vec<Machine> = hub
         .db
         .machines()
@@ -465,7 +465,7 @@ pub fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
                     .get(&m.provider)
                     .is_some_and(|x| x.creates_machines())
                 && (m.provider != p.provider
-                    || hub.providers.kind_name(&m.provider, m.kind.as_deref()) != current)
+                    || hub.providers.disk_kind(&m.provider, m.kind.as_deref()) != current)
         })
         .collect();
     for m in old {

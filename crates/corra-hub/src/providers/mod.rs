@@ -1,6 +1,8 @@
 mod existing;
 mod modal;
 
+pub use modal::create_request as modal_create_request;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -36,11 +38,17 @@ pub struct Description {
     pub listed: bool,
 }
 
+pub struct Limits {
+    pub cpus: &'static [u32],
+    pub memory_gb: &'static [u32],
+}
+
 pub struct Kind {
     pub name: &'static str,
     pub label: &'static str,
     pub about: &'static str,
     pub sizes: &'static [(u32, u32)],
+    pub limits: Option<Limits>,
     pub sleeps: &'static str,
     pub max_hours: Option<u32>,
     pub kvm: bool,
@@ -57,6 +65,10 @@ impl From<Kind> for KindInfo {
                 .iter()
                 .map(|&(cpu, memory_gb)| SizeChoice { cpu, memory_gb })
                 .collect(),
+            limits: k.limits.map(|l| SizeLimits {
+                cpus: l.cpus.to_vec(),
+                memory_gb: l.memory_gb.to_vec(),
+            }),
             sleeps: k.sleeps.into(),
             max_hours: k.max_hours,
             kvm: k.kvm,
@@ -73,6 +85,41 @@ pub fn fit(sizes: &[SizeChoice], want: &str) -> String {
     match pick {
         Some(s) => format!("{}x{}", s.cpu, s.memory_gb),
         None => want.to_string(),
+    }
+}
+
+pub fn fit_limits(limits: &SizeLimits, want: &str) -> String {
+    let w = Size::parse(want);
+    let pick = |xs: &[u32], want: u32| {
+        xs.iter()
+            .copied()
+            .find(|&x| x >= want)
+            .or(xs.last().copied())
+            .unwrap_or(want)
+    };
+    format!(
+        "{}x{}",
+        pick(&limits.cpus, w.cpu),
+        pick(&limits.memory_gb, w.memory_gb)
+    )
+}
+
+pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
+    let list = |xs: &[u32]| {
+        xs.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match Size::exact(size) {
+        Some(s) if limits.cpus.contains(&s.cpu) && limits.memory_gb.contains(&s.memory_gb) => {
+            Ok(())
+        }
+        _ => bail!(
+            "{size} isn't a size this kind offers: give CPUs x GB, with CPUs one of {} and GB one of {}",
+            list(&limits.cpus),
+            list(&limits.memory_gb)
+        ),
     }
 }
 
@@ -93,13 +140,14 @@ pub struct Size {
 
 impl Size {
     pub fn parse(s: &str) -> Size {
-        let d = Size {
+        Size::exact(s).unwrap_or(Size {
             cpu: 4,
             memory_gb: 8,
-        };
-        let Some((c, m)) = s.split_once('x') else {
-            return d;
-        };
+        })
+    }
+
+    pub fn exact(s: &str) -> Option<Size> {
+        let (c, m) = s.split_once('x')?;
         match (
             c.trim().parse(),
             m.trim()
@@ -107,8 +155,8 @@ impl Size {
                 .trim_end_matches("GB")
                 .parse(),
         ) {
-            (Ok(cpu), Ok(memory_gb)) if cpu > 0 && memory_gb > 0 => Size { cpu, memory_gb },
-            _ => d,
+            (Ok(cpu), Ok(memory_gb)) if cpu > 0 && memory_gb > 0 => Some(Size { cpu, memory_gb }),
+            _ => None,
         }
     }
 }
@@ -138,6 +186,9 @@ pub trait Provider: Send + Sync {
         false
     }
     fn sleep_keeps_machine(&self) -> bool {
+        false
+    }
+    fn kinds_share_disk(&self) -> bool {
         false
     }
     async fn sleep(&self, _hub: &Hub, _provider_ref: &str) -> Result<String> {
@@ -284,6 +335,14 @@ impl Providers {
             .unwrap_or_default()
     }
 
+    pub fn disk_kind(&self, provider: &str, kind: Option<&str>) -> String {
+        if self.get(provider).is_some_and(|p| p.kinds_share_disk()) {
+            String::new()
+        } else {
+            self.kind_name(provider, kind)
+        }
+    }
+
     pub fn info(&self, hub: &Hub) -> Vec<ProviderInfo> {
         let has = |k: &str| hub.secrets.get(k).ok().flatten().is_some();
         let mut all: Vec<_> = self.by_name.read().unwrap().values().cloned().collect();
@@ -397,10 +456,11 @@ impl Providers {
             );
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
+        let disk = self.disk_kind(&p.provider, p.kind.as_deref());
         let ours = |m: &Machine| {
             m.project == Some(p.id)
                 && m.provider == p.provider
-                && self.kind_name(&m.provider, m.kind.as_deref()) == kind
+                && self.disk_kind(&m.provider, m.kind.as_deref()) == disk
         };
         if let Some(m) = hub.db.machines()?.into_iter().find(|m| {
             ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
@@ -442,6 +502,9 @@ impl Providers {
             }),
         );
         hub.db.kv_set(&starting_key(m.id), &now_ms().to_string())?;
+        if woke {
+            hub.db.set_machine_kind_size(m.id, &kind, &p.size)?;
+        }
         hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
         hub.publish_machine(m.id);
         let req = CreateRequest {
