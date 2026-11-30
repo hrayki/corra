@@ -115,8 +115,8 @@ function Data() {
   const [days, setDays] = createSignal<string | null>(null)
   const [settleDays, setSettleDays] = createSignal<string | null>(null)
   const [error, setError] = createSignal('')
-  const value = () => days() ?? String(state.settings.retention_days ?? '')
-  const settleValue = () => settleDays() ?? String(state.settings.auto_settle_days ?? '')
+  const value = () => days() ?? String(state.settings.retention_days ?? '30')
+  const settleValue = () => settleDays() ?? String(state.settings.auto_settle_days ?? '3')
   const saveRetention = async () => {
     const v = value().trim()
     if (v && !/^[1-9][0-9]*$/.test(v)) {

@@ -308,8 +308,44 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_summary_and_agent_calls
     }
 }
 
+fn settle_thread(
+    hub: &HubRef,
+    project: ProjectId,
+    now: i64,
+    age_days: i64,
+    status: ThreadStatus,
+    pinned: bool,
+) -> ThreadId {
+    let at = now - age_days * 86_400_000;
+    let t = Thread {
+        id: new_id(),
+        project,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: None,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status,
+        last_seq: 0,
+        created_at: at,
+        updated_at: at,
+        pinned_at: pinned.then_some(at),
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+    };
+    hub.db.insert_thread(&t).unwrap();
+    hub.db.update_thread(&t).unwrap();
+    t.id
+}
+
+fn settled(hub: &HubRef, t: ThreadId) -> bool {
+    hub.db.thread(t).unwrap().unwrap().settled_at.is_some()
+}
+
 #[tokio::test]
-async fn auto_settle_settles_only_old_unpinned_idle_threads() {
+async fn auto_settle_settles_old_unpinned_idle_threads_after_3_days_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let p = hub
@@ -317,72 +353,44 @@ async fn auto_settle_settles_only_old_unpinned_idle_threads() {
             name: "settle".into(),
             ..Default::default()
         })
-        .unwrap();
+        .unwrap()
+        .id;
     let now = 10 * 86_400_000_i64;
-    let make = |title: &str, age_days: i64, status: ThreadStatus, pinned: bool| {
-        let t = Thread {
-            id: new_id(),
-            project: p.id,
-            title: title.into(),
-            agent: AgentKind::Claude,
-            machine: None,
-            session_id: None,
-            cwd: "~".into(),
-            settings: AgentSettings::default(),
-            status,
-            last_seq: 0,
-            created_at: now - age_days * 86_400_000,
-            updated_at: now - age_days * 86_400_000,
-            pinned_at: pinned.then_some(now - age_days * 86_400_000),
-            settled_at: None,
-            hidden_at: None,
-            started_by: None,
-        };
-        hub.db.insert_thread(&t).unwrap();
-        if pinned {
-            hub.db.update_thread(&t).unwrap();
-        }
-        t
-    };
-    let old_idle = make("old idle", 5, ThreadStatus::Idle, false);
-    let fresh_idle = make("fresh idle", 1, ThreadStatus::Idle, false);
-    let old_pinned = make("old pinned", 5, ThreadStatus::Idle, true);
-    let old_running = make("old running", 5, ThreadStatus::Running, false);
+    let old_idle = settle_thread(&hub, p, now, 5, ThreadStatus::Idle, false);
+    let three_days = settle_thread(&hub, p, now, 3, ThreadStatus::Idle, false);
+    let two_days = settle_thread(&hub, p, now, 2, ThreadStatus::Idle, false);
+    let old_pinned = settle_thread(&hub, p, now, 5, ThreadStatus::Idle, true);
+    let old_running = settle_thread(&hub, p, now, 5, ThreadStatus::Running, false);
 
-    assert_eq!(hub.auto_settle(now).unwrap(), 0);
-    hub.set_setting("auto_settle_days", json!("3")).unwrap();
+    assert_eq!(hub.auto_settle(now).unwrap(), 2);
+    assert!(settled(&hub, old_idle));
+    assert!(settled(&hub, three_days));
+    assert!(!settled(&hub, two_days));
+    assert!(!settled(&hub, old_pinned));
+    assert!(!settled(&hub, old_running));
+
+    hub.set_setting("auto_settle_days", json!("1")).unwrap();
     assert_eq!(hub.auto_settle(now).unwrap(), 1);
+    assert!(settled(&hub, two_days));
+}
 
-    assert!(
-        hub.db
-            .thread(old_idle.id)
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_some()
-    );
-    assert!(
-        hub.db
-            .thread(fresh_idle.id)
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_none()
-    );
-    assert!(
-        hub.db
-            .thread(old_pinned.id)
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_none()
-    );
-    assert!(
-        hub.db
-            .thread(old_running.id)
-            .unwrap()
-            .unwrap()
-            .settled_at
-            .is_none()
-    );
+#[tokio::test]
+async fn auto_settle_saved_as_never_stays_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let p = hub
+        .create_project(NewProject {
+            name: "settle".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let now = 100 * 86_400_000_i64;
+    let old_idle = settle_thread(&hub, p, now, 90, ThreadStatus::Idle, false);
+
+    hub.db
+        .kv_set("settings", &json!({ "auto_settle_days": "" }).to_string())
+        .unwrap();
+    assert_eq!(hub.auto_settle(now).unwrap(), 0);
+    assert!(!settled(&hub, old_idle));
 }
