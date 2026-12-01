@@ -468,6 +468,11 @@ pub enum HubToApp {
     Working {
         thread: ThreadId,
         agents: u32,
+        #[serde(default)]
+        commands: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        since: Option<i64>,
     },
     HubUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]

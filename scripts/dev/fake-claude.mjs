@@ -370,14 +370,42 @@ async function toolStep(step, uuids) {
 
 const agents = new Map()
 
+const commands = new Map()
+
 function runningTasks() {
-  return [...agents.values()].map((a) => ({
-    description: a.description,
-    run_id: a.runId,
-    subagent_type: a.subagentType,
-    task_id: a.taskId,
-    task_type: 'local_agent',
-  }))
+  return [
+    ...[...agents.values()].map((a) => ({
+      description: a.description,
+      run_id: a.runId,
+      subagent_type: a.subagentType,
+      task_id: a.taskId,
+      task_type: 'local_agent',
+    })),
+    ...[...commands.values()].map((c) => ({ description: c.description, task_id: c.taskId, task_type: 'local_bash' })),
+  ]
+}
+
+async function commandStep() {
+  const tid = toolId()
+  const input = { command: `sleep ${Math.round(AGENT_MS / 1000)} && echo deployed`, description: 'Wait for the deploy', run_in_background: true }
+  assistant(msgId(), [{ caller: { type: 'direct' }, id: tid, input, name: 'Bash', type: 'tool_use' }])
+  const c = { taskId: 'b' + hex(8), description: input.description }
+  commands.set(c.taskId, c)
+  sys('background_tasks_changed', { tasks: runningTasks() })
+  sys('task_started', { description: c.description, is_backgrounded: true, task_id: c.taskId, task_type: 'local_bash', tool_use_id: tid })
+  toolResult(tid, 'Bash', { ok: true, text: `Command running in background with ID: ${c.taskId}.` }, false)
+  setTimeout(() => {
+    commands.delete(c.taskId)
+    sys('task_notification', {
+      status: 'completed',
+      summary: `Background command "${c.description}" completed (exit code 0)`,
+      task_id: c.taskId,
+      tool_use_id: tid,
+    })
+    sys('background_tasks_changed', { tasks: runningTasks() })
+    queueWake({ runId: c.taskId }, 'The deploy finished.')
+  }, AGENT_MS)
+  await pause(Math.floor(STEP_MS / 3))
 }
 
 function sys(subtype, fields) {
@@ -672,7 +700,7 @@ async function steps(turn, list) {
   for (const step of list) {
     if (interrupted) break
     absorb(turn)
-    last = step === 'agent' ? await agentStep() : await toolStep(step, turn.uuids)
+    last = step === 'agent' ? await agentStep() : step === 'wait' ? await commandStep() : await toolStep(step, turn.uuids)
   }
   absorb(turn)
   return last
@@ -695,6 +723,11 @@ async function script(text, turn) {
     await streamText(`I'll write a short ${NOTES} in the project folder.`, turn.uuids)
     const r = await steps(turn, [STEPS[0], WRITE_STEP])
     return r?.ok ? `Wrote \`${NOTES}\`; it shows in the Changes panel.` : `Okay, I didn't write \`${NOTES}\`.`
+  }
+  if (/\bwait\b/i.test(text)) {
+    await streamText("I'll start the deploy and wait for it in the background.", turn.uuids)
+    await steps(turn, [STEPS[0], 'wait'])
+    return 'The deploy is running in the background; I will look again when it finishes.'
   }
   if (/\bagents?\b/i.test(text)) {
     await streamText("I'll look around and start a background agent on the README files.", turn.uuids)

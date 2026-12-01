@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dayKey, dayLabel } from '../src/lib/format.ts'
+import { dayKey, dayLabel, waited } from '../src/lib/format.ts'
 
 test('dayLabel names today, yesterday, and earlier dates cleanly', () => {
   const now = new Date(2026, 10, 28, 14, 0, 0).getTime()
@@ -14,4 +14,13 @@ test('dayLabel names today, yesterday, and earlier dates cleanly', () => {
   assert.notEqual(dayKey(todayMorning), dayKey(yesterdayEvening))
   assert.match(dayLabel(lastMonth, now), /Oct/)
   assert.match(dayLabel(lastYear, now), /2025/)
+})
+
+test('waited shows one whole unit, rounded down', () => {
+  const s = 1000
+  assert.equal(waited(0), '0s')
+  assert.equal(waited(59 * s), '59s')
+  assert.equal(waited((3 * 60 + 51) * s), '3m')
+  assert.equal(waited((2 * 3600 + 59 * 60) * s), '2h')
+  assert.equal(waited(47 * 3600 * s), '1d')
 })

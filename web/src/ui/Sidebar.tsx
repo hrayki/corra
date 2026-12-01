@@ -28,6 +28,7 @@ import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys } from '../lib/jump'
+import { waitingWord } from '../lib/now'
 import { machineLook, projectMachine } from '../lib/machines'
 
 const FOLDED = 'corra:sidebar-folded'
@@ -360,7 +361,12 @@ const FLAG: Partial<Record<Shown, string>> = {
 
 function Row(props: { t: Thread; active: boolean; project?: string; num?: number }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
-  const word = () => (shown() === 'error' && limitedNow(state.usage[props.t.agent]) ? 'Limited' : statusWord[shown()])
+  const word = () =>
+    shown() === 'error' && limitedNow(state.usage[props.t.agent])
+      ? 'Limited'
+      : shown() === 'background'
+        ? waitingWord(props.t)
+        : statusWord[shown()]
   const strong = () => shown() === 'waiting' || shown() === 'done'
   return (
     <a

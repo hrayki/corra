@@ -343,6 +343,7 @@ struct State {
     task_ids: HashMap<String, String>,
     running_tasks: Vec<String>,
     working: u32,
+    commands: u32,
     agents: HashMap<String, AgentMeta>,
     compaction: Option<Compacting>,
 }
@@ -392,6 +393,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         task_ids: HashMap::new(),
         running_tasks: vec![],
         working: 0,
+        commands: 0,
         agents: HashMap::new(),
         compaction: None,
     };
@@ -476,6 +478,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
             background: Some(0),
             agents: Some(vec![]),
             working: Some(0),
+            commands: Some(0),
         },
     );
     let (deferred_tx, mut deferred_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -831,6 +834,7 @@ fn background(ctx: &SessionCtx, at: i64) {
             background: Some(at),
             agents: None,
             working: None,
+            commands: None,
         },
     );
 }
@@ -916,6 +920,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
                     background: None,
                     agents: None,
                     working: None,
+                    commands: None,
                 },
             );
         }
@@ -1047,6 +1052,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                         background: None,
                         agents: None,
                         working: None,
+                        commands: None,
                     },
                 );
             }
@@ -1128,6 +1134,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 .iter()
                 .filter(|t| is_agent(t["task_type"].as_str().unwrap_or_default()))
                 .count() as u32;
+            st.commands = tasks.len() as u32 - st.working;
             if st.running_tasks.is_empty() {
                 st.background_said = None;
                 background(ctx, 0);
@@ -1371,6 +1378,7 @@ fn running_agents(ctx: &SessionCtx, st: &State) {
             background: None,
             agents: Some(tools),
             working: Some(st.working),
+            commands: Some(st.commands),
         },
     );
 }
@@ -1575,6 +1583,7 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                             background: None,
                             agents: None,
                             working: None,
+                            commands: None,
                         },
                     );
                     context_seen(ctx, st, used);
@@ -1624,6 +1633,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     background: None,
                     agents: None,
                     working: None,
+                    commands: None,
                 },
             );
             context_seen(ctx, st, used);

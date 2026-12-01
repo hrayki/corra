@@ -172,6 +172,9 @@ impl Hub {
             crate::notify::on_event(self, thread, &event);
             self.tell_follower(thread, &event);
         }
+        if matches!(event, Event::TurnCompleted { .. }) {
+            self.waiting_from_now(thread);
+        }
         if let Event::TurnCompleted { turn, .. } = &event {
             self.cancel_cards_of(thread, turn)?;
         }
@@ -437,12 +440,16 @@ impl Hub {
     }
 
     pub fn working(&self, thread: ThreadId) -> u32 {
+        self.background(thread).agents
+    }
+
+    pub fn background(&self, thread: ThreadId) -> super::Background {
         self.working
             .lock()
             .unwrap()
             .get(&thread)
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_default()
     }
 
     pub fn working_messages(&self) -> Vec<HubToApp> {
@@ -450,28 +457,59 @@ impl Hub {
             .lock()
             .unwrap()
             .iter()
-            .map(|(thread, agents)| HubToApp::Working {
-                thread: *thread,
-                agents: *agents,
-            })
+            .map(|(thread, b)| working_message(*thread, b))
             .collect()
     }
 
     pub fn set_working(&self, thread: ThreadId, agents: u32) {
-        let before = {
-            let mut w = self.working.lock().unwrap();
-            if agents == 0 {
-                w.remove(&thread)
-            } else {
-                w.insert(thread, agents)
+        self.set_background(thread, Some(agents), None);
+    }
+
+    pub fn set_background(&self, thread: ThreadId, agents: Option<u32>, commands: Option<u32>) {
+        let busy = self.busy(thread);
+        self.change_background(thread, |b| {
+            if let Some(a) = agents {
+                b.agents = a;
             }
-        }
-        .unwrap_or(0);
-        if before == agents {
+            if let Some(c) = commands {
+                if b.commands == 0 && c > 0 && !busy {
+                    b.since = Some(now_ms());
+                }
+                b.commands = c;
+            }
+        });
+    }
+
+    fn waiting_from_now(&self, thread: ThreadId) {
+        self.change_background(thread, |b| {
+            if b.commands > 0 {
+                b.since = Some(now_ms());
+            }
+        });
+    }
+
+    fn change_background(&self, thread: ThreadId, change: impl FnOnce(&mut super::Background)) {
+        let (before, after) = {
+            let mut w = self.working.lock().unwrap();
+            let before = w.get(&thread).copied().unwrap_or_default();
+            let mut after = before;
+            change(&mut after);
+            if after.commands == 0 {
+                after.since = None;
+            }
+            if after.agents == 0 && after.commands == 0 {
+                w.remove(&thread);
+            } else {
+                w.insert(thread, after);
+            }
+            (before, after)
+        };
+        if before == after {
             return;
         }
-        self.publish(Outbound::All(HubToApp::Working { thread, agents }));
-        if agents == 0
+        self.publish(Outbound::All(working_message(thread, &after)));
+        if before.agents > 0
+            && after.agents == 0
             && self.held_finish.lock().unwrap().contains_key(&thread)
             && let Some(hub) = self.me.upgrade()
         {
@@ -494,7 +532,7 @@ impl Hub {
     }
 
     pub fn background_gone(&self, thread: ThreadId) {
-        self.set_working(thread, 0);
+        self.set_background(thread, Some(0), Some(0));
         let running = self
             .live_status
             .lock()
@@ -624,5 +662,14 @@ impl Hub {
                 let _ = self.send_runner(m, HubMsg::Stop { thread: t.id });
             }
         }
+    }
+}
+
+fn working_message(thread: ThreadId, b: &super::Background) -> HubToApp {
+    HubToApp::Working {
+        thread,
+        agents: b.agents,
+        commands: b.commands,
+        since: b.since,
     }
 }

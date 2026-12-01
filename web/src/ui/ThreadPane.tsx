@@ -9,6 +9,7 @@ import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, liveStatus, loadEarlier, openThread, state } from '../lib/store'
+import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
 import { machineLook, projectMachine } from '../lib/machines'
 import { dayKey, dayLabel, tokens } from '../lib/format'
@@ -285,7 +286,9 @@ export function ThreadPane(props: { id: string }) {
                       ? 'Limited'
                       : thread()!.status === 'running' && compacting()
                         ? 'Compacting'
-                        : statusWord[liveStatus(thread()!)]}
+                        : liveStatus(thread()!) === 'background'
+                          ? waitingWord(thread()!)
+                          : statusWord[liveStatus(thread()!)]}
                   </span>
                 </Show>
                 <Show when={context()}>
