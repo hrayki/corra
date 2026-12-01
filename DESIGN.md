@@ -244,6 +244,10 @@ after the reset the hub sends it "Your usage limit has reset. Continue where you
 waits on me, has started another turn since, or I switched its Resume chip off; the queue then drains as usual. After
 two of those in a row hit the limit again, it stops.
 
+Antigravity's question forms show as question cards and its `update_steps` checklist as the todo list. It reports a spent
+quota only as a warning in its reply, so the runner reads the reset time from that text and fails the turn as a usage
+limit.
+
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. When enabled in Settings (on by default), the hub sends `/compact` to
 an idle thread over the token threshold shortly before its cache expires, while the summary is cheap. It doesn't while a
