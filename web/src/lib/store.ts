@@ -91,6 +91,10 @@ export function liveStatus(t: Thread): Live {
   return w.agents ? 'running' : w.commands ? 'background' : t.status
 }
 
+export function backgroundOn(machine: string): boolean {
+  return Object.values(state.threads).some((t) => t.machine === machine && !!state.working[t.id])
+}
+
 export function waitingSince(t: Thread): number | undefined {
   return state.working[t.id]?.since
 }

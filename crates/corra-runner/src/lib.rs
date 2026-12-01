@@ -54,10 +54,19 @@ struct Session {
     baseline: std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
     spec: StartSpec,
     idle_since: Option<std::time::Instant>,
+    background: (u32, u32),
     parking: bool,
     stopping: bool,
     held: Vec<(Vec<InputPart>, Option<AgentSettings>, Option<String>)>,
     restart: Option<StartSpec>,
+}
+
+fn settled(
+    background: (u32, u32),
+    idle_since: Option<std::time::Instant>,
+    after: Duration,
+) -> bool {
+    background == (0, 0) && idle_since.is_some_and(|t| t.elapsed() >= after)
 }
 
 fn park_after() -> Duration {
@@ -921,6 +930,7 @@ impl Runner {
                 baseline: Default::default(),
                 spec: spec.clone(),
                 idle_since: None,
+                background: (0, 0),
                 parking: false,
                 stopping: false,
                 held: vec![],
@@ -959,11 +969,10 @@ impl Runner {
         self.newer.is_some()
             && self.terms.is_empty()
             && !self.updating_agents()
-            && self.sessions.values().all(|s| {
-                s.parking
-                    || s.idle_since
-                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(120))
-            })
+            && self
+                .sessions
+                .values()
+                .all(|s| s.parking || settled(s.background, s.idle_since, Duration::from_secs(120)))
     }
 
     fn update(&mut self) {
@@ -1075,7 +1084,7 @@ impl Runner {
         secrets::sweep(&secrets::dir(), secrets::KEPT_FOR);
         let limit = park_after();
         for s in self.sessions.values_mut() {
-            if !s.parking && s.idle_since.is_some_and(|t| t.elapsed() >= limit) {
+            if !s.parking && settled(s.background, s.idle_since, limit) {
                 s.parking = true;
                 let _ = s.cmds.send(SessionCmd::Stop);
             }
@@ -1091,6 +1100,16 @@ impl Runner {
     fn on_agent(&mut self, thread: ThreadId, out: AgentOut, tx: Option<&OutTx>) {
         match out {
             AgentOut::Event(event) if event.is_transient() => {
+                if let Event::Status {
+                    working, commands, ..
+                } = &event
+                    && let Some(s) = self.sessions.get_mut(&thread)
+                {
+                    s.background = (
+                        working.unwrap_or(s.background.0),
+                        commands.unwrap_or(s.background.1),
+                    );
+                }
                 if let Some(tx) = tx
                     && let Ok(status) = serde_json::to_value(&event)
                 {
@@ -1222,5 +1241,24 @@ impl Runner {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_with_background_work_never_counts_as_settled() {
+        let long_ago = std::time::Instant::now() - Duration::from_secs(3600);
+        let wait = Duration::from_secs(120);
+        assert!(settled((0, 0), Some(long_ago), wait));
+        assert!(
+            !settled((0, 1), Some(long_ago), wait),
+            "a background command"
+        );
+        assert!(!settled((1, 0), Some(long_ago), wait), "a background agent");
+        assert!(!settled((0, 0), Some(std::time::Instant::now()), wait));
+        assert!(!settled((0, 0), None, wait));
     }
 }

@@ -17,9 +17,10 @@ The README says what corra is. This is how it fits together.
   through its stream-json interface, or Antigravity through `agy`'s Agent Client Protocol server, and serves the
   thread's panel: changes, files, terminal. When the hub serves a newer runner, connected machines still on an older
   build are flagged as having a runner update pending and can be updated on demand from Settings or the project page
-  when idle; otherwise a runner switches on its own once nothing has needed it for two minutes: no turn running and no
-  terminal open. On Linux it starts as a small parent
-  that takes in and reaps the processes orphaned below it, since a machine's PID 1 may not (Modal's doesn't).
+  when idle, after a confirm if a thread there still has background commands or agents running, since the switch stops
+  them; otherwise a runner switches on its own once nothing has needed it for two minutes: no turn running, no terminal
+  open and nothing running in the background. On Linux it starts as a small parent that takes in and reaps the
+  processes orphaned below it, since a machine's PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): served by the hub as an installable PWA. The hub tells the app which build it serves; an app
   on another build saves its drafts and reloads, and so does one that can't load a part after a deploy.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), `helpers/modal` a small

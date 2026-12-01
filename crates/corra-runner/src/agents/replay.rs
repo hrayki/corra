@@ -667,6 +667,16 @@ async fn a_background_command_wakes_the_thread_with_its_own_words() {
 }
 
 #[tokio::test]
+async fn a_message_after_a_restart_keeps_its_turn_while_a_lost_command_is_reported() {
+    let out = replay("resume_after_lost_background").await;
+    let turns = turns(&out);
+    assert_eq!(turns.len(), 1, "{turns:#?}");
+    assert_eq!(turns[0].input, "Are you done? Reply with exactly ANSWERED.");
+    assert_eq!(turns[0].texts(), ["ANSWERED"]);
+    assert_eq!(turns[0].outcome, Some(TurnOutcome::Completed));
+}
+
+#[tokio::test]
 async fn a_message_sent_mid_turn_stays_where_it_was_sent() {
     let out = replay("mid_turn_message").await;
     let turns = turns(&out);
@@ -963,6 +973,7 @@ async fn record(name: &str, prompt: &str, settings: AgentSettings, steps: Vec<St
         steps,
         quiet,
         vec![("CLAUDE_CODE_OAUTH_TOKEN".into(), token)],
+        None,
     )
     .await
 }
@@ -974,12 +985,15 @@ async fn record_with(
     steps: Vec<Step>,
     quiet: u64,
     agent_env: Vec<(String, String)>,
+    resume_session: Option<String>,
 ) {
     let home = crate::files::home();
     let dir = super::record::dir();
     std::fs::create_dir_all(&dir).unwrap();
     let cwd = std::path::PathBuf::from(format!("/tmp/corra-replay/{name}"));
-    let _ = std::fs::remove_dir_all(&cwd);
+    if resume_session.is_none() {
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
     std::fs::create_dir_all(&cwd).unwrap();
     let before: HashSet<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -1005,7 +1019,7 @@ async fn record_with(
             agent: AgentKind::Claude,
             cwd: cwd.to_string_lossy().into(),
             extra_dirs: vec![],
-            resume_session: None,
+            resume_session,
             settings,
             next_seq: 1,
             tools: vec![],
@@ -1116,6 +1130,60 @@ async fn record_with(
     let text = std::fs::read_to_string(&made[0]).unwrap();
     std::fs::write(&to, super::record::scrub_file(&text)).unwrap();
     eprintln!("{name}: wrote {}", to.display());
+}
+
+async fn session_left_with_a_background_command(
+    name: &str,
+    agent_env: Vec<(String, String)>,
+) -> String {
+    let cwd = std::path::PathBuf::from(format!("/tmp/corra-replay/{name}"));
+    let _ = std::fs::remove_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (hub_tx, _hub_rx) = mpsc::unbounded_channel::<HubCall>();
+    let ctx = SessionCtx {
+        baseline: Default::default(),
+        hub_url: String::new(),
+        git_token: String::new(),
+        hub: hub_tx,
+        sync: None,
+        spec: StartSpec {
+            thread: new_id(),
+            agent: AgentKind::Claude,
+            cwd: cwd.to_string_lossy().into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: haiku(),
+            next_seq: 1,
+            tools: vec![],
+            repos: vec![],
+            agent_env,
+            moved_from: None,
+            resume_at: None,
+            fork_of: None,
+        },
+        cwd,
+        extra_dirs: vec![],
+        out: out_tx,
+        cmds: cmd_rx,
+        initial: Some(vec![InputPart::Text {
+            text: "Use the Bash tool with run_in_background set to true to run `sleep 300 && echo SLEPT`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn.".into(),
+        }]),
+    };
+    let run = tokio::spawn(super::claude::run(ctx));
+    let mut session = None;
+    while let Ok(Some(o)) = tokio::time::timeout(Duration::from_secs(120), out_rx.recv()).await {
+        if let AgentOut::Event(Event::Session { session_id, .. }) = &o {
+            session = Some(session_id.clone());
+        }
+        if idle(&o) {
+            break;
+        }
+    }
+    cmd_tx.send(SessionCmd::Stop).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), run).await;
+    session.expect("Claude Code never said its session")
 }
 
 fn haiku() -> AgentSettings {
@@ -1344,6 +1412,7 @@ async fn record_usage_limit() {
             ("CLAUDE_CODE_OAUTH_TOKEN".into(), "not-a-real-token".into()),
             ("ANTHROPIC_BASE_URL".into(), api),
         ],
+        None,
     )
     .await;
 }
@@ -1368,6 +1437,28 @@ async fn dump() {
             ),
         }
     }
+}
+
+#[tokio::test]
+#[ignore]
+async fn record_resume_after_lost_background() {
+    let token = std::fs::read_to_string(std::env::var("CORRA_RECORD_TOKEN_FILE").unwrap())
+        .unwrap()
+        .trim()
+        .to_string();
+    let env = vec![("CLAUDE_CODE_OAUTH_TOKEN".to_string(), token)];
+    let name = "resume_after_lost_background";
+    let session = session_left_with_a_background_command(name, env.clone()).await;
+    record_with(
+        name,
+        "Are you done? Reply with exactly ANSWERED.",
+        haiku(),
+        vec![],
+        10,
+        env,
+        Some(session),
+    )
+    .await;
 }
 
 #[tokio::test]
