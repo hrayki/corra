@@ -244,8 +244,9 @@ two of those in a row hit the limit again, it stops.
 
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. When enabled in Settings (on by default), the hub sends `/compact` to
-an idle thread over the token threshold shortly before its cache expires, while the summary is cheap. A follower isn't
-told about a `/compact` the hub sent.
+an idle thread over the token threshold shortly before its cache expires, while the summary is cheap. It doesn't while a
+Claude usage limit is in force; a thread whose cache outlasts the reset still gets one. A follower isn't told about a
+`/compact` the hub sent.
 
 A turn whose machine restarts, sleeps or is destroyed is closed as stopped, and its waiting requests are cancelled. So
 is a turn that shows running for a minute with no session behind it, with a notice. The hub keeps each message it sends
