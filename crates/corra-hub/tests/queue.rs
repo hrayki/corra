@@ -573,6 +573,43 @@ async fn no_thread_compacts_while_claude_is_limited() {
 }
 
 #[tokio::test]
+async fn a_thread_waits_on_its_background_commands_from_the_end_of_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+
+    turn(&hub, thread, "a", None);
+    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 1 }));
+    assert_eq!(hub.background(thread).commands, 1);
+    assert_eq!(
+        hub.background(thread).since,
+        None,
+        "waiting while still working"
+    );
+    let ended = now_ms();
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
+    let since = hub
+        .background(thread)
+        .since
+        .expect("not waiting after the turn");
+    assert!(since >= ended);
+
+    hub.set_live_status(thread, serde_json::json!({ "working": 1, "commands": 1 }));
+    assert_eq!(
+        hub.background(thread).since,
+        Some(since),
+        "an agent reset the wait"
+    );
+    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 0 }));
+    assert_eq!(hub.background(thread), Default::default());
+
+    hub.set_live_status(thread, serde_json::json!({ "commands": 1 }));
+    assert!(
+        hub.background(thread).since.is_some(),
+        "a command reported while idle didn't start the wait"
+    );
+}
+
+#[tokio::test]
 async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let thread = {

@@ -101,6 +101,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         working: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        commands: Option<u32>,
     },
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]

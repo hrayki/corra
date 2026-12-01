@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import type { ThreadStatus } from '../proto/ThreadStatus'
+import type { Shown } from '../lib/status'
 import type { InputPart } from '../proto/InputPart'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
@@ -150,7 +150,7 @@ export function ProviderIcon(props: { provider: string; size?: number; mono?: bo
   )
 }
 
-export function StatusMark(props: { status: ThreadStatus | 'done'; class?: string }) {
+export function StatusMark(props: { status: Shown; class?: string }) {
   return (
     <span class={`relative inline-flex size-3.5 shrink-0 items-center justify-center ${props.class ?? ''}`} aria-hidden="true">
       <Show when={props.status === 'running' || props.status === 'starting'}>
@@ -165,6 +165,9 @@ export function StatusMark(props: { status: ThreadStatus | 'done'; class?: strin
       <Show when={props.status === 'done'}>
         <span class="size-2 rounded-full bg-done" />
       </Show>
+      <Show when={props.status === 'background'}>
+        <span class="size-2 rounded-full border-[1.5px] border-mute" />
+      </Show>
       <Show when={props.status === 'idle'}>
         <span class="size-1.5 rounded-full bg-faint/60" />
       </Show>
@@ -172,18 +175,20 @@ export function StatusMark(props: { status: ThreadStatus | 'done'; class?: strin
   )
 }
 
-export const statusTone: Record<ThreadStatus | 'done', string> = {
+export const statusTone: Record<Shown, string> = {
   waiting: 'text-warn',
   error: 'text-bad',
   running: 'text-accent',
   starting: 'text-accent',
   done: 'text-done',
+  background: 'text-mute',
   idle: '',
 }
 
-export const statusWord: Record<ThreadStatus | 'done', string> = {
+export const statusWord: Record<Shown, string> = {
   idle: '',
   done: 'Done',
+  background: 'Waiting',
   starting: 'Starting',
   running: 'Working',
   waiting: 'Needs you',

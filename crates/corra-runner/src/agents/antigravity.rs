@@ -2260,6 +2260,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                         background: None,
                         agents: None,
                         working: None,
+                        commands: None,
                     },
                 );
             }

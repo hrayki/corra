@@ -637,6 +637,33 @@ async fn a_background_command_wakes_the_thread_with_its_own_words() {
         "the command's result left the call that started it: {ran:#?}"
     );
     assert_eq!(wake.texts(), ["SLEPT"]);
+    let counted = |stop: &dyn Fn(&AgentOut) -> bool| {
+        out.iter()
+            .take_while(|o| !stop(o))
+            .filter_map(|o| match o {
+                AgentOut::Event(Event::Status {
+                    working: Some(a),
+                    commands: Some(c),
+                    ..
+                }) => Some((*a, *c)),
+                _ => None,
+            })
+            .last()
+    };
+    assert_eq!(
+        counted(
+            &|o| matches!(o, AgentOut::Event(Event::TurnCompleted { turn, .. }) if *turn == ran.id)
+        ),
+        Some((0, 1)),
+        "the turn ended without its background command counted"
+    );
+    assert_eq!(
+        counted(
+            &|o| matches!(o, AgentOut::Event(Event::TurnStarted { turn, .. }) if *turn == wake.id)
+        ),
+        Some((0, 0)),
+        "the command still counted when the wake began"
+    );
 }
 
 #[tokio::test]

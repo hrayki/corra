@@ -140,8 +140,8 @@ data and homes in a new temporary folder, and prints the app's address and the i
 only to that hub, whatever `CORRA_HUB` says. The runner is paired as `devbox`, with a project `demo` and one thread.
 Its Claude is `scripts/dev/fake-claude.mjs`, which speaks Claude Code's stream-json: a message with `quick` gets a
 one-line reply, `question` a question card, `approve` a file write that waits for approval, `agent` a background agent,
-`echo` followed by text gets that text back as its reply, and anything else eight tool steps a few seconds apart
-(`FAKE_STEP_MS`). `up --no-runner` leaves the runner out.
+`wait` a background command that runs for `FAKE_AGENT_MS`, `echo` followed by text gets that text back as its reply,
+and anything else eight tool steps a few seconds apart (`FAKE_STEP_MS`). `up --no-runner` leaves the runner out.
 
 No runner answers for the seeded machines, so the hub soon marks the awake one as not answering;
 `scripts/dev-hub reset-machines` puts them back as seeded, and `scripts/shots` does that before each page. `scripts/shots`

@@ -53,6 +53,13 @@ pub struct Delivery {
 type Pending = Mutex<HashMap<u64, (MachineId, oneshot::Sender<Result<Value, String>>)>>;
 pub type GitPendingMap = Mutex<HashMap<String, watch::Receiver<Option<Result<(), String>>>>>;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Background {
+    pub agents: u32,
+    pub commands: u32,
+    pub since: Option<i64>,
+}
+
 pub struct Hub {
     pub data: std::path::PathBuf,
     pub db: Db,
@@ -63,7 +70,7 @@ pub struct Hub {
     pub secrets: crate::secrets::Secrets,
     pub http: reqwest::Client,
     pub live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
-    pub working: Mutex<HashMap<ThreadId, u32>>,
+    pub working: Mutex<HashMap<ThreadId, Background>>,
     pub held_finish: Mutex<HashMap<ThreadId, Event>>,
     pub hub_requests: Mutex<HashMap<String, oneshot::Sender<RequestResponse>>>,
     pub secret_requests: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
@@ -477,8 +484,9 @@ impl Hub {
     }
 
     pub fn set_live_status(&self, thread: ThreadId, status: Value) {
-        if let Some(n) = status["working"].as_u64() {
-            self.set_working(thread, n as u32);
+        let count = |k: &str| status[k].as_u64().map(|n| n as u32);
+        if count("working").is_some() || count("commands").is_some() {
+            self.set_background(thread, count("working"), count("commands"));
         }
         if let Some(n) = status["context"]["used_tokens"].as_u64().filter(|n| *n > 0) {
             self.context_seen

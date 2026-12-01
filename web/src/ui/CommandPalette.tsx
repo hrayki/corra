@@ -11,19 +11,18 @@ import { liveStatus, state } from '../lib/store'
 import { paletteOpen, setPaletteOpen } from '../lib/toast'
 import { route } from '../lib/route'
 import { unread } from '../lib/seen'
-import { shownStatus } from '../lib/status'
+import { shownStatus, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, setChoice, type ThemeChoice } from '../lib/theme'
 import { StatusMark, statusWord } from './bits'
-import type { Thread } from '../proto/Thread'
 
 type PaletteEntry = {
   id: string
   section: string
   label: string
   hint?: string
-  status?: Thread['status'] | 'done'
+  status?: Shown
   icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
   run: () => void
 }

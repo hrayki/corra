@@ -9,7 +9,7 @@ import type { ItemBody } from '../proto/ItemBody'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
 import type { Thread } from '../proto/Thread'
-import type { ThreadStatus } from '../proto/ThreadStatus'
+import type { Live } from './status'
 import type { HubToApp } from '../proto/HubToApp'
 import type { StoredEvent } from '../proto/StoredEvent'
 import type { AppCall } from '../proto/AppCall'
@@ -52,7 +52,7 @@ type State = {
   live: Record<string, LiveStatus>
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
-  working: Record<string, number>
+  working: Record<string, { agents: number; commands: number; since?: number }>
   hubUpdate: { version?: string; changes?: string } | null
   settings: Record<string, unknown>
   providers: ProviderInfo[]
@@ -83,8 +83,14 @@ const [state, setState] = createStore<State>({
 })
 export { state }
 
-export function liveStatus(t: Thread): ThreadStatus {
-  return t.status === 'idle' && state.working[t.id] ? 'running' : t.status
+export function liveStatus(t: Thread): Live {
+  const w = state.working[t.id]
+  if (t.status !== 'idle' || !w) return t.status
+  return w.agents ? 'running' : w.commands ? 'background' : t.status
+}
+
+export function waitingSince(t: Thread): number | undefined {
+  return state.working[t.id]?.since
 }
 
 let conn: Conn | null = null
@@ -401,7 +407,7 @@ function onMessage(m: HubToApp) {
       setState('usage', m.usage.agent, m.usage)
       break
     case 'working':
-      setState('working', m.thread, m.agents || undefined!)
+      setState('working', m.thread, m.agents || m.commands ? { agents: m.agents, commands: m.commands, since: m.since } : undefined!)
       break
     case 'hub_update':
       setState('hubUpdate', { version: m.version ?? undefined, changes: m.changes ?? undefined })
