@@ -382,3 +382,82 @@ async fn a_machine_corra_made_cant_be_removed_as_paired() {
     );
     assert!(hub.auth_machine_token(&token).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let token = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("existing".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let thread = |title: &str| {
+        let t = Thread {
+            id: new_id(),
+            project: p.id,
+            title: title.into(),
+            agent: AgentKind::Claude,
+            machine: None,
+            session_id: None,
+            cwd: "~".into(),
+            settings: AgentSettings::default(),
+            status: ThreadStatus::Idle,
+            last_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+            pinned_at: None,
+            settled_at: None,
+            hidden_at: None,
+            started_by: None,
+        };
+        hub.db.insert_thread(&t).unwrap();
+        t
+    };
+    let mine = thread("mine");
+    let other = thread("other");
+    let mut me = app(&addr, &token).await;
+
+    let before = now_ms();
+    ask(
+        &mut me,
+        1,
+        json!({ "op": "send", "thread": mine.id, "input": [{ "type": "text", "text": "hi" }] }),
+    )
+    .await
+    .unwrap();
+    corra_hub::manage::run(
+        &hub,
+        &mine,
+        "threads.send",
+        json!({ "thread": other.id.to_string(), "message": "from an agent" }),
+    )
+    .await
+    .unwrap();
+
+    let mut fresh = app(&addr, &token).await;
+    let mut sent = std::collections::HashMap::new();
+    while let Ok(Some(Ok(Message::Text(t)))) =
+        tokio::time::timeout(Duration::from_millis(500), fresh.next()).await
+    {
+        let v: Value = serde_json::from_str(&t).unwrap();
+        if v["t"] == "sent" {
+            sent.insert(
+                v["thread"].as_str().unwrap().to_string(),
+                v["at"].as_i64().unwrap(),
+            );
+        }
+    }
+    assert!(
+        sent.get(&mine.id.to_string())
+            .is_some_and(|at| *at >= before),
+        "my message wasn't timed: {sent:?}"
+    );
+    assert!(
+        !sent.contains_key(&other.id.to_string()),
+        "an agent's message counted as mine"
+    );
+}

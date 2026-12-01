@@ -28,6 +28,7 @@ import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys } from '../lib/jump'
+import { lastSentBy } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { machineLook, projectMachine } from '../lib/machines'
 
@@ -66,6 +67,7 @@ export function Sidebar() {
       .filter((t) => t.pinned_at)
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
+  const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, projectName))
   const groups = createMemo(() => {
     const byProject = new Map<string, Thread[]>()
     for (const t of threads()) {
@@ -87,7 +89,7 @@ export function Sidebar() {
           hasCurrent: open.some((t) => t.id === current()),
         }
       })
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => (lastSent().get(b.name) ?? 0) - (lastSent().get(a.name) ?? 0) || a.name.localeCompare(b.name))
   })
   const settled = createMemo(() =>
     threads()

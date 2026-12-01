@@ -501,6 +501,9 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
         for working in hub.working_messages() {
             send_json(&tx, &working);
         }
+        for sent in hub.sent_messages() {
+            send_json(&tx, &sent);
+        }
         if let Some(update) = crate::update::told() {
             send_json(&tx, &update);
         }
@@ -708,11 +711,15 @@ async fn handle_app_call(
             {
                 hub.record_pick(*project, *agent, settings);
             }
+            let asked = matches!(&call, AppCall::CreateThread { input, .. } if !input.is_empty());
             let v = exec_call(hub, call).await?;
-            if let Some(id) = v["id"].as_str().and_then(|s| s.parse::<ThreadId>().ok())
-                && subs.lock().unwrap().insert(id)
-            {
-                hub.watch(id, true);
+            if let Some(id) = v["id"].as_str().and_then(|s| s.parse::<ThreadId>().ok()) {
+                if asked {
+                    hub.note_sent(id);
+                }
+                if subs.lock().unwrap().insert(id) {
+                    hub.watch(id, true);
+                }
             }
             v
         }
@@ -731,7 +738,15 @@ async fn handle_app_call(
             {
                 hub.record_pick(t.project, t.agent, s);
             }
-            exec_call(hub, other).await?
+            let sent = match &other {
+                AppCall::Send { thread, .. } => Some(*thread),
+                _ => None,
+            };
+            let v = exec_call(hub, other).await?;
+            if let Some(thread) = sent {
+                hub.note_sent(thread);
+            }
+            v
         }
     })
 }

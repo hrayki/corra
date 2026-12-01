@@ -465,6 +465,10 @@ pub enum HubToApp {
     Usage {
         usage: AgentUsage,
     },
+    Sent {
+        thread: ThreadId,
+        at: i64,
+    },
     Working {
         thread: ThreadId,
         agents: u32,
