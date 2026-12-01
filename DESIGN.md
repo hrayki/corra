@@ -92,13 +92,11 @@ all. A setup can name the variables it needs; the new-project page asks for a sa
 the project's page shows a named variable nothing sets yet. Env vars saved before labels keep their name as label and
 variable.
 
-Antigravity signs in on each machine with Google through `agy`'s own login, whose code a card in the thread takes.
-Signed in that way, only I prompt its threads: agents can't send to or start one, and the hub doesn't continue it. A
-Gemini API key in Settings lifts that. That's because Google allows a Google AI Pro or Ultra login in another app's ACP
-client only while a person drives the session: not when another agent or a background queue writes the prompts, which
-can get the account suspended (a Google maintainer's answer in google-antigravity/antigravity-cli issue #1493, November
-2026). Google's guidance on this is still changing, so this may be revisited; `Hub::hands_off` is the one place in the
-hub that applies it. For the same reason, Claude titles Antigravity's threads for now.
+Antigravity signs in on each machine with Google through `agy`'s own login, whose code a card in the thread takes, or
+uses the Gemini API key in Settings. Its threads work like Claude Code's: agents can send to, start and follow them, and
+the hub continues them after a usage limit. Google's terms (section 6, changed November 30, 2026) allow running the
+unmodified `agy` behind a third-party UI over ACP and calling it from another harness. They forbid using its OAuth tokens
+outside `agy` and turning it into a raw model proxy, so corra only talks ACP to `agy` and never reads its credentials.
 
 A machine's token lets it connect as a runner, download the runner and its setup kit (`shared/` and its own projects'
 setups only), read and write the session files of its own threads and its project's, and use git through the hub for its
@@ -224,9 +222,10 @@ command a subagent started shows only in its run. A compaction shows as a divide
 with the context's size before and after and how long it took. The size after is what the next request sends, since
 Claude Code's own figure leaves out the system prompt and tools. A bare `/compact` turn shows only the divider. A
 message sent mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires
-windows past their reset time: for Claude Code, the runner proxies API requests locally to read
-`anthropic-ratelimit-unified-*` response headers during turns; for Antigravity, the runner runs `agy --print /usage
---output-format json` after completed turns (throttled). Drafts and read marks are kept per device, in the browser. A
+windows past their reset time. For Claude Code, the runner proxies API requests to read `anthropic-ratelimit-unified-*`
+headers during turns. For Antigravity, one machine runs `agy --print /usage --output-format json` every five minutes
+while an Antigravity thread works, and when the meter opens, at most once a minute. It doesn't with a Gemini API key,
+which has no plan quota. Drafts and read marks are kept per device, in the browser. A
 thread opens on its last four turns with large tool inputs and outputs slimmed and loaded on demand when expanded;
 earlier ones load as you scroll up. Find (Ctrl+F) searches every message in the thread, mine and the agent's, including
 those folded into its work, but not tool calls, their output or thoughts. The hub reads the whole log for it, a chunk at

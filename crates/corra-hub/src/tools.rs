@@ -62,7 +62,7 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "threads.start",
-            "Start a new thread in this project with its own agent working on a prompt. Returns the new thread's id. You follow the new thread unless follow is false (defaults to false when your own thread can't receive automated messages).",
+            "Start a new thread in this project with its own agent working on a prompt. Returns the new thread's id. You follow the new thread unless follow is false.",
             json!({
                 "prompt": { "type": "string", "description": "The task for the new agent." },
                 "agent": { "type": "string", "enum": ["claude", "antigravity"], "description": "Which agent runs the new thread. Defaults to this thread's agent." },

@@ -92,7 +92,7 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "threads.start",
-            "Start a new thread with its own agent working on a prompt. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false (defaults to false when your own thread can't receive automated messages).",
+            "Start a new thread with its own agent working on a prompt. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false.",
             json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "prompt": { "type": "string", "description": "The task for the new agent." },
