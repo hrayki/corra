@@ -807,6 +807,33 @@ impl Runner {
                     });
                 }
             }
+            HubMsg::Request {
+                id,
+                body:
+                    corra_proto::runner::RunnerRequest::AgentUsage {
+                        agent: AgentKind::Claude,
+                    },
+            } => {
+                let live = self
+                    .sessions
+                    .values()
+                    .find(|s| s.agent == AgentKind::Claude && !s.stopping && !s.parking);
+                out.send(match live {
+                    Some(s) => {
+                        let _ = s.cmds.send(SessionCmd::Usage);
+                        RunnerMsg::Reply {
+                            id,
+                            ok: Some(serde_json::json!({ "asked": true })),
+                            err: None,
+                        }
+                    }
+                    None => RunnerMsg::Reply {
+                        id,
+                        ok: None,
+                        err: Some("no Claude Code process is running on this machine".into()),
+                    },
+                });
+            }
             HubMsg::Request { id, body } => {
                 let out = out.clone();
                 let (hub_url, token, git_token, sync) = (

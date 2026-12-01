@@ -139,6 +139,19 @@ function onControl(m) {
       return ctl(m.request_id)
     case 'stop_task':
       return stopAgent(r.task_id, m.request_id)
+    case 'get_usage': {
+      const hours = (h) => new Date(Date.now() + h * 3600_000).toISOString()
+      return ctl(m.request_id, {
+        subscription_type: 'max',
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 37, resets_at: hours(2.5) },
+          seven_day: { utilization: 61, resets_at: hours(80) },
+          seven_day_opus: null,
+          seven_day_sonnet: { utilization: 12, resets_at: hours(80) },
+        },
+      })
+    }
     default:
       return ctl(m.request_id)
   }
