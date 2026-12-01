@@ -228,8 +228,12 @@ long it took. The size after is what the next request sends, since Claude Code's
 prompt and tools. A bare `/compact` turn shows only the divider. A
 message sent mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires
 windows past their reset time. For Claude Code, the runner proxies API requests to read `anthropic-ratelimit-unified-*`
-headers during turns, and opening the usage meter asks a running Claude Code for its plan usage, at most every five
-minutes, since Anthropic rate-limits that lookup hard. For Antigravity, one machine runs `agy --print /usage --output-format json` every five minutes
+headers during turns, and Claude Code's `rate_limit_event`s add the per-model weekly windows. A response carries only
+the windows that request touched: a Sonnet request has no Fable bucket (`7d_oi` in the headers, which Claude Code calls
+`seven_day_overage_included`). So each reading updates the windows it names and leaves the rest, and a per-model window
+goes once its reset passes, which keeps windows a plan doesn't have from showing. Claude Code's own usage lookup
+(`get_usage`) can't fill the gaps: a `claude setup-token` token lacks the profile scope it needs, so it answers with no
+plan limits. For Antigravity, one machine runs `agy --print /usage --output-format json` every five minutes
 while an Antigravity thread works, and when the meter opens, at most once a minute. It doesn't with a Gemini API key,
 which has no plan quota. Drafts and read marks are kept per device, in the browser. A
 thread opens on its last four turns with large tool inputs and outputs slimmed and loaded on demand when expanded;

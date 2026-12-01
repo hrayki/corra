@@ -11,7 +11,6 @@ use crate::hub::{Hub, HubRef, Outbound};
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
 const ON_OPEN_MS: i64 = 60 * 1000;
-const CLAUDE_ON_OPEN_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Default)]
 pub struct UsageTracker {
@@ -106,6 +105,7 @@ fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     {
         u.error = None;
         u.refreshable = false;
+        canonical(&mut u.windows);
         return Some(u);
     }
     if agent == AgentKind::Claude
@@ -169,9 +169,23 @@ pub fn publish_current(hub: &Hub, agent: AgentKind) {
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
 
-pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
+fn canonical(windows: &mut Vec<UsageWindow>) {
+    for w in windows.iter_mut() {
+        if w.key == "seven_day_oi" {
+            w.key = "seven_day_overage_included".into();
+        }
+        if w.key == "seven_day_overage_included" {
+            w.label = window_label(&w.key);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    windows.retain(|w| seen.insert(w.key.clone()));
+}
+
+pub fn ingest_usage(hub: &Hub, mut incoming: AgentUsage) -> AgentUsage {
     let now = now_ms();
     let agent = incoming.agent;
+    canonical(&mut incoming.windows);
     let mut current = load_stored(hub, agent).unwrap_or(AgentUsage {
         agent,
         updated_at: now,
@@ -179,7 +193,8 @@ pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
         error: None,
         refreshable: false,
     });
-    merge_windows(&mut current.windows, incoming.windows, true, now);
+    let full_list = agent == AgentKind::Antigravity;
+    merge_windows(&mut current.windows, incoming.windows, full_list, now);
     current.updated_at = if incoming.updated_at > 0 {
         incoming.updated_at
     } else {
@@ -195,10 +210,11 @@ pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
 }
 
 pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
-    let incoming = match agent {
+    let mut incoming = match agent {
         AgentKind::Claude => parse_claude_rate_limit_event(raw),
         AgentKind::Antigravity => parse_generic_rate_limit(raw),
     };
+    canonical(&mut incoming);
     if incoming.is_empty() {
         return None;
     }
@@ -306,55 +322,9 @@ pub fn is_quota_error(error: Option<&str>) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn claude_machine(hub: &Hub) -> Option<MachineId> {
-    let live: Vec<(MachineId, Vec<corra_proto::ThreadId>)> = hub
-        .runners
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(m, c)| (*m, c.live.iter().copied().collect()))
-        .collect();
-    live.into_iter().find_map(|(m, threads)| {
-        threads
-            .iter()
-            .any(|t| {
-                hub.db
-                    .thread(*t)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|t| t.agent == AgentKind::Claude)
-            })
-            .then_some(m)
-    })
-}
-
-pub fn check_claude(hub: &HubRef) {
-    let Some(machine) = claude_machine(hub) else {
-        return;
-    };
-    if !hub
-        .usage
-        .claim(AgentKind::Claude, now_ms(), CLAUDE_ON_OPEN_MS)
-    {
-        return;
-    }
-    let hub = hub.clone();
-    tokio::spawn(async move {
-        let asked = RunnerRequest::AgentUsage {
-            agent: AgentKind::Claude,
-        };
-        if let Err(e) = hub.runner_request(machine, asked).await {
-            tracing::debug!("asking Claude Code for its usage failed: {e:#}");
-        }
-    });
-}
-
 pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> anyhow::Result<Value> {
     if agent.is_none_or(|a| a == AgentKind::Antigravity) {
         check_antigravity(hub, false);
-    }
-    if agent.is_none_or(|a| a == AgentKind::Claude) {
-        check_claude(hub);
     }
     let now = now_ms();
     match agent {
@@ -480,12 +450,16 @@ fn parse_generic_rate_limit(raw: &Value) -> Vec<UsageWindow> {
     }]
 }
 
+fn per_model(key: &str) -> bool {
+    key.starts_with("seven_day_") || key.starts_with("five_hour_")
+}
+
 pub fn prune_expired(windows: &mut Vec<UsageWindow>, now: i64) {
     windows.retain_mut(|w| {
         if let Some(r) = w.resets_at
             && r <= now
         {
-            if w.key == "quota" || w.key == "limit" {
+            if w.key == "quota" || w.key == "limit" || per_model(&w.key) {
                 return false;
             }
             w.used_pct = Some(0.0);
@@ -596,6 +570,7 @@ pub fn window_label(key: &str) -> String {
         "seven_day" => "Weekly".into(),
         "seven_day_sonnet" => "Weekly (Sonnet)".into(),
         "seven_day_opus" => "Weekly (Opus)".into(),
+        "seven_day_overage_included" => "Weekly (Fable)".into(),
         "seven_day_oauth_apps" => "OAuth apps".into(),
         "extra_usage" => "Extra usage".into(),
         "gemini-5h" => "Gemini · 5-hour".into(),

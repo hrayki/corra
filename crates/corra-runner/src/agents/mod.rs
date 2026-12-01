@@ -28,7 +28,6 @@ pub enum SessionCmd {
         response: RequestResponse,
     },
     Settings(AgentSettings),
-    Usage,
     SignIn {
         request: String,
         code: String,
