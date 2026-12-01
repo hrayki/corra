@@ -208,6 +208,9 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         (12 * 60 * 1000, 30_000)
     };
     let over = compact_over(hub);
+    if crate::usage::blocked(hub, AgentKind::Claude, now) {
+        return Ok(());
+    }
     for key in hub.db.kv_keys("cache:")? {
         let Some(thread) = key
             .strip_prefix("cache:")

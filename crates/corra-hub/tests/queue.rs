@@ -464,6 +464,59 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
 }
 
 #[tokio::test]
+async fn no_thread_compacts_while_claude_is_limited() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    use corra_hub::usage::record_limit_hit;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    let minutes = |m: i64| now_ms() + m * 60 * 1000;
+    hub.db
+        .kv_set(
+            "settings",
+            r#"{"compact_idle":"before","compact_over":"100000"}"#,
+        )
+        .unwrap();
+    note_cache_use(&hub, thread, 150_000, now_ms());
+
+    record_limit_hit(
+        &hub,
+        AgentKind::Claude,
+        Some(minutes(90)),
+        Some("You've hit your limit"),
+    );
+    compact_idle(&hub, minutes(52)).await.unwrap();
+    compact_idle(&hub, minutes(58)).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        0,
+        "compacted while the limit outlasts the cache"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    hub.db
+        .kv_set(
+            "settings",
+            r#"{"compact_idle":"before","compact_over":"100000"}"#,
+        )
+        .unwrap();
+    note_cache_use(&hub, thread, 150_000, now_ms());
+    record_limit_hit(&hub, AgentKind::Claude, Some(minutes(53)), None);
+    compact_idle(&hub, minutes(52)).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        0,
+        "compacted before the limit reset"
+    );
+    compact_idle(&hub, minutes(55)).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        1,
+        "didn't compact once the limit reset in time"
+    );
+}
+
+#[tokio::test]
 async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let thread = {

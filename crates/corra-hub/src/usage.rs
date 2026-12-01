@@ -65,6 +65,10 @@ pub fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
     Some(u)
 }
 
+pub fn blocked(hub: &Hub, agent: AgentKind, now: i64) -> bool {
+    load(hub, agent, now).is_some_and(|u| u.windows.iter().any(|w| w.blocked))
+}
+
 pub fn all_messages(hub: &Hub) -> Vec<HubToApp> {
     let now = now_ms();
     AgentKind::ALL
