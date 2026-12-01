@@ -109,7 +109,7 @@ corra/
 ```
 
 A setup runs on a project's first machine and again after it changes, so it has to be safe to run twice. It gets
-`CORRA_PROJECT` and `CORRA_PROJECT_DIR`. A new project picks the setup that lists its repo, or is named like it.
+`CORRA_PROJECT` and `CORRA_PROJECT_DIR`. A new project runs no setup unless you pick one.
 
 ## Working on corra
 
@@ -140,7 +140,8 @@ data and homes in a new temporary folder, and prints the app's address and the i
 only to that hub, whatever `CORRA_HUB` says. The runner is paired as `devbox`, with a project `demo` and one thread.
 Its Claude is `scripts/dev/fake-claude.mjs`, which speaks Claude Code's stream-json: a message with `quick` gets a
 one-line reply, `question` a question card, `approve` a file write that waits for approval, `agent` a background agent,
-and anything else eight tool steps a few seconds apart (`FAKE_STEP_MS`). `up --no-runner` leaves the runner out.
+`echo` followed by text gets that text back as its reply, and anything else eight tool steps a few seconds apart
+(`FAKE_STEP_MS`). `up --no-runner` leaves the runner out.
 
 No runner answers for the seeded machines, so the hub soon marks the awake one as not answering;
 `scripts/dev-hub reset-machines` puts them back as seeded, and `scripts/shots` does that before each page. `scripts/shots`
