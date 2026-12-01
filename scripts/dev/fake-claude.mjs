@@ -666,8 +666,10 @@ async function steps(turn, list) {
 }
 
 async function script(text, turn) {
+  const echo = /^\s*echo\s([\s\S]*)$/i.exec(text)
+  if (echo) return echo[1]
   if (/\bquick\b/i.test(text)) {
-    return `Quick reply from the scripted Claude in ${cwd}. Words that change what it does: question, approve, agent; anything else gets an 8-step turn.`
+    return `Quick reply from the scripted Claude in ${cwd}. Words that change what it does: question, approve, agent, or echo first to get the rest back; anything else gets an 8-step turn.`
   }
   if (/\bquestions?\b/i.test(text)) {
     await streamText('I need two decisions before I go on.', turn.uuids)

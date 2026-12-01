@@ -3,8 +3,10 @@ import DOMPurify from 'dompurify'
 
 const marked = new Marked({ gfm: true, breaks: false })
 
+const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i
+
 export function renderMarkdown(src: string): string {
-  return DOMPurify.sanitize(marked.parse(src, { async: false }) as string)
+  return DOMPurify.sanitize(marked.parse(src, { async: false }) as string, { ALLOWED_URI_REGEXP: ALLOWED_URI })
 }
 
 const LANGS: Record<string, () => Promise<unknown>> = {
