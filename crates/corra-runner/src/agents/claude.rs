@@ -1882,6 +1882,12 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
     st.ran.extend(users.iter().map(|u| u.to_string()));
+    if st.user_turn
+        && msg["origin"]["kind"] == "task-notification"
+        && msg["num_turns"].as_u64() == Some(0)
+    {
+        return;
+    }
     let stopped = st.interrupting
         && msg["terminal_reason"]
             .as_str()

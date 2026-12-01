@@ -229,6 +229,7 @@ up() {
     local fake=()
     [[ -n ${FAKE_STEP_MS:-} ]] && fake+=(FAKE_STEP_MS="$FAKE_STEP_MS")
     [[ -n ${FAKE_AGENT_MS:-} ]] && fake+=(FAKE_AGENT_MS="$FAKE_AGENT_MS")
+    [[ -n ${CORRA_PARK_MINUTES:-} ]] && fake+=(CORRA_PARK_MINUTES="$CORRA_PARK_MINUTES")
     start runner "$state/home" "${base[@]}" PATH="$nodedir:/usr/bin:/bin" HOME="$state/home" USER="$(id -un)" \
       SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info "${fake[@]}" \
       CORRA_CLAUDE_BIN="$repo/scripts/dev/fake-claude.mjs" \

@@ -11,13 +11,14 @@ import KeyRound from 'lucide-solid/icons/key-round'
 import Cloud from 'lucide-solid/icons/cloud'
 import Laptop from 'lucide-solid/icons/laptop'
 import X from 'lucide-solid/icons/x'
-import { call, state } from '../lib/store'
+import { backgroundOn, call, state } from '../lib/store'
 import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
 import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn, Menu, ModalIcon, ProviderIcon } from './bits'
+import { InlineConfirm } from './settings/shared'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { agentVersions } from '../lib/agentversions'
@@ -221,15 +222,29 @@ export function ProjectPage(props: { id: string }) {
                   classList={{ 'max-sm:mt-3': !!machine()?.update_pending || canWake() || canSleep() || (!!machine() && makes()) }}
                 >
                   <Show when={machine()?.update_pending}>
-                    <Btn
-                      kind="plain"
-                      small
-                      disabled={busy() || !!stage()}
-                      onClick={() => void run(() => call({ op: 'update_runner', machine: machine()!.id }))}
+                    <Show
+                      when={backgroundOn(machine()!.id)}
+                      fallback={
+                        <Btn
+                          kind="plain"
+                          small
+                          disabled={busy() || !!stage()}
+                          onClick={() => void run(() => call({ op: 'update_runner', machine: machine()!.id }))}
+                        >
+                          <RotateCw size={13} />
+                          Update runner
+                        </Btn>
+                      }
                     >
-                      <RotateCw size={13} />
-                      Update runner
-                    </Btn>
+                      <InlineConfirm
+                        label="Update runner"
+                        confirmLabel="Stop background work and update"
+                        danger
+                        disabled={busy() || !!stage()}
+                        title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
+                        onConfirm={() => run(() => call({ op: 'update_runner', machine: machine()!.id }))}
+                      />
+                    </Show>
                   </Show>
                   <Show when={canWake()}>
                     <Btn

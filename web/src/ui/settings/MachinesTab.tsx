@@ -3,7 +3,7 @@ import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Trash2 from 'lucide-solid/icons/trash'
-import { call, state, updateSettings } from '../../lib/store'
+import { backgroundOn, call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { agoText } from '../../lib/format'
 import { machineLook, machineWord, seenAgo } from '../../lib/machines'
@@ -84,9 +84,23 @@ function Machines() {
                 <div class="truncate text-[12.5px] text-mute">{detail(m)}</div>
               </div>
               <Show when={m.update_pending}>
-                <Btn small disabled={!!updating()[m.id]} onClick={() => void updateRunner(m.id)}>
-                  {updating()[m.id] ? 'Updating…' : 'Update runner'}
-                </Btn>
+                <Show
+                  when={backgroundOn(m.id)}
+                  fallback={
+                    <Btn small disabled={!!updating()[m.id]} onClick={() => void updateRunner(m.id)}>
+                      {updating()[m.id] ? 'Updating…' : 'Update runner'}
+                    </Btn>
+                  }
+                >
+                  <InlineConfirm
+                    label="Update runner"
+                    confirmLabel="Stop background work and update"
+                    danger
+                    class="max-md:h-10"
+                    title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
+                    onConfirm={() => updateRunner(m.id)}
+                  />
+                </Show>
               </Show>
               <Show when={paired(m.provider) && !gone(m)}>
                 <InlineConfirm
