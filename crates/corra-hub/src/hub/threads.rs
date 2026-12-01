@@ -92,7 +92,7 @@ impl Hub {
 
     fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
         match self.db.thread(follower) {
-            Ok(Some(f)) if f.hidden_at.is_none() && !self.hands_off(f.agent) => {}
+            Ok(Some(f)) if f.hidden_at.is_none() => {}
             _ => {
                 self.set_follower(thread, None);
                 return;

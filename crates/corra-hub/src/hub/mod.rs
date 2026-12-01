@@ -526,16 +526,6 @@ impl Hub {
         status.map(Value::Object)
     }
 
-    pub fn hands_off(&self, agent: AgentKind) -> bool {
-        agent == AgentKind::Antigravity
-            && !self
-                .secrets
-                .get("gemini.api_key")
-                .ok()
-                .flatten()
-                .is_some_and(|k| !k.trim().is_empty())
-    }
-
     pub(crate) fn agent_env(&self, agent: AgentKind) -> Result<Vec<(String, String)>> {
         let mut env = vec![];
         if agent == AgentKind::Antigravity

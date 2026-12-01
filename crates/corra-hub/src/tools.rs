@@ -410,20 +410,8 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
                 Some("antigravity") => AgentKind::Antigravity,
                 Some(other) => bail!("unknown agent {other}; choose claude or antigravity"),
             };
-            if hub.hands_off(target_agent) {
-                bail!(
-                    "Antigravity threads signed in with Google take messages only from the user. Pass agent: \"claude\", ask the user to send it, or add a Gemini API key in Settings."
-                );
-            }
             let prompt = req_str("prompt")?;
-            let caller_hands_off = hub.hands_off(t.agent);
-            let follow = match input["follow"].as_bool() {
-                Some(true) if caller_hands_off => bail!(
-                    "Antigravity threads signed in with Google can't receive automated follower messages. Omit follow or set follow: false, and check progress with threads.read."
-                ),
-                Some(v) => v,
-                None => !caller_hands_off,
-            };
+            let follow = input["follow"].as_bool().unwrap_or(true);
             let mut settings = if target_agent == t.agent {
                 t.settings.clone()
             } else {
