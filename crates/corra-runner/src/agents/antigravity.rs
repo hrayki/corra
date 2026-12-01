@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,6 +13,8 @@ use super::child::{JsonlChild, with_output};
 use super::{AgentOut, SessionCmd, SessionCtx, mcp};
 
 const WAKE_QUIET: Duration = Duration::from_secs(5);
+const WAKE_MID_REPLY: Duration = Duration::from_secs(120);
+const WAKE_TOOL_HOLD: Duration = Duration::from_secs(30 * 60);
 const BYPASS: &str = "bypassPermissions";
 
 pub async fn run(mut ctx: SessionCtx) {
@@ -562,6 +564,14 @@ struct Ask {
     rpc: Value,
     options: Vec<Value>,
     question: bool,
+    form: Option<Vec<FormField>>,
+}
+
+struct FormField {
+    key: String,
+    multi: bool,
+    options: Vec<(String, String)>,
+    other: Option<String>,
 }
 
 struct State {
@@ -586,6 +596,11 @@ struct State {
     usage: Option<ContextUse>,
     wake_until: Option<tokio::time::Instant>,
     slash: Vec<String>,
+    step_calls: HashSet<String>,
+    warning: Option<String>,
+    saw_usage: bool,
+    reply_open: bool,
+    turn_usage: Option<Usage>,
 }
 
 pub fn store_dir() -> PathBuf {
@@ -815,6 +830,11 @@ async fn talk(
         usage: None,
         wake_until: None,
         slash: vec![],
+        step_calls: HashSet::new(),
+        warning: None,
+        saw_usage: false,
+        reply_open: false,
+        turn_usage: None,
     };
     let initial = ctx.initial.take();
     if let Some(input) = &initial {
@@ -1433,10 +1453,27 @@ fn current(ctx: &SessionCtx, st: &mut State) -> String {
     if st.turn.is_none() {
         start_wake(ctx, st, Some("Continued on its own.".into()));
     }
-    if st.prompts.is_empty() {
-        st.wake_until = Some(tokio::time::Instant::now() + WAKE_QUIET);
-    }
+    st.reply_open = true;
+    rearm_wake(st);
     st.turn.clone().unwrap()
+}
+
+fn rearm_wake(st: &mut State) {
+    if st.turn.is_none() || !st.prompts.is_empty() {
+        return;
+    }
+    if !st.asks.is_empty() {
+        st.wake_until = None;
+        return;
+    }
+    let wait = if !st.tools.is_empty() {
+        WAKE_TOOL_HOLD
+    } else if st.saw_usage && st.reply_open {
+        WAKE_MID_REPLY
+    } else {
+        WAKE_QUIET
+    };
+    st.wake_until = Some(tokio::time::Instant::now() + wait);
 }
 
 fn close_text(ctx: &SessionCtx, st: &mut State) {
@@ -1456,6 +1493,14 @@ fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
     let Some((id, text)) = slot.take() else {
         return;
     };
+    if !thought {
+        st.warning = text
+            .lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+            .filter(|l| l.starts_with('⚠'))
+            .map(String::from);
+    }
     let body = if thought {
         ItemBody::Reasoning { text }
     } else {
@@ -1479,6 +1524,17 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
     let Some(turn) = st.turn.take() else {
         return;
     };
+    let limit = st
+        .warning
+        .take()
+        .and_then(|w| quota_reached(&w, now_ms()))
+        .filter(|_| outcome == TurnOutcome::Completed);
+    let (outcome, error, resets_at) = match limit {
+        Some((text, resets_at)) => (TurnOutcome::Failed, Some(text), resets_at),
+        None => (outcome, error, None),
+    };
+    let usage = st.turn_usage.take();
+    st.reply_open = false;
     for (id, t) in st.tools.drain() {
         emit(
             ctx,
@@ -1511,13 +1567,66 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
         Event::TurnCompleted {
             turn,
             outcome,
-            usage: None,
+            usage,
             error,
             anchor: None,
-            resets_at: None,
+            resets_at,
         },
     );
     st.wake_until = None;
+}
+
+fn quota_reached(line: &str, now: i64) -> Option<(String, Option<i64>)> {
+    let text = line.trim_start_matches('⚠').trim();
+    let lower = text.to_ascii_lowercase();
+    if !(lower.contains("quota")
+        || lower.contains("resource_exhausted")
+        || lower.contains("(code 429)"))
+    {
+        return None;
+    }
+    let resets_at = text
+        .find("quotaResetTimeStamp:")
+        .and_then(|i| {
+            let rest = &text[i + "quotaResetTimeStamp:".len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == ']')
+                .unwrap_or(rest.len());
+            parse_rfc3339_ms(&rest[..end])
+        })
+        .or_else(|| {
+            let i = text.find("Resets in ")?;
+            go_duration_ms(&text[i + "Resets in ".len()..]).map(|ms| now + ms)
+        });
+    Some((text.to_string(), resets_at))
+}
+
+fn go_duration_ms(s: &str) -> Option<i64> {
+    let mut total = 0f64;
+    let mut rest = s;
+    let mut any = false;
+    while rest.starts_with(|c: char| c.is_ascii_digit()) {
+        let num_len = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let n: f64 = rest[..num_len].parse().ok()?;
+        rest = &rest[num_len..];
+        let (unit, ms) = [
+            ("ms", 1.0),
+            ("us", 0.001),
+            ("µs", 0.001),
+            ("ns", 0.000_001),
+            ("h", 3_600_000.0),
+            ("m", 60_000.0),
+            ("s", 1000.0),
+        ]
+        .into_iter()
+        .find(|(u, _)| rest.starts_with(u))?;
+        total += n * ms;
+        rest = &rest[unit.len()..];
+        any = true;
+    }
+    any.then_some(total.round() as i64)
 }
 
 fn show_message(ctx: &SessionCtx, turn: &str, id: &str, input: &[InputPart]) {
@@ -1647,6 +1756,16 @@ async fn answer(
     let Some(ask) = st.asks.remove(request) else {
         return Ok(());
     };
+    if let Some(fields) = &ask.form {
+        let reply = match &response {
+            RequestResponse::Answers { answers } => {
+                json!({ "action": "accept", "content": form_content(fields, answers) })
+            }
+            _ => json!({ "action": "cancel" }),
+        };
+        acp.reply(&ask.rpc, reply).await?;
+        return resolved(ctx, acp, st, request, response).await;
+    }
     let pick = |kinds: &[&str]| {
         kinds.iter().find_map(|k| {
             ask.options
@@ -1676,6 +1795,16 @@ async fn answer(
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     };
     acp.reply(&ask.rpc, outcome).await?;
+    resolved(ctx, acp, st, request, response).await
+}
+
+async fn resolved(
+    ctx: &SessionCtx,
+    acp: &mut Acp,
+    st: &mut State,
+    request: &str,
+    response: RequestResponse,
+) -> Result<()> {
     emit(
         ctx,
         Event::RequestResolved {
@@ -1843,6 +1972,9 @@ async fn on_message(
         (Some("session/request_permission"), Some(id)) => {
             on_permission(ctx, acp, st, id.clone(), &msg["params"]).await?;
         }
+        (Some("elicitation/create"), Some(id)) if form_fields(&msg["params"]).is_some() => {
+            on_form(ctx, st, id.clone(), &msg["params"]);
+        }
         (Some("elicitation/create"), Some(id)) => {
             acp.reply(id, json!({ "action": "decline" })).await?;
             emit(
@@ -1894,6 +2026,14 @@ async fn on_message(
                     }
                 } else if let Some(r) = msg["result"]["stopReason"].as_str() {
                     st.stop = Some(r.to_string());
+                }
+                if let Some(u) = msg["result"]["usage"].as_object() {
+                    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let total = st.turn_usage.get_or_insert_default();
+                    total.input_tokens += n("inputTokens");
+                    total.output_tokens += n("outputTokens");
+                    total.cache_read_tokens += n("cachedReadTokens");
+                    total.cache_write_tokens += n("cachedWriteTokens");
                 }
                 if st.prompts.is_empty() && st.asks.is_empty() {
                     let (outcome, error) = match (st.stop.as_deref(), st.failed.clone()) {
@@ -1993,11 +2133,42 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 },
             });
         }
+        "tool_call" | "tool_call_update"
+            if is_steps(u)
+                || u["toolCallId"]
+                    .as_str()
+                    .is_some_and(|id| st.step_calls.contains(id)) =>
+        {
+            let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
+            if let Some(steps) = u["rawInput"]["steps"].as_array() {
+                close_text(ctx, st);
+                let todos = steps
+                    .iter()
+                    .map(|e| Todo {
+                        content: e["title"].as_str().unwrap_or_default().to_string(),
+                        status: match e["status"].as_str() {
+                            Some("done" | "completed") => "completed",
+                            Some("in_progress") => "in_progress",
+                            _ => "pending",
+                        }
+                        .to_string(),
+                        active_form: None,
+                    })
+                    .collect();
+                show_todos(ctx, st, todos);
+            }
+            if matches!(u["status"].as_str(), Some("completed" | "failed")) {
+                st.step_calls.remove(&id);
+            } else {
+                st.step_calls.insert(id);
+            }
+        }
         "tool_call" => {
             let Some(id) = u["toolCallId"].as_str() else {
                 return;
             };
             close_text(ctx, st);
+            st.warning = None;
             let turn = current(ctx, st);
             let kind = u["kind"].as_str().unwrap_or("").to_string();
             let name = tool_name(&kind, u);
@@ -2057,9 +2228,9 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 Some("failed") => complete_tool(ctx, st, &turn, id, true),
                 _ => {}
             }
+            rearm_wake(st);
         }
         "plan" => {
-            let turn = current(ctx, st);
             let todos = u["entries"]
                 .as_array()
                 .into_iter()
@@ -2070,19 +2241,12 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                     active_form: None,
                 })
                 .collect();
-            emit(
-                ctx,
-                Event::ItemCompleted {
-                    turn: turn.clone(),
-                    item: Item {
-                        id: format!("{turn}:todos"),
-                        parent: None,
-                        body: ItemBody::Todos { todos },
-                    },
-                },
-            );
+            show_todos(ctx, st, todos);
         }
         "usage_update" => {
+            st.saw_usage = true;
+            st.reply_open = false;
+            rearm_wake(st);
             if let Some(used) = u["used"].as_u64() {
                 st.usage = Some(ContextUse {
                     used_tokens: used,
@@ -2125,6 +2289,25 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
     }
 }
 
+fn is_steps(u: &Value) -> bool {
+    u["title"] == "Run update_steps" && u["kind"].as_str().is_none_or(|k| k == "other")
+}
+
+fn show_todos(ctx: &SessionCtx, st: &mut State, todos: Vec<Todo>) {
+    let turn = current(ctx, st);
+    emit(
+        ctx,
+        Event::ItemCompleted {
+            turn: turn.clone(),
+            item: Item {
+                id: format!("{turn}:todos"),
+                parent: None,
+                body: ItemBody::Todos { todos },
+            },
+        },
+    );
+}
+
 fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &str, failed: bool) {
     let Some(t) = st.tools.remove(id) else {
         return;
@@ -2154,6 +2337,139 @@ fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &str, failed:
             },
         },
     );
+}
+
+fn security_warning(options: &[Value]) -> Option<String> {
+    let warned = options
+        .iter()
+        .find(|o| o["kind"] == "allow_always")
+        .into_iter()
+        .chain(options.iter())
+        .map(|o| &o["_meta"]["agy.security.warning"])
+        .find(|w| w.is_object())?;
+    warned["message"]
+        .as_str()
+        .or_else(|| warned["title"].as_str())
+        .filter(|m| !m.trim().is_empty())
+        .map(|m| m.chars().take(512).collect())
+}
+
+fn form_fields(params: &Value) -> Option<Vec<(FormField, Question)>> {
+    let props = params["requestedSchema"]["properties"].as_object()?;
+    let mut keys: Vec<(u64, &String)> = props
+        .keys()
+        .filter_map(|k| Some((k.strip_prefix('q')?.parse().ok()?, k)))
+        .collect();
+    keys.sort();
+    let out: Vec<(FormField, Question)> = keys
+        .into_iter()
+        .map(|(_, key)| {
+            let f = &props[key];
+            let multi = f["type"] == "array";
+            let choices = if multi {
+                &f["items"]["anyOf"]
+            } else {
+                &f["oneOf"]
+            };
+            let options: Vec<(String, String)> = choices
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    let value = c["const"].as_str()?.to_string();
+                    let title = c["title"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| value.clone());
+                    Some((value, title))
+                })
+                .collect();
+            let other = format!("{key}_other");
+            let question = Question {
+                question: f["title"]
+                    .as_str()
+                    .or_else(|| f["description"].as_str())
+                    .unwrap_or("Antigravity has a question")
+                    .to_string(),
+                header: None,
+                options: options
+                    .iter()
+                    .map(|(_, title)| QuestionOption {
+                        label: title.clone(),
+                        description: None,
+                    })
+                    .collect(),
+                multi_select: multi,
+            };
+            (
+                FormField {
+                    key: key.clone(),
+                    multi,
+                    options,
+                    other: props.contains_key(&other).then_some(other),
+                },
+                question,
+            )
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
+}
+
+fn form_content(fields: &[FormField], answers: &[Vec<String>]) -> Value {
+    let mut content = serde_json::Map::new();
+    for (f, picked) in fields.iter().zip(answers) {
+        let mut values = vec![];
+        let mut typed = vec![];
+        for a in picked.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+            match f.options.iter().find(|(_, title)| title == a) {
+                Some((value, _)) => values.push(value.clone()),
+                None => typed.push(a.to_string()),
+            }
+        }
+        if f.multi {
+            if !values.is_empty() {
+                content.insert(f.key.clone(), json!(values));
+            }
+        } else if let Some(v) = values.first() {
+            content.insert(f.key.clone(), json!(v));
+        }
+        if !typed.is_empty() {
+            let key = f.other.clone().unwrap_or_else(|| f.key.clone());
+            if f.other.is_some() || (values.is_empty() && f.options.is_empty()) {
+                content.insert(key, json!(typed.join("\n")));
+            }
+        }
+    }
+    Value::Object(content)
+}
+
+fn on_form(ctx: &SessionCtx, st: &mut State, rpc: Value, params: &Value) {
+    let Some(parsed) = form_fields(params) else {
+        return;
+    };
+    let (fields, questions): (Vec<FormField>, Vec<Question>) = parsed.into_iter().unzip();
+    close_text(ctx, st);
+    let turn = current(ctx, st);
+    st.wake_until = None;
+    let id = format!("acp-{}", uuid::Uuid::now_v7());
+    st.asks.insert(
+        id.clone(),
+        Ask {
+            rpc,
+            options: vec![],
+            question: true,
+            form: Some(fields),
+        },
+    );
+    emit(
+        ctx,
+        Event::Request {
+            id,
+            turn,
+            request: AgentRequest::Question { questions },
+        },
+    );
+    let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Waiting));
 }
 
 async fn on_permission(
@@ -2248,9 +2564,7 @@ async fn on_permission(
         AgentRequest::ToolApproval {
             tool,
             input,
-            reason: p["options"][0]["_meta"]["agy.security.warning"]["message"]
-                .as_str()
-                .map(String::from),
+            reason: security_warning(&options),
             tool_call: Some(tool_call),
         }
     };
@@ -2260,6 +2574,7 @@ async fn on_permission(
             rpc,
             options,
             question,
+            form: None,
         },
     );
     emit(ctx, Event::Request { id, turn, request });
@@ -3007,6 +3322,273 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    fn request_of(out: &[AgentOut]) -> (String, AgentRequest) {
+        out.iter()
+            .rev()
+            .find_map(|o| match o {
+                AgentOut::Event(Event::Request { id, request, .. }) => {
+                    Some((id.clone(), request.clone()))
+                }
+                _ => None,
+            })
+            .expect("no request reached the app")
+    }
+
+    #[tokio::test]
+    async fn a_form_of_questions_is_asked_in_order_and_answered_with_its_values() {
+        let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        let p = agy.expect("session/prompt").await;
+        agy.send(json!({ "jsonrpc": "2.0", "id": 88, "method": "elicitation/create", "params": {
+            "sessionId": "s1", "mode": "form", "message": "The agent has 3 questions.",
+            "requestedSchema": { "type": "object", "properties": {
+                "q1": { "type": "string", "title": "Which deploy target?", "oneOf": [{ "const": "1", "title": "staging" }, { "const": "2", "title": "production" }] },
+                "q1_other": { "type": "string", "title": "Other" },
+                "q10": { "type": "string", "title": "Ship it today?", "oneOf": [{ "const": "1", "title": "Yes" }, { "const": "2", "title": "No" }] },
+                "q2": { "type": "array", "title": "Which checks?", "items": { "anyOf": [{ "const": "1", "title": "Type checking" }, { "const": "2", "title": "Unit tests" }, { "const": "3", "title": "E2E" }] } },
+                "q2_other": { "type": "string", "title": "Other" }
+            } }
+        } })).await;
+        let out = drain(&mut rx, |o| {
+            matches!(o, AgentOut::Event(Event::Request { .. }))
+        })
+        .await;
+        let (id, AgentRequest::Question { questions }) = request_of(&out) else {
+            panic!("not a question")
+        };
+        let asked: Vec<(&str, bool, usize)> = questions
+            .iter()
+            .map(|q| (q.question.as_str(), q.multi_select, q.options.len()))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("Which deploy target?", false, 2),
+                ("Which checks?", true, 3),
+                ("Ship it today?", false, 2)
+            ]
+        );
+        cmd.send(SessionCmd::Respond {
+            request: id,
+            response: RequestResponse::Answers {
+                answers: vec![
+                    vec!["Use canary".into()],
+                    vec!["Type checking".into(), "E2E".into(), "lint".into()],
+                    vec!["No".into()],
+                ],
+            },
+        })
+        .unwrap();
+        let reply = agy.next().await;
+        assert_eq!(reply["id"], 88);
+        assert_eq!(
+            reply["result"],
+            json!({ "action": "accept", "content": {
+                "q1_other": "Use canary",
+                "q2": ["1", "3"],
+                "q2_other": "lint",
+                "q10": "2"
+            } })
+        );
+        agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+        drain(&mut rx, ended).await;
+    }
+
+    #[tokio::test]
+    async fn steps_show_as_the_todo_list_and_not_as_a_tool() {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        let p = agy.expect("session/prompt").await;
+        agy.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "st1", "title": "Run update_steps", "kind": "other", "status": "in_progress",
+            "rawInput": { "steps": [{ "title": "Create a.txt", "status": "done" }, { "title": "Create b.txt", "status": "in_progress" }, { "title": "Test", "status": "pending" }] } })).await;
+        agy.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "st1", "status": "completed" })).await;
+        agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+        let out = drain(&mut rx, ended).await;
+        let todos = out
+            .iter()
+            .rev()
+            .find_map(|o| match o {
+                AgentOut::Event(Event::ItemCompleted {
+                    item:
+                        Item {
+                            body: ItemBody::Todos { todos },
+                            ..
+                        },
+                    ..
+                }) => Some(
+                    todos
+                        .iter()
+                        .map(|t| (t.content.clone(), t.status.clone()))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .expect("no todo list");
+        assert_eq!(
+            todos,
+            [
+                ("Create a.txt".to_string(), "completed".to_string()),
+                ("Create b.txt".to_string(), "in_progress".to_string()),
+                ("Test".to_string(), "pending".to_string())
+            ]
+        );
+        assert!(
+            !out.iter().any(|o| matches!(
+                o,
+                AgentOut::Event(Event::ItemStarted {
+                    item: Item {
+                        body: ItemBody::ToolCall { .. },
+                        ..
+                    },
+                    ..
+                })
+            )),
+            "the steps showed as a tool call too"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_quota_warning_fails_the_turn_with_its_reset_and_the_turn_keeps_its_tokens() {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        let p = agy.expect("session/prompt").await;
+        agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. " } })).await;
+        agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Resets in 4h33m33s.\n" } })).await;
+        let asked = now_ms();
+        agy.answer(&p, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 600, "outputTokens": 60, "totalTokens": 760, "cachedReadTokens": 100, "cachedWriteTokens": 0, "thoughtTokens": 20 } })).await;
+        let out = drain(&mut rx, ended).await;
+        let Some(AgentOut::Event(Event::TurnCompleted {
+            outcome,
+            error,
+            resets_at,
+            usage,
+            ..
+        })) = out.last()
+        else {
+            panic!()
+        };
+        assert_eq!(*outcome, TurnOutcome::Failed);
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("Individual quota reached")),
+            "{error:?}"
+        );
+        let expected = asked + (4 * 3600 + 33 * 60 + 33) * 1000;
+        assert!(
+            resets_at.is_some_and(|r| (r - expected).abs() < 5000),
+            "{resets_at:?}"
+        );
+        let usage = usage.clone().expect("no tokens on the turn");
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens
+            ),
+            (600, 60, 100)
+        );
+    }
+
+    #[test]
+    fn only_quota_warnings_count_as_a_limit_and_their_resets_parse() {
+        assert_eq!(
+            quota_reached("⚠ NOT_FOUND (code 404): Requested entity was not found.", 0),
+            None
+        );
+        assert_eq!(
+            quota_reached(
+                "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s.",
+                1000
+            ),
+            Some((
+                "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s.".into(),
+                Some(41_000)
+            ))
+        );
+        assert_eq!(
+            quota_reached("⚠ Error 429, Message: x, Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]", 0).and_then(|q| q.1),
+            parse_rfc3339_ms("2026-11-09T01:05:00Z")
+        );
+        assert_eq!(
+            go_duration_ms("102h19m11s."),
+            Some((102 * 3600 + 19 * 60 + 11) * 1000)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approval_shows_the_warning_agy_puts_on_allow_always() {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        agy.expect("session/prompt").await;
+        agy.send(json!({ "jsonrpc": "2.0", "id": 79, "method": "session/request_permission", "params": {
+            "sessionId": "s1",
+            "toolCall": { "toolCallId": "command-1", "kind": "execute", "title": "Run command" },
+            "options": [
+                { "optionId": "run-this-time", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "remember-this-command", "name": "Allow Always (risky)", "kind": "allow_always",
+                  "_meta": { "agy.security.warning": { "severity": "high", "title": "Allowing always can be risky", "message": "Untrusted files could re-run this action without asking." } } },
+                { "optionId": "stop-this-command", "name": "Deny", "kind": "reject_once" }
+            ]
+        } })).await;
+        let out = drain(&mut rx, |o| {
+            matches!(o, AgentOut::Event(Event::Request { .. }))
+        })
+        .await;
+        let (_, AgentRequest::ToolApproval { reason, .. }) = request_of(&out) else {
+            panic!("not an approval")
+        };
+        assert_eq!(
+            reason.as_deref(),
+            Some("Untrusted files could re-run this action without asking.")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wake_waits_out_a_long_reply_and_ends_after_its_usage_update() {
+        let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
+        open(&mut agy).await;
+        let p = agy.expect("session/prompt").await;
+        agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "started it" } })).await;
+        agy.update(json!({ "sessionUpdate": "usage_update", "used": 9000, "size": 1048576 }))
+            .await;
+        agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+        drain(&mut rx, ended).await;
+
+        agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "The build finished; " } })).await;
+        drain(&mut rx, |o| {
+            matches!(o, AgentOut::Event(Event::TurnStarted { .. }))
+        })
+        .await;
+        let early = tokio::time::timeout(WAKE_QUIET + Duration::from_secs(2), async {
+            while let Some(o) = rx.recv().await {
+                if ended(&o) {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(early.is_err(), "a wake ended mid-reply");
+        agy.update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "all green." } })).await;
+        agy.update(json!({ "sessionUpdate": "usage_update", "used": 9500, "size": 1048576 }))
+            .await;
+        let at = tokio::time::Instant::now();
+        let mut out = vec![];
+        tokio::time::timeout(WAKE_QUIET + Duration::from_secs(3), async {
+            while let Some(o) = rx.recv().await {
+                let done = ended(&o);
+                out.push(o);
+                if done {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the wake didn't end after its usage update");
+        assert!(at.elapsed() <= WAKE_QUIET + Duration::from_secs(2));
+        assert!(out.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item: Item { body: ItemBody::AgentMessage { text }, .. }, .. }) if text == "The build finished; all green.")));
     }
 
     #[tokio::test]
