@@ -96,7 +96,8 @@ button:disabled {
   outline-offset: 1px;
 }
 textarea:focus-visible,
-input:focus-visible {
+input:focus-visible,
+[tabindex='-1']:focus-visible {
   outline: none;
 }
 
