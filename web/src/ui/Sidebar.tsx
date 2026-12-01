@@ -10,7 +10,7 @@ import ChevronUp from 'lucide-solid/icons/chevron-up'
 import Pin from 'lucide-solid/icons/pin'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
-import { state } from '../lib/store'
+import { liveStatus, state } from '../lib/store'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
@@ -57,7 +57,7 @@ export function Sidebar() {
     const t = current() ? state.threads[current()!] : undefined
     if (t && t.status === 'idle') markSeen(t.id, t.last_seq)
   })
-  const shown = (t: Thread) => shownStatus(t.status, unread(t), t.id === current())
+  const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current())
   const pinned = createMemo(() =>
     threads()
       .filter((t) => t.pinned_at)
@@ -350,7 +350,7 @@ const FLAG: Partial<Record<Shown, string>> = {
 }
 
 function Row(props: { t: Thread; active: boolean; project?: string }) {
-  const shown = () => shownStatus(props.t.status, unread(props.t), props.active)
+  const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () => (shown() === 'error' && limitedNow(state.usage[props.t.agent]) ? 'Limited' : statusWord[shown()])
   const strong = () => shown() === 'waiting' || shown() === 'done'
   return (

@@ -7,7 +7,7 @@ import SettingsIcon from 'lucide-solid/icons/settings'
 import Folder from 'lucide-solid/icons/folder'
 import SunMoon from 'lucide-solid/icons/sun-moon'
 import PanelLeft from 'lucide-solid/icons/panel-left'
-import { state } from '../lib/store'
+import { liveStatus, state } from '../lib/store'
 import { paletteOpen, setPaletteOpen } from '../lib/toast'
 import { route } from '../lib/route'
 import { unread } from '../lib/seen'
@@ -108,7 +108,7 @@ export function CommandPalette() {
     for (const t of threads) {
       const proj = state.projects[t.project]?.name ?? ''
       if (!matches(t.title, proj, t.agent)) continue
-      const shown = shownStatus(t.status, unread(t), t.id === cur)
+      const shown = shownStatus(liveStatus(t), unread(t), t.id === cur)
       const word = statusWord[shown]
       out.push({
         id: `t:${t.id}`,

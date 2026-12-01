@@ -2130,6 +2130,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                         rate_limit: None,
                         background: None,
                         agents: None,
+                        working: None,
                     },
                 );
             }

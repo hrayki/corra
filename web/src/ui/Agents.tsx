@@ -3,7 +3,7 @@ import Bot from 'lucide-solid/icons/bot'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import MessagesSquare from 'lucide-solid/icons/messages-square'
-import { call, state } from '../lib/store'
+import { call, liveStatus, state } from '../lib/store'
 import { setPanel } from '../lib/panel'
 import { ago, duration, tokens } from '../lib/format'
 import { EFFORTS, modelLabel } from '../lib/choices'
@@ -295,8 +295,8 @@ export function ThreadRow(props: { item: ItemView }) {
           <Show when={t()} fallback={<span>Not on this hub any more</span>}>
             {(th) => (
               <>
-                <StatusMark status={th().status} />
-                <span class="num">{statusWord[th().status] || `Updated ${ago(th().updated_at)}`}</span>
+                <StatusMark status={liveStatus(th())} />
+                <span class="num">{statusWord[liveStatus(th())] || `Updated ${ago(th().updated_at)}`}</span>
               </>
             )}
           </Show>

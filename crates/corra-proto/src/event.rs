@@ -98,6 +98,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         agents: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        working: Option<u32>,
     },
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]

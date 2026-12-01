@@ -465,6 +465,10 @@ pub enum HubToApp {
     Usage {
         usage: AgentUsage,
     },
+    Working {
+        thread: ThreadId,
+        agents: u32,
+    },
     HubUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]

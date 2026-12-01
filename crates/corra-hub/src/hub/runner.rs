@@ -9,6 +9,8 @@ use tokio::sync::oneshot;
 
 use super::{Hub, Outbound};
 
+const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
+
 impl Hub {
     pub fn runner_connected(&self, machine: MachineId) -> bool {
         self.runners.lock().unwrap().contains_key(&machine)
@@ -151,8 +153,25 @@ impl Hub {
                 events: vec![stored],
             },
         ));
-        crate::notify::on_event(self, thread, &event);
-        self.tell_follower(thread, &event);
+        if matches!(event, Event::TurnStarted { .. }) {
+            self.held_finish.lock().unwrap().remove(&thread);
+        }
+        if matches!(
+            event,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        ) && self.working(thread) > 0
+        {
+            self.held_finish
+                .lock()
+                .unwrap()
+                .insert(thread, event.clone());
+        } else {
+            crate::notify::on_event(self, thread, &event);
+            self.tell_follower(thread, &event);
+        }
         if let Event::TurnCompleted { turn, .. } = &event {
             self.cancel_cards_of(thread, turn)?;
         }
@@ -417,7 +436,65 @@ impl Hub {
         self.send_runner(m, HubMsg::StopTask { thread, tool })
     }
 
+    pub fn working(&self, thread: ThreadId) -> u32 {
+        self.working
+            .lock()
+            .unwrap()
+            .get(&thread)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn working_messages(&self) -> Vec<HubToApp> {
+        self.working
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(thread, agents)| HubToApp::Working {
+                thread: *thread,
+                agents: *agents,
+            })
+            .collect()
+    }
+
+    pub fn set_working(&self, thread: ThreadId, agents: u32) {
+        let before = {
+            let mut w = self.working.lock().unwrap();
+            if agents == 0 {
+                w.remove(&thread)
+            } else {
+                w.insert(thread, agents)
+            }
+        }
+        .unwrap_or(0);
+        if before == agents {
+            return;
+        }
+        self.publish(Outbound::All(HubToApp::Working { thread, agents }));
+        if agents == 0
+            && self.held_finish.lock().unwrap().contains_key(&thread)
+            && let Some(hub) = self.me.upgrade()
+        {
+            tokio::spawn(async move {
+                tokio::time::sleep(FINISH_AFTER_AGENTS).await;
+                hub.release_finish(thread);
+            });
+        }
+    }
+
+    fn release_finish(&self, thread: ThreadId) {
+        if self.working(thread) > 0 {
+            return;
+        }
+        let Some(event) = self.held_finish.lock().unwrap().remove(&thread) else {
+            return;
+        };
+        crate::notify::on_event(self, thread, &event);
+        self.tell_follower(thread, &event);
+    }
+
     pub fn background_gone(&self, thread: ThreadId) {
+        self.set_working(thread, 0);
         let running = self
             .live_status
             .lock()

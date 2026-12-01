@@ -911,6 +911,8 @@ impl Hub {
     pub fn remove_thread(&self, thread: ThreadId) -> Result<()> {
         self.db.delete_thread(thread)?;
         self.live_status.lock().unwrap().remove(&thread);
+        self.working.lock().unwrap().remove(&thread);
+        self.held_finish.lock().unwrap().remove(&thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
         Ok(())
     }

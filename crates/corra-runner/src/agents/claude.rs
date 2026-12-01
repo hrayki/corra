@@ -341,6 +341,7 @@ struct State {
     foreground_tasks: std::collections::HashSet<String>,
     task_ids: HashMap<String, String>,
     running_tasks: Vec<String>,
+    working: u32,
     agents: HashMap<String, AgentMeta>,
     compaction: Option<Compacting>,
 }
@@ -388,6 +389,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         foreground_tasks: Default::default(),
         task_ids: HashMap::new(),
         running_tasks: vec![],
+        working: 0,
         agents: HashMap::new(),
         compaction: None,
     };
@@ -471,6 +473,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
             rate_limit: None,
             background: Some(0),
             agents: Some(vec![]),
+            working: Some(0),
         },
     );
     let (deferred_tx, mut deferred_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -819,6 +822,7 @@ fn background(ctx: &SessionCtx, at: i64) {
             rate_limit: None,
             background: Some(at),
             agents: None,
+            working: None,
         },
     );
 }
@@ -888,6 +892,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
                     rate_limit: Some(msg.clone()),
                     background: None,
                     agents: None,
+                    working: None,
                 },
             );
         }
@@ -1018,6 +1023,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                         rate_limit: None,
                         background: None,
                         agents: None,
+                        working: None,
                     },
                 );
             }
@@ -1090,14 +1096,15 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             }
         }
         "background_tasks_changed" => {
-            st.running_tasks = msg["tasks"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|t| t["task_id"].as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let tasks = msg["tasks"].as_array().cloned().unwrap_or_default();
+            st.running_tasks = tasks
+                .iter()
+                .filter_map(|t| t["task_id"].as_str().map(String::from))
+                .collect();
+            st.working = tasks
+                .iter()
+                .filter(|t| is_agent(t["task_type"].as_str().unwrap_or_default()))
+                .count() as u32;
             if st.running_tasks.is_empty() {
                 st.background_said = None;
                 background(ctx, 0);
@@ -1340,8 +1347,13 @@ fn running_agents(ctx: &SessionCtx, st: &State) {
             rate_limit: None,
             background: None,
             agents: Some(tools),
+            working: Some(st.working),
         },
     );
+}
+
+fn is_agent(task_type: &str) -> bool {
+    task_type.contains("agent") || task_type.contains("workflow")
 }
 
 fn wake_cause(task: Option<&BackgroundTask>, summary: &str, status: &str) -> String {
@@ -1506,6 +1518,7 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                             rate_limit: None,
                             background: None,
                             agents: None,
+                            working: None,
                         },
                     );
                     context_seen(ctx, st, used);
@@ -1554,6 +1567,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     rate_limit: None,
                     background: None,
                     agents: None,
+                    working: None,
                 },
             );
             context_seen(ctx, st, used);

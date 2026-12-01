@@ -8,7 +8,7 @@ import Search from 'lucide-solid/icons/search'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
-import { closeThread, loadEarlier, openThread, state } from '../lib/store'
+import { closeThread, liveStatus, loadEarlier, openThread, state } from '../lib/store'
 import { lastTab, panel, setPanel } from '../lib/panel'
 import { machineLook, projectMachine } from '../lib/machines'
 import { dayKey, dayLabel, tokens } from '../lib/format'
@@ -217,7 +217,7 @@ export function ThreadPane(props: { id: string }) {
             </a>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
-                <StatusMark status={thread()!.status} />
+                <StatusMark status={liveStatus(thread()!)} />
                 <h1 class="truncate text-[14px] font-semibold">{thread()!.title}</h1>
               </div>
               <div class="flex items-center gap-1.5 truncate pl-[22px] text-[12px] text-mute">
@@ -278,14 +278,14 @@ export function ThreadPane(props: { id: string }) {
                     </a>
                   )}
                 </Show>
-                <Show when={statusWord[thread()!.status]}>
+                <Show when={statusWord[liveStatus(thread()!)]}>
                   <span class="text-faint">·</span>
                   <span classList={{ 'text-warn': thread()!.status === 'waiting', 'text-bad': thread()!.status === 'error' }}>
                     {thread()!.status === 'error' && limitedNow(state.usage[thread()!.agent])
                       ? 'Limited'
                       : thread()!.status === 'running' && compacting()
                         ? 'Compacting'
-                        : statusWord[thread()!.status]}
+                        : statusWord[liveStatus(thread()!)]}
                   </span>
                 </Show>
                 <Show when={context()}>
