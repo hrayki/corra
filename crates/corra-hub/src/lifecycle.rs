@@ -52,6 +52,7 @@ pub fn spawn(hub: Arc<Hub>) {
             if let Err(e) = crate::schedule::compact_idle(&hub, now_ms()).await {
                 tracing::warn!("compacting idle threads failed: {e:#}");
             }
+            crate::usage::check_antigravity(&hub, true);
             if rounds == 1 {
                 hub.redeliver_unconnected();
             }

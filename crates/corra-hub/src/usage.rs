@@ -1,16 +1,94 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use corra_proto::app::HubToApp;
-use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
+use corra_proto::runner::RunnerRequest;
+use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, UsageWindow, now_ms};
 use serde_json::Value;
 
 use crate::hub::{Hub, HubRef, Outbound};
 
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
+const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
+const ON_OPEN_MS: i64 = 60 * 1000;
 
 #[derive(Default)]
-pub struct UsageTracker;
+pub struct UsageTracker {
+    checked: Mutex<HashMap<AgentKind, i64>>,
+}
 
 impl UsageTracker {
-    pub fn reset(&self, _agent: AgentKind) {}
+    pub fn reset(&self, agent: AgentKind) {
+        self.checked.lock().unwrap().remove(&agent);
+    }
+
+    fn claim(&self, agent: AgentKind, now: i64, gap: i64) -> bool {
+        let mut checked = self.checked.lock().unwrap();
+        if checked.get(&agent).is_some_and(|at| now - at < gap) {
+            return false;
+        }
+        checked.insert(agent, now);
+        true
+    }
+}
+
+fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
+    let mut threads: Vec<_> = hub
+        .db
+        .threads()
+        .ok()?
+        .into_iter()
+        .filter(|t| {
+            t.agent == AgentKind::Antigravity
+                && t.hidden_at.is_none()
+                && t.machine.is_some_and(|m| hub.runner_connected(m))
+        })
+        .collect();
+    let working = |s: ThreadStatus| matches!(s, ThreadStatus::Running | ThreadStatus::Waiting);
+    if working_only {
+        threads.retain(|t| working(t.status));
+    }
+    threads.sort_by_key(|t| (!working(t.status), -t.updated_at));
+    threads.first().and_then(|t| t.machine)
+}
+
+pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
+    let api_key = hub
+        .secrets
+        .get("gemini.api_key")
+        .ok()
+        .flatten()
+        .is_some_and(|k| !k.trim().is_empty());
+    if api_key {
+        return;
+    }
+    let Some(machine) = antigravity_machine(hub, during_turns) else {
+        return;
+    };
+    let gap = if during_turns {
+        DURING_TURNS_MS
+    } else {
+        ON_OPEN_MS
+    };
+    if !hub.usage.claim(AgentKind::Antigravity, now_ms(), gap) {
+        return;
+    }
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        let asked = RunnerRequest::AgentUsage {
+            agent: AgentKind::Antigravity,
+        };
+        match hub
+            .runner_request(machine, asked)
+            .await
+            .and_then(|v| serde_json::from_value::<AgentUsage>(v).map_err(anyhow::Error::from))
+        {
+            Ok(u) => {
+                ingest_usage(&hub, u);
+            }
+            Err(e) => tracing::debug!("checking Antigravity's usage failed: {e:#}"),
+        }
+    });
 }
 
 fn kv_key(agent: AgentKind) -> String {
@@ -224,6 +302,9 @@ pub fn is_quota_error(error: Option<&str>) -> bool {
 }
 
 pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> anyhow::Result<Value> {
+    if agent.is_none_or(|a| a == AgentKind::Antigravity) {
+        check_antigravity(hub, false);
+    }
     let now = now_ms();
     match agent {
         Some(a) => Ok(serde_json::to_value(refresh(hub, a, true).await?)?),

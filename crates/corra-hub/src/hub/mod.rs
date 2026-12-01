@@ -140,7 +140,7 @@ impl Hub {
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
-            usage: crate::usage::UsageTracker,
+            usage: crate::usage::UsageTracker::default(),
             pr_cache: Mutex::new(HashMap::new()),
             kit_cache: Mutex::new(None),
             git_pending: Mutex::new(HashMap::new()),

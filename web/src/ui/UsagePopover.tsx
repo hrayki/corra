@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
-import { state } from '../lib/store'
+import { refreshUsage, state } from '../lib/store'
 import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './bits'
@@ -34,6 +34,7 @@ export function UsageMeter() {
     const r = btn.getBoundingClientRect()
     setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
     setOpen(true)
+    void refreshUsage().catch(() => {})
     document.addEventListener('keydown', onKey)
   }
 
@@ -173,7 +174,9 @@ export function UsageMeter() {
 
                           <Show when={!windows().length}>
                             <p class="text-[12px] leading-relaxed text-mute">
-                              {p.agent === 'claude' ? 'Updates live during Claude turns.' : 'Updates after Antigravity turns.'}
+                              {p.agent === 'claude'
+                                ? 'Updates live during Claude turns.'
+                                : 'Updates every 5 minutes while Antigravity works, and when you open this.'}
                             </p>
                           </Show>
                         </div>
