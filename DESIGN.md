@@ -217,12 +217,15 @@ goes back into the composer of the device that pressed Stop. A message the agent
 thread, with Send again.
 
 A background agent that keeps working after a turn ends doesn't open a new turn: its steps join the turn that started it
-and the thread stays idle. Each subagent is a step in its turn that opens its run, read-only and laid out like a turn:
-what it was asked, its steps and its result. Its row shows its type, model, tool count, tokens and time, as Claude Code
-reports them. Background agents and commands still running are listed at the end of the thread, each with a Stop; a
-command a subagent started shows only in its run. A compaction shows as a divider in the thread: while it runs, then
-with the context's size before and after and how long it took. The size after is what the next request sends, since
-Claude Code's own figure leaves out the system prompt and tools. A bare `/compact` turn shows only the divider. A
+and the thread stays idle, but the app shows it as working until its background agents finish; background commands
+don't count. Its finish notification, and the note to a following thread, wait for them: the turn Claude Code starts
+when they're done sends them, or the hub sends the held one if no turn starts within 15 seconds. Each subagent is a
+step in its turn that opens its run, read-only and laid out like a turn: what it was asked, its steps and its result.
+Its row shows its type, model, tool count, tokens and time, as Claude Code reports them. Background agents and commands
+still running are listed at the end of the thread, each with a Stop; a command a subagent started shows only in its run.
+A compaction shows as a divider in the thread: while it runs, then with the context's size before and after and how
+long it took. The size after is what the next request sends, since Claude Code's own figure leaves out the system
+prompt and tools. A bare `/compact` turn shows only the divider. A
 message sent mid-turn is placed in the thread where it was sent. The hub tracks usage limits per agent and expires
 windows past their reset time: for Claude Code, the runner proxies API requests locally to read
 `anthropic-ratelimit-unified-*` response headers during turns; for Antigravity, the runner runs `agy --print /usage
