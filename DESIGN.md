@@ -243,8 +243,9 @@ a time and with no index, and returns the newest thousand matches. Going to a ma
 and opens whatever folds or shortens it. Matches are marked with the CSS Custom Highlight API, so the messages' HTML
 isn't touched.
 
-Ctrl+Shift+1–9 opens the first nine threads in the sidebar. Holding Ctrl and Shift shows their numbers, as does holding
-Ctrl alone for a moment.
+The sidebar lists pinned threads, then each project with the newest message I sent in any of its threads first; the hub
+times only messages sent from the app, not ones an agent or the hub sends. Ctrl+Shift+1–9 opens the first nine threads
+in the sidebar. Holding Ctrl and Shift shows their numbers, as does holding Ctrl alone for a moment.
 
 A command or agent that finishes in the background can wake Claude Code, which answers in a turn of its own that says
 what woke it.

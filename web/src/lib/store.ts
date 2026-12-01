@@ -53,6 +53,7 @@ type State = {
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
   working: Record<string, { agents: number; commands: number; since?: number }>
+  sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   settings: Record<string, unknown>
   providers: ProviderInfo[]
@@ -75,6 +76,7 @@ const [state, setState] = createStore<State>({
   queues: {},
   usage: {},
   working: {},
+  sent: {},
   hubUpdate: null,
   settings: {},
   providers: [],
@@ -341,6 +343,7 @@ function applySnapshot(m: Extract<HubToApp, { t: 'snapshot' }>) {
         for (const k of Object.keys(s.projectStatus)) if (!keepProjects.has(k)) delete s.projectStatus[k]
         for (const k of Object.keys(s.machines)) delete s.machines[k]
         for (const k of Object.keys(s.working)) delete s.working[k]
+        for (const k of Object.keys(s.sent)) delete s.sent[k]
         const keep = new Set(m.threads.map((t) => t.id))
         for (const k of Object.keys(s.threads)) if (!keep.has(k)) delete s.threads[k]
         for (const p of m.projects) s.projects[p.id] = p
@@ -405,6 +408,9 @@ function onMessage(m: HubToApp) {
       break
     case 'usage':
       setState('usage', m.usage.agent, m.usage)
+      break
+    case 'sent':
+      setState('sent', m.thread, m.at)
       break
     case 'working':
       setState('working', m.thread, m.agents || m.commands ? { agents: m.agents, commands: m.commands, since: m.since } : undefined!)

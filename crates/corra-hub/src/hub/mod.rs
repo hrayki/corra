@@ -571,6 +571,29 @@ impl Hub {
         let _ = self.db.kv_set(&format!("thread:{thread}:{key}"), value);
     }
 
+    pub fn note_sent(&self, thread: ThreadId) {
+        let at = now_ms();
+        self.set_thread_kv(thread, "sent", &at.to_string());
+        self.publish(Outbound::All(HubToApp::Sent { thread, at }));
+    }
+
+    pub fn sent_messages(&self) -> Vec<HubToApp> {
+        self.db
+            .kv_keys("thread:")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|key| {
+                let thread = key
+                    .strip_prefix("thread:")?
+                    .strip_suffix(":sent")?
+                    .parse()
+                    .ok()?;
+                let at = self.db.kv_get(&key).ok()??.parse().ok()?;
+                Some(HubToApp::Sent { thread, at })
+            })
+            .collect()
+    }
+
     pub fn take_thread_kv(&self, thread: ThreadId, key: &str) -> Option<String> {
         let k = format!("thread:{thread}:{key}");
         let v = self.db.kv_get(&k).ok().flatten();
