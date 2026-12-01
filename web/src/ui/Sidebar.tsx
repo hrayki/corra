@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -8,6 +8,7 @@ import Search from 'lucide-solid/icons/search'
 import KeyRound from 'lucide-solid/icons/key-round'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import Pin from 'lucide-solid/icons/pin'
+import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import { liveStatus, state } from '../lib/store'
@@ -26,6 +27,7 @@ import { toggleSidebar } from '../lib/layout'
 import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
+import { hints, jumpKeys } from '../lib/jump'
 import { machineLook, projectMachine } from '../lib/machines'
 
 const FOLDED = 'corra:sidebar-folded'
@@ -91,6 +93,13 @@ export function Sidebar() {
       .filter((t) => t.settled_at && !t.pinned_at)
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
+  const listedOf = (g: { name: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
+    more()[g.name] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
+  const order = createMemo(() =>
+    [...pinned(), ...groups().flatMap((g) => (folded()[g.name] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
+  )
+  const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
+  onCleanup(jumpKeys(order, (id) => (location.hash = `#/t/${id}`)))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => state.loaded && pinned().length === 0 && groups().length === 0
   return (
@@ -136,13 +145,13 @@ export function Sidebar() {
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={projectName(t)} />}</For>
+            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={projectName(t)} num={num(t)} />}</For>
           </Block>
         </Show>
         <For each={groups()}>
           {(g) => {
             const open = () => !folded()[g.name]
-            const listed = () => (more()[g.name] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t)))
+            const listed = () => listedOf(g)
             const hidden = () => g.open.length - listed().length
             const p = () => hubProject(g.name)
             const machine = () => (p() ? projectMachine(p()!) : undefined)
@@ -160,7 +169,7 @@ export function Sidebar() {
                 side={<Show when={machine()}>{(m) => <MachineTag m={m()} />}</Show>}
               >
                 <Show when={open()}>
-                  <For each={listed()}>{(t) => <Row t={t} active={current() === t.id} />}</For>
+                  <For each={listed()}>{(t) => <Row t={t} active={current() === t.id} num={num(t)} />}</For>
                   <Show when={hidden() > 0 || more()[g.name]}>
                     <button
                       class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
@@ -349,7 +358,7 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function Row(props: { t: Thread; active: boolean; project?: string }) {
+function Row(props: { t: Thread; active: boolean; project?: string; num?: number }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () => (shown() === 'error' && limitedNow(state.usage[props.t.agent]) ? 'Limited' : statusWord[shown()])
   const strong = () => shown() === 'waiting' || shown() === 'done'
@@ -388,7 +397,20 @@ function Row(props: { t: Thread; active: boolean; project?: string }) {
         <Show when={props.project}>
           <span class="min-w-0 truncate text-faint">{props.project}</span>
         </Show>
-        <span class="num ml-auto shrink-0 text-[12px] text-mute">{ago(props.t.updated_at)}</span>
+        <Show
+          when={hints() && props.num}
+          fallback={<span class="num ml-auto shrink-0 text-[12px] text-mute">{ago(props.t.updated_at)}</span>}
+        >
+          <kbd
+            class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
+            title={`Ctrl+Shift+${props.num}`}
+          >
+            <Show when={hints() === 'ctrl'}>
+              <ArrowBigUp size={11} class="mr-px text-mute" aria-label="Shift" />
+            </Show>
+            {props.num}
+          </kbd>
+        </Show>
       </span>
     </a>
   )
