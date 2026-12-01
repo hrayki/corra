@@ -49,7 +49,7 @@ pub fn installed() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-pub(super) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let dt = time::OffsetDateTime::parse(s.trim(), &time::format_description::well_known::Rfc3339)
         .ok()?;
     let ms = (dt.unix_timestamp_nanos() / 1_000_000) as i64;
@@ -1741,7 +1741,7 @@ async fn on_command(
             finish_turn(ctx, st, TurnOutcome::Interrupted, None);
             return Ok(false);
         }
-        SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } | SessionCmd::Usage => {}
+        SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } => {}
     }
     Ok(true)
 }

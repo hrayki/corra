@@ -211,3 +211,120 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
     let claude_after = usage::load(&hub, AgentKind::Claude, now_ms()).unwrap();
     assert!(claude_after.windows[0].blocked);
 }
+
+fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
+    UsageWindow {
+        key: key.into(),
+        label: label.into(),
+        used_pct: Some(used),
+        resets_at: Some(resets_at),
+        blocked: false,
+        detail: None,
+    }
+}
+
+fn reading(windows: Vec<UsageWindow>) -> AgentUsage {
+    AgentUsage {
+        agent: AgentKind::Claude,
+        updated_at: now_ms(),
+        windows,
+        error: None,
+        refreshable: false,
+    }
+}
+
+fn shown(hub: &HubRef, at: i64) -> Vec<(String, String, Option<f64>)> {
+    usage::load(hub, AgentKind::Claude, at)
+        .map(|u| u.windows)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| (w.key, w.label, w.used_pct))
+        .collect()
+}
+
+#[tokio::test]
+async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() {
+    let (_dir, hub) = test_hub();
+    let now = now_ms();
+    let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
+
+    usage::ingest_usage(
+        &hub,
+        reading(vec![
+            window("five_hour", "5-hour", 60.0, h5),
+            window("seven_day", "Weekly", 30.0, d7),
+            window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
+        ]),
+    );
+    usage::ingest_rate_limit(
+        &hub,
+        AgentKind::Claude,
+        &json!({ "type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "rateLimitType": "seven_day_overage_included",
+            "utilization": 0.02, "resetsAt": d7 / 1000 } }),
+    );
+    usage::ingest_usage(
+        &hub,
+        reading(vec![
+            window("five_hour", "5-hour", 65.0, h5),
+            window("seven_day", "Weekly", 31.0, d7),
+        ]),
+    );
+    assert_eq!(
+        shown(&hub, now),
+        [
+            ("five_hour".into(), "5-hour".into(), Some(65.0)),
+            ("seven_day".into(), "Weekly".into(), Some(31.0)),
+            (
+                "seven_day_overage_included".into(),
+                "Weekly (Fable)".into(),
+                Some(2.0)
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn old_fable_windows_merge_and_per_model_windows_leave_after_their_reset() {
+    let (_dir, hub) = test_hub();
+    let now = now_ms();
+    let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
+    hub.db
+        .kv_set(
+            "usage:claude",
+            &serde_json::to_string(&reading(vec![
+                window("five_hour", "5-hour", 60.0, h5),
+                window("seven_day", "Weekly", 30.0, d7),
+                window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
+                window(
+                    "seven_day_overage_included",
+                    "Weekly (Overage Included)",
+                    1.0,
+                    d7,
+                ),
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+    let fable: Vec<_> = shown(&hub, now)
+        .into_iter()
+        .filter(|w| w.0 != "five_hour" && w.0 != "seven_day")
+        .collect();
+    assert_eq!(
+        fable,
+        [(
+            "seven_day_overage_included".into(),
+            "Weekly (Fable)".into(),
+            Some(1.0)
+        )]
+    );
+
+    assert_eq!(
+        shown(&hub, d7 + 1000),
+        [
+            ("five_hour".into(), "5-hour".into(), Some(0.0)),
+            ("seven_day".into(), "Weekly".into(), Some(0.0)),
+        ],
+        "a per-model window outlived its reset"
+    );
+}

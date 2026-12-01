@@ -42,7 +42,7 @@ export function activeWindows(usage: AgentUsage | undefined, now = Date.now()): 
   const out: UsageWindow[] = []
   for (const w of usage.windows) {
     if (w.resets_at !== undefined && w.resets_at <= now) {
-      if (w.key === 'quota' || w.key === 'limit') continue
+      if (w.key === 'quota' || w.key === 'limit' || /^(seven_day|five_hour)_/.test(w.key)) continue
       out.push({
         key: w.key,
         label: w.label,

@@ -191,6 +191,9 @@ fn title_case(s: &str) -> String {
 }
 
 fn extra_bucket_key_label(raw: &str) -> (String, String) {
+    if matches!(raw, "7d_oi" | "7d-oi") {
+        return ("seven_day_overage_included".into(), "Weekly (Fable)".into());
+    }
     if let Some(rest) = raw
         .strip_prefix("7d_")
         .or_else(|| raw.strip_prefix("7d-"))
@@ -321,6 +324,26 @@ pub fn parse_rate_limit_headers(headers: &HeaderMap) -> Vec<UsageWindow> {
 mod tests {
     use super::*;
     use axum::routing::post;
+
+    #[test]
+    fn the_fable_bucket_gets_claude_codes_key_and_name() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "anthropic-ratelimit-unified-7d_oi-utilization",
+            "0.02".parse().unwrap(),
+        );
+        h.insert(
+            "anthropic-ratelimit-unified-7d_oi-reset",
+            "1796400000".parse().unwrap(),
+        );
+        let w = parse_rate_limit_headers(&h);
+        assert_eq!(
+            w.iter()
+                .map(|w| (w.key.as_str(), w.label.as_str(), w.used_pct))
+                .collect::<Vec<_>>(),
+            [("seven_day_overage_included", "Weekly (Fable)", Some(2.0))]
+        );
+    }
 
     #[tokio::test]
     async fn proxy_streams_response_and_extracts_unified_rate_limit_headers() {

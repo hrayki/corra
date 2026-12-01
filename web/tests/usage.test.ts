@@ -34,6 +34,23 @@ test('expired windows auto-reset instead of staying blocked or stale', () => {
   assert.equal(topUsagePct(usage, now), 25)
 })
 
+test('a per-model window leaves once its week resets', () => {
+  const usage = sample({
+    windows: [
+      { key: 'seven_day', label: 'Weekly', used_pct: 30, resets_at: now - 1000, blocked: false },
+      { key: 'seven_day_overage_included', label: 'Weekly (Fable)', used_pct: 40, resets_at: now - 1000, blocked: false },
+      { key: 'seven_day_opus', label: 'Weekly (Opus)', used_pct: 5, resets_at: now + 86_400_000, blocked: false },
+    ],
+  })
+  assert.deepEqual(
+    activeWindows(usage, now).map((w) => [w.key, w.used_pct]),
+    [
+      ['seven_day', 0],
+      ['seven_day_opus', 5],
+    ],
+  )
+})
+
 test('limitedNow reflects only active blocked windows for that agent', () => {
   const blocked = sample({
     windows: [{ key: 'five_hour', label: '5-hour', used_pct: 100, resets_at: now + 600_000, blocked: true }],
