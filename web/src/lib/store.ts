@@ -9,6 +9,7 @@ import type { ItemBody } from '../proto/ItemBody'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
 import type { Thread } from '../proto/Thread'
+import type { ThreadStatus } from '../proto/ThreadStatus'
 import type { HubToApp } from '../proto/HubToApp'
 import type { StoredEvent } from '../proto/StoredEvent'
 import type { AppCall } from '../proto/AppCall'
@@ -51,6 +52,7 @@ type State = {
   live: Record<string, LiveStatus>
   queues: Record<string, Queued[]>
   usage: Partial<Record<AgentKind, AgentUsage>>
+  working: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   settings: Record<string, unknown>
   providers: ProviderInfo[]
@@ -72,6 +74,7 @@ const [state, setState] = createStore<State>({
   live: {},
   queues: {},
   usage: {},
+  working: {},
   hubUpdate: null,
   settings: {},
   providers: [],
@@ -79,6 +82,10 @@ const [state, setState] = createStore<State>({
   restore: {},
 })
 export { state }
+
+export function liveStatus(t: Thread): ThreadStatus {
+  return t.status === 'idle' && state.working[t.id] ? 'running' : t.status
+}
 
 let conn: Conn | null = null
 const raw = new Map<string, StoredEvent[]>()
@@ -327,6 +334,7 @@ function applySnapshot(m: Extract<HubToApp, { t: 'snapshot' }>) {
         const keepProjects = new Set(m.projects.map((p) => p.id))
         for (const k of Object.keys(s.projectStatus)) if (!keepProjects.has(k)) delete s.projectStatus[k]
         for (const k of Object.keys(s.machines)) delete s.machines[k]
+        for (const k of Object.keys(s.working)) delete s.working[k]
         const keep = new Set(m.threads.map((t) => t.id))
         for (const k of Object.keys(s.threads)) if (!keep.has(k)) delete s.threads[k]
         for (const p of m.projects) s.projects[p.id] = p
@@ -391,6 +399,9 @@ function onMessage(m: HubToApp) {
       break
     case 'usage':
       setState('usage', m.usage.agent, m.usage)
+      break
+    case 'working':
+      setState('working', m.thread, m.agents || undefined!)
       break
     case 'hub_update':
       setState('hubUpdate', { version: m.version ?? undefined, changes: m.changes ?? undefined })

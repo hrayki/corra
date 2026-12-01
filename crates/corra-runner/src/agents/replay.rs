@@ -469,6 +469,29 @@ async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
         _ => None,
     });
     assert_eq!(last_background, Some(0), "still says an agent is working");
+    let working_before = |stop: &dyn Fn(&AgentOut) -> bool| {
+        out.iter()
+            .take_while(|o| !stop(o))
+            .filter_map(|o| match o {
+                AgentOut::Event(Event::Status {
+                    working: Some(n), ..
+                }) => Some(*n),
+                _ => None,
+            })
+            .last()
+    };
+    assert_eq!(
+        working_before(&|o| matches!(o, AgentOut::Event(Event::TurnCompleted { .. }))),
+        Some(1),
+        "the turn ended without the agent counted as working"
+    );
+    assert_eq!(
+        working_before(
+            &|o| matches!(o, AgentOut::Event(Event::TurnStarted { turn, .. }) if *turn == wake.id)
+        ),
+        Some(0),
+        "the agent still counted as working when the wake began"
+    );
 }
 
 #[tokio::test]

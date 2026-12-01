@@ -63,6 +63,8 @@ pub struct Hub {
     pub secrets: crate::secrets::Secrets,
     pub http: reqwest::Client,
     pub live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
+    pub working: Mutex<HashMap<ThreadId, u32>>,
+    pub held_finish: Mutex<HashMap<ThreadId, Event>>,
     pub hub_requests: Mutex<HashMap<String, oneshot::Sender<RequestResponse>>>,
     pub secret_requests: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
     pub routes: Mutex<HashMap<String, CallRef>>,
@@ -159,6 +161,8 @@ impl Hub {
                 .build()
                 .expect("http client"),
             live_status: Mutex::new(HashMap::new()),
+            working: Mutex::new(HashMap::new()),
+            held_finish: Mutex::new(HashMap::new()),
             hub_requests: Mutex::new(HashMap::new()),
             secret_requests: Mutex::new(HashMap::new()),
             routes: Mutex::new(HashMap::new()),
@@ -473,6 +477,9 @@ impl Hub {
     }
 
     pub fn set_live_status(&self, thread: ThreadId, status: Value) {
+        if let Some(n) = status["working"].as_u64() {
+            self.set_working(thread, n as u32);
+        }
         if let Some(n) = status["context"]["used_tokens"].as_u64().filter(|n| *n > 0) {
             self.context_seen
                 .lock()

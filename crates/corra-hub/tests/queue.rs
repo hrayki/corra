@@ -463,6 +463,62 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     assert!(!hub.compact_woke.lock().unwrap().contains(&offline_machine));
 }
 
+fn told(hub: &HubRef, follower: ThreadId) -> usize {
+    hub.db
+        .events_after(follower, 0, 1000)
+        .unwrap()
+        .iter()
+        .filter(
+            |e| matches!(&e.event, Event::Notice { text, .. } if text.starts_with("Couldn't send")),
+        )
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_leaves_subagents_running_is_reported_once_they_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    let follower = {
+        let mut t = hub.db.thread(thread).unwrap().unwrap();
+        t.id = new_id();
+        hub.db.insert_thread(&t).unwrap();
+        t.id
+    };
+    hub.set_follower(thread, Some(follower));
+    let settle = || tokio::time::sleep(Duration::from_millis(200));
+
+    turn(&hub, thread, "a", None);
+    hub.set_live_status(thread, serde_json::json!({ "working": 1 }));
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
+    settle().await;
+    assert_eq!(hub.working(thread), 1);
+    assert_eq!(told(&hub, follower), 0, "told while a subagent still ran");
+
+    hub.set_live_status(thread, serde_json::json!({ "working": 0 }));
+    settle().await;
+    turn(&hub, thread, "b", None);
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(
+        told(&hub, follower),
+        1,
+        "not told once, after the wake turn"
+    );
+
+    turn(&hub, thread, "c", None);
+    hub.set_live_status(thread, serde_json::json!({ "working": 2 }));
+    turn(&hub, thread, "c", Some(TurnOutcome::Completed));
+    hub.set_live_status(thread, serde_json::json!({ "working": 0 }));
+    settle().await;
+    assert_eq!(
+        told(&hub, follower),
+        1,
+        "told before the agents' wake could start"
+    );
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(told(&hub, follower), 2, "never told when no wake turn came");
+}
+
 #[tokio::test]
 async fn no_thread_compacts_while_claude_is_limited() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
