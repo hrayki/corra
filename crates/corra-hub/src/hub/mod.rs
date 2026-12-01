@@ -142,7 +142,7 @@ impl Hub {
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
-            usage: crate::usage::UsageTracker,
+            usage: crate::usage::UsageTracker::default(),
             pr_cache: Mutex::new(HashMap::new()),
             kit_cache: Mutex::new(None),
             git_pending: Mutex::new(HashMap::new()),
@@ -531,16 +531,6 @@ impl Hub {
             );
         }
         status.map(Value::Object)
-    }
-
-    pub fn hands_off(&self, agent: AgentKind) -> bool {
-        agent == AgentKind::Antigravity
-            && !self
-                .secrets
-                .get("gemini.api_key")
-                .ok()
-                .flatten()
-                .is_some_and(|k| !k.trim().is_empty())
     }
 
     pub(crate) fn agent_env(&self, agent: AgentKind) -> Result<Vec<(String, String)>> {

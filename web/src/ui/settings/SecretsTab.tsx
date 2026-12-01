@@ -59,7 +59,7 @@ function AgentKeys() {
         <KeyRow
           name="gemini.api_key"
           label="Gemini API key"
-          hint="Optional for Antigravity. Without it, each machine signs in with Google and only you can prompt it."
+          hint="Optional for Antigravity. Without it, each machine signs in with Google."
         />
       </Card>
     </Section>

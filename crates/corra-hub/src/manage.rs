@@ -92,7 +92,7 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "threads.start",
-            "Start a new thread with its own agent working on a prompt. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false (defaults to false when your own thread can't receive automated messages).",
+            "Start a new thread with its own agent working on a prompt. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false.",
             json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "prompt": { "type": "string", "description": "The task for the new agent." },
@@ -370,11 +370,6 @@ pub fn follow_thread(
         bail!("that's this thread");
     }
     if follow {
-        if hub.hands_off(caller.agent) {
-            bail!(
-                "Antigravity threads signed in with Google can't receive automated follower messages. Use threads.read to check progress instead."
-            );
-        }
         let mut up = Some(caller.id);
         for _ in 0..64 {
             up = up.and_then(|id| hub.follower(id));
@@ -403,11 +398,6 @@ pub async fn send_thread(
     let t = find_thread_scoped(hub, key, project)?;
     if t.id == caller.id {
         bail!("that's this thread");
-    }
-    if hub.hands_off(t.agent) {
-        bail!(
-            "Antigravity threads signed in with Google take messages only from the user. Ask the user to send it, or to add a Gemini API key in Settings."
-        );
     }
     exec_call(
         hub,
@@ -504,11 +494,6 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                 Some("antigravity") => AgentKind::Antigravity,
                 Some(other) => bail!("unknown agent {other}; choose claude or antigravity"),
             };
-            if hub.hands_off(target_agent) {
-                bail!(
-                    "Antigravity threads signed in with Google take messages only from the user. Pass agent: \"claude\", ask the user to send it, or add a Gemini API key in Settings."
-                );
-            }
             let p = find_project(hub, &text(&input, "project")?)?;
             let machine = match input["on"].as_str() {
                 Some(n) => Some(find_machine(hub, n)?.id),
@@ -528,14 +513,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                 effort: input["effort"].as_str().map(String::from).or(base.effort),
                 ..base
             };
-            let caller_hands_off = hub.hands_off(caller.agent);
-            let follow = match input["follow"].as_bool() {
-                Some(true) if caller_hands_off => bail!(
-                    "Antigravity threads signed in with Google can't receive automated follower messages. Omit follow or set follow: false, and check progress with threads.read."
-                ),
-                Some(v) => v,
-                None => !caller_hands_off,
-            };
+            let follow = input["follow"].as_bool().unwrap_or(true);
             let v = exec_call(
                 hub,
                 AppCall::CreateThread {

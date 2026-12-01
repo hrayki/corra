@@ -707,3 +707,73 @@ async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
         .count();
     assert_eq!(asked, 1);
 }
+
+#[tokio::test]
+async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_minutes() {
+    let (rig, url, hub) = rig().await;
+    let mut t = hub.db.thread(rig.thread).unwrap().unwrap();
+    t.id = new_id();
+    t.agent = AgentKind::Antigravity;
+    t.status = ThreadStatus::Running;
+    hub.db.insert_thread(&t).unwrap();
+    let (mut ws, _) = connect(&rig, &url, vec![]).await;
+    corra_hub::usage::check_antigravity(&hub, true);
+    hub.set_thread_status(t.id, ThreadStatus::Running).unwrap();
+
+    corra_hub::usage::check_antigravity(&hub, true);
+    let id = loop {
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::AgentUsage { agent },
+        } = next(&mut ws).await
+        {
+            assert_eq!(agent, AgentKind::Antigravity);
+            break id;
+        }
+    };
+    let usage = AgentUsage {
+        agent: AgentKind::Antigravity,
+        updated_at: now_ms(),
+        windows: vec![UsageWindow {
+            key: "gemini-5h".into(),
+            label: "Gemini 5-hour".into(),
+            used_pct: Some(42.0),
+            resets_at: Some(now_ms() + 3_600_000),
+            blocked: false,
+            detail: None,
+        }],
+        error: None,
+        refreshable: false,
+    };
+    send(
+        &mut ws,
+        &RunnerMsg::Reply {
+            id,
+            ok: Some(serde_json::to_value(&usage).unwrap()),
+            err: None,
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stored = corra_hub::usage::load(&hub, AgentKind::Antigravity, now_ms()).unwrap();
+    assert_eq!(stored.windows[0].used_pct, Some(42.0));
+
+    corra_hub::usage::check_antigravity(&hub, true);
+    corra_hub::usage::refresh_for(&hub, None).await.unwrap();
+    let again = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if let HubMsg::Request {
+                body: RunnerRequest::AgentUsage { .. },
+                ..
+            } = next(&mut ws).await
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        again.is_err(),
+        "checked Antigravity's usage again within a minute"
+    );
+}

@@ -1,7 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -15,9 +14,6 @@ use super::{AgentOut, SessionCmd, SessionCtx, mcp};
 
 const WAKE_QUIET: Duration = Duration::from_secs(5);
 const BYPASS: &str = "bypassPermissions";
-#[cfg(not(test))]
-const USAGE_MIN_INTERVAL_MS: i64 = 2 * 60 * 1000;
-static LAST_USAGE_MS: AtomicI64 = AtomicI64::new(0);
 
 pub async fn run(mut ctx: SessionCtx) {
     let error = drive(&mut ctx).await.err().map(|e| format!("{e:#}"));
@@ -163,40 +159,13 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
     if windows.is_empty() {
         bail!("Antigravity returned no usage windows");
     }
-    let now = now_ms();
-    LAST_USAGE_MS.store(now, Ordering::Relaxed);
     Ok(AgentUsage {
         agent: AgentKind::Antigravity,
-        updated_at: now,
+        updated_at: now_ms(),
         windows,
         error: None,
         refreshable: false,
     })
-}
-
-#[cfg(not(test))]
-fn maybe_refresh_usage(out: tokio::sync::mpsc::UnboundedSender<AgentOut>) {
-    let now = now_ms();
-    let prev = LAST_USAGE_MS.load(Ordering::Relaxed);
-    if prev > 0 && now - prev < USAGE_MIN_INTERVAL_MS {
-        return;
-    }
-    if LAST_USAGE_MS
-        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
-    }
-    tokio::spawn(async move {
-        match fetch_usage().await {
-            Ok(usage) => {
-                let _ = out.send(AgentOut::Usage(usage));
-            }
-            Err(e) => {
-                tracing::debug!("post-turn Antigravity usage check failed: {e:#}");
-            }
-        }
-    });
 }
 
 async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
@@ -1549,10 +1518,6 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
         },
     );
     st.wake_until = None;
-    #[cfg(not(test))]
-    if outcome == TurnOutcome::Completed {
-        maybe_refresh_usage(ctx.out.clone());
-    }
 }
 
 fn show_message(ctx: &SessionCtx, turn: &str, id: &str, input: &[InputPart]) {

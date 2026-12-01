@@ -43,42 +43,41 @@ fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
 }
 
 #[tokio::test]
-async fn agents_cant_prompt_an_antigravity_thread_signed_in_with_google() {
+async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let claude = thread(&hub, AgentKind::Claude);
     let agy = thread(&hub, AgentKind::Antigravity);
 
-    let sent = corra_hub::manage::run(
+    corra_hub::manage::run(
         &hub,
         &claude,
         "threads.send",
         json!({ "thread": agy.id.to_string(), "message": "do this" }),
     )
-    .await;
-    assert!(
-        sent.unwrap_err().to_string().contains("only from the user"),
-        "an agent prompted an Antigravity thread"
-    );
+    .await
+    .unwrap();
+    let followed = corra_hub::manage::run(
+        &hub,
+        &agy,
+        "threads.follow",
+        json!({ "thread": claude.id.to_string() }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(followed["following"], claude.title.as_str());
+    assert_eq!(hub.follower(claude.id), Some(agy.id));
+
     let started = corra_hub::manage::run(
         &hub,
         &agy,
         "threads.start",
         json!({ "project": "p-antigravity", "prompt": "go" }),
     )
-    .await;
-    assert!(
-        started.is_err(),
-        "an Antigravity thread started another with its own prompt"
-    );
-    assert!(hub.db.threads().unwrap().len() == 2);
-
-    hub.secrets.set("gemini.api_key", "test-key").unwrap();
-    assert!(
-        !hub.hands_off(AgentKind::Antigravity),
-        "a Gemini API key should lift the limit"
-    );
-    assert!(!hub.hands_off(AgentKind::Claude));
+    .await
+    .unwrap();
+    assert_eq!(started["agent"], "antigravity");
+    assert_eq!(started["following"], true);
 }
 
 #[tokio::test]
@@ -94,18 +93,6 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     hub.db.update_thread(&agy).unwrap();
     let claude = thread(&hub, AgentKind::Claude);
 
-    let bad_follow = corra_hub::manage::run(
-        &hub,
-        &agy,
-        "threads.start",
-        json!({ "project": "p-claude", "agent": "claude", "prompt": "work", "follow": true }),
-    )
-    .await;
-    assert!(
-        bad_follow.unwrap_err().to_string().contains("threads.read"),
-        "hands-off Antigravity caller should not be allowed to follow"
-    );
-
     let res = corra_hub::manage::run(
         &hub,
         &agy,
@@ -115,7 +102,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     .await
     .unwrap();
     assert_eq!(res["agent"], "claude");
-    assert_eq!(res["following"], false);
+    assert_eq!(res["following"], true);
     let spawned_id: ThreadId = res["thread"].as_str().unwrap().parse().unwrap();
     let spawned = hub.db.thread(spawned_id).unwrap().unwrap();
     assert_eq!(spawned.agent, AgentKind::Claude);
@@ -126,7 +113,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         spawned.settings.permission_mode.as_deref(),
         Some("bypassPermissions")
     );
-    assert_eq!(hub.follower(spawned_id), None);
+    assert_eq!(hub.follower(spawned_id), Some(agy.id));
 
     let res2 = corra_hub::manage::run(
         &hub,
@@ -140,16 +127,6 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     let spawned2 = hub.db.thread(spawned2_id).unwrap().unwrap();
     assert_eq!(spawned2.settings.model, None);
 
-    let claude_to_agy = corra_hub::manage::run(
-        &hub,
-        &claude,
-        "threads.start",
-        json!({ "project": "p-antigravity", "agent": "antigravity", "prompt": "hi" }),
-    )
-    .await;
-    assert!(claude_to_agy.is_err());
-
-    hub.secrets.set("gemini.api_key", "test-key").unwrap();
     let ok = corra_hub::manage::run(
         &hub,
         &claude,
