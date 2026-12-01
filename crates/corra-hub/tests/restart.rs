@@ -763,7 +763,10 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
     let again = tokio::time::timeout(Duration::from_millis(500), async {
         loop {
             if let HubMsg::Request {
-                body: RunnerRequest::AgentUsage { .. },
+                body:
+                    RunnerRequest::AgentUsage {
+                        agent: AgentKind::Antigravity,
+                    },
                 ..
             } = next(&mut ws).await
             {
@@ -775,5 +778,56 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
     assert!(
         again.is_err(),
         "checked Antigravity's usage again within a minute"
+    );
+}
+
+async fn usage_asked(ws: &mut Ws) -> Option<(u64, AgentKind)> {
+    tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            if let HubMsg::Request {
+                id,
+                body: RunnerRequest::AgentUsage { agent },
+            } = next(ws).await
+            {
+                return (id, agent);
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+#[tokio::test]
+async fn claude_code_is_asked_for_its_usage_at_most_every_five_minutes() {
+    let (rig, url, hub) = rig().await;
+    let (mut ws, _) = connect(&rig, &url, vec![]).await;
+    corra_hub::usage::refresh_for(&hub, None).await.unwrap();
+    let (id, agent) = usage_asked(&mut ws)
+        .await
+        .expect("Claude Code wasn't asked");
+    assert_eq!(agent, AgentKind::Claude);
+    send(
+        &mut ws,
+        &RunnerMsg::Reply {
+            id,
+            ok: Some(json!({ "asked": true })),
+            err: None,
+        },
+    )
+    .await;
+    corra_hub::usage::refresh_for(&hub, Some(AgentKind::Claude))
+        .await
+        .unwrap();
+    assert!(
+        usage_asked(&mut ws).await.is_none(),
+        "asked Claude Code again within five minutes"
+    );
+    hub.usage.reset(AgentKind::Claude);
+    corra_hub::usage::refresh_for(&hub, Some(AgentKind::Claude))
+        .await
+        .unwrap();
+    assert!(
+        usage_asked(&mut ws).await.is_some(),
+        "a new Claude token didn't allow a fresh check"
     );
 }

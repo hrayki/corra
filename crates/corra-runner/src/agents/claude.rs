@@ -332,6 +332,7 @@ struct State {
     message_blocks: HashMap<String, usize>,
     settings: AgentSettings,
     init_request: Option<String>,
+    usage_request: Option<String>,
     models: Vec<Choice>,
     session_id: String,
     session_announced: bool,
@@ -380,6 +381,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         message_blocks: HashMap::new(),
         settings: ctx.spec.settings.clone(),
         init_request: None,
+        usage_request: None,
         models: vec![],
         session_id: String::new(),
         session_announced: false,
@@ -570,6 +572,12 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                         resolve_permission(ctx, st, proc, &request, response).await?;
                     }
                     SessionCmd::Settings(s) => apply_settings(ctx, st, proc, s).await?,
+                    SessionCmd::Usage => {
+                        st.usage_request = Some(
+                            proc.control(json!({ "subtype": "get_usage", "skip_behaviors": true }))
+                                .await?,
+                        );
+                    }
                     SessionCmd::SignIn { .. } => {}
                     SessionCmd::Stop => {
                         proc.kill().await;
@@ -850,6 +858,21 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
                 && r["request_id"].as_str() == st.init_request.as_deref()
             {
                 st.models = models_of(&r["response"]);
+            }
+            if r["request_id"].as_str().is_some()
+                && r["request_id"].as_str() == st.usage_request.as_deref()
+            {
+                st.usage_request = None;
+                let windows = plan_usage(&r["response"]);
+                if !windows.is_empty() {
+                    let _ = ctx.out.send(AgentOut::Usage(AgentUsage {
+                        agent: AgentKind::Claude,
+                        updated_at: now_ms(),
+                        windows,
+                        error: None,
+                        refreshable: false,
+                    }));
+                }
             }
             if r["subtype"] == "error"
                 && r["request_id"]
@@ -1354,6 +1377,39 @@ fn running_agents(ctx: &SessionCtx, st: &State) {
 
 fn is_agent(task_type: &str) -> bool {
     task_type.contains("agent") || task_type.contains("workflow")
+}
+
+fn plan_usage(r: &Value) -> Vec<UsageWindow> {
+    [
+        ("five_hour", "5-hour"),
+        ("seven_day", "Weekly"),
+        ("seven_day_opus", "Weekly (Opus)"),
+        ("seven_day_sonnet", "Weekly (Sonnet)"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| {
+        let w = &r["rate_limits"][key];
+        let used = w["utilization"]
+            .as_f64()
+            .filter(|u| u.is_finite())?
+            .clamp(0.0, 100.0);
+        let resets_at = match &w["resets_at"] {
+            Value::String(s) => super::antigravity::parse_rfc3339_ms(s),
+            Value::Number(n) => n
+                .as_i64()
+                .map(|t| if t < 10_000_000_000 { t * 1000 } else { t }),
+            _ => None,
+        };
+        Some(UsageWindow {
+            key: key.into(),
+            label: label.into(),
+            used_pct: Some(used),
+            resets_at,
+            blocked: used >= 100.0,
+            detail: None,
+        })
+    })
+    .collect()
 }
 
 fn wake_cause(task: Option<&BackgroundTask>, summary: &str, status: &str) -> String {

@@ -11,6 +11,7 @@ use crate::hub::{Hub, HubRef, Outbound};
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
 const ON_OPEN_MS: i64 = 60 * 1000;
+const CLAUDE_ON_OPEN_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Default)]
 pub struct UsageTracker {
@@ -305,9 +306,55 @@ pub fn is_quota_error(error: Option<&str>) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+fn claude_machine(hub: &Hub) -> Option<MachineId> {
+    let live: Vec<(MachineId, Vec<corra_proto::ThreadId>)> = hub
+        .runners
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(m, c)| (*m, c.live.iter().copied().collect()))
+        .collect();
+    live.into_iter().find_map(|(m, threads)| {
+        threads
+            .iter()
+            .any(|t| {
+                hub.db
+                    .thread(*t)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| t.agent == AgentKind::Claude)
+            })
+            .then_some(m)
+    })
+}
+
+pub fn check_claude(hub: &HubRef) {
+    let Some(machine) = claude_machine(hub) else {
+        return;
+    };
+    if !hub
+        .usage
+        .claim(AgentKind::Claude, now_ms(), CLAUDE_ON_OPEN_MS)
+    {
+        return;
+    }
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        let asked = RunnerRequest::AgentUsage {
+            agent: AgentKind::Claude,
+        };
+        if let Err(e) = hub.runner_request(machine, asked).await {
+            tracing::debug!("asking Claude Code for its usage failed: {e:#}");
+        }
+    });
+}
+
 pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> anyhow::Result<Value> {
     if agent.is_none_or(|a| a == AgentKind::Antigravity) {
         check_antigravity(hub, false);
+    }
+    if agent.is_none_or(|a| a == AgentKind::Claude) {
+        check_claude(hub);
     }
     let now = now_ms();
     match agent {
