@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Show, createMemo, createResource, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Lock from 'lucide-solid/icons/lock'
 import Search from 'lucide-solid/icons/search'
@@ -40,7 +40,6 @@ export function NewProject() {
   const [q, setQ] = createSignal('')
   const [picked, setPicked] = createSignal<string[]>([])
   const [setup, setSetup] = createSignal<string | null>(null)
-  const [setupTouched, setSetupTouched] = createSignal(false)
   const [where, setWhere] = createSignal<string>('')
   const [allowMain, setAllowMain] = createSignal(false)
   const [extraEnv, setExtraEnv] = createSignal<string[]>([])
@@ -65,29 +64,12 @@ export function NewProject() {
     const on = picked().includes(full)
     setPicked(on ? picked().filter((r) => r !== full) : [...picked(), full])
   }
-  const matched = (first: string | undefined) => {
-    if (!first) return null
-    const short = first.split('/').pop()!.toLowerCase()
-    const list = setups() ?? []
-    return (
-      list.find((s) => s.repos.some((r) => r.toLowerCase() === first.toLowerCase()))?.name ??
-      list.find((s) => s.name.toLowerCase() === short)?.name ??
-      null
-    )
-  }
   const tickRepos = (n: string | null) => {
     const s = (setups() ?? []).find((x) => x.name === n)
     if (!s) return
     const extra = s.repos.filter((r) => !picked().some((p) => p.toLowerCase() === r.toLowerCase()))
     if (extra.length) setPicked([...picked(), ...extra])
   }
-  createEffect(() => {
-    const first = picked()[0]
-    if (setupTouched()) return
-    const m = matched(first)
-    setSetup(m)
-    tickRepos(m)
-  })
   const setupRow = () => (setups() ?? []).find((s) => s.name === setup())
   const projectName = () => name() ?? picked()[0]?.split('/').pop() ?? ''
   const needs = createMemo(() => [...new Set(setupRow()?.env ?? [])])
@@ -234,7 +216,6 @@ export function NewProject() {
                 setups={setups() ?? []}
                 value={setup()}
                 onChange={(n) => {
-                  setSetupTouched(true)
                   setSetup(n)
                   tickRepos(n)
                 }}

@@ -295,12 +295,3 @@ pub async fn setups(hub: &Hub) -> Result<Vec<SetupInfo>> {
         .map(|k| k.setups.clone())
         .unwrap_or_default())
 }
-
-pub fn match_setup(setups: &[SetupInfo], repo: &str) -> Option<String> {
-    let short = repo.rsplit('/').next().unwrap_or(repo).to_lowercase();
-    setups
-        .iter()
-        .find(|s| s.repos.iter().any(|r| r.eq_ignore_ascii_case(repo)))
-        .or_else(|| setups.iter().find(|s| s.name.to_lowercase() == short))
-        .map(|s| s.name.clone())
-}
