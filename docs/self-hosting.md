@@ -1,0 +1,75 @@
+# Self-hosting
+
+## Running the hub
+
+The hub is one container, built from the `Dockerfile`. The image holds a small launcher and Litestream. The launcher is
+bare bones: its job is to fetch the hub and update it when you press Update in Settings › Version or the sidebar. A
+version that doesn't come up is rolled back on its own, and Settings says why. The launcher itself, if changed (rare),
+still needs a redeploy.
+
+It needs:
+
+- a health check on `/healthz`, allowing some time for the first start;
+- an S3-compatible bucket for its data, or a volume at `/data`;
+- for a deploy without downtime, the new container started and answering `/healthz` while the old one still runs, then
+  SIGTERM to the old one with 30 seconds to finish.
+
+Set:
+
+- `CORRA_PUBLIC_URL`: its https address.
+- `CORRA_ACCESS_KEY`: 16 or more characters you sign in with everywhere. Changing it signs everything out.
+- `CORRA_MASTER_KEY`: from `openssl rand -base64 32`. It encrypts the keys the hub keeps and isn't in its backups. Never
+  change it.
+- `CORRA_STORAGE_ENDPOINT`, `CORRA_STORAGE_BUCKET`, `CORRA_STORAGE_ACCESS_KEY` and `CORRA_STORAGE_SECRET_KEY`: the
+  bucket that holds the hub's data, so it needs no volume. `CORRA_STORAGE_REGION` (default `auto`) and
+  `CORRA_STORAGE_PREFIX` (default `corra`) are optional.
+
+And if you need them:
+
+- `CORRA_LISTEN`: the address to listen on. Default `0.0.0.0:$PORT` when `PORT` is set, otherwise `127.0.0.1:7810`.
+- `CORRA_DATA`: the data folder. Default `./data`; the image uses `/data`.
+- `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15.
+- `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
+  keys and pairing codes are rate limited per visitor rather than per proxy.
+- `CORRA_RELEASES`: where to look for releases. Default is corra's GitHub releases; a folder made by `scripts/release`
+  works too.
+
+Open the address, sign in with the key, and in Settings add:
+
+- `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
+- `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google.
+- `github.token`: fine-grained, for your repos, with Contents, Pull requests and Issues read and write, Actions and
+  Checks read.
+- `modal.token_id` and `modal.token_secret` for Modal machines.
+- The env vars your projects need, each saved once with a label and attached to the projects that use it.
+- Your setup repo (see below).
+
+## A machine of your own
+
+Any Linux computer can be a machine: `corra-hub machine add NAME --token-file FILE` on the hub, then run `corra-runner`
+there with `CORRA_HUB` set to the hub's address and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`) to its token.
+`CORRA_PARK_MINUTES` sets how long an idle Claude Code process is kept (default 30), and `CORRA_CLAUDE_BIN` where to
+find it. Settings › Machines removes it.
+
+## The setup repo
+
+Any repo on your GitHub with a `corra/` folder. Machines get only that folder, and of its setups only their own
+projects':
+
+```
+corra/
+  shared/                  every machine
+    AGENTS.md              Claude Code's rules
+    skills/<name>/         its skills
+    claude-settings.json   merged into its settings
+    mcp.json               more MCP servers (optional)
+    setup                  a script that runs first (optional)
+  setups/<name>/           one kind of project
+    setup                  what you'd otherwise do by hand on its machine
+    repos                  its repos, one owner/name a line
+    env                    the env vars it needs, one name a line
+    AGENTS.md              rules its repos can't hold, like private ones for a public repo (optional)
+```
+
+A setup runs on a project's first machine and again after it changes, so it has to be safe to run twice. It gets
+`CORRA_PROJECT` and `CORRA_PROJECT_DIR`. A new project runs no setup unless you pick one.

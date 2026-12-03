@@ -1,0 +1,142 @@
+# How corra works
+
+## The parts
+
+- **Hub** (`crates/corra-hub`): the always-on service. It keeps every thread and its events in SQLite, holds the keys
+  encrypted with the master key, starts machines and puts them to sleep, serves the app and the setup kit, carries out
+  the agents' corra tools, and relays everything between apps and machines. It never runs agent code.
+- **Launcher** (`crates/corra-launcher`): the image's entry point and PID 1. It runs the hub version it's been told to,
+  from corra's releases, and goes back to the one before when a new one doesn't come up.
+- **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
+  and serves the thread's panel: changes, files, terminal. It updates itself from the hub once nothing has needed it for
+  two minutes, or on demand from Settings or the project page. On Linux it starts as a small parent that reaps orphaned
+  processes, since a machine's PID 1 may not (Modal's doesn't).
+- **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
+  reloads.
+- `crates/corra-proto` holds the types everything shares (the app's are generated from them), `helpers/modal` a small Go
+  helper since Modal's SDK has no Rust version, and `machines` the base image's Dockerfile.
+
+The harnesses and sandboxes corra supports, and what's particular to each, are in [providers.md](providers.md).
+
+## Machines
+
+A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its
+keys, the kinds of machine it makes, their sizes and how they sleep. The app and the manager's tools read those
+descriptions, so nothing outside a provider's own file names it.
+
+The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
+repos through it and applies the setup kit, streaming each stage to open apps. After 15 idle minutes, or an hour while
+an app shows the thread or a question waits, the hub puts it to sleep. The next message wakes it with its disk as it
+was; running programs aren't kept. A machine that dies comes back with the next message, from its last sleep or fresh. A
+message for a machine that's going to sleep or has lost its connection waits for it; after ten minutes, or once its
+provider says it's gone, it counts as dead. Reset on the project page deletes the machine and its disk. Once a day the
+runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine on its providers that it
+doesn't know.
+
+## The setup kit
+
+The hub downloads the setup repo's `corra/` folder and serves it to machines at `/runner/kit`. Each machine gets
+`shared/` and only the setups of its own projects, so one project's `AGENTS.md` stays off other machines.
+
+The runner copies `shared/AGENTS.md` to `~/.claude/CLAUDE.md`, links the skills, merges the settings, then runs
+`shared/setup` and the project's setup with its env vars. At a wake it runs them again only if they changed, or when
+Re-run setup is pressed, and a message that woke the machine waits until it's done. The project page shows the last
+setup's log, and threads show when it failed.
+
+The project folder gets an `AGENTS.md` of corra's: the list of its repos if there's more than one, then the setup's own
+`AGENTS.md`.
+
+## Keys and permissions
+
+Machines aren't trusted: their agents run whatever a model decides, on code and pages from anywhere. So the hub keeps
+the keys, and a machine holds only the Claude token, its project's env vars and its own hub token. That token reaches
+only its own threads, its project's repos and its project's setups. Whoever has the access key has the hub. Settings
+lists every signed-in device, and signing one out ends it at once.
+
+An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
+attached to the projects that use it. A setup's `env` file names the variables it needs, and the new-project page asks
+for each.
+
+Machines reach GitHub only through the hub: their git remotes point at it, and it passes fetches and pushes on with its
+own token, for the project's repos only. Agents may push or delete any branch but the default one. Pushing to the
+default branch or a tag, and merging, wait for my yes in the thread unless the project allows them. A yes covers the
+exact commits it showed, and a merge merges only the head commit I saw. Approvals are kept in the hub's database with
+exactly what they allow, so they survive a restart and a runner's lost connection. A workflow that runs on any branch
+runs that branch's code with the repo's secrets, so secrets belong in workflows that run only on the default branch or
+tags.
+
+Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests, checks, issues, merging),
+`secret.request`, and thread tools scoped to their project. A requested secret goes straight to the machine, which keeps
+it a day in `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own
+permission mode, picked per thread; corra adds no approvals of its own. A thread's keys, env vars and tools are fixed
+when its process starts, and an idle thread restarts on the same session to pick up changes.
+
+A manager project is trusted with everything: its machine gets the hub's own keys, every repo with no push guard,
+merging without asking, and the tools that manage corra. Only the app can turn it on.
+
+The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
+frames, and connections only to its own address.
+
+## Storage
+
+With a bucket set, the hub runs under Litestream: an empty disk is restored from the bucket and every change streams
+back to it, so the hub needs no volume. Session files live in the database too.
+
+Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
+its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
+and exits if it loses it or can't renew for 15. On SIGTERM it stops renewing, has Litestream copy its last changes, then
+releases the lease.
+
+## Updates
+
+Each push to main that passes CI publishes a release named for its commit time and short hash, like
+`2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper, `VERSION` and
+`SHA256SUMS`.
+
+The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
+one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads and checks the new version while
+the old hub runs, stops the old hub, which hands over the lease as on a deploy, and starts the new one on trial. It must
+answer `/healthz` with its own version within 3 minutes and stay up a minute, or the launcher goes back to the one
+before and records why. A hub won't open a database whose schema is newer than its own, so the launcher also refuses to
+roll back to a version with an older schema. The launcher keeps its state and the current and previous versions in the
+bucket, or in the data folder without one.
+
+## Threads
+
+A thread is one harness session. The hub keeps its events and session files, so it survives a machine reset. A thread
+can move between machines with its uncommitted work, fork from any turn, or rewind to before one. Any Claude Code
+session already on a machine can come in as a thread. A new thread is named by Claude Haiku from its first message, and
+starts with the model and effort last used in its project.
+
+A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
+the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:
+nothing runs after it, and anything queued or unread goes back to the composer.
+
+The hub keeps each message it sends a machine until the runner confirms it, and each carries an id from the app, so one
+sent twice goes once. A turn whose machine restarts or sleeps is closed as stopped.
+
+A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
+continue, at most twice in a row. Usage comes from each harness: Claude Code's rate-limit headers through a local proxy
+in the runner, Antigravity's `agy /usage` every five minutes while a thread works.
+
+Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
+that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle thread
+over the token threshold just before its cache expires, unless a usage limit is in force.
+
+A thread can follow another: when the followed thread finishes, fails or waits on me, the follower gets a short message.
+A thread started with `threads.start` is followed by the one that started it. Each thread has one follower, and
+following can't go in a circle.
+
+When a thread waits on me, finishes or fails, the hub notifies me unless an app is open and focused: Web Push, signed
+with the hub's VAPID key and encrypted so the push service can't read it, or a notice in an open tab where push isn't
+available.
+
+Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
+
+An idle unpinned thread settles after 3 days, and a message unsettles it. A thread in the trash is deleted after 30 days
+unless it's pinned. Settings changes both or turns them off.
+
+## Not built
+
+- Worktrees per thread, commit buttons, a file editor, iOS.
+- More than one person per hub, git hosts other than GitHub.
