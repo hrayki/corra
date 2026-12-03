@@ -48,8 +48,8 @@ Open the address, sign in with the key, and in Settings add:
 
 Any Linux computer can be a machine: `corra-hub machine add NAME --token-file FILE` on the hub, then run `corra-runner`
 there with `CORRA_HUB` set to the hub's address and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`) to its token.
-`CORRA_PARK_MINUTES` sets how long an idle Claude Code process is kept (default 30), and `CORRA_CLAUDE_BIN` where to
-find it. Settings › Machines removes it.
+`CORRA_PARK_MINUTES` sets how long an idle Claude Code process with nothing running in the background is kept
+(default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings › Machines removes it.
 
 ## The setup repo
 
