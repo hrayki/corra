@@ -589,7 +589,6 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                     "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
                     "setup": p.setup,
                     "env": env_of(hub, &p),
-                    "tools": p.tools,
                     "allow_main": p.allow_main,
                     "full_access": p.trusted,
                 }))

@@ -815,7 +815,6 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             size,
             setup,
             env,
-            tools,
             permission_mode,
             allow_main,
             trusted,
@@ -829,7 +828,6 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             size,
             setup,
             env,
-            tools,
             permission_mode,
             allow_main: allow_main.unwrap_or(false),
             trusted: trusted.unwrap_or(false),
@@ -1116,7 +1114,6 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             settings,
             setup,
             env,
-            tools,
             allow_main,
             trusted,
         } => {
@@ -1132,9 +1129,6 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             }
             if let Some(e) = env {
                 p.env = hub.resolve_env(&e, false)?;
-            }
-            if let Some(t) = tools {
-                p.tools = t;
             }
             if let Some(a) = allow_main {
                 p.allow_main = a;

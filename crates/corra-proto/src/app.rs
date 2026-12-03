@@ -70,9 +70,6 @@ pub enum AppCall {
         env: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        tools: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         permission_mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -280,9 +277,6 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         env: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        tools: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         provider: Option<String>,

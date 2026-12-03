@@ -9,8 +9,8 @@
   from corra's releases, and goes back to the one before when a new one doesn't come up.
 - **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
   and serves the thread's panel: changes, files, terminal. It updates itself from the hub once nothing has needed it for
-  two minutes, or on demand from Settings or the project page. On Linux it starts as a small parent that reaps orphaned
-  processes, since a machine's PID 1 may not (Modal's doesn't).
+  two minutes and nothing runs in the background, or on demand from Settings or the project page. On Linux it starts
+  as a small parent that reaps orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), `helpers/modal` a small Go
@@ -117,7 +117,9 @@ sent twice goes once. A turn whose machine restarts or sleeps is closed as stopp
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row. Usage comes from each harness: Claude Code's rate-limit headers through a local proxy
-in the runner, Antigravity's `agy /usage` every five minutes while a thread works.
+in the runner, Antigravity's `agy /usage` every five minutes while a thread works. A Claude response names only the
+windows its request touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't fill
+the gaps: a `claude setup-token` token lacks the scope it needs.
 
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle thread

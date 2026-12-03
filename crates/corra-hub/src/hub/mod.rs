@@ -121,7 +121,6 @@ pub struct NewProject {
     pub size: Option<String>,
     pub setup: Option<String>,
     pub env: Vec<String>,
-    pub tools: Option<Vec<String>>,
     pub permission_mode: Option<String>,
     pub allow_main: bool,
     pub trusted: bool,

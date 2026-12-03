@@ -218,8 +218,6 @@ pub struct Project {
     pub setup: Option<String>,
     #[serde(default)]
     pub env: Vec<String>,
-    #[serde(default = "default_tools")]
-    pub tools: Vec<String>,
     #[serde(default)]
     pub allow_main: bool,
     #[serde(default)]
@@ -276,10 +274,6 @@ pub struct Queued {
     pub id: String,
     pub input: Vec<InputPart>,
     pub at: i64,
-}
-
-pub fn default_tools() -> Vec<String> {
-    vec![]
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
