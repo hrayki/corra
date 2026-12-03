@@ -82,7 +82,6 @@ impl Hub {
                 .filter(|p| !p.is_empty()),
             setup: n.setup.filter(|s| !s.trim().is_empty()),
             env,
-            tools: n.tools.unwrap_or_else(default_tools),
             allow_main: n.allow_main,
             trusted: n.trusted,
             created_at: now_ms(),
