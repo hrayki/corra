@@ -3,13 +3,15 @@ use std::path::{Component, Path, PathBuf};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum_extra::extract::CookieJar;
 use corra_proto::ThreadId;
+use corra_proto::runner::RunnerRequest;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::auth::AppState;
+use crate::auth::{AppState, request_authorized};
 
 fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::MachineId> {
     s.hub.auth_machine_bearer(headers)
@@ -167,5 +169,113 @@ pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Res
     }
     builder
         .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(Deserialize)]
+pub struct MediaQuery {
+    path: String,
+}
+
+fn image_mime(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn resolve_thread_path(cwd: &str, path: &str) -> String {
+    if path.starts_with('/') || path.starts_with('~') {
+        path.to_string()
+    } else if path.is_empty() || path == "." {
+        cwd.to_string()
+    } else {
+        format!("{}/{}", cwd.trim_end_matches('/'), path)
+    }
+}
+
+pub async fn media(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    UrlPath(thread): UrlPath<ThreadId>,
+    Query(q): Query<MediaQuery>,
+) -> Response {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(mime) = image_mime(&q.path) else {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    };
+    let Ok(Some(t)) = s.hub.db.thread(thread) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let machine = t.machine.or_else(|| {
+        s.hub
+            .db
+            .machines()
+            .ok()?
+            .into_iter()
+            .find(|m| m.project == Some(t.project) && s.hub.runner_connected(m.id))
+            .map(|m| m.id)
+    });
+    let Some(machine) = machine else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !s.hub.runner_connected(machine) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let full = resolve_thread_path(&t.cwd, &q.path);
+    let val = match s
+        .hub
+        .runner_request_timeout(
+            machine,
+            RunnerRequest::ReadFile {
+                path: full,
+                max_bytes: 16 << 20,
+            },
+            std::time::Duration::from_secs(20),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    if val["truncated"].as_bool() == Some(true) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let bytes = if let Some(b64) = val["base64"].as_str() {
+        use base64::Engine;
+        match base64::engine::general_purpose::STANDARD.decode(b64) {
+            Ok(b) => b,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else if let Some(text) = val["text"].as_str() {
+        text.as_bytes().to_vec()
+    } else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(mime))
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        )
+        .header(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        )
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=300"),
+        )
+        .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fileInCode, fileInHref, filesEndingIn, inside, joinPath, rankFiles } from '../src/lib/filelinks.ts'
+import { fileInCode, fileInHref, filesEndingIn, inside, joinPath, localImageMediaUrl, rankFiles } from '../src/lib/filelinks.ts'
 
 test('code spans an agent writes for files become links', () => {
   assert.deepEqual(fileInCode('crates/corra-hub/src/ws.rs:1220'), { path: 'crates/corra-hub/src/ws.rs', line: 1220 })
@@ -78,4 +78,22 @@ test('finding a file puts the file named like the query before paths that only c
   ])
   assert.deepEqual(rankFiles(files, 'ui item'), ['app/web/src/ui/SidebarItem.tsx'])
   assert.deepEqual(rankFiles(files, '  '), [])
+})
+
+test('local image paths rewrite to the thread media endpoint; web and non-image paths do not', () => {
+  assert.deepEqual(localImageMediaUrl('/tmp/shot.png', 'tid-1'), {
+    url: '/media/tid-1?path=%2Ftmp%2Fshot.png',
+    path: '/tmp/shot.png',
+  })
+  assert.deepEqual(localImageMediaUrl('file:///tmp/a%20b.webp', 'tid-1'), {
+    url: '/media/tid-1?path=%2Ftmp%2Fa%20b.webp',
+    path: '/tmp/a b.webp',
+  })
+  assert.deepEqual(localImageMediaUrl('./ui.jpg', 'tid-1', 'docs/shots'), {
+    url: '/media/tid-1?path=docs%2Fshots%2Fui.jpg',
+    path: 'docs/shots/ui.jpg',
+  })
+  assert.equal(localImageMediaUrl('https://example.com/a.png', 'tid-1'), null)
+  assert.equal(localImageMediaUrl('/tmp/report.pdf', 'tid-1'), null)
+  assert.equal(localImageMediaUrl('/tmp/shot.png'), null)
 })
