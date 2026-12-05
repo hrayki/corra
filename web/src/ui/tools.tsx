@@ -107,6 +107,30 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
     default: {
       const m = name.match(/^mcp__(.+?)__(.+)$/)
       if (m) {
+        if (m[1] === 'corra' && m[2].startsWith('exa_')) {
+          const exa = m[2].slice(4)
+          const urls = Array.isArray(i.urls) ? i.urls.filter((u): u is string => typeof u === 'string') : []
+          const first =
+            (f('query') as string | undefined) ??
+            (urls.length ? urls.join(', ') : undefined) ??
+            (f('instructions') as string | undefined) ??
+            (f('prompt') as string | undefined) ??
+            (Object.values(i).find((v) => typeof v === 'string') as string | undefined)
+          const verb =
+            exa === 'web_search_exa'
+              ? 'Exa search'
+              : exa === 'web_search_advanced_exa'
+                ? 'Exa advanced search'
+                : exa === 'web_fetch_exa'
+                  ? 'Exa fetch'
+                  : exa === 'agent_run'
+                    ? 'Exa agent'
+                    : `Exa ${exa.replace(/_/g, ' ')}`
+          return {
+            verb,
+            detail: first ? first.split('\n')[0].slice(0, 120) : '',
+          }
+        }
         const what = m[2].replace(/_/g, ' ')
         const arg = Object.values(i).find((v) => typeof v === 'string') as string | undefined
         return {

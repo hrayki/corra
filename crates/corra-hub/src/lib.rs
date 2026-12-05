@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod db;
+pub mod exa;
 pub mod files;
 pub mod find;
 pub mod follow;
