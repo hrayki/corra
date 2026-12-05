@@ -412,6 +412,10 @@ export const inputClass = 'h-8 min-w-0 rounded-lg border border-line bg-raised p
 
 const [viewing, setViewing] = createSignal<string | null>(null)
 
+export function viewPicture(src: string) {
+  setViewing(src)
+}
+
 export function Picture(props: { src: string; class?: string }) {
   return (
     <img

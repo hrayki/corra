@@ -1,12 +1,35 @@
 import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { localImageMediaUrl } from './filelinks'
 
 const marked = new Marked({ gfm: true, breaks: false })
 
 const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i
 
-export function renderMarkdown(src: string): string {
-  return DOMPurify.sanitize(marked.parse(src, { async: false }) as string, { ALLOWED_URI_REGEXP: ALLOWED_URI })
+function escapeAttr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+export function renderMarkdown(src: string, opts?: { thread?: string; base?: string }): string {
+  const html = opts?.thread
+    ? (new Marked({
+        gfm: true,
+        breaks: false,
+        renderer: {
+          image({ href, title, text }) {
+            const media = localImageMediaUrl(href, opts.thread, opts.base)
+            if (!media) return false
+            const alt = escapeAttr(text)
+            const titleAttr = ` title="${escapeAttr(title || media.path)}"`
+            return `<img src="${escapeAttr(media.url)}" alt="${alt}"${titleAttr} data-media-path="${escapeAttr(media.path)}" loading="lazy" decoding="async">`
+          },
+        },
+      }).parse(src, { async: false }) as string)
+    : (marked.parse(src, { async: false }) as string)
+  return DOMPurify.sanitize(html, {
+    ALLOWED_URI_REGEXP: ALLOWED_URI,
+    ADD_ATTR: ['data-media-path', 'loading', 'decoding'],
+  })
 }
 
 const LANGS: Record<string, () => Promise<unknown>> = {

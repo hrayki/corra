@@ -87,6 +87,7 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/runner", get(ws::runner_ws))
         .route("/app", get(ws::app_ws))
         .route("/download/{ticket}", get(downloads::serve))
+        .route("/media/{thread}", get(files::media))
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
         .route("/runner/files/{thread}", get(files::list))
@@ -157,7 +158,7 @@ pub fn finish(router: Router) -> Router {
     let csp = HeaderValue::from_str(&web::csp()).expect("a valid header");
     router
         .fallback(web::static_handler)
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             csp,
         ))

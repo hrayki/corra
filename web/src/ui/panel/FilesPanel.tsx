@@ -421,7 +421,7 @@ function FileView(props: {
                     }
                   >
                     <div class="p-5">
-                      <Markdown text={f().text!} base={path().split('/').slice(0, -1).join('/')} />
+                      <Markdown text={f().text!} thread={props.thread} base={path().split('/').slice(0, -1).join('/')} />
                     </div>
                   </Show>
                 </Show>

@@ -3,6 +3,7 @@ import { highlightIn, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
 import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
+import { viewPicture } from './bits'
 
 function copyButton(text: () => string) {
   const b = document.createElement('button')
@@ -20,6 +21,7 @@ function copyButton(text: () => string) {
 function decorate(el: HTMLElement, base?: string, skipHighlight = false) {
   if (!skipHighlight) void highlightIn(el)
   markFiles(el, base)
+  markImages(el)
   for (const ol of el.querySelectorAll('ol')) {
     const first = Number(ol.getAttribute('start') ?? 1)
     const start = Number.isFinite(first) ? first : 1
@@ -56,9 +58,9 @@ function hasUnclosedFence(text: string): boolean {
   return openChar !== ''
 }
 
-function MarkdownBlock(props: { text: string; base?: string; streaming?: boolean }) {
+function MarkdownBlock(props: { text: string; base?: string; thread?: string; streaming?: boolean }) {
   let el!: HTMLDivElement
-  const html = createMemo(() => renderMarkdown(props.text))
+  const html = createMemo(() => renderMarkdown(props.text, { thread: props.thread, base: props.base }))
   createEffect(
     on(
       () => [html(), !!props.streaming] as const,
@@ -74,7 +76,7 @@ function MarkdownBlock(props: { text: string; base?: string; streaming?: boolean
   return <div ref={el} innerHTML={html()} />
 }
 
-export function Markdown(props: { text: string; base?: string; find?: string; streaming?: boolean }) {
+export function Markdown(props: { text: string; base?: string; thread?: string; find?: string; streaming?: boolean }) {
   const [shown, setShown] = createSignal(props.text)
   let raf = 0
   createEffect(() => {
@@ -108,7 +110,14 @@ export function Markdown(props: { text: string; base?: string; find?: string; st
     <div data-find={props.find} class="md text-[14px] leading-[1.65]" onClick={clickFile} onKeyDown={clickFile}>
       <Show when={blocks().length}>
         <Index each={blocks()}>
-          {(block, i) => <MarkdownBlock text={block()} base={props.base} streaming={props.streaming && i === blocks().length - 1} />}
+          {(block, i) => (
+            <MarkdownBlock
+              text={block()}
+              base={props.base}
+              thread={props.thread}
+              streaming={props.streaming && i === blocks().length - 1}
+            />
+          )}
         </Index>
       </Show>
     </div>
@@ -141,10 +150,41 @@ function markFiles(root: HTMLElement, base?: string) {
   }
 }
 
+function markImages(root: HTMLElement) {
+  for (const img of root.querySelectorAll<HTMLImageElement>('img[data-media-path]')) {
+    if (img.dataset.bound) continue
+    img.dataset.bound = '1'
+    img.role = 'button'
+    img.tabIndex = 0
+    const path = img.dataset.mediaPath!
+    const fallback = () => {
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.className = 'md-img-fallback'
+      chip.dataset.file = path
+      chip.title = `Open ${path}`
+      chip.textContent = img.alt ? `${img.alt} (${path})` : path
+      img.replaceWith(chip)
+    }
+    if (img.complete && img.naturalWidth === 0) {
+      fallback()
+      continue
+    }
+    img.onerror = fallback
+  }
+}
+
 function clickFile(e: MouseEvent | KeyboardEvent) {
   if (e instanceof KeyboardEvent && e.key !== 'Enter') return
   if (e instanceof MouseEvent && e.button !== 0) return
-  const t = (e.target as HTMLElement).closest<HTMLElement>('[data-file]')
+  const target = e.target as HTMLElement
+  const img = target.closest<HTMLImageElement>('img[data-media-path]')
+  if (img) {
+    e.preventDefault()
+    viewPicture(img.src)
+    return
+  }
+  const t = target.closest<HTMLElement>('[data-file]')
   const sel = window.getSelection()
   if (!t || (sel && !sel.isCollapsed && sel.containsNode(t, true))) return
   e.preventDefault()
