@@ -12,6 +12,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.23.1"
 clap = { version = "4.6.8", features = ["derive", "env"] }
 corra-proto = { version = "0.1.0", path = "../corra-proto" }
+corra-sign = { path = "../corra-sign" }
 flate2 = "1.1.11"
 futures-util = "0.3.34"
 libc = "0.2.191"

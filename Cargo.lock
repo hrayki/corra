@@ -576,6 +576,7 @@ name = "corra-launcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "corra-sign",
  "libc",
  "rusty-s3",
  "serde",
@@ -604,6 +605,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "corra-proto",
+ "corra-sign",
  "flate2",
  "futures-util",
  "libc",
@@ -621,6 +623,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "corra-sign"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -61,6 +61,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [rust, web, modal-helper]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     concurrency:
@@ -91,6 +92,9 @@ jobs:
           cache-dependency-path: helpers/modal/go.sum
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: scripts/release dist
+        env:
+          CORRA_RELEASE_KEY_MLDSA87: ${{ secrets.CORRA_RELEASE_KEY_MLDSA87 }}
+          CORRA_RELEASE_KEY_P384: ${{ secrets.CORRA_RELEASE_KEY_P384 }}
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
