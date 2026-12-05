@@ -391,6 +391,148 @@ async fn read_file_streams_only_up_to_max_bytes() {
 }
 
 #[tokio::test]
+async fn stream_file_uploads_raw_file_and_zipped_folder() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("bundle");
+    tokio::fs::create_dir_all(folder.join("nested"))
+        .await
+        .unwrap();
+    let file_bytes: Vec<u8> = (0..(5 << 20)).map(|i| (i % 199) as u8).collect();
+    let file_path = folder.join("large.bin");
+    tokio::fs::write(&file_path, &file_bytes).await.unwrap();
+    tokio::fs::write(folder.join("nested/note.txt"), "hello zip\n")
+        .await
+        .unwrap();
+
+    #[derive(Clone, Default)]
+    struct Got {
+        filename: String,
+        content_type: String,
+        body: Vec<u8>,
+    }
+    let received: Arc<Mutex<std::collections::HashMap<String, Got>>> = Default::default();
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let rec_srv = received.clone();
+    let not_srv = notify.clone();
+    let app = axum::Router::new()
+        .route(
+            "/runner/download/{transfer}",
+            axum::routing::put(
+                move |axum::extract::Path(transfer): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap,
+                      body: axum::body::Body| {
+                    let rec_srv = rec_srv.clone();
+                    let not_srv = not_srv.clone();
+                    async move {
+                        let filename = headers
+                            .get("x-corra-filename")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let content_type = headers
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let bytes = axum::body::to_bytes(body, 64 << 20).await.unwrap().to_vec();
+                        rec_srv.lock().unwrap().insert(
+                            transfer,
+                            Got {
+                                filename,
+                                content_type,
+                                body: bytes,
+                            },
+                        );
+                        not_srv.notify_waiters();
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        )
+        .layer(axum::extract::DefaultBodyLimit::disable());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hub_url = format!("http://{addr}");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    corra_runner::files::handle(
+        RunnerRequest::StreamFile {
+            transfer: "t-file".into(),
+            path: file_path.to_string_lossy().into(),
+        },
+        &hub_url,
+        "tok",
+        "tok",
+        None,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if received.lock().unwrap().contains_key("t-file") {
+                break;
+            }
+            notify.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+    let got_file = received.lock().unwrap().remove("t-file").unwrap();
+    assert_eq!(got_file.filename, "large.bin");
+    assert_eq!(got_file.body, file_bytes);
+
+    corra_runner::files::handle(
+        RunnerRequest::StreamFile {
+            transfer: "t-dir".into(),
+            path: folder.to_string_lossy().into(),
+        },
+        &hub_url,
+        "tok",
+        "tok",
+        None,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if received.lock().unwrap().contains_key("t-dir") {
+                break;
+            }
+            notify.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+    let got_zip = received.lock().unwrap().remove("t-dir").unwrap();
+    assert_eq!(got_zip.filename, "bundle.zip");
+    assert_eq!(got_zip.content_type, "application/zip");
+    let zip_path = dir.path().join("bundle.zip");
+    tokio::fs::write(&zip_path, &got_zip.body).await.unwrap();
+    let out = tokio::process::Command::new("python3")
+        .arg("-c")
+        .arg(concat!(
+            "import sys, zipfile\n",
+            "with zipfile.ZipFile(sys.argv[1]) as z:\n",
+            "    assert z.testzip() is None\n",
+            "    assert z.read('nested/note.txt') == b'hello zip\\n'\n",
+            "    assert len(z.read('large.bin')) == 5 * 1024 * 1024\n",
+        ))
+        .arg(&zip_path)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "zip check failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
 async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     let store: StoreMap = Default::default();
     let tid = new_id();

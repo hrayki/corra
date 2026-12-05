@@ -1246,6 +1246,14 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             )
             .await?
         }
+        AppCall::PrepareDownload { thread, path } => {
+            let t = hub
+                .db
+                .thread(thread)?
+                .ok_or_else(|| anyhow!("no such thread"))?;
+            let ticket = hub.downloads.prepare(thread, resolve(&t.cwd, &path));
+            json!({ "url": format!("/download/{ticket}") })
+        }
         AppCall::Git { thread, repo, args } => {
             let (t, m) = hub.machine_for_thread(thread).await?;
             let cwd = match repo.as_deref() {
