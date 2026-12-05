@@ -907,7 +907,12 @@ impl Runner {
         if let Err(e) = std::fs::create_dir_all(&cwd) {
             tracing::warn!("can't create {}: {e}", cwd.display());
         }
-        let extra_dirs = spec.extra_dirs.iter().map(|d| files::expand(d)).collect();
+        let mut extra_dirs: Vec<PathBuf> =
+            spec.extra_dirs.iter().map(|d| files::expand(d)).collect();
+        let uploads = files::upload_dir(thread);
+        if std::fs::create_dir_all(&uploads).is_ok() {
+            extra_dirs.push(uploads);
+        }
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
         let agent_tx = self.agent_tx.clone();

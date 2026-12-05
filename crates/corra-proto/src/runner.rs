@@ -198,6 +198,11 @@ pub enum RunnerRequest {
         path: String,
         max_bytes: u64,
     },
+    ReceiveUpload {
+        transfer: String,
+        thread: ThreadId,
+        name: String,
+    },
     Git {
         cwd: String,
         args: Vec<String>,

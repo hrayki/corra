@@ -30,6 +30,11 @@ pub async fn handle(
     match req {
         RunnerRequest::ListDir { path } => list_dir(&expand(&path)).await,
         RunnerRequest::ReadFile { path, max_bytes } => read_file(&expand(&path), max_bytes).await,
+        RunnerRequest::ReceiveUpload {
+            transfer,
+            thread,
+            name,
+        } => receive_upload(hub_url, token, &transfer, thread, &name).await,
         RunnerRequest::Git { cwd, args } => git(&expand(&cwd), &args).await,
         RunnerRequest::Prepare {
             cwd,
@@ -226,6 +231,85 @@ async fn read_file(path: &Path, max_bytes: u64) -> Result<Value> {
     Ok(
         json!({ "path": path.to_string_lossy(), "size": size, "truncated": truncated, "text": text, "base64": base64 }),
     )
+}
+
+pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
+    home().join(".corra/uploads").join(thread.to_string())
+}
+
+fn safe_upload_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\'))
+        .take(180)
+        .collect();
+    let trimmed = clean.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn receive_upload(
+    hub_url: &str,
+    token: &str,
+    transfer: &str,
+    thread: corra_proto::ThreadId,
+    raw_name: &str,
+) -> Result<Value> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let name = safe_upload_name(raw_name);
+    let dir = upload_dir(thread);
+    tokio::fs::create_dir_all(&dir).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let id = corra_proto::new_id().simple().to_string();
+    let prefix = &id[id.len().saturating_sub(8)..];
+    let dest = dir.join(format!("{prefix}-{name}"));
+    let part = dir.join(format!(".{prefix}-{name}.part"));
+
+    let url = format!("{}/runner/upload/{transfer}", hub_url.trim_end_matches('/'));
+    let resp = reqwest::Client::new()
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let mut file = tokio::fs::File::create(&part).await?;
+    let mut stream = resp.bytes_stream();
+    let mut size: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(e.into());
+            }
+        };
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(e.into());
+        }
+        size += chunk.len() as u64;
+    }
+    file.flush().await?;
+    drop(file);
+    tokio::fs::rename(&part, &dest).await?;
+    Ok(json!({
+        "name": name,
+        "path": dest.to_string_lossy(),
+        "size": size,
+    }))
 }
 
 const GIT_READ_ONLY: &[&str] = &[

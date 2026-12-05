@@ -17,6 +17,7 @@ pub mod secrets;
 pub mod storage;
 pub mod tools;
 pub mod update;
+pub mod uploads;
 pub mod usage;
 pub mod web;
 pub mod webpush;
@@ -72,6 +73,10 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/runner/file/{thread}", get(files::get).put(files::put))
         .route("/git/{*path}", get(gitproxy::proxy).post(gitproxy::proxy))
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));
+    let streams = Router::new()
+        .route("/upload/{thread}", post(uploads::upload))
+        .route("/runner/upload/{transfer}", get(uploads::serve_to_runner))
+        .layer(axum::extract::DefaultBodyLimit::disable());
     let router = Router::new()
         .route("/runner", get(ws::runner_ws))
         .route("/app", get(ws::app_ws))
@@ -97,7 +102,8 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/dist/runner", get(files::runner_binary))
         .route("/runner/kit", get(kit::serve))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
-        .merge(large);
+        .merge(large)
+        .merge(streams);
     Ok(Built {
         router: router.with_state(state.clone()),
         state,
