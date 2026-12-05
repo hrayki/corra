@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     port: 7820,
     strictPort: true,
-    proxy: { '/app': { target: hub.replace(/^http/, 'ws'), ws: true }, '/auth': hub },
+    proxy: { '/app': { target: hub.replace(/^http/, 'ws'), ws: true }, '/auth': hub, '/download': hub },
   },
   build: { target: 'es2023', sourcemap: false },
 })
