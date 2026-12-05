@@ -555,6 +555,15 @@ impl Hub {
             } else if let Some(k) = self.secrets.get("anthropic.api_key")? {
                 env.push(("ANTHROPIC_API_KEY".to_string(), clean(k)));
             }
+            match crate::schedule::auto_compact_window(self) {
+                crate::schedule::AutoCompactWindow::Auto => {}
+                crate::schedule::AutoCompactWindow::Off => {
+                    env.push(("DISABLE_AUTO_COMPACT".to_string(), "1".to_string()));
+                }
+                crate::schedule::AutoCompactWindow::Tokens(n) => {
+                    env.push(("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), n.to_string()));
+                }
+            }
         }
         Ok(env)
     }
