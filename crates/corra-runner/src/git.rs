@@ -225,30 +225,81 @@ pub async fn checkpoint_all(
     out
 }
 
-pub fn thread_header_env(cmd: &mut Command, hub_url: &str, thread: ThreadId) {
-    let base = hub_url.trim_end_matches('/');
-    if base.is_empty() {
-        return;
+pub fn proxy_env_pairs(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+) -> Vec<(String, String)> {
+    let hub = hub_url.trim_end_matches('/');
+    if hub.is_empty() {
+        return vec![];
     }
-    let n: usize = std::env::var("GIT_CONFIG_COUNT")
+    let proxy = git_proxy
+        .map(|p| p.trim_end_matches('/'))
+        .filter(|p| !p.is_empty());
+    let mut entries: Vec<(String, String)> = Vec::new();
+    if let Some(proxy) = proxy {
+        entries.push((format!("url.{proxy}/git/.insteadOf"), format!("{hub}/git/")));
+        if let Some(thread) = thread {
+            entries.push((
+                format!("http.{proxy}/.extraHeader"),
+                format!("X-Corra-Thread: {thread}"),
+            ));
+        }
+    } else if let Some(thread) = thread {
+        entries.push((
+            format!("http.{hub}/.extraHeader"),
+            format!("X-Corra-Thread: {thread}"),
+        ));
+    }
+    if entries.is_empty() {
+        return vec![];
+    }
+    let base: usize = std::env::var("GIT_CONFIG_COUNT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    cmd.env("GIT_CONFIG_COUNT", (n + 1).to_string())
-        .env(
-            format!("GIT_CONFIG_KEY_{n}"),
-            format!("http.{base}/.extraHeader"),
-        )
-        .env(
-            format!("GIT_CONFIG_VALUE_{n}"),
-            format!("X-Corra-Thread: {thread}"),
-        );
+    let mut out = Vec::with_capacity(1 + entries.len() * 2);
+    out.push((
+        "GIT_CONFIG_COUNT".to_string(),
+        (base + entries.len()).to_string(),
+    ));
+    for (i, (k, v)) in entries.into_iter().enumerate() {
+        out.push((format!("GIT_CONFIG_KEY_{}", base + i), k));
+        out.push((format!("GIT_CONFIG_VALUE_{}", base + i), v));
+    }
+    out
+}
+
+pub fn apply_git_env(
+    cmd: &mut Command,
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+) {
+    for (k, v) in proxy_env_pairs(hub_url, git_proxy, thread) {
+        cmd.env(k, v);
+    }
+}
+
+pub fn thread_header_env(cmd: &mut Command, hub_url: &str, thread: ThreadId) {
+    apply_git_env(cmd, hub_url, None, Some(thread));
 }
 
 pub async fn ensure_repos(
     root: &Path,
     hub: &str,
     token: &str,
+    repos: &[corra_proto::Repo],
+) -> Vec<String> {
+    ensure_repos_with_proxy(root, hub, token, None, repos).await
+}
+
+pub async fn ensure_repos_with_proxy(
+    root: &Path,
+    hub: &str,
+    token: &str,
+    git_proxy: Option<&str>,
     repos: &[corra_proto::Repo],
 ) -> Vec<String> {
     let mut problems = vec![];
@@ -277,15 +328,15 @@ pub async fn ensure_repos(
                 let _ = tokio::fs::remove_dir_all(&dir).await;
                 tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
             }
-            let out = Command::new("git")
-                .arg("-c")
+            let mut cmd = Command::new("git");
+            cmd.arg("-c")
                 .arg(format!("{key}={header}"))
                 .arg("clone")
                 .arg("--quiet")
                 .arg(&url)
-                .arg(&dir)
-                .output()
-                .await;
+                .arg(&dir);
+            apply_git_env(&mut cmd, hub, git_proxy, None);
+            let out = cmd.output().await;
             match out {
                 Ok(o) if o.status.success() => {
                     let _ = git(&dir, &["config", &key, &header], &[]).await;
@@ -408,12 +459,23 @@ async fn repo_for(root: &Path, meta: &serde_json::Value) -> Option<PathBuf> {
     None
 }
 
-async fn fetch_bundle(path: &Path, bundle: &[u8], thread: ThreadId) -> Result<()> {
+async fn fetch_bundle(
+    path: &Path,
+    bundle: &[u8],
+    thread: ThreadId,
+    hub_url: &str,
+    git_proxy: Option<&str>,
+) -> Result<()> {
     std::fs::create_dir_all(tempdir())?;
     let file = tempdir().join(format!("restore-{}.bundle", uuid::Uuid::now_v7()));
     tokio::fs::write(&file, bundle).await?;
     let file_s = file.to_string_lossy().to_string();
-    let _ = git(path, &["fetch", "-q", "origin"], &[]).await;
+    let pairs = proxy_env_pairs(hub_url, git_proxy, Some(thread));
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let _ = git(path, &["fetch", "-q", "origin"], &refs).await;
     let spec = format!("+refs/corra/{thread}/*:refs/corra/{thread}/*");
     let fetched = git(path, &["fetch", "-q", &file_s, &spec], &[]).await;
     let _ = std::fs::remove_file(&file);
@@ -425,7 +487,17 @@ pub async fn restore_work(
     thread: corra_proto::ThreadId,
     root: &Path,
 ) -> Result<Vec<String>> {
-    restore_work_checked(sync, thread, root, false).await
+    restore_work_checked_with_proxy(sync, thread, root, false, "", None).await
+}
+
+pub async fn restore_work_with_proxy(
+    sync: &crate::sync::Syncer,
+    thread: corra_proto::ThreadId,
+    root: &Path,
+    hub_url: &str,
+    git_proxy: Option<&str>,
+) -> Result<Vec<String>> {
+    restore_work_checked_with_proxy(sync, thread, root, false, hub_url, git_proxy).await
 }
 
 pub async fn origin_slug(repo: &Path) -> Option<String> {
@@ -558,6 +630,17 @@ pub async fn restore_work_checked(
     root: &Path,
     clean_only: bool,
 ) -> Result<Vec<String>> {
+    restore_work_checked_with_proxy(sync, thread, root, clean_only, "", None).await
+}
+
+async fn restore_work_checked_with_proxy(
+    sync: &crate::sync::Syncer,
+    thread: corra_proto::ThreadId,
+    root: &Path,
+    clean_only: bool,
+    hub_url: &str,
+    git_proxy: Option<&str>,
+) -> Result<Vec<String>> {
     let mut restored = vec![];
     for rel in sync.list_prefix(thread, "work/").await? {
         let Some(name) = rel
@@ -619,7 +702,7 @@ pub async fn restore_work_checked(
         else {
             continue;
         };
-        fetch_bundle(&path, &bundle, thread).await?;
+        fetch_bundle(&path, &bundle, thread, hub_url, git_proxy).await?;
         let wip = meta["wip"].as_str().unwrap_or_default().to_string();
         if let (Some(branch), Some(head)) = (meta["branch"].as_str(), meta["head"].as_str()) {
             git(&path, &["checkout", "-q", "-B", branch, head], &[]).await?;

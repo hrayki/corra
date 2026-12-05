@@ -369,6 +369,281 @@ async fn git_sends_both_scoped_auth_header_and_thread_header_from_env() {
 }
 
 #[tokio::test]
+async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_thread_header() {
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("bare.git");
+    let seed = dir.path().join("seed");
+    assert!(
+        tokio::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&bare)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        tokio::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .arg(&seed)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    tokio::fs::write(seed.join("hello.txt"), "hi\n")
+        .await
+        .unwrap();
+    assert!(
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&seed)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "add",
+                "hello.txt",
+            ])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&seed)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&seed)
+            .arg("push")
+            .arg("-q")
+            .arg(&bare)
+            .arg("HEAD:refs/heads/main")
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["symbolic-ref", "HEAD", "refs/heads/main"])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+
+    #[derive(Debug)]
+    struct SeenGit {
+        rest: String,
+        auth: Option<String>,
+        thread: Option<String>,
+    }
+
+    let seen: Arc<Mutex<Vec<SeenGit>>> = Default::default();
+    let seen_srv = seen.clone();
+    let bare_srv = bare.clone();
+    let hub = axum::Router::new().route(
+        "/git/acme/app.git/{*rest}",
+        axum::routing::any(
+            move |axum::extract::Path(rest): axum::extract::Path<String>,
+                  req: axum::extract::Request| {
+                let seen_srv = seen_srv.clone();
+                let bare_srv = bare_srv.clone();
+                async move {
+                    let query = req.uri().query().unwrap_or("").to_string();
+                    let auth = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let thread = req
+                        .headers()
+                        .get("x-corra-thread")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    seen_srv.lock().unwrap().push(SeenGit {
+                        rest: rest.clone(),
+                        auth,
+                        thread,
+                    });
+                    let body = axum::body::to_bytes(req.into_body(), 16 << 20)
+                        .await
+                        .unwrap();
+                    if rest == "info/refs" {
+                        let service = query.strip_prefix("service=").unwrap_or("");
+                        let sub = service.strip_prefix("git-").unwrap_or("");
+                        let out = tokio::process::Command::new("git")
+                            .args([sub, "--stateless-rpc", "--advertise-refs"])
+                            .arg(&bare_srv)
+                            .output()
+                            .await
+                            .unwrap();
+                        let line = format!("# service={service}\n");
+                        let mut resp = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
+                        resp.extend_from_slice(&out.stdout);
+                        return axum::response::Response::builder()
+                            .status(axum::http::StatusCode::OK)
+                            .header(
+                                "content-type",
+                                format!("application/x-{service}-advertisement"),
+                            )
+                            .body(axum::body::Body::from(resp))
+                            .unwrap();
+                    }
+                    let sub = rest.strip_prefix("git-").unwrap_or("");
+                    let mut child = tokio::process::Command::new("git")
+                        .args([sub, "--stateless-rpc"])
+                        .arg(&bare_srv)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    child.stdin.take().unwrap().write_all(&body).await.unwrap();
+                    let out = child.wait_with_output().await.unwrap();
+                    axum::response::Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .header("content-type", format!("application/x-{rest}-result"))
+                        .body(axum::body::Body::from(out.stdout))
+                        .unwrap()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, hub).await;
+    });
+    let hub_url = format!("http://{hub_addr}");
+
+    let proxy = corra_runner::git_proxy::GitProxy::start(hub_url.clone(), "tok-initial".into())
+        .await
+        .unwrap();
+
+    let work = dir.path().join("work");
+    let repos = vec![Repo {
+        name: "app".into(),
+        github: Some("acme/app".into()),
+    }];
+    let problems = corra_runner::git::ensure_repos_with_proxy(
+        &work,
+        &hub_url,
+        "tok-stale-in-config",
+        Some(proxy.url()),
+        &repos,
+    )
+    .await;
+    assert!(problems.is_empty(), "clone failed: {problems:?}");
+
+    let cloned = work.join("app");
+    let origin = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(&cloned)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&origin.stdout).trim(),
+        format!("{hub_url}/git/acme/app.git")
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(cloned.join("hello.txt"))
+            .await
+            .unwrap(),
+        "hi\n"
+    );
+
+    proxy.set_token("tok-rotated".into());
+    tokio::fs::write(cloned.join("hello.txt"), "updated\n")
+        .await
+        .unwrap();
+    assert!(
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&cloned)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-am",
+                "update",
+                "-q",
+            ])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+
+    let tid = new_id();
+    let mut push = tokio::process::Command::new("git");
+    push.arg("-C")
+        .arg(&cloned)
+        .args(["push", "-q", "origin", "HEAD:refs/heads/feature"]);
+    corra_runner::git::apply_git_env(&mut push, &hub_url, Some(proxy.url()), Some(tid));
+    let out = push.output().await.unwrap();
+    assert!(
+        out.status.success(),
+        "push failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let refs = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(&bare)
+        .args(["rev-parse", "--verify", "refs/heads/feature"])
+        .output()
+        .await
+        .unwrap();
+    assert!(refs.status.success());
+
+    let log = seen.lock().unwrap();
+    assert!(
+        log.iter().any(|r| {
+            r.rest == "git-upload-pack" && r.auth.as_deref() == Some("Bearer tok-initial")
+        }),
+        "clone did not use proxy live token: {log:?}"
+    );
+    assert!(
+        log.iter().any(|r| {
+            r.rest == "git-receive-pack"
+                && r.auth.as_deref() == Some("Bearer tok-rotated")
+                && r.thread.as_deref() == Some(&tid.to_string())
+        }),
+        "push did not use proxy rotated token + thread header: {log:?}"
+    );
+}
+
+#[tokio::test]
 async fn read_file_streams_only_up_to_max_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let big = dir.path().join("big.txt");

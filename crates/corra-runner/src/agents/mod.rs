@@ -63,6 +63,7 @@ pub struct SessionCtx {
     pub baseline: std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
     pub hub_url: String,
     pub git_token: String,
+    pub git_proxy: Option<String>,
     pub hub: mpsc::UnboundedSender<HubCall>,
     pub sync: Option<crate::sync::SyncRef>,
     pub spec: StartSpec,
@@ -75,8 +76,14 @@ pub struct SessionCtx {
 
 pub fn spawn(ctx: SessionCtx) {
     tokio::spawn(async move {
-        for p in
-            crate::git::ensure_repos(&ctx.cwd, &ctx.hub_url, &ctx.git_token, &ctx.spec.repos).await
+        for p in crate::git::ensure_repos_with_proxy(
+            &ctx.cwd,
+            &ctx.hub_url,
+            &ctx.git_token,
+            ctx.git_proxy.as_deref(),
+            &ctx.spec.repos,
+        )
+        .await
         {
             let _ = ctx.out.send(AgentOut::Event(Event::Notice {
                 level: NoticeLevel::Warning,
@@ -121,7 +128,15 @@ fn folders(r: &[String]) -> String {
 async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     let thread = ctx.spec.thread;
     if ctx.spec.moved_from.is_some() {
-        match crate::git::restore_work(sync, thread, &ctx.cwd).await {
+        match crate::git::restore_work_with_proxy(
+            sync,
+            thread,
+            &ctx.cwd,
+            &ctx.hub_url,
+            ctx.git_proxy.as_deref(),
+        )
+        .await
+        {
             Ok(r) if !r.is_empty() => notice(
                 ctx,
                 NoticeLevel::Info,
