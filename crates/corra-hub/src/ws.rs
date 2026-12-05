@@ -1065,6 +1065,9 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 hub.usage.reset(AgentKind::Claude);
                 crate::usage::publish_current(hub, AgentKind::Claude);
             }
+            if name == crate::exa::SECRET_NAME {
+                hub.exa.invalidate();
+            }
             Value::Null
         }
         AppCall::DeleteSecret { name } => {
@@ -1075,6 +1078,9 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             if name == "claude.token" {
                 hub.usage.reset(AgentKind::Claude);
                 crate::usage::publish_current(hub, AgentKind::Claude);
+            }
+            if name == crate::exa::SECRET_NAME {
+                hub.exa.invalidate();
             }
             Value::Null
         }

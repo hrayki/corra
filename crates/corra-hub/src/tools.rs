@@ -214,6 +214,12 @@ pub fn defs_for(hub: &HubRef, _project: &Project, machine: MachineId) -> Vec<Too
     defs
 }
 
+pub async fn defs_for_async(hub: &HubRef, project: &Project, machine: MachineId) -> Vec<ToolDef> {
+    let mut defs = defs_for(hub, project, machine);
+    defs.extend(crate::exa::defs(hub).await);
+    defs
+}
+
 pub fn asks(action: &str) -> bool {
     ASK_UNLESS_MAIN_ALLOWED.contains(&action)
 }
@@ -249,6 +255,9 @@ pub async fn call_routed(
         .db
         .project(t.project)?
         .ok_or_else(|| anyhow!("no such project"))?;
+    if let Some(exa_tool) = action.strip_prefix("exa.") {
+        return crate::exa::call(hub, exa_tool, input).await;
+    }
     if !TOOL_ACTIONS.contains(&action) {
         bail!("unknown tool {action}");
     }
@@ -488,6 +497,13 @@ pub fn info(hub: &Hub) -> Vec<ToolInfo> {
             "GitHub",
             "Clone, push, and work with pull requests, issues and checks. The hub holds the key.",
             &["github.token"],
+            None,
+        ),
+        tool(
+            "exa",
+            "Exa",
+            "Web search, page fetching and research via Exa MCP. The hub holds the key.",
+            &[crate::exa::SECRET_NAME],
             None,
         ),
         tool(
