@@ -53,13 +53,14 @@ impl Terms {
         cwd: &Path,
         cols: u16,
         rows: u16,
+        extra_env: &[(String, String)],
         out: mpsc::UnboundedSender<OutItem>,
     ) -> Result<()> {
         let shell = std::env::var("SHELL")
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "bash".into());
-        self.open_command(id, &shell, &["-l"], cwd, (cols, rows), out)
+        self.open_command_with_env(id, &shell, &["-l"], cwd, (cols, rows), extra_env, out)
     }
 
     pub fn open_command(
@@ -68,7 +69,21 @@ impl Terms {
         program: &str,
         args: &[&str],
         cwd: &Path,
+        size: (u16, u16),
+        out: mpsc::UnboundedSender<OutItem>,
+    ) -> Result<()> {
+        self.open_command_with_env(id, program, args, cwd, size, &[], out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_command_with_env(
+        &self,
+        id: String,
+        program: &str,
+        args: &[&str],
+        cwd: &Path,
         (cols, rows): (u16, u16),
+        extra_env: &[(String, String)],
         out: mpsc::UnboundedSender<OutItem>,
     ) -> Result<()> {
         if self.map.lock().unwrap().contains_key(&id) {
@@ -76,15 +91,18 @@ impl Terms {
         }
         let (pty, pts) = pty_process::open()?;
         pty.resize(pty_process::Size::new(rows.max(2), cols.max(2)))?;
-        let mut child = pty_process::Command::new(program)
+        let mut cmd = pty_process::Command::new(program)
             .args(args)
             .current_dir(cwd)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             .env_remove("CORRA_TOKEN")
             .env_remove("CORRA_TOKEN_FILE")
-            .kill_on_drop(true)
-            .spawn(pts)?;
+            .kill_on_drop(true);
+        for (k, v) in extra_env {
+            cmd = cmd.env(k, v);
+        }
+        let mut child = cmd.spawn(pts)?;
         let (mut reader, mut writer) = pty.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
         let scrollback: Arc<Mutex<VecDeque<u8>>> = Default::default();
