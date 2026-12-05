@@ -33,17 +33,18 @@ function Machines() {
       .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at),
   )
   const gone = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
-  const detail = (m: Machine) => {
+  const extraDetail = (m: Machine) => {
     const parts: string[] = []
-    if (gone(m)) return `From ${m.provider}, no longer in corra`
-    parts.push(paired(m.provider) ? 'Paired' : providerLabel(m.provider))
-    if (m.project && state.projects[m.project]) parts.push(state.projects[m.project].name)
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
     if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
-    return parts.join(' · ')
+    return parts
   }
   const remove = (id: string) =>
     call({ op: 'remove_machine', machine: id }).catch((e) => {
+      setError((e as Error).message)
+    })
+  const destroy = (id: string) =>
+    call({ op: 'destroy_machine', machine: id }).catch((e) => {
       setError((e as Error).message)
     })
   const updateRunner = async (id: string) => {
@@ -81,7 +82,18 @@ function Machines() {
                     <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
                   </Show>
                 </div>
-                <div class="truncate text-[12.5px] text-mute">{detail(m)}</div>
+                <div class="truncate text-[12.5px] text-mute">
+                  <Show when={!gone(m)} fallback={`From ${m.provider}, no longer in corra`}>
+                    <span>{paired(m.provider) ? 'Paired' : providerLabel(m.provider)}</span>
+                    <Show when={m.project && state.projects[m.project]}>
+                      {' · '}
+                      <a href={`#/project/${m.project}`} class="underline-offset-2 hover:text-ink hover:underline">
+                        {state.projects[m.project!].name}
+                      </a>
+                    </Show>
+                    <For each={extraDetail(m)}>{(part) => <> · {part}</>}</For>
+                  </Show>
+                </div>
               </div>
               <Show when={m.update_pending}>
                 <Show
@@ -101,6 +113,16 @@ function Machines() {
                     onConfirm={() => updateRunner(m.id)}
                   />
                 </Show>
+              </Show>
+              <Show when={!paired(m.provider) && !gone(m) && m.status !== 'destroying'}>
+                <InlineConfirm
+                  label="Delete"
+                  confirmLabel="Delete machine"
+                  danger
+                  class="max-md:h-10"
+                  title="Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one."
+                  onConfirm={() => destroy(m.id)}
+                />
               </Show>
               <Show when={paired(m.provider) && !gone(m)}>
                 <InlineConfirm

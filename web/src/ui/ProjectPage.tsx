@@ -274,7 +274,7 @@ export function ProjectPage(props: { id: string }) {
                       disabled={busy() || !!stage()}
                       onClick={() => setConfirmReset(true)}
                     >
-                      Reset
+                      Delete machine
                     </button>
                   </Show>
                 </div>
@@ -324,7 +324,7 @@ export function ProjectPage(props: { id: string }) {
             <Show when={confirmReset()}>
               <div class="mt-3 rounded-lg border border-bad/30 bg-bad/5 p-3 text-[12.5px]">
                 <p class="text-ink">
-                  Reset the machine? Its disk is erased: anything not pushed is lost. The next wake starts fresh with setup run again.
+                  Delete this machine? Its disk is erased, so anything not pushed is lost. The next message or Wake starts a fresh one.
                 </p>
                 <div class="mt-2 flex gap-2">
                   <Btn
@@ -337,7 +337,7 @@ export function ProjectPage(props: { id: string }) {
                       })
                     }
                   >
-                    Confirm reset
+                    Delete machine
                   </Btn>
                   <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmReset(false)}>
                     Cancel

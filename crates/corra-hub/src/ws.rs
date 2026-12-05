@@ -1092,16 +1092,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             Value::Null
         }
         AppCall::DestroyMachine { machine } => {
-            hub.providers.destroy_machine(hub, machine).await?;
-            for t in hub.db.threads_on_machine(machine)? {
-                if matches!(
-                    t.status,
-                    ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-                ) {
-                    hub.close_open_turn(t.id)?;
-                    hub.set_thread_status(t.id, ThreadStatus::Idle)?;
-                }
-            }
+            crate::lifecycle::delete_machine(hub, machine).await?;
             Value::Null
         }
         AppCall::UpdateProject {

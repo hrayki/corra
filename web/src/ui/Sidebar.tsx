@@ -70,6 +70,9 @@ export function Sidebar() {
   const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, projectName))
   const groups = createMemo(() => {
     const byProject = new Map<string, Thread[]>()
+    if (!q().trim()) {
+      for (const p of Object.values(state.projects)) byProject.set(p.name, [])
+    }
     for (const t of threads()) {
       if (t.pinned_at || t.settled_at) continue
       const name = projectName(t)
@@ -84,7 +87,7 @@ export function Sidebar() {
         return {
           name,
           keep,
-          flag: mostUrgent(open.map(shown)),
+          flag: open.length ? mostUrgent(open.map(shown)) : undefined,
           open,
           hasCurrent: open.some((t) => t.id === current()),
         }
@@ -153,19 +156,25 @@ export function Sidebar() {
         </Show>
         <For each={groups()}>
           {(g) => {
-            const open = () => !folded()[g.name]
+            const hasRows = () => g.open.length > 0
+            const open = () => hasRows() && !folded()[g.name]
             const listed = () => listedOf(g)
             const hidden = () => g.open.length - listed().length
             const p = () => hubProject(g.name)
             const machine = () => (p() ? projectMachine(p()!) : undefined)
+            const onProjectPage = () => {
+              const r = route()
+              return r.kind === 'project' && r.id === p()?.id
+            }
             return (
               <Block
                 title={g.name}
                 folded={!open()}
-                activeCollapsed={!open() && g.hasCurrent}
-                count={!open() ? g.open.length : undefined}
+                activeCollapsed={onProjectPage() || (!open() && g.hasCurrent)}
+                count={hasRows() && !open() ? g.open.length : undefined}
                 flag={open() ? undefined : g.flag}
-                onFold={() => setFolded((f) => ({ ...f, [g.name]: !f[g.name] }))}
+                onFold={hasRows() ? () => setFolded((f) => ({ ...f, [g.name]: !f[g.name] })) : undefined}
+                titleHref={!hasRows() && p() ? `#/project/${p()!.id}` : undefined}
                 newHref={`#/new/${encodeURIComponent(g.name)}`}
                 settingsHref={p() ? `#/project/${p()!.id}` : undefined}
                 trusted={!!p()?.trusted}
@@ -276,6 +285,7 @@ function Block(props: {
   activeCollapsed?: boolean
   count?: number
   onFold?: () => void
+  titleHref?: string
   newHref?: string
   settingsHref?: string
   trusted?: boolean
@@ -297,37 +307,53 @@ function Block(props: {
       </Show>
     </>
   )
+  const heading = () => (
+    <>
+      <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
+      <Show when={props.trusted}>
+        <span class="flex shrink-0 text-warn" title="Manager: the hub's own keys, every repo, and the tools that manage corra">
+          <KeyRound size={12} aria-hidden="true" />
+          <span class="sr-only">Manager</span>
+        </span>
+      </Show>
+      <Show when={props.flag && FLAG[props.flag]}>
+        {(label) => (
+          <span class="flex shrink-0" title={label()}>
+            <StatusMark status={props.flag!} class="-mx-[2px]" />
+            <span class="sr-only">{label()}</span>
+          </span>
+        )}
+      </Show>
+      <Show when={props.count !== undefined}>
+        <span class="num shrink-0 text-[11.5px] text-faint">{props.count}</span>
+      </Show>
+    </>
+  )
   return (
     <section class={block}>
       <div
         class="group flex h-9 items-center gap-1.5 pr-1 pl-3 max-md:h-11"
         classList={{ 'border-b border-line/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
       >
-        <button
-          class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
-          aria-expanded={props.onFold ? !props.folded : undefined}
-          disabled={!props.onFold}
-          onClick={() => props.onFold?.()}
+        <Show
+          when={props.titleHref}
+          fallback={
+            <button
+              class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
+              aria-expanded={props.onFold ? !props.folded : undefined}
+              disabled={!props.onFold}
+              onClick={() => props.onFold?.()}
+            >
+              {heading()}
+            </button>
+          }
         >
-          <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
-          <Show when={props.trusted}>
-            <span class="flex shrink-0 text-warn" title="Manager: the hub's own keys, every repo, and the tools that manage corra">
-              <KeyRound size={12} aria-hidden="true" />
-              <span class="sr-only">Manager</span>
-            </span>
-          </Show>
-          <Show when={props.flag && FLAG[props.flag]}>
-            {(label) => (
-              <span class="flex shrink-0" title={label()}>
-                <StatusMark status={props.flag!} class="-mx-[2px]" />
-                <span class="sr-only">{label()}</span>
-              </span>
-            )}
-          </Show>
-          <Show when={props.count !== undefined}>
-            <span class="num shrink-0 text-[11.5px] text-faint">{props.count}</span>
-          </Show>
-        </button>
+          {(href) => (
+            <a href={href()} class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left">
+              {heading()}
+            </a>
+          )}
+        </Show>
         <div class="grid min-w-14 shrink-[4] items-center justify-items-end *:col-start-1 *:row-start-1 max-md:min-w-[13px]">
           <Show when={props.side}>
             <div
