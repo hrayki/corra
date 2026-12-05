@@ -150,12 +150,13 @@ function EnvVars() {
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
   const [error, setError] = createSignal('')
-  const ready = () => !!label().trim() && !!name().trim() && !!value()
+  const ready = () => !!name().trim() && !!value()
   const add = async () => {
     if (!ready()) return
     setError('')
     try {
-      await saveEnv({ label: label().trim(), var: name().trim(), value: value() })
+      const v = name().trim()
+      await saveEnv({ label: label().trim() || v, var: v, value: value() })
       setLabel('')
       setName('')
       setValue('')
@@ -170,13 +171,7 @@ function EnvVars() {
           {(e) => <EnvRow e={e} />}
         </For>
       </Card>
-      <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_minmax(0,1fr)_auto]">
-        <input
-          class={inputClass}
-          placeholder="Label, like Railway — corra"
-          value={label()}
-          onInput={(e) => setLabel(e.currentTarget.value)}
-        />
+      <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[11rem_minmax(0,1fr)_minmax(0,1fr)_auto]">
         <input
           class={`${inputClass} font-mono text-[12.5px]`}
           placeholder="NAME"
@@ -184,6 +179,12 @@ function EnvVars() {
           autocapitalize="characters"
           value={name()}
           onInput={(e) => setName(e.currentTarget.value)}
+        />
+        <input
+          class={inputClass}
+          placeholder="Note (optional, like staging)"
+          value={label()}
+          onInput={(e) => setLabel(e.currentTarget.value)}
         />
         <input
           class={inputClass}
@@ -213,7 +214,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const [error, setError] = createSignal('')
   const users = () => usedBy(props.e.key)
   const open = () => {
-    setLabel(props.e.label)
+    setLabel(props.e.label === props.e.var ? '' : props.e.label)
     setName(props.e.var)
     setValue('')
     setError('')
@@ -222,7 +223,8 @@ function EnvRow(props: { e: EnvSecret }) {
   const save = async () => {
     setError('')
     try {
-      await saveEnv({ key: props.e.key, label: label().trim(), var: name().trim(), value: value() || undefined })
+      const v = name().trim()
+      await saveEnv({ key: props.e.key, label: label().trim() || v, var: v, value: value() || undefined })
       setEditing(false)
     } catch (e) {
       setError((e as Error).message)
@@ -233,9 +235,9 @@ function EnvRow(props: { e: EnvSecret }) {
       <div class="flex items-center gap-2">
         <div class="min-w-0 flex-1">
           <div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
-            <span class="truncate text-[13px] font-medium">{props.e.label}</span>
+            <span class="truncate font-mono text-[12.5px] font-medium">{props.e.var}</span>
             <Show when={props.e.label !== props.e.var}>
-              <span class="font-mono text-[12px] text-mute">{props.e.var}</span>
+              <span class="truncate text-[12.5px] text-mute">{props.e.label}</span>
             </Show>
           </div>
           <div class="truncate text-[12.5px]" classList={{ 'text-mute': users().length > 0, 'text-faint': !users().length }}>
@@ -257,14 +259,20 @@ function EnvRow(props: { e: EnvSecret }) {
         </Btn>
       </div>
       <Show when={editing()}>
-        <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_10rem_minmax(0,1fr)_auto]">
-          <input class={inputClass} aria-label="Label" value={label()} onInput={(e) => setLabel(e.currentTarget.value)} />
+        <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[11rem_minmax(0,1fr)_minmax(0,1fr)_auto]">
           <input
             class={`${inputClass} font-mono text-[12.5px]`}
             aria-label="Variable name"
             spellcheck={false}
             value={name()}
             onInput={(e) => setName(e.currentTarget.value)}
+          />
+          <input
+            class={inputClass}
+            aria-label="Note"
+            placeholder="Note (optional)"
+            value={label()}
+            onInput={(e) => setLabel(e.currentTarget.value)}
           />
           <input
             class={inputClass}
@@ -275,7 +283,7 @@ function EnvRow(props: { e: EnvSecret }) {
             onInput={(e) => setValue(e.currentTarget.value)}
             onKeyDown={(e) => e.key === 'Enter' && void save()}
           />
-          <Btn kind="primary" disabled={!label().trim() || !name().trim()} onClick={() => void save()}>
+          <Btn kind="primary" disabled={!name().trim()} onClick={() => void save()}>
             Save
           </Btn>
         </div>

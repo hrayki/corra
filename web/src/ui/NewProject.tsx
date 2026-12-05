@@ -266,27 +266,32 @@ export function NewProject() {
                   )}
                 </For>
                 <For each={extraEnv()}>
-                  {(k) => (
-                    <div class="flex min-w-0 items-center gap-2">
-                      <span class="w-44 shrink-0 truncate font-mono text-[12.5px]">{savedEnv(k)?.var ?? k}</span>
-                      <span class="min-w-0 truncate text-[12.5px] text-mute">{savedEnv(k)?.label}</span>
-                      <button
-                        aria-label={`Remove ${savedEnv(k)?.label ?? k}`}
-                        class="flex size-6 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
-                        onClick={() => setExtraEnv(extraEnv().filter((x) => x !== k))}
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  )}
+                  {(k) => {
+                    const e = () => savedEnv(k)
+                    return (
+                      <div class="flex min-w-0 items-center gap-2">
+                        <span class="w-44 shrink-0 truncate font-mono text-[12.5px]">{e()?.var ?? k}</span>
+                        <Show when={e() && e()!.label !== e()!.var}>
+                          <span class="min-w-0 truncate text-[12.5px] text-mute">{e()!.label}</span>
+                        </Show>
+                        <button
+                          aria-label={`Remove ${e()?.var ?? k}`}
+                          class="flex size-6 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                          onClick={() => setExtraEnv(extraEnv().filter((x) => x !== k))}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    )
+                  }}
                 </For>
                 <Show when={addable().length}>
                   <Menu
                     label="Add an env var"
                     class="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink"
                     items={addable().map((e) => ({
-                      label: e.label,
-                      hint: e.label !== e.var ? e.var : undefined,
+                      label: e.var,
+                      hint: e.label !== e.var ? e.label : undefined,
                       onSelect: () => setExtraEnv([...extraEnv().filter((k) => savedEnv(k)?.var !== e.var), e.key]),
                     }))}
                   >
