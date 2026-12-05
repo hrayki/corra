@@ -10,7 +10,7 @@ import { Btn, ProviderIcon, inputClass } from '../bits'
 import { RepoPicker } from '../RepoPicker'
 import { Card, InlineConfirm, KeyRow, Section, Status, secretNames } from './shared'
 
-const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token'])
+const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token', 'exa.api_key'])
 
 export function SecretsTab() {
   const others = () =>
@@ -20,6 +20,7 @@ export function SecretsTab() {
       <MachineSetup />
       <GitHub />
       <AgentKeys />
+      <Exa />
       <Providers />
       <EnvVars />
       <Show when={others().length}>
@@ -61,6 +62,16 @@ function AgentKeys() {
           label="Gemini API key"
           hint="Optional for Antigravity. Without it, each machine signs in with Google."
         />
+      </Card>
+    </Section>
+  )
+}
+
+function Exa() {
+  return (
+    <Section title="Exa" hint="Optional. The hub keeps this key and exposes all Exa web search, fetch and research tools to every agent.">
+      <Card>
+        <KeyRow name="exa.api_key" label="Exa API key" hint="From dashboard.exa.ai/api-keys." />
       </Card>
     </Section>
   )
