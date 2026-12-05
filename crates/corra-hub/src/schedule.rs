@@ -109,7 +109,59 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
 
 pub const COMPACT: &str = "/compact";
 const DEFAULT_OVER: u64 = 200_000;
+const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
 const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCompactWindow {
+    Auto,
+    Off,
+    Tokens(u64),
+}
+
+pub fn parse_auto_compact_window(v: &serde_json::Value) -> AutoCompactWindow {
+    match v {
+        serde_json::Value::Bool(false) => AutoCompactWindow::Off,
+        serde_json::Value::Number(n) => match n.as_u64() {
+            Some(tokens) if tokens >= MIN_AUTO_COMPACT_WINDOW => AutoCompactWindow::Tokens(tokens),
+            _ => AutoCompactWindow::Auto,
+        },
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("never") {
+                return AutoCompactWindow::Off;
+            }
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                return AutoCompactWindow::Auto;
+            }
+            let cleaned: String = trimmed
+                .chars()
+                .filter(|c| !matches!(c, ',' | '_' | ' '))
+                .collect();
+            let lower = cleaned.to_ascii_lowercase();
+            let parsed = if let Some(num) = lower.strip_suffix('k') {
+                num.parse::<u64>().ok().and_then(|n| n.checked_mul(1_000))
+            } else if let Some(num) = lower.strip_suffix('m') {
+                num.parse::<u64>()
+                    .ok()
+                    .and_then(|n| n.checked_mul(1_000_000))
+            } else {
+                lower.parse::<u64>().ok()
+            };
+            match parsed {
+                Some(tokens) if tokens >= MIN_AUTO_COMPACT_WINDOW => {
+                    AutoCompactWindow::Tokens(tokens)
+                }
+                _ => AutoCompactWindow::Auto,
+            }
+        }
+        _ => AutoCompactWindow::Auto,
+    }
+}
+
+pub fn auto_compact_window(hub: &Hub) -> AutoCompactWindow {
+    parse_auto_compact_window(&hub.settings()["auto_compact_window"])
+}
 
 pub fn compact_idle_enabled(hub: &Hub) -> bool {
     match &hub.settings()["compact_idle"] {
@@ -252,4 +304,93 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_auto_compact_window_settings() {
+        assert_eq!(
+            parse_auto_compact_window(&json!(null)),
+            AutoCompactWindow::Auto
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!("auto")),
+            AutoCompactWindow::Auto
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!("off")),
+            AutoCompactWindow::Off
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!(false)),
+            AutoCompactWindow::Off
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!(400_000)),
+            AutoCompactWindow::Tokens(400_000)
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!("1m")),
+            AutoCompactWindow::Tokens(1_000_000)
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!("350k")),
+            AutoCompactWindow::Tokens(350_000)
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!("250,000")),
+            AutoCompactWindow::Tokens(250_000)
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!(50_000)),
+            AutoCompactWindow::Auto
+        );
+        assert_eq!(
+            parse_auto_compact_window(&json!("bogus")),
+            AutoCompactWindow::Auto
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_agent_env_reflects_auto_compact_window_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = crate::build(crate::Options {
+            data: dir.path().to_path_buf(),
+            public_url: "http://127.0.0.1:1".into(),
+            dev_no_auth: true,
+        })
+        .unwrap();
+        let hub = built.state.hub;
+
+        assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
+
+        hub.db
+            .kv_set("settings", r#"{"auto_compact_window":600000}"#)
+            .unwrap();
+        assert_eq!(
+            hub.agent_env(AgentKind::Claude).unwrap(),
+            vec![(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                "600000".to_string()
+            )]
+        );
+        assert!(hub.agent_env(AgentKind::Antigravity).unwrap().is_empty());
+
+        hub.db
+            .kv_set("settings", r#"{"auto_compact_window":"off"}"#)
+            .unwrap();
+        assert_eq!(
+            hub.agent_env(AgentKind::Claude).unwrap(),
+            vec![("DISABLE_AUTO_COMPACT".to_string(), "1".to_string())]
+        );
+
+        hub.db
+            .kv_set("settings", r#"{"auto_compact_window":"auto"}"#)
+            .unwrap();
+        assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
+    }
 }
