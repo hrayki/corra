@@ -18,6 +18,8 @@ pub struct State {
     pub failed: Option<Failure>,
     #[serde(default)]
     pub schemas: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub signed_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +132,14 @@ impl State {
             (Some(&a), Some(&b)) if a < b => Some((a, b)),
             _ => None,
         }
+    }
+
+    pub fn mark_signed(&mut self) -> bool {
+        if self.signed_only {
+            return false;
+        }
+        self.signed_only = true;
+        true
     }
 
     pub fn keep(&self) -> Vec<String> {

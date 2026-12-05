@@ -8,6 +8,7 @@ description = "Corra's container entry point: it fetches the hub release it's to
 
 [dependencies]
 anyhow = "1.0.104"
+corra-sign = { path = "../corra-sign" }
 libc = "0.2"
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 rusty-s3 = "0.12.0"
