@@ -353,6 +353,10 @@ pub enum AppCall {
         thread: ThreadId,
         path: String,
     },
+    PrepareDownload {
+        thread: ThreadId,
+        path: String,
+    },
     Git {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]

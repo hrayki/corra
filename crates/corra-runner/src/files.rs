@@ -41,6 +41,9 @@ pub async fn handle_with_git_proxy(
     match req {
         RunnerRequest::ListDir { path } => list_dir(&expand(&path)).await,
         RunnerRequest::ReadFile { path, max_bytes } => read_file(&expand(&path), max_bytes).await,
+        RunnerRequest::StreamFile { transfer, path } => {
+            stream_file(hub_url, token, &transfer, expand(&path)).await
+        }
         RunnerRequest::Git { cwd, args } => git(&expand(&cwd), &args).await,
         RunnerRequest::Prepare {
             cwd,
@@ -238,6 +241,86 @@ async fn read_file(path: &Path, max_bytes: u64) -> Result<Value> {
     Ok(
         json!({ "path": path.to_string_lossy(), "size": size, "truncated": truncated, "text": text, "base64": base64 }),
     )
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) -> Result<Value> {
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .with_context(|| format!("reading {}", path.display()))?;
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download")
+        .to_string();
+    let url = format!(
+        "{}/runner/download/{transfer}",
+        hub_url.trim_end_matches('/')
+    );
+    let token = token.to_string();
+    if meta.is_dir() {
+        let filename = format!("{base_name}.zip");
+        tokio::spawn(async move {
+            let (writer, reader) = tokio::io::duplex(256 * 1024);
+            let writer_sync = tokio_util::io::SyncIoBridge::new(writer);
+            let zip_task = tokio::task::spawn_blocking(move || {
+                crate::zipstream::write_dir_zip(&path, writer_sync)
+            });
+            let stream = tokio_util::io::ReaderStream::new(reader);
+            let res = reqwest::Client::new()
+                .put(&url)
+                .bearer_auth(&token)
+                .header("content-type", "application/zip")
+                .header("x-corra-filename", percent_encode(&filename))
+                .body(reqwest::Body::wrap_stream(stream))
+                .send()
+                .await;
+            if let Err(e) = res {
+                tracing::warn!("failed to upload zipped download {filename}: {e:#}");
+            }
+            if let Ok(Err(e)) = zip_task.await {
+                tracing::warn!("zip stream error for {filename}: {e}");
+            }
+        });
+    } else {
+        let file = tokio::fs::File::open(&path)
+            .await
+            .with_context(|| format!("opening {}", path.display()))?;
+        let len = meta.len();
+        let mime = mime_guess::from_path(&path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+        tokio::spawn(async move {
+            let stream = tokio_util::io::ReaderStream::new(file);
+            let res = reqwest::Client::new()
+                .put(&url)
+                .bearer_auth(&token)
+                .header("content-type", &mime)
+                .header("content-length", len)
+                .header("x-corra-filename", percent_encode(&base_name))
+                .body(reqwest::Body::wrap_stream(stream))
+                .send()
+                .await;
+            if let Err(e) = res {
+                tracing::warn!("failed to stream download {base_name}: {e:#}");
+            }
+        });
+    }
+    Ok(json!({ "ok": true }))
 }
 
 const GIT_READ_ONLY: &[&str] = &[

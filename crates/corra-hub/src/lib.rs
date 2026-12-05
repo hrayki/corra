@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod db;
+pub mod downloads;
 pub mod files;
 pub mod find;
 pub mod follow;
@@ -73,9 +74,16 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/runner/file/{thread}", get(files::get).put(files::put))
         .route("/git/{*path}", get(gitproxy::proxy).post(gitproxy::proxy))
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));
+    let streams = Router::new()
+        .route(
+            "/runner/download/{transfer}",
+            axum::routing::put(downloads::receive),
+        )
+        .layer(axum::extract::DefaultBodyLimit::disable());
     let router = Router::new()
         .route("/runner", get(ws::runner_ws))
         .route("/app", get(ws::app_ws))
+        .route("/download/{ticket}", get(downloads::serve))
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
         .route("/runner/files/{thread}", get(files::list))
@@ -100,7 +108,8 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/dist/runner/sig", get(files::runner_sig))
         .route("/runner/kit", get(kit::serve))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
-        .merge(large);
+        .merge(large)
+        .merge(streams);
     Ok(Built {
         router: router.with_state(state.clone()),
         state,
@@ -120,8 +129,17 @@ impl tower_http::compression::Predicate for Compressible {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
+        if response
+            .headers()
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("attachment"))
+        {
+            return false;
+        }
         if ct.starts_with("application/octet-stream")
             || ct.starts_with("application/gzip")
+            || ct.starts_with("application/zip")
             || ct.starts_with("application/x-git-")
         {
             return false;
