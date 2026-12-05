@@ -634,6 +634,10 @@ async fn send_user(
                 "type": "image",
                 "source": { "type": "base64", "media_type": media_type, "data": data }
             }),
+            InputPart::File { name, path, size } => json!({
+                "type": "text",
+                "text": format!("Attached file {name} ({size} bytes): {path}")
+            }),
         })
         .collect();
     if let Some(note) = st.moved_note.take() {

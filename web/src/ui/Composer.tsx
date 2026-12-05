@@ -6,11 +6,12 @@ import Paperclip from 'lucide-solid/icons/paperclip'
 import Pencil from 'lucide-solid/icons/pencil'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import ImageIcon from 'lucide-solid/icons/image'
+import FileIcon from 'lucide-solid/icons/file'
 import { addPending, call, dropPending, settlePending, state, stopThread, takeRestored } from '../lib/store'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
-import { Picture } from './bits'
+import { Picture, formatBytes } from './bits'
 import { SettingsPickers, rememberChoices } from './Pickers'
 import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/drafts'
 import { paired } from '../lib/catalog'
@@ -20,10 +21,34 @@ import { pushToast } from '../lib/toast'
 export { SettingsPickers }
 
 type Image = { media_type: string; data: string }
+type UploadedFile = { name: string; path: string; size: number }
+
+export async function uploadThreadFiles(thread: string, files: File[]): Promise<UploadedFile[]> {
+  const out: UploadedFile[] = []
+  for (const f of files) {
+    const r = await fetch(`/upload/${encodeURIComponent(thread)}?name=${encodeURIComponent(f.name || 'file')}`, {
+      method: 'POST',
+      body: f,
+    })
+    if (!r.ok) {
+      let msg = `Couldn't upload ${f.name || 'file'} (${r.status})`
+      try {
+        const body = (await r.json()) as { error?: string }
+        if (body.error) msg = body.error
+      } catch {}
+      throw new Error(msg)
+    }
+    const saved = (await r.json()) as UploadedFile
+    out.push(saved)
+  }
+  return out
+}
 
 export function useInput(key?: () => string) {
   const [text, setTextRaw] = createSignal('')
   const [images, setImagesRaw] = createSignal<Image[]>([])
+  const [files, setFiles] = createSignal<File[]>([])
+  const [uploaded, setUploaded] = createSignal<UploadedFile[]>([])
   const [opened, setOpened] = createSignal(0)
   if (key)
     createEffect(
@@ -31,6 +56,8 @@ export function useInput(key?: () => string) {
         const d = loadDraft(k)
         setTextRaw(d.text)
         setImagesRaw(d.images)
+        setFiles([])
+        setUploaded([])
         setOpened((n) => n + 1)
       }),
     )
@@ -43,16 +70,20 @@ export function useInput(key?: () => string) {
     if (key) saveDraftImages(key(), images())
   }
   const addFile = (f: File) => {
-    const r = new FileReader()
-    r.onload = () => {
-      const s = String(r.result)
-      setImages((xs) => [...xs, { media_type: f.type, data: s.slice(s.indexOf(',') + 1) }])
+    if (f.type.startsWith('image/')) {
+      const r = new FileReader()
+      r.onload = () => {
+        const s = String(r.result)
+        setImages((xs) => [...xs, { media_type: f.type, data: s.slice(s.indexOf(',') + 1) }])
+      }
+      r.readAsDataURL(f)
+      return
     }
-    r.readAsDataURL(f)
+    setFiles((xs) => [...xs, f])
   }
   const onPaste = (e: ClipboardEvent) => {
     for (const item of e.clipboardData?.items ?? []) {
-      if (!item.type.startsWith('image/')) continue
+      if (item.kind !== 'file') continue
       const f = item.getAsFile()
       if (!f) continue
       e.preventDefault()
@@ -60,20 +91,40 @@ export function useInput(key?: () => string) {
     }
   }
   const onDrop = (e: DragEvent) => {
-    const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'))
-    if (!files.length) return
+    const dropped = [...(e.dataTransfer?.files ?? [])]
+    if (!dropped.length) return
     e.preventDefault()
-    files.forEach(addFile)
+    dropped.forEach(addFile)
   }
-  const parts = (): InputPart[] => [
+  const parts = (extraFiles: UploadedFile[] = []): InputPart[] => [
     ...images().map((i) => ({ type: 'image' as const, ...i })),
+    ...[...uploaded(), ...extraFiles].map((f) => ({ type: 'file' as const, ...f })),
     ...(text().trim() ? [{ type: 'text' as const, text: text().trimEnd() }] : []),
   ]
+  const hasContent = () => !!(text().trim() || images().length || files().length || uploaded().length)
   const clear = () => {
     setText('')
     setImages([])
+    setFiles([])
+    setUploaded([])
   }
-  return { text, setText, images, setImages, onPaste, onDrop, parts, clear, addFile, opened }
+  return {
+    text,
+    setText,
+    images,
+    setImages,
+    files,
+    setFiles,
+    uploaded,
+    setUploaded,
+    onPaste,
+    onDrop,
+    parts,
+    hasContent,
+    clear,
+    addFile,
+    opened,
+  }
 }
 
 export function InputBox(props: {
@@ -171,8 +222,8 @@ export function InputBox(props: {
         onDrop={props.input.onDrop}
         onDragOver={(e) => e.preventDefault()}
       >
-        <Show when={props.input.images().length}>
-          <div class="flex shrink-0 gap-2 overflow-x-auto px-3 pt-3">
+        <Show when={props.input.images().length || props.input.files().length || props.input.uploaded().length}>
+          <div class="flex shrink-0 flex-wrap items-center gap-2 overflow-x-auto px-3 pt-3">
             <For each={props.input.images()}>
               {(im, i) => (
                 <div class="relative shrink-0">
@@ -181,6 +232,40 @@ export function InputBox(props: {
                     aria-label="Remove image"
                     class="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-ink text-bg"
                     onClick={() => props.input.setImages((xs) => xs.filter((_, j) => j !== i()))}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
+            </For>
+            <For each={props.input.uploaded()}>
+              {(f, i) => (
+                <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
+                  <FileIcon size={13} class="shrink-0 text-mute" />
+                  <span class="min-w-0 truncate font-medium">{f.name}</span>
+                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${f.name}`}
+                    class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
+                    onClick={() => props.input.setUploaded((xs) => xs.filter((_, j) => j !== i()))}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
+            </For>
+            <For each={props.input.files()}>
+              {(f, i) => (
+                <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
+                  <FileIcon size={13} class="shrink-0 text-mute" />
+                  <span class="min-w-0 truncate font-medium">{f.name}</span>
+                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${f.name}`}
+                    class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
+                    onClick={() => props.input.setFiles((xs) => xs.filter((_, j) => j !== i()))}
                   >
                     <X size={11} />
                   </button>
@@ -238,15 +323,14 @@ export function InputBox(props: {
         <div class="@container flex shrink-0 items-center gap-1.5 px-2 pt-0.5 pb-2">
           <label
             class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-9"
-            title="Attach an image"
+            title="Attach files"
           >
             <Paperclip size={15} />
             <input
               type="file"
-              accept="image/*"
               multiple
               class="sr-only"
-              aria-label="Attach an image"
+              aria-label="Attach files"
               onChange={(e) => {
                 for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
                 e.currentTarget.value = ''
@@ -282,6 +366,7 @@ const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator
 export function Composer(props: { thread: Thread }) {
   const input = useInput(() => props.thread.id)
   const [error, setError] = createSignal('')
+  const [uploading, setUploading] = createSignal(false)
   const busy = () => props.thread.status === 'running' || props.thread.status === 'waiting' || props.thread.status === 'starting'
   createEffect(() => {
     if (!state.restore[props.thread.id]?.texts.length) return
@@ -295,10 +380,24 @@ export function Composer(props: { thread: Thread }) {
     input.setText([...(now ? [now] : []), ...back.texts].join('\n\n'))
   })
   const send = async (now = false) => {
-    const parts = input.parts()
+    if (!input.hasContent() || uploading()) return
+    const pendingFiles = input.files()
+    setError('')
+    let newlyUploaded: UploadedFile[] = []
+    if (pendingFiles.length) {
+      setUploading(true)
+      try {
+        newlyUploaded = await uploadThreadFiles(props.thread.id, pendingFiles)
+      } catch (e) {
+        setError((e as Error).message)
+        setUploading(false)
+        return
+      }
+      setUploading(false)
+    }
+    const parts = input.parts(newlyUploaded)
     if (!parts.length) return
     input.clear()
-    setError('')
     const queued = busy() && !now
     const client = crypto.randomUUID()
     const shown = addPending(props.thread.id, parts, queued, client)
@@ -316,6 +415,8 @@ export function Composer(props: { thread: Thread }) {
       setError((e as Error).message)
       const t = parts.find((p) => p.type === 'text')
       if (t && t.type === 'text') input.setText(t.text)
+      const kept = parts.flatMap((p) => (p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size }] : []))
+      if (kept.length) input.setUploaded(kept)
     }
   }
   createEffect(() => {
@@ -352,6 +453,8 @@ export function Composer(props: { thread: Thread }) {
     if (text) input.setText(now ? `${now}\n\n${text}` : text)
     const pics = parts.flatMap((p) => (p.type === 'image' ? [{ media_type: p.media_type, data: p.data }] : []))
     if (pics.length) input.setImages((xs) => [...xs, ...pics])
+    const savedFiles = parts.flatMap((p) => (p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size }] : []))
+    if (savedFiles.length) input.setUploaded((xs) => [...xs, ...savedFiles])
     requestAnimationFrame(() => {
       const ta = document.querySelector<HTMLTextAreaElement>('[data-composer]')
       ta?.focus()
@@ -395,8 +498,14 @@ export function Composer(props: { thread: Thread }) {
             <>
               {pickers.model}
               <Show
-                when={busy() && !input.parts().length}
-                fallback={<SendButton disabled={!input.parts().length} onClick={() => void send()} label={busy() ? 'Queue' : 'Send'} />}
+                when={busy() && !input.hasContent()}
+                fallback={
+                  <SendButton
+                    disabled={!input.hasContent() || uploading()}
+                    onClick={() => void send()}
+                    label={uploading() ? 'Uploading…' : busy() ? 'Queue' : 'Send'}
+                  />
+                }
               >
                 <button
                   aria-label="Stop"
@@ -461,6 +570,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
             {(q) => {
               const text = () => textOfParts(q.input)
               const pics = () => q.input.filter((p) => p.type === 'image').length
+              const attached = () => q.input.filter((p) => p.type === 'file')
               return (
                 <li class="flex min-w-0 items-center gap-1 rounded-lg py-0.5 pr-0.5 pl-2 hover:bg-ink/[0.035]">
                   <Show when={pics()}>
@@ -474,8 +584,21 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                       </Show>
                     </span>
                   </Show>
+                  <Show when={attached().length}>
+                    <span
+                      class="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] text-faint"
+                      title={attached()
+                        .map((f) => f.name)
+                        .join(', ')}
+                    >
+                      <FileIcon size={13} />
+                      <Show when={attached().length > 1}>
+                        <span class="num">{attached().length}</span>
+                      </Show>
+                    </span>
+                  </Show>
                   <span class="min-w-0 flex-1 truncate text-[13px] text-ink/85" title={text() || undefined}>
-                    {text() || 'Image'}
+                    {text() || attached()[0]?.name || 'Image'}
                   </span>
                   <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
                     Send now

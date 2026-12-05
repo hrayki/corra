@@ -4,7 +4,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { addPending, call, state } from '../lib/store'
-import { InputBox, SendButton, SettingsPickers, useInput } from './Composer'
+import { InputBox, SendButton, SettingsPickers, uploadThreadFiles, useInput } from './Composer'
 import { AgentIcon, Menu, ModalMono, type MenuItem } from './bits'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
@@ -68,26 +68,50 @@ export function NewThread(props: { project?: string }) {
   const input = useInput(() => 'new')
 
   const start = async () => {
-    const parts = input.parts()
     const t = target()
-    if (!parts.length || !t || busy()) return
+    if (!input.hasContent() || !t || busy()) return
     setError('')
     setBusy(true)
     try {
       localStorage.setItem('corra_last_project', t.project.name)
       localStorage.setItem('corra_last_agent', agent())
       localStorage.setItem(lastKey(agent()), JSON.stringify({ permission_mode: settings().permission_mode }))
-      const thread = await call<Thread>({
-        op: 'create_thread',
-        project: t.project.id,
-        agent: agent(),
-        machine: t.machine,
-        settings: settings(),
-        input: parts,
-      })
-      addPending(thread.id, parts, false)
-      input.clear()
-      location.hash = `#/t/${thread.id}`
+      const pendingFiles = input.files()
+      if (pendingFiles.length) {
+        const thread = await call<Thread>({
+          op: 'create_thread',
+          project: t.project.id,
+          agent: agent(),
+          machine: t.machine,
+          settings: settings(),
+          input: [],
+        })
+        const saved = await uploadThreadFiles(thread.id, pendingFiles)
+        const parts = input.parts(saved)
+        addPending(thread.id, parts, false)
+        input.clear()
+        location.hash = `#/t/${thread.id}`
+        await call({
+          op: 'send',
+          thread: thread.id,
+          input: parts,
+          queue: false,
+          client_id: crypto.randomUUID(),
+        })
+      } else {
+        const parts = input.parts()
+        const thread = await call<Thread>({
+          op: 'create_thread',
+          project: t.project.id,
+          agent: agent(),
+          machine: t.machine,
+          settings: settings(),
+          input: parts,
+        })
+        addPending(thread.id, parts, false)
+        input.clear()
+        location.hash = `#/t/${thread.id}`
+      }
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -207,7 +231,7 @@ export function NewThread(props: { project?: string }) {
               right={
                 <>
                   {pickers.model}
-                  <SendButton label="Start" disabled={!input.parts().length || !target() || busy()} onClick={start} />
+                  <SendButton label="Start" disabled={!input.hasContent() || !target() || busy()} onClick={start} />
                 </>
               }
             />

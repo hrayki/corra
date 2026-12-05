@@ -107,8 +107,18 @@ impl AgentSettings {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum InputPart {
-    Text { text: String },
-    Image { media_type: String, data: String },
+    Text {
+        text: String,
+    },
+    Image {
+        media_type: String,
+        data: String,
+    },
+    File {
+        name: String,
+        path: String,
+        size: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -1386,6 +1386,9 @@ fn content(input: &[InputPart]) -> Vec<Value> {
             InputPart::Image { media_type, data } => {
                 json!({ "type": "image", "mimeType": media_type, "data": data })
             }
+            InputPart::File { name, path, size } => {
+                json!({ "type": "text", "text": format!("Attached file {name} ({size} bytes): {path}") })
+            }
         })
         .collect()
 }
