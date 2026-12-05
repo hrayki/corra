@@ -644,6 +644,7 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         <div>
           <Markdown
             text={props.item.live ?? (b() as { text: string }).text}
+            thread={props.thread}
             find={found()}
             streaming={!props.item.done && props.item.live !== undefined}
           />
