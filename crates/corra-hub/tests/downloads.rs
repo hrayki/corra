@@ -148,3 +148,124 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     assert_eq!(got.as_ref(), payload.as_slice());
     runner_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn files_download_tool_stats_path_and_emits_download_card_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+
+    let machine = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "box".into(),
+            provider: "existing".into(),
+            project: None,
+            size: "existing".into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .unwrap();
+    let p = hub
+        .create_project(NewProject {
+            name: "proj".into(),
+            provider: Some("existing".into()),
+            machine: Some(machine.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let thread = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine.id),
+        session_id: None,
+        cwd: "/work".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+    };
+    hub.db.insert_thread(&thread).unwrap();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    hub.runners.lock().unwrap().insert(
+        machine.id,
+        RunnerConn {
+            tx,
+            live: Default::default(),
+            prepared: Default::default(),
+            conn_id: 1,
+            takes: true,
+            prompt: true,
+        },
+    );
+
+    let hub_bg = hub.clone();
+    let runner_task = tokio::spawn(async move {
+        let Some(HubMsg::Request {
+            id,
+            body: RunnerRequest::StatFile { path },
+        }) = rx.recv().await
+        else {
+            panic!("expected StatFile");
+        };
+        assert_eq!(path, "/tmp/out/report.csv");
+        hub_bg.resolve_pending(
+            machine.id,
+            id,
+            Ok(serde_json::json!({
+                "path": "/tmp/out/report.csv",
+                "name": "report.csv",
+                "dir": false,
+                "size": 4096,
+            })),
+        );
+    });
+
+    let out = corra_hub::tools::call(
+        &hub,
+        machine.id,
+        thread.id,
+        "turn-1",
+        "files.download",
+        serde_json::json!({ "path": "/tmp/out/report.csv", "label": "Monthly report" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["shared"], true);
+    assert_eq!(out["name"], "report.csv");
+    assert_eq!(out["size"], 4096);
+    runner_task.await.unwrap();
+
+    let events = hub.db.events_after(thread.id, 0, 50).unwrap();
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        Event::ItemCompleted {
+            turn,
+            item: Item {
+                body: ItemBody::Download {
+                    path,
+                    name,
+                    dir: false,
+                    size: Some(4096),
+                    label: Some(label),
+                },
+                ..
+            },
+        } if turn == "turn-1" && path == "/tmp/out/report.csv" && name == "report.csv" && label == "Monthly report"
+    )));
+}

@@ -14,6 +14,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "threads.stop",
     "threads.follow",
     "secret.request",
+    "files.download",
     "github.pr.list",
     "github.pr.view",
     "github.pr.create",
@@ -105,6 +106,15 @@ fn all_defs() -> Vec<ToolDef> {
                 "why": { "type": "string", "description": "One line the user sees on the card: what the secret is and what you'll do with it." }
             }),
             &["name", "why"],
+        ),
+        tool(
+            "files.download",
+            "Share a file or folder from this machine as a download button in the thread.",
+            json!({
+                "path": { "type": "string", "description": "Path to the file or folder on this machine." },
+                "label": { "type": "string", "description": "Optional short label shown on the download card." }
+            }),
+            &["path"],
         ),
         tool(
             "github.pr.list",
@@ -255,6 +265,9 @@ pub async fn call_routed(
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;
     }
+    if action == "files.download" {
+        return share_download(hub, machine, &t, turn, &input).await;
+    }
     let mut input = input;
     if let Some(obj) = input.as_object_mut() {
         obj.remove("sha");
@@ -336,6 +349,80 @@ async fn secret_request(
     }
     let value = hub.ask_secret_with(thread, turn, name, why, route).await?;
     store_secret(hub, machine, name, value).await
+}
+
+fn resolve_path(cwd: &str, path: &str) -> String {
+    if path.starts_with('/') || path.starts_with('~') {
+        path.to_string()
+    } else if path.is_empty() || path == "." {
+        cwd.to_string()
+    } else {
+        format!("{}/{}", cwd.trim_end_matches('/'), path)
+    }
+}
+
+async fn share_download(
+    hub: &HubRef,
+    machine: MachineId,
+    t: &Thread,
+    turn: &str,
+    input: &Value,
+) -> Result<Value> {
+    let raw = input["path"].as_str().unwrap_or_default().trim();
+    if raw.is_empty() {
+        bail!("path is required");
+    }
+    let label = input["label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let full = resolve_path(&t.cwd, raw);
+    let info = hub
+        .runner_request_timeout(
+            machine,
+            corra_proto::runner::RunnerRequest::StatFile { path: full },
+            std::time::Duration::from_secs(15),
+        )
+        .await?;
+    let path = info["path"]
+        .as_str()
+        .ok_or_else(|| anyhow!("runner didn't return a path"))?
+        .to_string();
+    let name = info["name"].as_str().unwrap_or("download").to_string();
+    let dir = info["dir"].as_bool().unwrap_or(false);
+    let size = info["size"].as_u64();
+    let turn_id = if turn.is_empty() {
+        hub.db.open_turn(t.id)?.unwrap_or_default()
+    } else {
+        turn.to_string()
+    };
+    hub.append(
+        t.id,
+        None,
+        now_ms(),
+        Event::ItemCompleted {
+            turn: turn_id,
+            item: Item {
+                id: format!("dl:{}", new_id()),
+                parent: None,
+                body: ItemBody::Download {
+                    path: path.clone(),
+                    name: name.clone(),
+                    dir,
+                    size,
+                    label: label.clone(),
+                },
+            },
+        },
+    )?;
+    Ok(json!({
+        "shared": true,
+        "path": path,
+        "name": name,
+        "dir": dir,
+        "size": size,
+    }))
 }
 
 async fn store_secret(

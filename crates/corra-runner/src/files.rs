@@ -41,6 +41,7 @@ pub async fn handle_with_git_proxy(
     match req {
         RunnerRequest::ListDir { path } => list_dir(&expand(&path)).await,
         RunnerRequest::ReadFile { path, max_bytes } => read_file(&expand(&path), max_bytes).await,
+        RunnerRequest::StatFile { path } => stat_file(&expand(&path)).await,
         RunnerRequest::StreamFile { transfer, path } => {
             stream_file(hub_url, token, &transfer, expand(&path)).await
         }
@@ -254,6 +255,25 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
+}
+
+async fn stat_file(path: &Path) -> Result<Value> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .with_context(|| format!("reading {}", path.display()))?;
+    let dir = meta.is_dir();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download")
+        .to_string();
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "name": name,
+        "dir": dir,
+        "size": (!dir).then_some(meta.len()),
+    }))
 }
 
 async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) -> Result<Value> {

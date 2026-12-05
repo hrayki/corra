@@ -107,6 +107,9 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
     default: {
       const m = name.match(/^mcp__(.+?)__(.+)$/)
       if (m) {
+        if (m[1] === 'corra' && m[2] === 'files_download') {
+          return { verb: 'Shared download', detail: shortPath(f('path'), cwd) }
+        }
         const what = m[2].replace(/_/g, ' ')
         const arg = Object.values(i).find((v) => typeof v === 'string') as string | undefined
         return {
