@@ -35,6 +35,19 @@ fn lines(s: &str) -> Vec<String> {
         .collect()
 }
 
+fn entry_header(src: &tar::Header, size: u64) -> tar::Header {
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(src.entry_type());
+    if let Ok(mode) = src.mode() {
+        h.set_mode(mode);
+    }
+    if let Ok(mtime) = src.mtime() {
+        h.set_mtime(mtime);
+    }
+    h.set_size(size);
+    h
+}
+
 pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
     let Some(repo) = hub.setting_str("setup_repo") else {
         return Ok(None);
@@ -135,12 +148,11 @@ pub fn extract(tarball: &[u8]) -> Result<(Vec<u8>, Vec<SetupInfo>)> {
                 }
             }
         }
-        let mut h = entry.header().clone();
         if kind.is_file() {
-            h.set_size(data.len() as u64);
-            h.set_cksum();
+            let mut h = entry_header(entry.header(), data.len() as u64);
             builder.append_data(&mut h, inside, data.as_slice())?;
         } else if kind.is_dir() {
+            let mut h = entry_header(entry.header(), 0);
             builder.append_data(&mut h, inside, std::io::empty())?;
         }
     }
@@ -193,9 +205,9 @@ pub fn only(tar: &[u8], setups: &[String]) -> Result<Vec<u8>> {
         if !keep {
             continue;
         }
-        let mut h = entry.header().clone();
         let mut data = vec![];
         entry.read_to_end(&mut data)?;
+        let mut h = entry_header(entry.header(), data.len() as u64);
         builder.append_data(&mut h, &path, data.as_slice())?;
     }
     Ok(builder.into_inner()?.finish()?)
