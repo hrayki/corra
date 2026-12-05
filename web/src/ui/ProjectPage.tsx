@@ -457,7 +457,13 @@ export function ProjectPage(props: { id: string }) {
                       return (
                         <span
                           class="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md bg-ink/[0.05] pr-1 pl-2 text-[12.5px]"
-                          title={saved() ? `${saved()!.label} sets ${saved()!.var}` : `Nothing saved sets ${k} yet`}
+                          title={
+                            saved()
+                              ? saved()!.label !== saved()!.var
+                                ? `${saved()!.var} (${saved()!.label})`
+                                : saved()!.var
+                              : `Nothing saved sets ${k} yet`
+                          }
                         >
                           <Show
                             when={saved()}
@@ -470,15 +476,15 @@ export function ProjectPage(props: { id: string }) {
                           >
                             {(e) => (
                               <>
-                                <span class="truncate">{e().label}</span>
+                                <span class="font-mono text-[12px]">{e().var}</span>
                                 <Show when={e().label !== e().var}>
-                                  <span class="font-mono text-[11.5px] text-faint">{e().var}</span>
+                                  <span class="truncate text-[12px] text-mute">{e().label}</span>
                                 </Show>
                               </>
                             )}
                           </Show>
                           <button
-                            aria-label={`Remove ${saved()?.label ?? k}`}
+                            aria-label={`Remove ${saved()?.var ?? k}`}
                             class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
                             onClick={() => void update({ env: p()!.env.filter((x) => x !== k) })}
                           >
@@ -495,8 +501,8 @@ export function ProjectPage(props: { id: string }) {
                       items={(envSecrets() ?? [])
                         .filter((e) => !p()!.env.includes(e.key))
                         .map((e) => ({
-                          label: e.label,
-                          hint: e.label !== e.var ? e.var : undefined,
+                          label: e.var,
+                          hint: e.label !== e.var ? e.label : undefined,
                           onSelect: () => void update({ env: attach(p()!.env, e.key) }),
                         }))}
                     >
