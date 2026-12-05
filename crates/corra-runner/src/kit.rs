@@ -140,10 +140,9 @@ async fn apply(
 }
 
 async fn download(hub_url: &str, token: &str) -> Result<()> {
-    let r = reqwest::Client::new()
+    let r = crate::tls::hub_http_client(Some(Duration::from_secs(120)))
         .get(format!("{}/runner/kit", hub_url.trim_end_matches('/')))
         .bearer_auth(token)
-        .timeout(Duration::from_secs(120))
         .send()
         .await?;
     if !r.status().is_success() {

@@ -8,6 +8,7 @@ pub mod reaper;
 pub mod secrets;
 pub mod sync;
 pub mod term;
+pub mod tls;
 mod update;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -249,7 +250,12 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
         .insert("authorization", format!("Bearer {token}").parse()?);
     let (ws, _) = tokio::time::timeout(
         Duration::from_secs(15),
-        tokio_tungstenite::connect_async(req),
+        tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            None,
+            false,
+            Some(crate::tls::hub_ws_connector()),
+        ),
     )
     .await
     .map_err(|_| anyhow!("timed out"))??;
