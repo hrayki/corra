@@ -16,4 +16,11 @@ cp "$bin/corra-hub" "$bin/corra-runner" "$out/"
 (cd helpers/modal && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/corra-modal" .)
 echo "$CORRA_VERSION" > "$out/VERSION"
 (cd "$out" && sha256sum corra-hub corra-runner corra-modal VERSION > SHA256SUMS)
+if [[ -n "${CORRA_RELEASE_KEY_MLDSA87:-}" || -n "${CORRA_RELEASE_KEY_P384:-}" ]]; then
+  if [[ -z "${CORRA_RELEASE_KEY_MLDSA87:-}" || -z "${CORRA_RELEASE_KEY_P384:-}" ]]; then
+    echo "set both CORRA_RELEASE_KEY_MLDSA87 and CORRA_RELEASE_KEY_P384 to sign a release" >&2
+    exit 1
+  fi
+  cargo run --locked -p corra-launcher -- release-sign "$out/SHA256SUMS"
+fi
 echo "$CORRA_VERSION"

@@ -18,7 +18,7 @@ pub enum Ask {
 
 pub enum Event {
     Ask(Ask, Sender<Value>),
-    Fetched(String, std::result::Result<(), String>),
+    Fetched(String, std::result::Result<bool, String>),
 }
 
 pub fn serve(path: &Path, tx: Sender<Event>) -> Result<()> {

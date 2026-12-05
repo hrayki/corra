@@ -95,6 +95,8 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/auth/pair/start", post(auth::pair_start))
         .route("/auth/pair/finish", post(auth::pair_finish))
         .route("/dist/runner", get(files::runner_binary))
+        .route("/dist/runner/sums", get(files::runner_sums))
+        .route("/dist/runner/sig", get(files::runner_sig))
         .route("/runner/kit", get(kit::serve))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
         .merge(large);

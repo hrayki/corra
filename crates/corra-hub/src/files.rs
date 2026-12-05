@@ -169,3 +169,25 @@ pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Res
         .body(axum::body::Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
+
+async fn runner_sibling(s: AppState, headers: HeaderMap, name: &str) -> Response {
+    if machine_of(&s, &headers).is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(path) = runner_path().and_then(|p| p.parent().map(|d| d.join(name))) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, "text/plain")], bytes).into_response(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn runner_sums(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    runner_sibling(s, headers, "SHA256SUMS").await
+}
+
+pub async fn runner_sig(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    runner_sibling(s, headers, "SHA256SUMS.sig").await
+}
