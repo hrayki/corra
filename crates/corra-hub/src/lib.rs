@@ -44,6 +44,7 @@ pub struct Built {
 }
 
 pub fn build(opts: Options) -> Result<Built> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     std::fs::create_dir_all(&opts.data)?;
     let db = db::Db::open(&opts.data.join("corra.db"))?;
     let secrets = secrets::Secrets::open(db.clone(), &opts.data)?;
@@ -146,4 +147,17 @@ pub fn finish(router: Router) -> Router {
             HeaderValue::from_static("same-origin"),
         ))
         .layer(tower_http::compression::CompressionLayer::new().compress_when(Compressible))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tls_prefers_hybrid_post_quantum_key_exchange() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(
+            provider.kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
 }

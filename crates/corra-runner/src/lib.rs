@@ -147,6 +147,7 @@ struct Runner {
 }
 
 pub async fn run(cli: Options) -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let token = cli.token.clone();
     let url = runner_url(&cli.hub);
 
@@ -1260,5 +1261,15 @@ mod tests {
         assert!(!settled((1, 0), Some(long_ago), wait), "a background agent");
         assert!(!settled((0, 0), Some(std::time::Instant::now()), wait));
         assert!(!settled((0, 0), None, wait));
+    }
+
+    #[test]
+    fn tls_prefers_hybrid_post_quantum_key_exchange() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(
+            provider.kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
     }
 }

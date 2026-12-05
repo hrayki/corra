@@ -73,6 +73,7 @@ enum MachineCmd {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match run().await {
         Err(e) if corra_hub::db::is_newer_database(&e) => {
             tracing::error!("{e:#}");
