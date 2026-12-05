@@ -27,6 +27,17 @@ pub async fn handle(
     git_token: &str,
     sync: Option<crate::sync::SyncRef>,
 ) -> Result<Value> {
+    handle_with_git_proxy(req, hub_url, token, git_token, None, sync).await
+}
+
+pub async fn handle_with_git_proxy(
+    req: RunnerRequest,
+    hub_url: &str,
+    token: &str,
+    git_token: &str,
+    git_proxy: Option<&str>,
+    sync: Option<crate::sync::SyncRef>,
+) -> Result<Value> {
     match req {
         RunnerRequest::ListDir { path } => list_dir(&expand(&path)).await,
         RunnerRequest::ReadFile { path, max_bytes } => read_file(&expand(&path), max_bytes).await,
@@ -46,6 +57,7 @@ pub async fn handle(
                     url: hub_url,
                     token,
                     git_token,
+                    git_proxy,
                 },
                 setup.as_deref(),
                 kit.as_deref(),

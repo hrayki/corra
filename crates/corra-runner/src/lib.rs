@@ -2,6 +2,7 @@ pub mod agents;
 pub mod calls;
 pub mod files;
 pub mod git;
+pub mod git_proxy;
 pub mod kit;
 #[cfg(target_os = "linux")]
 pub mod reaper;
@@ -128,6 +129,7 @@ struct Runner {
     hub_url: String,
     token: String,
     git_token: Option<String>,
+    git_proxy: Option<git_proxy::GitProxy>,
     agents: std::sync::Arc<std::sync::Mutex<Option<Vec<AgentAvailability>>>>,
     keep_agents: bool,
     managed: bool,
@@ -153,6 +155,13 @@ pub async fn run(cli: Options) -> Result<()> {
     let (agent_tx, mut agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, mut hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
+    let git_proxy = match git_proxy::GitProxy::start(cli.hub.clone(), token.clone()).await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::warn!("couldn't start local git proxy: {e:#}");
+            None
+        }
+    };
     let mut runner = Runner {
         sessions: HashMap::new(),
         outbox: Outbox::default(),
@@ -165,6 +174,7 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_url: cli.hub.clone(),
         token: token.clone(),
         git_token: None,
+        git_proxy,
         agents: Default::default(),
         keep_agents: cli.update,
         managed: false,
@@ -435,6 +445,9 @@ async fn run_connection(
                 };
                 if let HubMsg::Welcome { acks, runner: build, git_token, managed, .. } = &msg {
                     runner.git_token = git_token.clone();
+                    if let Some(p) = &runner.git_proxy {
+                        p.set_token(runner.git_token());
+                    }
                     runner.managed = *managed;
                     if runner.keep_agents {
                         runner.agents_at = Some(tokio::time::Instant::now() + AGENTS_AFTER_CONNECT);
@@ -533,6 +546,10 @@ async fn run_connection(
 impl Runner {
     fn git_token(&self) -> String {
         self.git_token.clone().unwrap_or_else(|| self.token.clone())
+    }
+
+    fn git_proxy_url(&self) -> Option<&str> {
+        self.git_proxy.as_ref().map(|p| p.url())
     }
 
     fn hello_threads(&self) -> Vec<RunningThread> {
@@ -717,11 +734,13 @@ impl Runner {
                         rows,
                     },
             } => {
+                let extra_env = git::proxy_env_pairs(&self.hub_url, self.git_proxy_url(), None);
                 let r = self.terms.open(
                     term.clone(),
                     &files::expand(&cwd),
                     cols,
                     rows,
+                    &extra_env,
                     self.bg_tx.clone(),
                 );
                 out.send(match r {
@@ -818,14 +837,24 @@ impl Runner {
             }
             HubMsg::Request { id, body } => {
                 let out = out.clone();
-                let (hub_url, token, git_token, sync) = (
+                let (hub_url, token, git_token, git_proxy, sync) = (
                     self.hub_url.clone(),
                     self.token.clone(),
                     self.git_token(),
+                    self.git_proxy_url().map(str::to_string),
                     self.sync.clone(),
                 );
                 tokio::spawn(async move {
-                    let msg = match files::handle(body, &hub_url, &token, &git_token, sync).await {
+                    let msg = match files::handle_with_git_proxy(
+                        body,
+                        &hub_url,
+                        &token,
+                        &git_token,
+                        git_proxy.as_deref(),
+                        sync,
+                    )
+                    .await
+                    {
                         Ok(v) => RunnerMsg::Reply {
                             id,
                             ok: Some(v),
@@ -945,6 +974,7 @@ impl Runner {
             baseline: self.sessions[&thread].baseline.clone(),
             hub_url: self.hub_url.clone(),
             git_token: self.git_token(),
+            git_proxy: self.git_proxy_url().map(str::to_string),
             hub: self.hub_tx.clone(),
             sync: self.sync.clone(),
             spec,

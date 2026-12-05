@@ -139,6 +139,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         baseline: Default::default(),
         hub_url: String::new(),
         git_token: String::new(),
+        git_proxy: None,
         hub: hub_tx,
         sync: None,
         spec,
@@ -1012,6 +1013,7 @@ async fn record_with(
         baseline: Default::default(),
         hub_url: String::new(),
         git_token: String::new(),
+        git_proxy: None,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
@@ -1146,6 +1148,7 @@ async fn session_left_with_a_background_command(
         baseline: Default::default(),
         hub_url: String::new(),
         git_token: String::new(),
+        git_proxy: None,
         hub: hub_tx,
         sync: None,
         spec: StartSpec {
