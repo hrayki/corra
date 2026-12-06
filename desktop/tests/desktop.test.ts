@@ -367,6 +367,38 @@ test("local socket client speaks native AppRequest and HubToApp messages", async
   }
 });
 
+test("a window loaded later gets the runner's current threads, not the ones from when the socket connected", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
+  const sockPath = path.join(dir, "local.sock");
+  const threads: { id: string }[] = [];
+  const server = net.createServer((socket) => {
+    socket.write(
+      JSON.stringify({
+        t: "snapshot",
+        projects: [{ id: "p1" }],
+        machines: [{ id: "m1" }],
+        threads: [...threads],
+      }) + "\n",
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+  const client = new LocalSocketClient(sockPath);
+  client.start();
+  try {
+    for (let i = 0; i < 150 && !client.lastSnapshot; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.deepEqual(client.lastSnapshot?.threads, []);
+    threads.push({ id: "t1" });
+    const snap = await client.snapshot();
+    assert.deepEqual(snap?.threads, [{ id: "t1" }]);
+  } finally {
+    client.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("service unit generators and one-click computer pairing write decoupled runner config", async () => {
   const unit = renderSystemdUnit({
     runnerBinary: "/usr/local/bin/corra-runner",
