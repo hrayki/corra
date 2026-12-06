@@ -1,0 +1,244 @@
+import fs from "node:fs";
+import path from "node:path";
+import { BrowserWindow, app, protocol, session, shell } from "electron";
+import type { ConfigStore } from "./config.ts";
+import { hubPartition } from "./config.ts";
+import {
+  CORRA_APP_SCHEME,
+  handleCorraAppRequest,
+  isAllowedExternalUrl,
+  resolveStartTarget,
+} from "./protocol.ts";
+
+export function registerCorraAppScheme(): void {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: CORRA_APP_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+      },
+    },
+  ]);
+}
+
+export class WindowManager {
+  private mainWindow: BrowserWindow | null = null;
+  private popouts = new Map<string, BrowserWindow>();
+  private activeThreadId: string | null = null;
+  private quitting = false;
+  private readonly config: ConfigStore;
+  private readonly preloadPath: string;
+  private readonly registeredPartitions = new Set<string>();
+
+  constructor(config: ConfigStore, preloadPath: string) {
+    this.config = config;
+    this.preloadPath = preloadPath;
+  }
+
+  markQuitting(): void {
+    this.quitting = true;
+  }
+
+  setActiveThread(id: string | null): void {
+    this.activeThreadId = id;
+  }
+
+  currentFocus(): { windowFocused: boolean; activeThreadId: string | null } {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (!focused) return { windowFocused: false, activeThreadId: null };
+    for (const [threadId, win] of this.popouts) {
+      if (win === focused)
+        return { windowFocused: true, activeThreadId: threadId };
+    }
+    return {
+      windowFocused: focused === this.mainWindow,
+      activeThreadId: this.activeThreadId,
+    };
+  }
+
+  private packagedWebDir(): string {
+    const appPath = app.getAppPath();
+    const candidates = [
+      path.join(appPath, "web"),
+      path.join(path.dirname(appPath), "web"),
+      path.join(process.resourcesPath, "web"),
+      path.resolve(appPath, "..", "web", "dist"),
+    ];
+    for (const dir of candidates) {
+      if (fs.existsSync(path.join(dir, "index.html"))) return dir;
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  private partition(): string {
+    const active = this.config.activeHub();
+    return active ? hubPartition(active.id) : "persist:hub-default";
+  }
+
+  private ensureProtocolForPartition(partition: string): void {
+    if (this.registeredPartitions.has(partition)) return;
+    this.registeredPartitions.add(partition);
+    const ses = session.fromPartition(partition);
+    ses.protocol.handle(CORRA_APP_SCHEME, (req) =>
+      handleCorraAppRequest(req, {
+        webDir: () => this.packagedWebDir(),
+        activeHubUrl: () => this.config.activeHub()?.url ?? null,
+      }),
+    );
+  }
+
+  private configureSecurity(win: BrowserWindow): void {
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (isAllowedExternalUrl(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: "deny" };
+    });
+  }
+
+  private loadTarget(win: BrowserWindow, hash?: string): void {
+    const target = resolveStartTarget({
+      devUrl: process.env.CORRA_DESKTOP_URL,
+      hash,
+    });
+    void win.loadURL(target);
+  }
+
+  createMain(): BrowserWindow {
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      return this.mainWindow;
+    }
+    const partition = this.partition();
+    this.ensureProtocolForPartition(partition);
+    const saved = this.config.get().windowBounds;
+    const win = new BrowserWindow({
+      width: saved?.width ?? 1280,
+      height: saved?.height ?? 840,
+      x: saved?.x,
+      y: saved?.y,
+      minWidth: 760,
+      minHeight: 540,
+      title: "Corra",
+      show: false,
+      webPreferences: {
+        preload: this.preloadPath,
+        partition,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    this.configureSecurity(win);
+    win.once("ready-to-show", () => win.show());
+    win.on("close", (e) => {
+      if (!this.quitting && this.config.get().closeToTray) {
+        e.preventDefault();
+        win.hide();
+        return;
+      }
+      const b = win.getBounds();
+      this.config.update({
+        windowBounds: { x: b.x, y: b.y, width: b.width, height: b.height },
+      });
+    });
+    win.on("closed", () => {
+      this.mainWindow = null;
+    });
+    this.mainWindow = win;
+    this.loadTarget(win);
+    return win;
+  }
+
+  showOrFocus(): BrowserWindow {
+    const win = this.createMain();
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return win;
+  }
+
+  toggle(): void {
+    if (
+      this.mainWindow &&
+      !this.mainWindow.isDestroyed() &&
+      this.mainWindow.isVisible() &&
+      this.mainWindow.isFocused()
+    ) {
+      this.mainWindow.hide();
+      return;
+    }
+    this.showOrFocus();
+  }
+
+  navigate(hash: string): void {
+    const win = this.showOrFocus();
+    win.webContents.send("corra:navigate", hash);
+  }
+
+  reloadForActiveHub(): void {
+    for (const win of this.popouts.values()) {
+      if (!win.isDestroyed()) win.close();
+    }
+    this.popouts.clear();
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      const bounds = this.mainWindow.getBounds();
+      this.config.update({ windowBounds: bounds });
+      const old = this.mainWindow;
+      this.mainWindow = null;
+      const prevCloseToTray = this.config.get().closeToTray;
+      this.config.update({ closeToTray: false });
+      old.destroy();
+      this.config.update({ closeToTray: prevCloseToTray });
+    }
+    this.showOrFocus();
+  }
+
+  openThreadPopout(threadId: string): BrowserWindow {
+    const existing = this.popouts.get(threadId);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return existing;
+    }
+    const partition = this.partition();
+    this.ensureProtocolForPartition(partition);
+    const win = new BrowserWindow({
+      width: 960,
+      height: 760,
+      minWidth: 540,
+      minHeight: 440,
+      title: "Corra",
+      webPreferences: {
+        preload: this.preloadPath,
+        partition,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      },
+    });
+    this.configureSecurity(win);
+    win.on("closed", () => {
+      this.popouts.delete(threadId);
+    });
+    this.popouts.set(threadId, win);
+    this.loadTarget(win, `#/t/${encodeURIComponent(threadId)}`);
+    return win;
+  }
+
+  broadcast(channel: string, payload: unknown): void {
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send(channel, payload);
+    }
+    for (const win of this.popouts.values()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    }
+  }
+}

@@ -2,6 +2,8 @@
 /.dev
 node_modules
 /web/dist
+/desktop/dist
+/desktop/release
 /apps/app/src-tauri/target
 /apps/app/src-tauri/gen/schemas
 /apps/app/node_modules

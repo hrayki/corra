@@ -1,4 +1,5 @@
 import { persistDrafts } from './drafts'
+import { desktop } from './desktop'
 
 const RELOADED = 'corra:reloaded-at'
 
@@ -21,6 +22,7 @@ export function reloadForUpdate(): boolean {
 }
 
 export function checkBuild(theirs: string | undefined) {
+  if (desktop()) return
   if (own && theirs && own !== theirs) reloadForUpdate()
 }
 

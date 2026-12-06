@@ -55,7 +55,8 @@ export async function refreshChanges(thread: string) {
   if (inFlight.has(thread)) return
   inFlight.add(thread)
   try {
-    const repos = await call<RepoChanges[]>({ op: 'changes', thread })
+    const raw = await call<RepoChanges[]>({ op: 'changes', thread })
+    const repos = Array.isArray(raw) ? raw : []
     const v: Changes = { repos, at: Date.now() }
     setChanges(thread, v)
     const b = repos.find((r) => r.branch)

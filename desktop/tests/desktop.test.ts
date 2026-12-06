@@ -1,0 +1,647 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  ConfigStore,
+  SecretBox,
+  hubPartition,
+  normalizeHubUrl,
+} from "../src/main/config.ts";
+import { LocalSocketClient } from "../src/main/localSocket.ts";
+import {
+  CORRA_APP_ORIGIN,
+  handleCorraAppRequest,
+  resolveStartTarget,
+  resolveStaticAsset,
+} from "../src/main/protocol.ts";
+import {
+  pairThisComputer,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+} from "../src/main/service.ts";
+import {
+  DesktopUpdater,
+  assetName,
+  compareUrl,
+  isNewer,
+  relaunchOptions,
+  supportsMlDsa87,
+  validVersion,
+  verifyReleaseSignature,
+  verifySha256Sums,
+} from "../src/main/updater.ts";
+import {
+  applyWaylandFlags,
+  parseCliTrigger,
+  parseCorraUrl,
+} from "../src/main/wayland.ts";
+
+function makeTestReleaseKeys() {
+  const ec = crypto.generateKeyPairSync("ec", { namedCurve: "secp384r1" });
+  const ecSpki = ec.publicKey.export({ type: "spki", format: "der" });
+  const p384Raw = ecSpki.subarray(ecSpki.length - 97);
+
+  let mldsaRaw: Buffer;
+  let signPq: (payload: Buffer) => Buffer;
+  if (supportsMlDsa87()) {
+    const pq = crypto.generateKeyPairSync("ml-dsa-87" as never);
+    const pqSpki = pq.publicKey.export({ type: "spki", format: "der" });
+    mldsaRaw = pqSpki.subarray(pqSpki.length - 2592);
+    signPq = (payload) => crypto.sign(null, payload, pq.privateKey);
+  } else {
+    mldsaRaw = Buffer.alloc(2592, 7);
+    signPq = () => Buffer.alloc(4627, 9);
+  }
+
+  const pubKeyJson = JSON.stringify({
+    version: 1,
+    mldsa87: mldsaRaw.toString("base64"),
+    p384: p384Raw.toString("base64"),
+  });
+
+  const sign = (sumsBytes: Buffer): Buffer => {
+    const payload = Buffer.concat([
+      Buffer.from("corra-release-v1\n", "utf8"),
+      sumsBytes,
+    ]);
+    const p384Sig = crypto.sign("sha384", payload, ec.privateKey);
+    const pqSig = signPq(payload);
+    return Buffer.from(
+      JSON.stringify({
+        version: 1,
+        mldsa87: pqSig.toString("base64"),
+        p384: p384Sig.toString("base64"),
+      }),
+      "utf8",
+    );
+  };
+
+  return { pubKeyJson, sign };
+}
+
+test("wayland flags apply on linux and cli triggers parse deep links and flags", () => {
+  const linuxFlags: [string, string | undefined][] = [];
+  applyWaylandFlags((k, v) => linuxFlags.push([k, v]), "linux");
+  assert.ok(
+    linuxFlags.some(([k, v]) => k === "ozone-platform-hint" && v === "auto"),
+  );
+  assert.ok(
+    linuxFlags.some(
+      ([k, v]) =>
+        k === "enable-features" && v?.includes("WaylandWindowDecorations"),
+    ),
+  );
+
+  const macFlags: [string, string | undefined][] = [];
+  applyWaylandFlags((k, v) => macFlags.push([k, v]), "darwin");
+  assert.equal(macFlags.length, 0);
+
+  assert.deepEqual(parseCliTrigger(["corra-desktop", "--toggle"]), {
+    kind: "toggle",
+  });
+  assert.deepEqual(parseCliTrigger(["corra-desktop", "--new-thread"]), {
+    kind: "navigate",
+    hash: "#/new",
+  });
+  assert.deepEqual(parseCliTrigger(["corra-desktop", "--focus-waiting"]), {
+    kind: "focus_waiting",
+  });
+  assert.deepEqual(parseCliTrigger(["corra-desktop", "--thread", "abc-123"]), {
+    kind: "navigate",
+    hash: "#/t/abc-123",
+  });
+  assert.deepEqual(parseCorraUrl("corra://t/thread-9"), {
+    kind: "navigate",
+    hash: "#/t/thread-9",
+  });
+  assert.deepEqual(
+    parseCorraUrl("corra://pair?hub=https%3A%2F%2Fhub.test&code=ABCD1234"),
+    {
+      kind: "pair",
+      hub: "https://hub.test",
+      code: "ABCD1234",
+    },
+  );
+});
+
+test("config store manages multiple hubs with isolated partitions and secret box falls back cleanly", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
+  try {
+    const store = new ConfigStore(dir);
+    assert.equal(store.activeHub(), null);
+
+    const h1 = store.addHub({
+      name: "Work",
+      url: "https://work.example.test/",
+    });
+    const h2 = store.addHub({ name: "Home", url: "https://home.example.test" });
+    assert.equal(h1.url, "https://work.example.test");
+    assert.equal(store.activeHub()?.id, h2.id);
+    assert.notEqual(hubPartition(h1.id), hubPartition(h2.id));
+    assert.ok(hubPartition(h1.id).startsWith("persist:hub-"));
+
+    store.switchHub(h1.id);
+    const reloaded = new ConfigStore(dir);
+    assert.equal(reloaded.activeHub()?.id, h1.id);
+    assert.equal(reloaded.listHubs().length, 2);
+
+    assert.throws(() => normalizeHubUrl("ftp://invalid.test"));
+
+    const encryptedBox = new SecretBox(dir, {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(`enc:${s}`, "utf8"),
+      decryptString: (b) => b.toString("utf8").replace(/^enc:/, ""),
+    });
+    assert.equal(encryptedBox.usingKeyring(), true);
+    assert.deepEqual(encryptedBox.set("tok", "super-secret"), {
+      encrypted: true,
+    });
+    assert.equal(encryptedBox.get("tok"), "super-secret");
+    assert.equal(fs.statSync(encryptedBox.filePath).mode & 0o777, 0o600);
+
+    const fallbackBox = new SecretBox(dir, {
+      isEncryptionAvailable: () => false,
+      encryptString: () => {
+        throw new Error("no keyring");
+      },
+      decryptString: () => {
+        throw new Error("no keyring");
+      },
+    });
+    assert.equal(fallbackBox.usingKeyring(), false);
+    assert.deepEqual(fallbackBox.set("plain", "value-123"), {
+      encrypted: false,
+    });
+    assert.equal(fallbackBox.get("plain"), "value-123");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("corra-app protocol serves bundled UI safely and proxies hub auth requests", async () => {
+  assert.equal(resolveStartTarget({}), `${CORRA_APP_ORIGIN}/`);
+  assert.equal(
+    resolveStartTarget({ hash: "#/t/abc" }),
+    `${CORRA_APP_ORIGIN}/#/t/abc`,
+  );
+  assert.equal(
+    resolveStartTarget({ devUrl: "http://127.0.0.1:5173/", hash: "#/new" }),
+    "http://127.0.0.1:5173/#/new",
+  );
+
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-web-"));
+  try {
+    fs.mkdirSync(path.join(webDir, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
+    fs.writeFileSync(
+      path.join(webDir, "assets", "app.js"),
+      "console.log('hi')",
+    );
+
+    assert.equal(
+      resolveStaticAsset(webDir, "/assets/app.js")?.contentType,
+      "text/javascript; charset=utf-8",
+    );
+    assert.equal(resolveStaticAsset(webDir, "/../../etc/passwd"), null);
+    assert.equal(
+      resolveStaticAsset(webDir, "/unknown/route")?.filePath,
+      path.join(webDir, "index.html"),
+    );
+
+    const idxRes = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/`),
+      { webDir: () => webDir, activeHubUrl: () => null },
+    );
+    assert.equal(idxRes.status, 200);
+    assert.equal(await idxRes.text(), "<html>ok</html>");
+
+    const noHub = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/state`),
+      { webDir: () => webDir, activeHubUrl: () => null },
+    );
+    assert.equal(noHub.status, 503);
+
+    const proxied = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/state`, {
+        headers: { authorization: "Bearer cs_tok" },
+      }),
+      {
+        webDir: () => webDir,
+        activeHubUrl: () => "https://hub.example.test",
+        fetchImpl: async (input, init) => {
+          assert.equal(String(input), "https://hub.example.test/auth/state");
+          assert.equal(
+            new Headers(init?.headers).get("authorization"),
+            "Bearer cs_tok",
+          );
+          return new Response(JSON.stringify({ signed_in: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      },
+    );
+    assert.equal(proxied.status, 200);
+    assert.deepEqual(await proxied.json(), { signed_in: true });
+
+    const offline = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/auth/state`),
+      {
+        webDir: () => webDir,
+        activeHubUrl: () => "https://hub.example.test",
+        fetchImpl: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      },
+    );
+    assert.equal(offline.status, 502);
+  } finally {
+    fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+test("local socket client speaks native AppRequest and HubToApp messages", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
+  const sockPath = path.join(dir, "local.sock");
+  const server = net.createServer((socket) => {
+    socket.write(
+      JSON.stringify({
+        t: "snapshot",
+        projects: [{ id: "p1", name: "This computer" }],
+        machines: [{ id: "m1", name: "workstation", connected: true }],
+        threads: [],
+        local_unsynced: 2,
+      }) + "\n",
+    );
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl = buf.indexOf("\n");
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) {
+          const req = JSON.parse(line) as { id: number; op: string };
+          if (req.op === "list_folders") {
+            socket.write(
+              JSON.stringify({
+                t: "reply",
+                id: req.id,
+                ok: {
+                  entries: [
+                    { name: "repo", path: "/home/u/repo", is_git: true },
+                  ],
+                },
+              }) + "\n",
+            );
+            socket.write(
+              JSON.stringify({
+                t: "thread",
+                thread: { id: "t1", title: "Local work" },
+              }) + "\n",
+            );
+          } else {
+            socket.write(
+              JSON.stringify({ t: "reply", id: req.id, err: "unknown op" }) +
+                "\n",
+            );
+          }
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+
+  const client = new LocalSocketClient(sockPath);
+  const messages: Record<string, unknown>[] = [];
+  const connEvents: boolean[] = [];
+  client.on("message", (m) => messages.push(m));
+  client.on("connected", (up) => connEvents.push(up));
+  client.start();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("did not receive snapshot")),
+        3000,
+      );
+      const check = () => {
+        if (client.connected && client.lastSnapshot) {
+          clearTimeout(timer);
+          resolve();
+        } else {
+          setTimeout(check, 20);
+        }
+      };
+      check();
+    });
+
+    assert.equal(client.lastSnapshot?.t, "snapshot");
+    assert.deepEqual(connEvents, [true]);
+
+    const res = await client.call<{ entries: { name: string }[] }>({
+      op: "list_folders",
+      machine: "m1",
+    });
+    assert.equal(res.entries[0]?.name, "repo");
+    await assert.rejects(() => client.call({ op: "bad_op" }), /unknown op/);
+    assert.ok(messages.some((m) => m.t === "thread"));
+  } finally {
+    client.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("service unit generators and one-click computer pairing write decoupled runner config", async () => {
+  const unit = renderSystemdUnit({
+    runnerBinary: "/usr/local/bin/corra-runner",
+    hubUrl: "https://hub.example.test",
+    tokenFile: "/home/user/.config/corra/token",
+    socketPath: "/home/user/.corra/local.sock",
+  });
+  assert.ok(unit.includes("Restart=always"));
+  assert.ok(unit.includes("KillMode=process"));
+  assert.ok(unit.includes("--local-socket /home/user/.corra/local.sock"));
+
+  const plist = renderLaunchdPlist({
+    runnerBinary: "/usr/local/bin/corra-runner",
+    hubUrl: "https://hub.example.test",
+    tokenFile: "/Users/user/.config/corra/token",
+    socketPath: "/Users/user/.corra/local.sock",
+  });
+  assert.ok(plist.includes("<key>KeepAlive</key>"));
+  assert.ok(plist.includes("<string>--local-socket</string>"));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-pair-"));
+  try {
+    const tokenFile = path.join(dir, "token");
+    const calls: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/auth/pair/machine")) {
+        return new Response(
+          JSON.stringify({
+            code: "WXYZ2345",
+            expires_in: 600,
+            hub_url: "https://hub.example.test",
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      if (url.endsWith("/pair/machine")) {
+        return new Response(
+          JSON.stringify({
+            machine_id: "00000000-0000-4000-8000-000000000001",
+            name: "devbox",
+            token: "cm_test_secret_token",
+            hub_url: "https://hub.example.test",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const res = await pairThisComputer(
+      {
+        hubUrl: "https://hub.example.test",
+        sessionToken: "cs_sess",
+        name: "devbox",
+      },
+      { tokenFile, installService: false, fetchImpl: fakeFetch },
+    );
+    assert.equal(res.machineId, "00000000-0000-4000-8000-000000000001");
+    assert.equal(res.name, "devbox");
+    assert.equal(fs.readFileSync(tokenFile, "utf8"), "cm_test_secret_token");
+    assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
+    assert.deepEqual(calls, [
+      "https://hub.example.test/auth/pair/machine",
+      "https://hub.example.test/pair/machine",
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("release signature verification enforces hybrid P-384 and ML-DSA-87 signatures", () => {
+  const { pubKeyJson, sign } = makeTestReleaseKeys();
+  const sums = Buffer.from(
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  corra-desktop-linux-x64.tar.gz\n",
+    "utf8",
+  );
+  const sig = sign(sums);
+
+  verifyReleaseSignature(pubKeyJson, sums, sig);
+
+  assert.throws(
+    () =>
+      verifyReleaseSignature(
+        pubKeyJson,
+        Buffer.concat([sums, Buffer.from(" ", "utf8")]),
+        sig,
+      ),
+    /signature check failed/,
+  );
+
+  const parsedSig = JSON.parse(sig.toString("utf8")) as {
+    version: number;
+    p384: string;
+    mldsa87: string;
+  };
+  const badP384 = Buffer.from(parsedSig.p384, "base64");
+  badP384[badP384.length - 1] ^= 0xff;
+  assert.throws(
+    () =>
+      verifyReleaseSignature(
+        pubKeyJson,
+        sums,
+        Buffer.from(
+          JSON.stringify({ ...parsedSig, p384: badP384.toString("base64") }),
+        ),
+      ),
+    /P-384/,
+  );
+
+  if (supportsMlDsa87()) {
+    const badPq = Buffer.from(parsedSig.mldsa87, "base64");
+    badPq[10] ^= 0xff;
+    assert.throws(
+      () =>
+        verifyReleaseSignature(
+          pubKeyJson,
+          sums,
+          Buffer.from(
+            JSON.stringify({ ...parsedSig, mldsa87: badPq.toString("base64") }),
+          ),
+        ),
+      /ML-DSA-87/,
+    );
+  }
+
+  const other = makeTestReleaseKeys();
+  assert.throws(
+    () => verifyReleaseSignature(other.pubKeyJson, sums, sig),
+    /signature check failed/,
+  );
+});
+
+test("desktop updater checks, verifies signed tarball, swaps atomically, and rejects tampered downloads", async () => {
+  assert.equal(validVersion("2026.12.06-120000-abcdef1"), true);
+  assert.equal(validVersion("../evil"), false);
+  assert.equal(
+    isNewer("2026.12.06-120000-abcdef1", "2026.12.05-120000-1234567"),
+    true,
+  );
+  assert.equal(
+    isNewer("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
+    false,
+  );
+  assert.equal(
+    compareUrl("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
+    "https://github.com/hrayki/corra/compare/1234567...abcdef1",
+  );
+  assert.equal(assetName("linux", "x64"), "corra-desktop-linux-x64.tar.gz");
+  assert.equal(
+    assetName("darwin", "arm64"),
+    "corra-desktop-darwin-arm64.tar.gz",
+  );
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-upd-"));
+  const installDir = path.join(dir, "desktop");
+  const payloadDir = path.join(dir, "payload");
+  const tarPath = path.join(dir, "corra-desktop-linux-x64.tar.gz");
+
+  fs.mkdirSync(installDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "VERSION"),
+    "2026.12.05-100000-1111111\n",
+  );
+  fs.writeFileSync(path.join(installDir, "marker.txt"), "old-build");
+
+  fs.mkdirSync(payloadDir, { recursive: true });
+  fs.writeFileSync(path.join(payloadDir, "marker.txt"), "new-build");
+  execFileSync("tar", ["-czf", tarPath, "-C", payloadDir, "."]);
+
+  const tarBytes = fs.readFileSync(tarPath);
+  const tarSha = crypto.createHash("sha256").update(tarBytes).digest("hex");
+  const nextVersion = "2026.12.06-120000-2222222";
+  const sumsBytes = Buffer.from(
+    `${tarSha}  corra-desktop-linux-x64.tar.gz\n`,
+    "utf8",
+  );
+  verifySha256Sums(
+    sumsBytes.toString("utf8"),
+    "corra-desktop-linux-x64.tar.gz",
+    tarSha,
+  );
+
+  const { pubKeyJson, sign } = makeTestReleaseKeys();
+  const sigBytes = sign(sumsBytes);
+
+  let tamperTar = false;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/latest/download/VERSION") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${nextVersion}\n`);
+      return;
+    }
+    if (req.url === `/download/${nextVersion}/SHA256SUMS`) {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(sumsBytes);
+      return;
+    }
+    if (req.url === `/download/${nextVersion}/SHA256SUMS.sig`) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(sigBytes);
+      return;
+    }
+    if (req.url === `/download/${nextVersion}/corra-desktop-linux-x64.tar.gz`) {
+      const body = tamperTar ? Buffer.from("corrupted") : tarBytes;
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-length": String(body.length),
+      });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const releasesUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    let relaunched = 0;
+    const updater = new DesktopUpdater({
+      installDir,
+      releasesUrl,
+      pubKeyJson,
+      requireSigned: true,
+      platform: "linux",
+      arch: "x64",
+      onRelaunch: () => {
+        relaunched++;
+      },
+    });
+
+    const checked = await updater.check();
+    assert.equal(checked.status, "available");
+    assert.equal(checked.availableVersion, nextVersion);
+    assert.equal(
+      checked.changesUrl,
+      "https://github.com/hrayki/corra/compare/1111111...2222222",
+    );
+
+    tamperTar = true;
+    const failed = await updater.install();
+    assert.equal(failed.status, "error");
+    assert.match(failed.error ?? "", /SHA-256 mismatch/);
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+      "old-build",
+    );
+    assert.equal(relaunched, 0);
+
+    tamperTar = false;
+    const done = await updater.install();
+    assert.equal(done.status, "restarting");
+    assert.equal(done.currentVersion, nextVersion);
+    assert.equal(relaunched, 1);
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+      "new-build",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "VERSION"), "utf8").trim(),
+      nextVersion,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(`${installDir}.prev`, "marker.txt"), "utf8"),
+      "old-build",
+    );
+
+    const launcher = path.join(installDir, "corra-desktop");
+    fs.writeFileSync(launcher, "#!/usr/bin/env bash\n");
+    assert.deepEqual(
+      relaunchOptions(installDir, ["/old/electron", installDir, "--toggle"]),
+      { execPath: launcher, args: ["--toggle"] },
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

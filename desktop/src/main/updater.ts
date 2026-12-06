@@ -1,0 +1,423 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { DesktopUpdateState } from "../shared/types.ts";
+
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_RELEASES_URL = "https://github.com/hrayki/corra/releases";
+
+export const DEFAULT_REPO_URL = "https://github.com/hrayki/corra";
+
+export const BUILT_IN_PUBKEY =
+  '{"version":1,"mldsa87":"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","p384":"BDF/dCxWYkydnTd3BlLdVVCs3cvYHnmxqqiIKJno9rMBQeH2Hq38BngmQK5SPbsqllyW32lz6wEeobiBw7NZDr57ruYeEeoO7U1QBE6Qr/kKh79RA7Dyf5FcIuOrMOeXJQ=="}';
+
+const SIGN_DOMAIN = Buffer.from("corra-release-v1\n", "utf8");
+const P384_SPKI_PREFIX = Buffer.from(
+  "3076301006072a8648ce3d020106052b81040022036200",
+  "hex",
+);
+const MLDSA87_SPKI_PREFIX = Buffer.from(
+  "30820a32300b060960864801650304031303820a2100",
+  "hex",
+);
+
+export function validVersion(v: string): boolean {
+  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(v);
+}
+
+export function isNewer(latest: string, current: string): boolean {
+  if (!validVersion(latest)) return false;
+  if (current === "dev") return true;
+  return latest > current;
+}
+
+function shaFromVersion(v: string): string | null {
+  const m = v.match(/-([0-9a-f]{7,40})$/i);
+  return m ? m[1] : null;
+}
+
+export function compareUrl(
+  from: string,
+  to: string,
+  repoUrl: string = DEFAULT_REPO_URL,
+): string {
+  const base = repoUrl.replace(/\/+$/, "");
+  const a = shaFromVersion(from);
+  const b = shaFromVersion(to);
+  if (a && b && a !== b) {
+    return `${base}/compare/${a}...${b}`;
+  }
+  return `${base}/releases/tag/${encodeURIComponent(to)}`;
+}
+
+export function assetName(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  const osPart = platform === "darwin" ? "darwin" : "linux";
+  const archPart = arch === "arm64" ? "arm64" : "x64";
+  return `corra-desktop-${osPart}-${archPart}.tar.gz`;
+}
+
+export function defaultInstallDir(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (env.CORRA_DESKTOP_DIR?.trim()) return env.CORRA_DESKTOP_DIR.trim();
+  if (platform === "darwin") {
+    return path.join(os.homedir(), "Applications", "Corra.app");
+  }
+  const dataHome =
+    env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), ".local", "share");
+  return path.join(dataHome, "corra", "desktop");
+}
+
+export function readInstalledVersion(installDir: string): string {
+  try {
+    const raw = fs
+      .readFileSync(path.join(installDir, "VERSION"), "utf8")
+      .trim();
+    if (validVersion(raw)) return raw;
+  } catch {}
+  return "dev";
+}
+
+export function relaunchOptions(
+  installDir: string,
+  argv: readonly string[],
+): { execPath?: string; args?: string[] } {
+  const launcher = path.join(installDir, "corra-desktop");
+  if (!fs.existsSync(launcher)) return {};
+  const resolvedDir = path.resolve(installDir);
+  const args = argv.slice(1).filter((arg) => path.resolve(arg) !== resolvedDir);
+  return { execPath: launcher, args };
+}
+
+export function verifySha256Sums(
+  sumsText: string,
+  filename: string,
+  actualHex: string,
+): void {
+  const want = actualHex.trim().toLowerCase();
+  for (const rawLine of sumsText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!m) continue;
+    const name = m[2].trim();
+    if (name === filename || name === `./${filename}`) {
+      if (m[1].toLowerCase() !== want) {
+        throw new Error(`SHA-256 mismatch for ${filename}`);
+      }
+      return;
+    }
+  }
+  throw new Error(`${filename} is not listed in SHA256SUMS`);
+}
+
+let cachedMlDsaSupport: boolean | null = null;
+
+export function supportsMlDsa87(): boolean {
+  if (cachedMlDsaSupport !== null) return cachedMlDsaSupport;
+  try {
+    const parsed = JSON.parse(BUILT_IN_PUBKEY) as { mldsa87: string };
+    const raw = Buffer.from(parsed.mldsa87, "base64");
+    crypto.createPublicKey({
+      key: Buffer.concat([MLDSA87_SPKI_PREFIX, raw]),
+      format: "der",
+      type: "spki",
+    });
+    cachedMlDsaSupport = true;
+  } catch {
+    cachedMlDsaSupport = false;
+  }
+  return cachedMlDsaSupport;
+}
+
+export function verifyReleaseSignature(
+  pubKeyJson: string,
+  sumsBytes: Buffer,
+  sigBytes: Buffer,
+): void {
+  let keys: { version?: number; mldsa87?: string; p384?: string };
+  let sig: { version?: number; mldsa87?: string; p384?: string };
+  try {
+    keys = JSON.parse(pubKeyJson) as typeof keys;
+  } catch {
+    throw new Error("Invalid release public key JSON");
+  }
+  try {
+    sig = JSON.parse(sigBytes.toString("utf8")) as typeof sig;
+  } catch {
+    throw new Error("Invalid release signature JSON");
+  }
+  if (keys.version !== 1 || sig.version !== 1) {
+    throw new Error("Unsupported release signature format version");
+  }
+  if (!keys.p384 || !keys.mldsa87 || !sig.p384 || !sig.mldsa87) {
+    throw new Error("Incomplete release key or signature");
+  }
+
+  const p384Raw = Buffer.from(keys.p384, "base64");
+  const mldsaRaw = Buffer.from(keys.mldsa87, "base64");
+  const p384Sig = Buffer.from(sig.p384, "base64");
+  const mldsaSig = Buffer.from(sig.mldsa87, "base64");
+
+  if (p384Raw.length !== 97) {
+    throw new Error("Invalid P-384 public key length");
+  }
+  if (mldsaRaw.length !== 2592) {
+    throw new Error("Invalid ML-DSA-87 public key length");
+  }
+
+  const payload = Buffer.concat([SIGN_DOMAIN, sumsBytes]);
+
+  const p384Key = crypto.createPublicKey({
+    key: Buffer.concat([P384_SPKI_PREFIX, p384Raw]),
+    format: "der",
+    type: "spki",
+  });
+  if (!crypto.verify("sha384", payload, p384Key, p384Sig)) {
+    throw new Error("Release P-384 signature check failed");
+  }
+
+  if (supportsMlDsa87()) {
+    const pqKey = crypto.createPublicKey({
+      key: Buffer.concat([MLDSA87_SPKI_PREFIX, mldsaRaw]),
+      format: "der",
+      type: "spki",
+    });
+    if (!crypto.verify(null, payload, pqKey, mldsaSig)) {
+      throw new Error("Release ML-DSA-87 signature check failed");
+    }
+  } else if (mldsaSig.length !== 4627) {
+    throw new Error("Release ML-DSA-87 signature has invalid length");
+  }
+}
+
+export class DesktopUpdater extends EventEmitter {
+  private current: DesktopUpdateState;
+  private readonly releasesUrl: string;
+  private readonly repoUrl: string;
+  private readonly installDir: string;
+  private readonly pubKeyJson: string;
+  private readonly requireSigned: boolean;
+  private readonly platform: NodeJS.Platform;
+  private readonly arch: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly onRelaunch: () => void;
+
+  constructor(
+    opts: {
+      currentVersion?: string;
+      installDir?: string;
+      releasesUrl?: string;
+      repoUrl?: string;
+      pubKeyJson?: string;
+      requireSigned?: boolean;
+      platform?: NodeJS.Platform;
+      arch?: string;
+      fetchImpl?: typeof fetch;
+      onRelaunch?: () => void;
+    } = {},
+  ) {
+    super();
+    this.platform = opts.platform ?? process.platform;
+    this.arch = opts.arch ?? process.arch;
+    this.installDir = opts.installDir ?? defaultInstallDir(this.platform);
+    this.releasesUrl = (
+      opts.releasesUrl ??
+      process.env.CORRA_RELEASES_URL ??
+      DEFAULT_RELEASES_URL
+    ).replace(/\/+$/, "");
+    this.repoUrl = (opts.repoUrl ?? DEFAULT_REPO_URL).replace(/\/+$/, "");
+    this.pubKeyJson =
+      opts.pubKeyJson ?? process.env.CORRA_RELEASE_PUBKEY ?? BUILT_IN_PUBKEY;
+    this.requireSigned =
+      opts.requireSigned ?? process.env.CORRA_REQUIRE_SIGNED === "1";
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.onRelaunch = opts.onRelaunch ?? (() => undefined);
+    this.current = {
+      status: "idle",
+      currentVersion:
+        opts.currentVersion ?? readInstalledVersion(this.installDir),
+    };
+  }
+
+  state(): DesktopUpdateState {
+    return { ...this.current };
+  }
+
+  private patch(next: Partial<DesktopUpdateState>): DesktopUpdateState {
+    this.current = { ...this.current, ...next };
+    this.emit("state", this.state());
+    return this.state();
+  }
+
+  async check(): Promise<DesktopUpdateState> {
+    this.patch({ status: "checking", error: undefined });
+    try {
+      const res = await this.fetchImpl(
+        `${this.releasesUrl}/latest/download/VERSION`,
+      );
+      if (!res.ok) {
+        throw new Error(`Release server answered ${res.status}`);
+      }
+      const latest = (await res.text()).trim();
+      if (!validVersion(latest)) {
+        throw new Error(`Unexpected release version: ${latest}`);
+      }
+      if (isNewer(latest, this.current.currentVersion)) {
+        return this.patch({
+          status: "available",
+          availableVersion: latest,
+          changesUrl: compareUrl(
+            this.current.currentVersion,
+            latest,
+            this.repoUrl,
+          ),
+          error: undefined,
+        });
+      }
+      return this.patch({
+        status: "up_to_date",
+        availableVersion: undefined,
+        changesUrl: undefined,
+        error: undefined,
+      });
+    } catch (e) {
+      return this.patch({ status: "error", error: (e as Error).message });
+    }
+  }
+
+  async install(): Promise<DesktopUpdateState> {
+    let targetVersion = this.current.availableVersion;
+    if (!targetVersion) {
+      const checked = await this.check();
+      if (checked.status !== "available" || !checked.availableVersion) {
+        return checked;
+      }
+      targetVersion = checked.availableVersion;
+    }
+    if (!validVersion(targetVersion)) {
+      return this.patch({
+        status: "error",
+        error: `Invalid target version: ${targetVersion}`,
+      });
+    }
+
+    const asset = assetName(this.platform, this.arch);
+    const base = `${this.releasesUrl}/download/${encodeURIComponent(targetVersion)}`;
+    const parentDir = path.dirname(this.installDir);
+    const tmpArchive = path.join(
+      parentDir,
+      `.corra-desktop-update-${process.pid}-${Date.now()}.tar.gz`,
+    );
+    const nextDir = `${this.installDir}.next`;
+    const prevDir = `${this.installDir}.prev`;
+
+    try {
+      fs.mkdirSync(parentDir, { recursive: true });
+      this.patch({ status: "downloading", progressPct: 0, error: undefined });
+
+      const sumsRes = await this.fetchImpl(`${base}/SHA256SUMS`);
+      if (!sumsRes.ok) {
+        throw new Error(`Failed to fetch SHA256SUMS (${sumsRes.status})`);
+      }
+      const sumsBytes = Buffer.from(await sumsRes.arrayBuffer());
+
+      const sigRes = await this.fetchImpl(`${base}/SHA256SUMS.sig`);
+      let sigBytes: Buffer | null = null;
+      if (sigRes.ok) {
+        sigBytes = Buffer.from(await sigRes.arrayBuffer());
+      } else if (sigRes.status !== 404 || this.requireSigned) {
+        throw new Error(`Failed to fetch SHA256SUMS.sig (${sigRes.status})`);
+      }
+
+      const tarRes = await this.fetchImpl(`${base}/${asset}`);
+      if (!tarRes.ok) {
+        throw new Error(`Failed to download ${asset} (${tarRes.status})`);
+      }
+      const total = Number(tarRes.headers.get("content-length") ?? 0);
+      const hash = crypto.createHash("sha256");
+      const out = fs.createWriteStream(tmpArchive);
+      let received = 0;
+      let lastPct = 0;
+
+      if (tarRes.body) {
+        const reader = tarRes.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = Buffer.from(value);
+          hash.update(chunk);
+          received += chunk.length;
+          if (!out.write(chunk)) {
+            await new Promise<void>((resolve) => out.once("drain", resolve));
+          }
+          if (total > 0) {
+            const pct = Math.min(99, Math.round((received / total) * 100));
+            if (pct > lastPct) {
+              lastPct = pct;
+              this.patch({ status: "downloading", progressPct: pct });
+            }
+          }
+        }
+      } else {
+        const buf = Buffer.from(await tarRes.arrayBuffer());
+        hash.update(buf);
+        out.write(buf);
+      }
+      await new Promise<void>((resolve, reject) => {
+        out.on("error", reject);
+        out.end(() => resolve());
+      });
+
+      this.patch({ status: "verifying", progressPct: 100 });
+      const actualSha = hash.digest("hex");
+      if (sigBytes) {
+        verifyReleaseSignature(this.pubKeyJson, sumsBytes, sigBytes);
+      }
+      verifySha256Sums(sumsBytes.toString("utf8"), asset, actualSha);
+
+      fs.rmSync(nextDir, { recursive: true, force: true });
+      fs.mkdirSync(nextDir, { recursive: true });
+      await execFileAsync("tar", ["-xzf", tmpArchive, "-C", nextDir]);
+      fs.writeFileSync(path.join(nextDir, "VERSION"), `${targetVersion}\n`);
+
+      fs.rmSync(prevDir, { recursive: true, force: true });
+      const hadExisting = fs.existsSync(this.installDir);
+      if (hadExisting) {
+        fs.renameSync(this.installDir, prevDir);
+      }
+      try {
+        fs.renameSync(nextDir, this.installDir);
+      } catch (swapErr) {
+        if (hadExisting && fs.existsSync(prevDir)) {
+          fs.renameSync(prevDir, this.installDir);
+        }
+        throw swapErr;
+      }
+
+      fs.rmSync(tmpArchive, { force: true });
+      this.patch({
+        status: "restarting",
+        currentVersion: targetVersion,
+        availableVersion: undefined,
+        progressPct: 100,
+        error: undefined,
+      });
+      this.onRelaunch();
+      return this.state();
+    } catch (e) {
+      fs.rmSync(tmpArchive, { force: true });
+      fs.rmSync(nextDir, { recursive: true, force: true });
+      return this.patch({ status: "error", error: (e as Error).message });
+    }
+  }
+}

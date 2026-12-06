@@ -10,7 +10,8 @@ import { CommandPalette } from './ui/CommandPalette'
 import { NewProject } from './ui/NewProject'
 import { ImportSession } from './ui/ImportSession'
 import { ProjectPage } from './ui/ProjectPage'
-import { boot, state } from './lib/store'
+import { boot, enterOfflineMode, state } from './lib/store'
+import { hubConfigured, initDesktopBridge, localConnected, localUnsynced } from './lib/desktop'
 import { route } from './lib/route'
 import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
@@ -24,7 +25,10 @@ import './lib/tooltip'
 import './lib/notify'
 
 export default function App() {
-  onMount(() => void boot())
+  onMount(() => {
+    initDesktopBridge()
+    void boot()
+  })
   return (
     <Switch>
       <Match when={state.boot === 'loading'}>
@@ -41,7 +45,7 @@ export default function App() {
         </div>
       </Match>
       <Match when={state.boot === 'signin'}>
-        <Gate onDone={() => location.reload()} />
+        <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} />
       </Match>
       <Match when={state.boot === 'ready'}>
         <Main />
@@ -53,7 +57,7 @@ export default function App() {
 function Main() {
   const r = route
   const [dragging, setDragging] = createSignal(false)
-  const offline = () => state.loaded && state.conn !== 'open'
+  const offline = () => state.loaded && hubConfigured() && state.conn !== 'open'
   return (
     <div class="flex h-full">
       <PictureViewer />
@@ -125,7 +129,12 @@ function Main() {
       </div>
       <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' }}>
         <Show when={offline()}>
-          <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">Reconnecting to the hub…</div>
+          <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">
+            <Show when={localConnected()} fallback="Reconnecting to the hub…">
+              Hub offline · local computer active
+              <Show when={localUnsynced() > 0}> · {localUnsynced()} queued to sync</Show>
+            </Show>
+          </div>
         </Show>
         <Switch>
           <Match when={r().kind === 'thread' && (r() as { id: string }).id} keyed>

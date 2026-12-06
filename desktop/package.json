@@ -1,0 +1,23 @@
+{
+  "name": "corra-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Corra desktop application",
+  "type": "module",
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "build:main": "esbuild src/main/index.ts --bundle --platform=node --format=cjs --outfile=dist/main/index.cjs --external:electron",
+    "build:preload": "esbuild src/preload/index.ts --bundle --platform=node --format=cjs --outfile=dist/preload/index.cjs --external:electron",
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm typecheck && pnpm build:main && pnpm build:preload",
+    "test": "node --test tests/",
+    "format": "prettier --write src tests"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "electron": "^45.6.1",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.1",
+    "typescript": "~5.9.3"
+  }
+}

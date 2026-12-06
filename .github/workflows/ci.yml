@@ -57,9 +57,30 @@ jobs:
       - run: go build ./...
       - run: go test ./...
 
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: latest
+      - uses: actions/setup-node@v7
+        with:
+          node-version: latest
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, web, modal-helper]
+    needs: [rust, web, modal-helper, desktop]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -92,6 +113,10 @@ jobs:
           cache-dependency-path: helpers/modal/go.sum
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: scripts/release dist
+        env:
+          CORRA_RELEASE_KEY_MLDSA87: ${{ secrets.CORRA_RELEASE_KEY_MLDSA87 }}
+          CORRA_RELEASE_KEY_P384: ${{ secrets.CORRA_RELEASE_KEY_P384 }}
+      - run: scripts/release-desktop dist
         env:
           CORRA_RELEASE_KEY_MLDSA87: ${{ secrets.CORRA_RELEASE_KEY_MLDSA87 }}
           CORRA_RELEASE_KEY_P384: ${{ secrets.CORRA_RELEASE_KEY_P384 }}
