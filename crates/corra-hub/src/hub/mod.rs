@@ -485,7 +485,6 @@ impl Hub {
         self.decorate_machine(&mut m);
         self.publish_machine(m.id);
         Ok(Some((m, token)))
->>>>>>> 5a936b6 (Add personal computer mode, ad-hoc folders, and one-time pairing)
     }
 
     pub fn going_to_sleep(&self, machine: MachineId) -> bool {

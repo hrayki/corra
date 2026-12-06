@@ -22,6 +22,8 @@ import {
 } from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
+import type { AppCall } from '../proto/AppCall'
+import type { InputPart } from '../proto/InputPart'
 import type { Thread } from '../proto/Thread'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
@@ -159,7 +161,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
       localStorage.setItem('corra_last_agent', agent())
       localStorage.setItem(lastKey(agent()), JSON.stringify({ permission_mode: settings().permission_mode }))
       const pendingFiles = input.files()
-      const createOpts = (): Parameters<typeof call<Thread>>[0] => {
+      const createOpts = (initialInput: InputPart[]): AppCall => {
         if (t.kind === 'machine') {
           const cwd = folder().trim() || '~'
           localStorage.setItem(`corra_last_folder:${t.machine.id}`, cwd)
@@ -169,7 +171,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
             cwd,
             agent: agent(),
             settings: settings(),
-            input: [],
+            input: initialInput,
           }
         }
         localStorage.setItem('corra_last_project', t.project.name)
@@ -180,12 +182,12 @@ export function NewThread(props: { project?: string; machine?: string }) {
           agent: agent(),
           machine: useFresh ? undefined : t.machine,
           settings: settings(),
-          input: [],
+          input: initialInput,
           fresh: useFresh || undefined,
         }
       }
       if (pendingFiles.length) {
-        const thread = await call<Thread>(createOpts())
+        const thread = await call<Thread>(createOpts([]))
         const saved = await uploadThreadFiles(thread.id, pendingFiles)
         const parts = input.parts(saved)
         addPending(thread.id, parts, false)
@@ -200,7 +202,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
         })
       } else {
         const parts = input.parts()
-        const thread = await call<Thread>({ ...createOpts(), input: parts })
+        const thread = await call<Thread>(createOpts(parts))
         addPending(thread.id, parts, false)
         input.clear()
         location.hash = `#/t/${thread.id}`

@@ -121,6 +121,8 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
             input: vec![InputPart::Text {
                 text: "check tests".into(),
             }],
+            fresh: None,
+            max_hours: None,
         },
     )
     .await
@@ -156,6 +158,8 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
             input: vec![InputPart::Text {
                 text: "clean up scripts".into(),
             }],
+            fresh: None,
+            max_hours: None,
         },
     )
     .await
@@ -195,6 +199,8 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
             input: vec![InputPart::Text {
                 text: "use hub token now".into(),
             }],
+            fresh: None,
+            max_hours: None,
         },
     )
     .await
@@ -240,6 +246,8 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
             cwd: Some("/tmp/bad".into()),
             settings: AgentSettings::default(),
             input: vec![InputPart::Text { text: "hi".into() }],
+            fresh: None,
+            max_hours: None,
         },
     )
     .await

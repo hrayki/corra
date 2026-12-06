@@ -39,6 +39,14 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
             kind: None,
         })
         .unwrap();
+    hub.set_machine_prefs(
+        m.id,
+        corra_hub::hub::MachinePrefs {
+            use_hub_claude: true,
+            apply_kit: false,
+        },
+    )
+    .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     hub.runners.lock().unwrap().insert(
         m.id,
