@@ -3,10 +3,13 @@ import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Trash2 from 'lucide-solid/icons/trash'
+import Copy from 'lucide-solid/icons/copy'
+import Check from 'lucide-solid/icons/check'
+import Laptop from 'lucide-solid/icons/laptop'
 import { backgroundOn, call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { agoText, clock } from '../../lib/format'
-import { machineLook, machineWord, seenAgo } from '../../lib/machines'
+import { createPairingCode, machineLook, machineWord, seenAgo, type PairingCode } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
 import { Btn, IconBtn, ProviderIcon, inputClass } from '../bits'
 import { Card, InlineConfirm, Section } from './shared'
@@ -26,6 +29,10 @@ export function MachinesTab() {
 
 function Machines() {
   const [updating, setUpdating] = createSignal<Record<string, boolean>>({})
+  const [savingPref, setSavingPref] = createSignal<Record<string, boolean>>({})
+  const [pairing, setPairing] = createSignal<PairingCode | null>(null)
+  const [pairingBusy, setPairingBusy] = createSignal(false)
+  const [copied, setCopied] = createSignal(false)
   const [error, setError] = createSignal('')
   const list = createMemo(() =>
     Object.values(state.machines)
@@ -48,6 +55,39 @@ function Machines() {
     call({ op: 'destroy_machine', machine: id }).catch((e) => {
       setError((e as Error).message)
     })
+  const togglePref = async (m: Machine, patch: { use_hub_claude?: boolean; apply_kit?: boolean }) => {
+    setError('')
+    setSavingPref((p) => ({ ...p, [m.id]: true }))
+    try {
+      await call({ op: 'update_machine', machine: m.id, ...patch })
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSavingPref((p) => ({ ...p, [m.id]: false }))
+    }
+  }
+  const startPair = async () => {
+    setError('')
+    setPairingBusy(true)
+    setCopied(false)
+    try {
+      setPairing(await createPairingCode())
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+  const copyCommand = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setError("Couldn't copy to clipboard")
+    }
+  }
+  const formattedCode = (code: string) => (code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code)
   const updateRunner = async (id: string) => {
     setError('')
     setUpdating((u) => ({ ...u, [id]: true }))
@@ -64,103 +104,168 @@ function Machines() {
       title="Machines"
       hint={
         state.conn === 'open'
-          ? 'Cloud machines sleep after 15 idle minutes with their disk kept, and wake on the next message or from the project page.'
+          ? 'Cloud machines sleep after 15 idle minutes with their disk kept. Paired computers use their own Claude login and leave local config untouched unless opted in.'
           : undefined
       }
     >
+      <Show when={state.conn === 'open'}>
+        <div class="mb-3 flex flex-wrap items-center gap-2">
+          <Btn small disabled={pairingBusy()} onClick={() => void startPair()}>
+            <Laptop size={13} />
+            {pairingBusy() ? 'Creating code…' : 'Pair a computer'}
+          </Btn>
+        </div>
+        <Show when={pairing()}>
+          {(p) => (
+            <div class="mb-3 rounded-xl border border-line bg-raised p-3.5 text-[13px]">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">One-time pairing code</div>
+                  <div class="mt-1 font-mono text-[20px] font-semibold tracking-[0.14em] text-ink">{formattedCode(p().code)}</div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <Btn small kind="ghost" onClick={() => void startPair()}>
+                    New code
+                  </Btn>
+                  <Btn small kind="ghost" onClick={() => setPairing(null)}>
+                    Done
+                  </Btn>
+                </div>
+              </div>
+              <div class="mt-2.5 flex items-center gap-2 rounded-lg border border-line bg-panel px-2.5 py-2">
+                <code class="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] whitespace-nowrap text-ink">{p().command}</code>
+                <button
+                  type="button"
+                  aria-label="Copy pair command"
+                  onClick={() => void copyCommand(p().command)}
+                  class="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] text-mute hover:bg-ink/[0.06] hover:text-ink"
+                >
+                  <Show when={copied()} fallback={<Copy size={13} />}>
+                    <Check size={13} class="text-ok" />
+                  </Show>
+                  {copied() ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <p class="mt-2 text-[12px] text-faint">Single-use code · expires in 10 minutes.</p>
+            </div>
+          )}
+        </Show>
+      </Show>
       <Card>
         <For each={list()} fallback={<p class="px-3.5 py-3 text-[13px] text-mute">No machines yet.</p>}>
           {(m) => (
-            <div class="flex items-center gap-3 px-3.5 py-2.5">
-              <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
-                <ProviderIcon provider={m.provider} size={15} />
-              </span>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-2 text-[13.5px] font-medium">
-                  <span class="truncate">{m.name}</span>
-                  <span class={`shrink-0 text-[12px] font-medium ${machineLook(m).tone}`}>{machineWord(m)}</span>
-                  <Show when={m.ephemeral}>
-                    <span class="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mute">Temporary</span>
-                  </Show>
-                  <Show when={m.update_pending}>
-                    <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
-                  </Show>
-                </div>
-                <div class="truncate text-[12.5px] text-mute">
-                  <Show when={!gone(m)} fallback={`From ${m.provider}, no longer in corra`}>
-                    <span>{paired(m.provider) ? 'Paired' : providerLabel(m.provider)}</span>
-                    <Show when={m.project && state.projects[m.project]}>
-                      {' · '}
-                      <a href={`#/project/${m.project}`} class="underline-offset-2 hover:text-ink hover:underline">
-                        {state.projects[m.project!].name}
-                      </a>
+            <div class="px-3.5 py-2.5">
+              <div class="flex items-center gap-3">
+                <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
+                  <ProviderIcon provider={m.provider} size={15} />
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2 text-[13.5px] font-medium">
+                    <span class="truncate">{m.name}</span>
+                    <span class={`shrink-0 text-[12px] font-medium ${machineLook(m).tone}`}>{machineWord(m)}</span>
+                    <Show when={m.ephemeral}>
+                      <span class="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mute">Temporary</span>
                     </Show>
-                    <For each={extraDetail(m)}>{(part) => <> · {part}</>}</For>
-                  </Show>
+                    <Show when={m.update_pending}>
+                      <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
+                    </Show>
+                  </div>
+                  <div class="truncate text-[12.5px] text-mute">
+                    <Show when={!gone(m)} fallback={`From ${m.provider}, no longer in corra`}>
+                      <span>{paired(m.provider) ? 'Personal computer' : providerLabel(m.provider)}</span>
+                      <Show when={m.project && state.projects[m.project] && !state.projects[m.project]!.personal}>
+                        {' · '}
+                        <a href={`#/project/${m.project}`} class="underline-offset-2 hover:text-ink hover:underline">
+                          {state.projects[m.project!].name}
+                        </a>
+                      </Show>
+                      <For each={extraDetail(m)}>{(part) => <> · {part}</>}</For>
+                    </Show>
+                  </div>
                 </div>
-              </div>
-              <Show when={m.update_pending}>
-                <Show
-                  when={backgroundOn(m.id)}
-                  fallback={
-                    <Btn small disabled={!!updating()[m.id]} onClick={() => void updateRunner(m.id)}>
-                      {updating()[m.id] ? 'Updating…' : 'Update runner'}
-                    </Btn>
-                  }
-                >
+                <Show when={m.update_pending}>
+                  <Show
+                    when={backgroundOn(m.id)}
+                    fallback={
+                      <Btn small disabled={!!updating()[m.id]} onClick={() => void updateRunner(m.id)}>
+                        {updating()[m.id] ? 'Updating…' : 'Update runner'}
+                      </Btn>
+                    }
+                  >
+                    <InlineConfirm
+                      label="Update runner"
+                      confirmLabel="Stop background work and update"
+                      danger
+                      class="max-md:h-10"
+                      title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
+                      onConfirm={() => updateRunner(m.id)}
+                    />
+                  </Show>
+                </Show>
+                <Show when={!paired(m.provider) && !gone(m) && m.status !== 'destroying'}>
                   <InlineConfirm
-                    label="Update runner"
-                    confirmLabel="Stop background work and update"
+                    label="Delete"
+                    confirmLabel="Delete machine"
                     danger
                     class="max-md:h-10"
-                    title="Updating restarts the runner, which stops the commands and agents running in the background on this machine."
-                    onConfirm={() => updateRunner(m.id)}
+                    title={
+                      m.ephemeral
+                        ? 'Deletes this temporary cloud machine and its disk.'
+                        : 'Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one.'
+                    }
+                    onConfirm={() => destroy(m.id)}
                   />
                 </Show>
-              </Show>
-              <Show when={!paired(m.provider) && !gone(m) && m.status !== 'destroying'}>
-                <InlineConfirm
-                  label="Delete"
-                  confirmLabel="Delete machine"
-                  danger
-                  class="max-md:h-10"
-                  title="Deletes the machine and its saved disk. Anything not pushed is lost. The next message starts a fresh one."
-                  onConfirm={() => destroy(m.id)}
-                />
-              </Show>
-              <Show when={paired(m.provider) && !gone(m)}>
-                <InlineConfirm
-                  label="Remove"
-                  confirmLabel="Remove"
-                  danger
-                  class="max-md:h-10"
-                  title="Signs its runner out and removes it from corra. Its threads keep their history."
-                  onConfirm={() => remove(m.id)}
-                />
-              </Show>
-              <Show when={m.ephemeral && !paired(m.provider) && !gone(m)}>
-                <InlineConfirm
-                  label="Delete"
-                  confirmLabel="Delete"
-                  danger
-                  class="max-md:h-10"
-                  title="Deletes this temporary cloud machine and its disk."
-                  onConfirm={() =>
-                    call({ op: 'destroy_machine', machine: m.id }).catch((e) => {
-                      setError((e as Error).message)
-                    })
-                  }
-                />
-              </Show>
-              <Show when={gone(m)}>
-                <Btn
-                  small
-                  kind="ghost"
-                  title="Removes it from corra. Anything it left on its provider stays there."
-                  onClick={() => void call({ op: 'destroy_machine', machine: m.id })}
-                >
-                  Forget
-                </Btn>
+                <Show when={paired(m.provider) && !gone(m)}>
+                  <InlineConfirm
+                    label="Remove"
+                    confirmLabel="Remove"
+                    danger
+                    class="max-md:h-10"
+                    title="Signs its runner out and removes it from corra. Its threads keep their history."
+                    onConfirm={() => remove(m.id)}
+                  />
+                </Show>
+                <Show when={gone(m)}>
+                  <Btn
+                    small
+                    kind="ghost"
+                    title="Removes it from corra. Anything it left on its provider stays there."
+                    onClick={() => void call({ op: 'destroy_machine', machine: m.id })}
+                  >
+                    Forget
+                  </Btn>
+                </Show>
+              </div>
+              <Show when={paired(m.provider) && !gone(m) && state.conn === 'open'}>
+                <div class="mt-2.5 ml-11 flex flex-col gap-1.5 border-t border-line/60 pt-2.5 text-[12.5px]">
+                  <label class="flex cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      class="mt-0.5 accent-[var(--accent)]"
+                      disabled={!!savingPref()[m.id]}
+                      checked={m.use_hub_claude}
+                      onChange={() => void togglePref(m, { use_hub_claude: !m.use_hub_claude })}
+                    />
+                    <span>
+                      <span class="font-medium text-ink">Use hub&apos;s Claude token</span>
+                      <span class="block text-[12px] text-mute">Off uses this computer&apos;s own Claude login.</span>
+                    </span>
+                  </label>
+                  <label class="flex cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      class="mt-0.5 accent-[var(--accent)]"
+                      disabled={!!savingPref()[m.id]}
+                      checked={m.apply_kit}
+                      onChange={() => void togglePref(m, { apply_kit: !m.apply_kit })}
+                    />
+                    <span>
+                      <span class="font-medium text-ink">Apply hub setup &amp; kit</span>
+                      <span class="block text-[12px] text-mute">Off leaves ~/.claude, git remotes, and local setup untouched.</span>
+                    </span>
+                  </label>
+                </div>
               </Show>
             </div>
           )}

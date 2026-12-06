@@ -3,4 +3,4 @@ import type { AgentSettings } from "./AgentSettings";
 import type { ModelPick } from "./ModelPick";
 import type { Repo } from "./Repo";
 
-export type Project = { id: string, name: string, repos: Array<Repo>, default_machine?: string, provider: string, kind?: string, size: string, settings: AgentSettings, picks: Array<ModelPick>, path?: string, setup?: string, env: Array<string>, allow_main: boolean, trusted: boolean, created_at: number, };
+export type Project = { id: string, name: string, repos: Array<Repo>, default_machine?: string, provider: string, kind?: string, size: string, settings: AgentSettings, picks: Array<ModelPick>, path?: string, setup?: string, env: Array<string>, allow_main: boolean, trusted: boolean, personal: boolean, created_at: number, };

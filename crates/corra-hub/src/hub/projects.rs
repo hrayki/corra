@@ -84,6 +84,7 @@ impl Hub {
             env,
             allow_main: n.allow_main,
             trusted: n.trusted,
+            personal: false,
             created_at: now_ms(),
         };
         self.place_project(&mut p, Some(provider), n.kind, n.size)?;
@@ -287,12 +288,72 @@ impl Hub {
         crate::lifecycle::sleep_project(self, project).await
     }
 
+    pub fn ensure_personal_project(&self, machine: MachineId) -> Result<Project> {
+        let m = self
+            .db
+            .machine(machine)?
+            .ok_or_else(|| anyhow!("no such machine"))?;
+        if m.provider != "existing" {
+            bail!("{} is not a personal computer", m.name);
+        }
+        if matches!(
+            m.status,
+            MachineStatus::Destroyed | MachineStatus::Destroying
+        ) {
+            bail!("{} has been removed", m.name);
+        }
+        let key = format!("personal_project:{machine}");
+        if let Ok(Some(raw)) = self.db.kv_get(&key)
+            && let Ok(pid) = raw.parse::<ProjectId>()
+            && let Ok(Some(mut existing)) = self.db.project(pid)
+        {
+            existing.picks = self.picks(existing.id);
+            existing.personal = true;
+            return Ok(existing);
+        }
+        let sanitized: String = m
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = if sanitized.trim_matches('-').is_empty() {
+            "computer".to_string()
+        } else {
+            sanitized
+        };
+        let mut p = self.create_project(NewProject {
+            name: base,
+            machine: Some(machine),
+            path: Some("~".into()),
+            ..Default::default()
+        })?;
+        self.db.kv_set(&key, &p.id.to_string())?;
+        self.db.kv_set(
+            &format!("personal_project_owner:{}", p.id),
+            &machine.to_string(),
+        )?;
+        p.personal = true;
+        self.publish_project(&p);
+        Ok(p)
+    }
+
     pub async fn rerun_setup(self: &Arc<Self>, project: ProjectId) -> Result<SetupLog> {
         let p = self
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
+        if !self.machine_prefs(m).apply_kit {
+            bail!(
+                "Cloud setup is off for this computer. Turn on \"Apply hub setup & kit\" in Settings › Machines."
+            );
+        }
         self.compact_woke.lock().unwrap().remove(&m);
         self.touch_machine(m);
         let log = crate::kit::prepare_with(self, &p, m, true).await?;

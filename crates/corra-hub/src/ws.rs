@@ -703,7 +703,7 @@ async fn handle_app_call(
         }
         call @ (AppCall::CreateThread { .. } | AppCall::ForkThread { .. }) => {
             if let AppCall::CreateThread {
-                project,
+                project: Some(project),
                 agent,
                 settings,
                 ..
@@ -901,15 +901,17 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             project,
             agent,
             machine,
+            cwd,
             settings,
             input,
             fresh,
             max_hours,
         } => serde_json::to_value(
-            hub.create_thread_with_options(
+            hub.create_thread_full(
                 project,
                 agent,
                 machine,
+                cwd,
                 settings,
                 input,
                 fresh.unwrap_or(false),
@@ -1026,8 +1028,14 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             hub.rewind_thread(thread, turn).await?;
             Value::Null
         }
-        AppCall::UpdateMachine { machine, name } => {
-            hub.db
+        AppCall::UpdateMachine {
+            machine,
+            name,
+            use_hub_claude,
+            apply_kit,
+        } => {
+            let m = hub
+                .db
                 .machine(machine)?
                 .ok_or_else(|| anyhow!("no such machine"))?;
             if let Some(n) = name {
@@ -1036,8 +1044,33 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                     hub.db.set_machine_name(machine, n)?;
                 }
             }
+            if (use_hub_claude.is_some() || apply_kit.is_some()) && m.provider == "existing" {
+                let mut prefs = hub.machine_prefs_for(machine, &m.provider);
+                let kit_changed = apply_kit.is_some_and(|v| v != prefs.apply_kit);
+                if let Some(v) = use_hub_claude {
+                    prefs.use_hub_claude = v;
+                }
+                if let Some(v) = apply_kit {
+                    prefs.apply_kit = v;
+                }
+                hub.set_machine_prefs(machine, prefs)?;
+                if kit_changed && let Some(c) = hub.runners.lock().unwrap().get_mut(&machine) {
+                    c.prepared.clear();
+                }
+            }
             hub.publish_machine(machine);
             Value::Null
+        }
+        AppCall::CreatePairingCode { name } => {
+            let (code, expires_in) = hub.create_machine_pairing_code(name);
+            let hub_url = hub.providers.hub_url.trim_end_matches('/').to_string();
+            let command = format!("corra-runner pair --hub {hub_url} --code {code}");
+            json!({
+                "code": code,
+                "expires_in": expires_in,
+                "hub_url": hub_url,
+                "command": command,
+            })
         }
         AppCall::UpdateRunner { machine } => {
             if !hub.runner_connected(machine) {

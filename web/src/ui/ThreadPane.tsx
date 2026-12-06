@@ -11,7 +11,7 @@ import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, liveStatus, loadEarlier, openThread, state } from '../lib/store'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
-import { machineLook, projectMachine } from '../lib/machines'
+import { machineLook, projectMachine, threadFolderLabel } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -222,7 +222,9 @@ export function ThreadPane(props: { id: string }) {
                 <h1 class="truncate text-[14px] font-semibold">{thread()!.title}</h1>
               </div>
               <div class="flex items-center gap-1.5 truncate pl-[22px] text-[12px] text-mute">
-                <span>{project()?.name}</span>
+                <span title={project()?.personal ? thread()!.cwd : undefined}>
+                  {project()?.personal ? threadFolderLabel(thread()!, project()?.name) : project()?.name}
+                </span>
                 <span class="text-faint">·</span>
                 <span class="max-sm:hidden">{thread()!.agent === 'antigravity' ? 'Antigravity' : 'Claude Code'}</span>
                 <span class="text-faint max-sm:hidden">·</span>

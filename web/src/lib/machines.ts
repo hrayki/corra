@@ -7,6 +7,7 @@ import { agoText } from './format'
 import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
 import type { Project } from '../proto/Project'
+import type { Thread } from '../proto/Thread'
 
 const WORD: Partial<Record<MachineStatus, string>> = {
   connected: 'Awake',
@@ -56,3 +57,56 @@ export const claudeSessions = (machine: string) => call<ClaudeSession[]>({ op: '
 
 export const importSession = (machine: string, session: string, project?: string) =>
   call<{ thread: string; project: string }>({ op: 'import_session', machine, session, ...(project ? { project } : {}) })
+
+export type PairingCode = { code: string; expires_in: number; hub_url: string; command: string }
+
+export const createPairingCode = (name?: string) =>
+  call<PairingCode>({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
+
+export const isPersonalMachine = (m: Machine) => paired(m.provider) && m.status !== 'destroyed'
+
+export function personalMachineOf(t: Thread): Machine | undefined {
+  const p = state.projects[t.project]
+  if (p?.personal || (p && paired(p.provider))) {
+    const id = t.machine ?? p.default_machine
+    const m = id ? state.machines[id] : undefined
+    if (m && isPersonalMachine(m)) return m
+  }
+  if (t.machine) {
+    const m = state.machines[t.machine]
+    if (m && isPersonalMachine(m)) return m
+  }
+  return undefined
+}
+
+export function folderBasename(cwd: string | undefined): string {
+  if (!cwd) return ''
+  const trimmed = cwd.trim().replace(/\/+$/, '')
+  if (!trimmed || trimmed === '~' || trimmed === '.') return '~'
+  const parts = trimmed.split('/')
+  return parts[parts.length - 1] || trimmed
+}
+
+export function threadFolderLabel(t: Thread, fallbackProject?: string): string {
+  const p = state.projects[t.project]
+  const base = folderBasename(t.cwd)
+  if (base && base !== '~') return base
+  if (p && !p.personal && p.name) return p.name
+  return base || fallbackProject || ''
+}
+
+export function recentMachineFolders(machineId: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const list = Object.values(state.threads)
+    .filter((t) => !t.hidden_at && personalMachineOf(t)?.id === machineId && t.cwd.trim())
+    .sort((a, b) => b.updated_at - a.updated_at)
+  for (const t of list) {
+    const c = t.cwd.trim()
+    if (!seen.has(c)) {
+      seen.add(c)
+      out.push(c)
+    }
+  }
+  return out
+}

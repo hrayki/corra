@@ -291,8 +291,17 @@ impl Hub {
         settings: AgentSettings,
         input: Vec<InputPart>,
     ) -> Result<Thread> {
-        self.create_thread_with_options(project, agent, machine, settings, input, false, None)
-            .await
+        self.create_thread_full(
+            Some(project),
+            agent,
+            machine,
+            None,
+            settings,
+            input,
+            false,
+            None,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -306,11 +315,54 @@ impl Hub {
         fresh: bool,
         max_hours: Option<u32>,
     ) -> Result<Thread> {
-        let p = self
-            .db
-            .project(project)?
-            .ok_or_else(|| anyhow!("no such project"))?;
-        let mut s = match self.pick(project, agent) {
+        self.create_thread_full(
+            Some(project),
+            agent,
+            machine,
+            None,
+            settings,
+            input,
+            fresh,
+            max_hours,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_thread_full(
+        self: &Arc<Self>,
+        project: Option<ProjectId>,
+        agent: AgentKind,
+        machine: Option<MachineId>,
+        cwd: Option<String>,
+        settings: AgentSettings,
+        input: Vec<InputPart>,
+        fresh: bool,
+        max_hours: Option<u32>,
+    ) -> Result<Thread> {
+        let p = match project {
+            Some(pid) => self
+                .db
+                .project(pid)?
+                .ok_or_else(|| anyhow!("no such project"))?,
+            None => {
+                let m = machine
+                    .ok_or_else(|| anyhow!("choose a project or a computer to start a thread"))?;
+                self.ensure_personal_project(m)?
+            }
+        };
+        let target_machine = machine.or(p.default_machine);
+        let personal_target = target_machine
+            .and_then(|id| self.db.machine(id).ok().flatten())
+            .is_some_and(|m| m.provider == "existing")
+            || p.provider == "existing";
+        let resolved_cwd = match cwd.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
+            Some(c) if personal_target => c,
+            Some(_) => bail!("custom folders are only supported on paired computers"),
+            None if self.is_personal_project(p.id) => "~".into(),
+            None => Self::project_cwd(&p),
+        };
+        let mut s = match self.pick(p.id, agent) {
             Some(k) => AgentSettings {
                 model: k.model,
                 effort: k.effort,
@@ -333,12 +385,12 @@ impl Hub {
         let now = now_ms();
         let t = Thread {
             id,
-            project,
+            project: p.id,
             title: title_from(&input),
             agent,
             machine: resolved_machine,
             session_id: None,
-            cwd: Self::project_cwd(&p),
+            cwd: resolved_cwd,
             settings: s,
             status: ThreadStatus::Starting,
             last_seq: 0,
@@ -389,8 +441,12 @@ impl Hub {
         let Some(machine) = self.db.thread(id).ok().flatten().and_then(|t| t.machine) else {
             return;
         };
-        let env = match self.agent_env(AgentKind::Claude) {
-            Ok(env) if !env.is_empty() => env,
+        let local_claude = matches!(
+            self.db.machine(machine),
+            Ok(Some(m)) if m.provider == "existing" && !self.machine_prefs_for(machine, &m.provider).use_hub_claude
+        );
+        let env = match self.agent_env_for_machine(AgentKind::Claude, machine) {
+            Ok(env) if !env.is_empty() || local_claude => env,
             _ => return,
         };
         let text: String = text.chars().take(4000).collect();
@@ -663,7 +719,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such project"))?;
         let tools = crate::tools::defs_for_async(self, &p, machine).await;
         let agent_env = {
-            let mut env = self.agent_env(t.agent)?;
+            let mut env = self.agent_env_for_machine(t.agent, machine)?;
             env.extend(self.project_env(&p));
             if p.trusted {
                 env.extend(self.trusted_env());
@@ -831,6 +887,12 @@ impl Hub {
         machine: MachineId,
     ) -> Result<()> {
         if !matches!(self.db.machine(machine)?, Some(m) if m.provider == "existing") {
+            return Ok(());
+        }
+        if !self.machine_prefs(machine).apply_kit {
+            if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
+                c.prepared.insert(project);
+            }
             return Ok(());
         }
         let done = self

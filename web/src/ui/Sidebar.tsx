@@ -30,7 +30,7 @@ import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys } from '../lib/jump'
 import { lastSentBy } from '../lib/order'
 import { waitingWord } from '../lib/now'
-import { machineLook, projectMachine } from '../lib/machines'
+import { isPersonalMachine, machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
 
 const FOLDED = 'corra:sidebar-folded'
 const SHOWN = 6
@@ -56,6 +56,16 @@ export function Sidebar() {
     return Object.values(state.threads).filter((t) => !t.hidden_at && (!needle || t.title.toLowerCase().includes(needle)))
   })
   const projectName = (t: Thread) => state.projects[t.project]?.name ?? 'Other'
+  const rowBadge = (t: Thread) => {
+    const pm = personalMachineOf(t)
+    if (!pm) return projectName(t)
+    const folder = threadFolderLabel(t, projectName(t))
+    return folder && folder !== pm.name ? `${pm.name} · ${folder}` : pm.name
+  }
+  const groupKeyOf = (t: Thread) => {
+    const pm = personalMachineOf(t)
+    return pm ? `machine:${pm.id}` : `project:${projectName(t)}`
+  }
   createEffect(() => knowThreads(Object.values(state.threads)))
   createEffect(() => {
     const t = current() ? state.threads[current()!] : undefined
@@ -67,42 +77,82 @@ export function Sidebar() {
       .filter((t) => t.pinned_at)
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
-  const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, projectName))
+  const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, groupKeyOf))
   const groups = createMemo(() => {
     const byProject = new Map<string, Thread[]>()
     if (!q().trim()) {
-      for (const p of Object.values(state.projects)) byProject.set(p.name, [])
+      for (const p of Object.values(state.projects)) {
+        if (!p.personal) byProject.set(p.name, [])
+      }
     }
+    const byMachine = new Map<string, Thread[]>()
     for (const t of threads()) {
       if (t.pinned_at || t.settled_at) continue
-      const name = projectName(t)
-      const list = byProject.get(name)
-      if (list) list.push(t)
-      else byProject.set(name, [t])
+      const pm = personalMachineOf(t)
+      if (pm) {
+        const list = byMachine.get(pm.id)
+        if (list) list.push(t)
+        else byMachine.set(pm.id, [t])
+      } else {
+        const name = projectName(t)
+        const list = byProject.get(name)
+        if (list) list.push(t)
+        else byProject.set(name, [t])
+      }
     }
-    return [...byProject.entries()]
-      .map(([name, open]) => {
+    if (!q().trim()) {
+      for (const m of Object.values(state.machines)) {
+        if (isPersonalMachine(m) && m.status === 'connected' && !byMachine.has(m.id)) {
+          byMachine.set(m.id, [])
+        }
+      }
+    }
+    const keep = (t: Thread) => needsYou(shown(t)) || t.id === current()
+    const projectGroups = [...byProject.entries()].map(([name, open]) => {
+      open.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
+      return {
+        key: `project:${name}`,
+        foldKey: name,
+        kind: 'project' as const,
+        name,
+        machineId: undefined as string | undefined,
+        keep,
+        flag: mostUrgent(open.map(shown)),
+        open,
+        hasCurrent: open.some((t) => t.id === current()),
+      }
+    })
+    const machineGroups = [...byMachine.entries()]
+      .map(([id, open]) => {
+        const m = state.machines[id]
+        if (!m) return undefined
         open.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
-        const keep = (t: Thread) => needsYou(shown(t)) || t.id === current()
         return {
-          name,
+          key: `machine:${id}`,
+          foldKey: `machine:${id}`,
+          kind: 'machine' as const,
+          name: m.name,
+          machineId: id,
           keep,
           flag: open.length ? mostUrgent(open.map(shown)) : undefined,
           open,
           hasCurrent: open.some((t) => t.id === current()),
         }
       })
-      .sort((a, b) => (lastSent().get(b.name) ?? 0) - (lastSent().get(a.name) ?? 0) || a.name.localeCompare(b.name))
+      .filter((x): x is NonNullable<typeof x> => !!x)
+    return [...projectGroups, ...machineGroups].sort(
+      (a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name),
+    )
   })
   const settled = createMemo(() =>
     threads()
       .filter((t) => t.settled_at && !t.pinned_at)
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
-  const listedOf = (g: { name: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
-    more()[g.name] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
+  const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
+    more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
   const order = createMemo(() =>
-    [...pinned(), ...groups().flatMap((g) => (folded()[g.name] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
+    [...pinned(), ...groups().flatMap((g) => (folded()[g.foldKey] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
   )
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
   onCleanup(jumpKeys(order, (id) => (location.hash = `#/t/${id}`)))
@@ -151,17 +201,20 @@ export function Sidebar() {
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={projectName(t)} num={num(t)} />}</For>
+            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={rowBadge(t)} num={num(t)} />}</For>
           </Block>
         </Show>
         <For each={groups()}>
           {(g) => {
-            const hasRows = () => g.open.length > 0
-            const open = () => hasRows() && !folded()[g.name]
+            const hasRows = () => g.open.length > 0 || g.kind === 'machine'
+            const open = () => hasRows() && !folded()[g.foldKey]
             const listed = () => listedOf(g)
             const hidden = () => g.open.length - listed().length
-            const p = () => hubProject(g.name)
-            const machine = () => (p() ? projectMachine(p()!) : undefined)
+            const p = () => (g.kind === 'project' ? hubProject(g.name) : undefined)
+            const machine = () =>
+              g.kind === 'machine' && g.machineId ? state.machines[g.machineId] : p() ? projectMachine(p()!) : undefined
+            const newHref = () =>
+              g.kind === 'machine' && g.machineId ? `#/new-machine/${g.machineId}` : `#/new/${encodeURIComponent(g.name)}`
             const onProjectPage = () => {
               const r = route()
               return r.kind === 'project' && r.id === p()?.id
@@ -173,21 +226,39 @@ export function Sidebar() {
                 activeCollapsed={onProjectPage() || (!open() && g.hasCurrent)}
                 count={hasRows() && !open() ? g.open.length : undefined}
                 flag={open() ? undefined : g.flag}
-                onFold={hasRows() ? () => setFolded((f) => ({ ...f, [g.name]: !f[g.name] })) : undefined}
+                onFold={hasRows() ? () => setFolded((f) => ({ ...f, [g.foldKey]: !f[g.foldKey] })) : undefined}
                 titleHref={!hasRows() && p() ? `#/project/${p()!.id}` : undefined}
-                newHref={`#/new/${encodeURIComponent(g.name)}`}
+                newHref={newHref()}
                 settingsHref={p() ? `#/project/${p()!.id}` : undefined}
                 trusted={!!p()?.trusted}
-                side={<Show when={machine()}>{(m) => <MachineTag m={m()} />}</Show>}
+                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={g.kind === 'machine'} />}</Show>}
               >
                 <Show when={open()}>
-                  <For each={listed()}>{(t) => <Row t={t} active={current() === t.id} num={num(t)} />}</For>
-                  <Show when={hidden() > 0 || more()[g.name]}>
+                  <For
+                    each={listed()}
+                    fallback={
+                      <Show when={g.kind === 'machine'}>
+                        <a href={newHref()} class="block px-3 py-2 text-[12.5px] text-faint hover:bg-ink/[0.03] hover:text-ink">
+                          Start a thread in any folder…
+                        </a>
+                      </Show>
+                    }
+                  >
+                    {(t) => (
+                      <Row
+                        t={t}
+                        active={current() === t.id}
+                        project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
+                        num={num(t)}
+                      />
+                    )}
+                  </For>
+                  <Show when={hidden() > 0 || more()[g.foldKey]}>
                     <button
                       class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
-                      onClick={() => setMore((m) => ({ ...m, [g.name]: !m[g.name] }))}
+                      onClick={() => setMore((m) => ({ ...m, [g.foldKey]: !m[g.foldKey] }))}
                     >
-                      {more()[g.name] ? 'Show fewer' : `Show ${hidden()} more`}
+                      {more()[g.foldKey] ? 'Show fewer' : `Show ${hidden()} more`}
                     </button>
                   </Show>
                 </Show>
@@ -206,7 +277,7 @@ export function Sidebar() {
           <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
             <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
               <div class={block}>
-                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={projectName(t)} />}</For>
+                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={rowBadge(t)} />}</For>
               </div>
             </Show>
           </div>
@@ -266,14 +337,14 @@ const block = 'overflow-hidden rounded-xl border border-line bg-raised'
 const hoverBtn =
   'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/[0.06] hover:text-ink max-md:size-11'
 
-function MachineTag(props: { m: Machine }) {
+function MachineTag(props: { m: Machine; showStatus?: boolean }) {
   const laptop = () => paired(props.m.provider)
   const look = () => machineLook(props.m)
   const tip = () => `${laptop() ? props.m.name : `${providerLabel(props.m.provider)} machine`}: ${look().word}`
   return (
     <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${look().tone}`} title={tip()}>
       <Dynamic component={look().icon} size={13} class="shrink-0" />
-      <span class="truncate">{laptop() ? props.m.name : look().word}</span>
+      <span class="truncate">{laptop() && !props.showStatus ? props.m.name : look().word}</span>
     </span>
   )
 }
