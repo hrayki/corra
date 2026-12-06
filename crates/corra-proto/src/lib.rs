@@ -554,6 +554,25 @@ pub struct ProviderInfo {
     pub connected: bool,
 }
 
+pub const EXISTING_PROVIDER: &str = "existing";
+pub const EXISTING_LABEL: &str = "Paired machine";
+pub const EXISTING_ABOUT: &str =
+    "Any Linux computer running corra's runner. Corra never starts or stops it.";
+
+impl ProviderInfo {
+    pub fn existing() -> Self {
+        Self {
+            name: EXISTING_PROVIDER.into(),
+            label: EXISTING_LABEL.into(),
+            about: EXISTING_ABOUT.into(),
+            creates_machines: false,
+            credentials: vec![],
+            kinds: vec![],
+            connected: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ToolInfo {
