@@ -76,6 +76,32 @@ export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot |
   }
 }
 
+export type ComputerLink =
+  { kind: 'none' } | { kind: 'unknown' } | { kind: 'paired' } | { kind: 'unpaired' } | { kind: 'elsewhere'; hub: string }
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+export function computerLink(
+  hub: SourceSnapshot | null,
+  local: SourceSnapshot | null,
+  runnerHubUrl: string,
+  hubOrigin: string,
+): ComputerLink {
+  const id = local?.machines[0]?.id
+  if (!id) return { kind: 'none' }
+  if (!hub) return { kind: 'unknown' }
+  if (hub.machines.some((m) => m.id === id && m.status !== 'destroyed')) return { kind: 'paired' }
+  const runnerHub = runnerHubUrl.trim() ? hostOf(runnerHubUrl.trim()) : ''
+  if (runnerHub && runnerHub !== hostOf(hubOrigin)) return { kind: 'elsewhere', hub: runnerHub }
+  return { kind: 'unpaired' }
+}
+
 export type RouteContext = {
   hubConnected: boolean
   localConnected: boolean

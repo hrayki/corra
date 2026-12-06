@@ -2,10 +2,10 @@ import { batch, createSignal } from 'solid-js'
 import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
 import { createStore, produce, reconcile } from 'solid-js/store'
-import { authState, clearDeviceToken, deviceToken, setHubOrigin } from './auth'
+import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin } from './auth'
 import { Conn, type ConnState } from './conn'
 import { desktop, localConnected, setHubConfigured, setLocalConnected, setLocalUnsynced } from './desktop'
-import { mergeSources, pickTransport, type SourceSnapshot } from './dual'
+import { computerLink, mergeSources, pickTransport, type ComputerLink, type SourceSnapshot } from './dual'
 import { checkBuild } from './version'
 import { apply, applyDelta, buildView, emptyView, patchItemDetail, type ThreadView } from './timeline'
 import type { ItemBody } from '../proto/ItemBody'
@@ -115,6 +115,17 @@ let hubSnap: SourceSnapshot | null = null
 let localSnap: SourceSnapshot | null = null
 let localMachineId: string | null = null
 let localProjectId: string | null = null
+let runnerHubUrl = ''
+const [thisComputer, setThisComputer] = createSignal<ComputerLink>({ kind: 'none' })
+export { thisComputer }
+
+export function thisComputerName(): string | undefined {
+  return localSnap?.machines[0]?.name
+}
+
+function updateThisComputer() {
+  setThisComputer(computerLink(hubSnap, localSnap, runnerHubUrl, hubOrigin()))
+}
 const localThreadIds = new Set<string>()
 const raw = new Map<string, StoredEvent[]>()
 const subscribed = new Set<string>()
@@ -410,6 +421,7 @@ function recomputeMerged(extra?: { settings?: Record<string, unknown>; providers
     )
     for (const t of merged.threads) putThread(t)
   })
+  updateThisComputer()
 }
 
 function upsertInSnap(snap: SourceSnapshot | null, t: Thread): SourceSnapshot | null {
@@ -432,7 +444,9 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
         if (typeof m.settings?.local_unsynced_events === 'number') {
           setLocalUnsynced(m.settings.local_unsynced_events)
         }
+        runnerHubUrl = typeof m.settings?.local_hub_url === 'string' ? m.settings.local_hub_url : ''
         recomputeMerged()
+        if (!hubSnap && m.providers.length) setState('providers', m.providers)
         if (state.boot === 'loading' || state.boot === 'unreachable') {
           setState('boot', 'ready')
         }
@@ -468,6 +482,7 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
       } else {
         setState('machines', m.machine.id, m.machine)
       }
+      if (m.machine.id === localMachineId) updateThisComputer()
       break
     case 'thread':
       if (source === 'local') {
