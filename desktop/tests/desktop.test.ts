@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -22,10 +22,12 @@ import {
   resolveStaticAsset,
 } from "../src/main/protocol.ts";
 import {
+  offlineRunnerPids,
   pairThisComputer,
   renderLaunchdPlist,
   renderSystemdUnit,
   startLocalRunner,
+  stopOfflineRunners,
 } from "../src/main/service.ts";
 import {
   DesktopUpdater,
@@ -500,6 +502,70 @@ test("service unit generators and one-click computer pairing write decoupled run
         }),
       /corra-runner not found/,
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pairing finds the offline runners on this socket and leaves hub runners alone", () => {
+  const sock = "/home/user/.corra/local.sock";
+  const ps = [
+    "      1 /sbin/init",
+    "  67041 /home/user/.local/bin/corra-runner --local-socket /home/user/.corra/local.sock",
+    "  67042 /home/user/.local/bin/corra-runner --local-socket /home/user/.corra/local.sock",
+    "  70001 /home/user/.local/bin/corra-runner --hub https://hub.example.test --token-file /home/user/.config/corra/token --local-socket /home/user/.corra/local.sock",
+    "  70002 /usr/local/bin/corra-runner --local-socket=/home/user/.corra/local.sock",
+    "  70003 /home/user/.local/bin/corra-runner --local-socket /tmp/other.sock",
+    "  70004 grep corra-runner --local-socket /home/user/.corra/local.sock",
+    "  70005 /home/user/.local/bin/corra-runner --local-socket /home/user/.corra/local.sock.bak",
+    "",
+  ].join("\n");
+  assert.deepEqual(offlineRunnerPids(ps, sock), [67041, 67042, 70002]);
+  assert.deepEqual(
+    offlineRunnerPids(
+      "  4242 /Users/a b/bin/corra-runner --local-socket /Users/a b/.corra/local.sock\n",
+      "/Users/a b/.corra/local.sock",
+    ),
+    [4242],
+  );
+});
+
+test("pairing stops a running offline runner before the hub runner starts", async () => {
+  const child = spawn("sleep", ["30"], { stdio: "ignore" });
+  const exited = new Promise<NodeJS.Signals | null>((resolve) =>
+    child.once("exit", (_code, signal) => resolve(signal)),
+  );
+  const sock = "/tmp/corra-test/local.sock";
+  const stopped = await stopOfflineRunners(sock, {
+    listProcesses: async () =>
+      `  ${child.pid} /opt/corra-runner --local-socket ${sock}\n`,
+  });
+  assert.deepEqual(stopped, [child.pid]);
+  assert.equal(await exited, "SIGTERM");
+});
+
+test("pairing refuses before using the code when corra-runner is missing", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-pair-"));
+  try {
+    const calls: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      calls.push(String(input));
+      return new Response("{}", { status: 500 });
+    };
+    await assert.rejects(
+      () =>
+        pairThisComputer(
+          {
+            hubUrl: "https://hub.example.test",
+            code: "WXYZ2345",
+            runnerBinary: path.join(dir, "missing-runner"),
+          },
+          { tokenFile: path.join(dir, "token"), fetchImpl: fakeFetch },
+        ),
+      /corra-runner not found/,
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(fs.existsSync(path.join(dir, "token")), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
