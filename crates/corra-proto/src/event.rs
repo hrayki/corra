@@ -277,6 +277,18 @@ pub enum ItemBody {
         #[ts(optional)]
         error: Option<String>,
     },
+    Download {
+        path: String,
+        name: String,
+        #[serde(default)]
+        dir: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        size: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        label: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

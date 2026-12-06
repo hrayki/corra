@@ -198,6 +198,13 @@ pub enum RunnerRequest {
         path: String,
         max_bytes: u64,
     },
+    StatFile {
+        path: String,
+    },
+    StreamFile {
+        transfer: String,
+        path: String,
+    },
     Git {
         cwd: String,
         args: Vec<String>,

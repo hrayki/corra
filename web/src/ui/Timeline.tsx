@@ -7,6 +7,9 @@ import CircleDot from 'lucide-solid/icons/circle-dot'
 import Bell from 'lucide-solid/icons/bell'
 import KeyRound from 'lucide-solid/icons/key-round'
 import Copy from 'lucide-solid/icons/copy'
+import Download from 'lucide-solid/icons/download'
+import File from 'lucide-solid/icons/file'
+import Folder from 'lucide-solid/icons/folder'
 import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
@@ -14,7 +17,7 @@ import { call, loadItemDetail, restoreDraft, state } from '../lib/store'
 import { pushToast } from '../lib/toast'
 import { folds, isCompactCommand, isCompaction, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
-import { clock, duration, epochMs, fullTimestamp, timeOfDay, tokens } from '../lib/format'
+import { bytes, clock, duration, epochMs, fullTimestamp, shortPath, timeOfDay, tokens } from '../lib/format'
 import { AGENT_NAMES } from '../lib/choices'
 import { setPanel } from '../lib/panel'
 import { Btn, Thumbs } from './bits'
@@ -261,7 +264,7 @@ export function TurnBlock(props: {
 }
 
 const liftedIn = (es: Entry[], live: boolean) =>
-  es.filter((e) => e.type === 'item' && (!!startedThread(e.item) || (live && runningHere(e.item))))
+  es.filter((e) => e.type === 'item' && (e.item.body.type === 'download' || !!startedThread(e.item) || (live && runningHere(e.item))))
 
 function Fold(props: { thread: string; label: string; steps: number; entries: Entry[]; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
@@ -672,6 +675,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       <Match when={b().type === 'todos'}>
         <Todos item={props.item} />
       </Match>
+      <Match when={b().type === 'download' && (b() as Extract<ItemView['body'], { type: 'download' }>)}>
+        {(dl) => <DownloadCard thread={props.thread} item={dl()} cwd={props.cwd} />}
+      </Match>
       <Match when={b().type === 'user_message'}>
         <div class="flex flex-col items-end gap-1">
           <Thumbs parts={(b() as { content: InputPart[] }).content} class="mb-1" />
@@ -696,6 +702,55 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         </div>
       </Match>
     </Switch>
+  )
+}
+
+function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], { type: 'download' }>; cwd?: string }) {
+  const [busy, setBusy] = createSignal(false)
+  const filename = () => (props.item.dir ? `${props.item.name}.zip` : props.item.name)
+  const title = () => props.item.label || filename()
+  const meta = () => {
+    const parts: string[] = []
+    if (props.item.label) parts.push(filename())
+    if (props.item.dir) parts.push('Folder archive')
+    else if (props.item.size !== undefined) parts.push(bytes(props.item.size))
+    const p = shortPath(props.item.path, props.cwd)
+    if (p && p !== title() && p !== filename()) parts.push(p)
+    return parts.join(' · ')
+  }
+  const download = async () => {
+    if (!props.thread || busy()) return
+    setBusy(true)
+    try {
+      const { url } = await call<{ url: string }>({ op: 'prepare_download', thread: props.thread, path: props.item.path })
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename()
+      document.body.append(a)
+      a.click()
+      a.remove()
+    } catch (e) {
+      pushToast((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div class="my-2 flex items-center gap-3 rounded-xl border border-line bg-raised px-3.5 py-2.5" title={props.item.path}>
+      <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
+        {props.item.dir ? <Folder size={16} /> : <File size={16} />}
+      </span>
+      <div class="min-w-0 flex-1 leading-snug">
+        <div class="truncate text-[13px] font-medium text-ink">{title()}</div>
+        <Show when={meta()}>
+          <div class="truncate text-[12px] text-mute">{meta()}</div>
+        </Show>
+      </div>
+      <Btn small kind="primary" disabled={busy() || !props.thread} onClick={() => void download()}>
+        <Download size={13} />
+        {busy() ? 'Preparing…' : 'Download'}
+      </Btn>
+    </div>
   )
 }
 
