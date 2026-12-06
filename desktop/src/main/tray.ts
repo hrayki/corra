@@ -1,0 +1,144 @@
+import {
+  Menu,
+  Tray,
+  nativeImage,
+  type MenuItemConstructorOptions,
+} from "electron";
+import type { HubProfile, TrayStats } from "../shared/types.ts";
+
+export type TrayCallbacks = {
+  onShow: () => void;
+  onNewThread: () => void;
+  onOpenThread: (id: string) => void;
+  onSwitchHub: (id: string) => void;
+  onRestartRunner: () => void;
+  onCheckUpdates: () => void;
+  onQuit: () => void;
+};
+
+export function traySummaryLabel(stats: TrayStats): string {
+  const parts: string[] = [];
+  if (stats.working > 0) parts.push(`${stats.working} working`);
+  if (stats.waiting > 0) parts.push(`${stats.waiting} waiting`);
+  const state = stats.hubConnected
+    ? "Hub connected"
+    : stats.localConnected
+      ? "Offline · local daemon"
+      : "Disconnected";
+  return parts.length ? `${state} · ${parts.join(", ")}` : state;
+}
+
+export function buildTrayTemplate(
+  stats: TrayStats,
+  hubs: HubProfile[],
+  activeHubId: string | null,
+  cb: TrayCallbacks,
+): MenuItemConstructorOptions[] {
+  const items: MenuItemConstructorOptions[] = [
+    { label: traySummaryLabel(stats), enabled: false },
+    { type: "separator" },
+    { label: "Show Corra", click: cb.onShow },
+    { label: "New thread", click: cb.onNewThread },
+  ];
+
+  if (stats.waitingThreads.length > 0) {
+    items.push({ type: "separator" });
+    items.push({ label: "Needs you", enabled: false });
+    for (const t of stats.waitingThreads.slice(0, 5)) {
+      items.push({
+        label: t.title.length > 48 ? `${t.title.slice(0, 47)}…` : t.title,
+        click: () => cb.onOpenThread(t.id),
+      });
+    }
+  }
+
+  if (hubs.length > 1) {
+    items.push({ type: "separator" });
+    items.push({
+      label: "Switch hub",
+      submenu: hubs.map((h) => ({
+        label: h.name,
+        type: "radio" as const,
+        checked: h.id === activeHubId,
+        click: () => cb.onSwitchHub(h.id),
+      })),
+    });
+  }
+
+  items.push(
+    { type: "separator" },
+    {
+      label: stats.localConnected
+        ? "Local runner: running"
+        : "Local runner: offline",
+      enabled: false,
+    },
+    { label: "Restart local runner", click: cb.onRestartRunner },
+    { label: "Check for updates", click: cb.onCheckUpdates },
+    { type: "separator" },
+    {
+      label: stats.localConnected
+        ? "Quit Desktop (runner stays on)"
+        : "Quit Corra",
+      click: cb.onQuit,
+    },
+  );
+  return items;
+}
+
+const TRAY_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22"><circle cx="11" cy="11" r="8" fill="none" stroke="#e5e7eb" stroke-width="2.4"/><circle cx="15.5" cy="6.5" r="2.5" fill="#f97316"/></svg>';
+
+export class DesktopTray {
+  private tray: Tray | null = null;
+  private stats: TrayStats = {
+    hubConnected: false,
+    localConnected: false,
+    working: 0,
+    waiting: 0,
+    waitingThreads: [],
+  };
+  private hubs: HubProfile[] = [];
+  private activeHubId: string | null = null;
+  private readonly cb: TrayCallbacks;
+
+  constructor(cb: TrayCallbacks) {
+    this.cb = cb;
+  }
+
+  init(): void {
+    const icon = nativeImage.createFromDataURL(
+      `data:image/svg+xml;base64,${Buffer.from(TRAY_SVG).toString("base64")}`,
+    );
+    this.tray = new Tray(icon);
+    this.tray.setToolTip("Corra");
+    this.tray.on("click", () => this.cb.onShow());
+    this.refresh();
+  }
+
+  updateStats(stats: TrayStats): void {
+    this.stats = stats;
+    this.refresh();
+  }
+
+  updateHubs(hubs: HubProfile[], activeHubId: string | null): void {
+    this.hubs = hubs;
+    this.activeHubId = activeHubId;
+    this.refresh();
+  }
+
+  destroy(): void {
+    this.tray?.destroy();
+    this.tray = null;
+  }
+
+  private refresh(): void {
+    if (!this.tray) return;
+    this.tray.setToolTip(`Corra — ${traySummaryLabel(this.stats)}`);
+    this.tray.setContextMenu(
+      Menu.buildFromTemplate(
+        buildTrayTemplate(this.stats, this.hubs, this.activeHubId, this.cb),
+      ),
+    );
+  }
+}

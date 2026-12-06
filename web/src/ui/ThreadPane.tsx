@@ -5,10 +5,12 @@ import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
 import Cloud from 'lucide-solid/icons/cloud'
 import Search from 'lucide-solid/icons/search'
+import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, liveStatus, loadEarlier, openThread, state } from '../lib/store'
+import { desktop } from '../lib/desktop'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
 import { machineLook, projectMachine, threadFolderLabel } from '../lib/machines'
@@ -310,6 +312,17 @@ export function ThreadPane(props: { id: string }) {
             <IconBtn label="Find in thread (Ctrl+F)" class="max-md:hidden" active={find.open()} onClick={find.toggle}>
               <Search size={16} />
             </IconBtn>
+            <Show when={desktop()}>
+              {(d) => (
+                <IconBtn
+                  label="Open thread in a new window"
+                  class="max-md:hidden"
+                  onClick={() => void d().windows.popOutThread(thread()!.id)}
+                >
+                  <ExternalLink size={15} />
+                </IconBtn>
+              )}
+            </Show>
             <button
               class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-10"
               classList={{ 'bg-ink/5 text-ink': !!panel() }}

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:?usage: scripts/release-desktop OUT_DIR}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+if [[ -f "$out/VERSION" ]]; then
+  CORRA_VERSION=$(tr -d '[:space:]' < "$out/VERSION")
+elif [[ -z "${CORRA_VERSION:-}" ]]; then
+  CORRA_VERSION=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S HEAD)-$(git rev-parse --short=7 HEAD)
+fi
+
+if [[ ! -f web/dist/index.html ]]; then
+  (cd web && pnpm install --frozen-lockfile >/dev/null && pnpm build >/dev/null)
+fi
+
+(cd desktop && unset ELECTRON_SKIP_BINARY_DOWNLOAD && pnpm install --frozen-lockfile >/dev/null && pnpm build >/dev/null)
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+
+mkdir -p "$stage/dist/main" "$stage/dist/preload" "$stage/web" "$stage/electron"
+cp desktop/dist/main/index.cjs "$stage/dist/main/index.cjs"
+cp desktop/dist/preload/index.cjs "$stage/dist/preload/index.cjs"
+cp -R web/dist/. "$stage/web/"
+cp -R desktop/node_modules/electron/dist/. "$stage/electron/"
+printf '%s\n' "$CORRA_VERSION" > "$stage/VERSION"
+
+cat > "$stage/package.json" <<'EOF'
+{
+  "name": "corra-desktop",
+  "private": true,
+  "main": "dist/main/index.cjs"
+}
+EOF
+
+cat > "$stage/corra-desktop" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+export CORRA_DESKTOP_DIR="$DIR"
+exec "$DIR/electron/electron" "$DIR" "$@"
+EOF
+chmod +x "$stage/corra-desktop"
+
+tar -czf "$out/corra-desktop-linux-x64.tar.gz" -C "$stage" .
+cp scripts/install-desktop.sh "$out/install-desktop.sh"
+chmod +x "$out/install-desktop.sh"
+
+(
+  cd "$out"
+  files=()
+  for f in corra-hub corra-runner corra-modal corra-desktop-linux-x64.tar.gz install-desktop.sh VERSION; do
+    if [[ -f "$f" ]]; then
+      files+=("$f")
+    fi
+  done
+  sha256sum "${files[@]}" > SHA256SUMS
+)
+if [[ -n "${CORRA_RELEASE_KEY_MLDSA87:-}" || -n "${CORRA_RELEASE_KEY_P384:-}" ]]; then
+  if [[ -z "${CORRA_RELEASE_KEY_MLDSA87:-}" || -z "${CORRA_RELEASE_KEY_P384:-}" ]]; then
+    echo "set both CORRA_RELEASE_KEY_MLDSA87 and CORRA_RELEASE_KEY_P384 to sign a release" >&2
+    exit 1
+  fi
+  cargo run --locked -p corra-launcher -- release-sign "$out/SHA256SUMS"
+fi
+echo "$CORRA_VERSION"

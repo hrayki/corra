@@ -8,6 +8,7 @@ import Pencil from 'lucide-solid/icons/pencil'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import ImageIcon from 'lucide-solid/icons/image'
 import FileIcon from 'lucide-solid/icons/file'
+import { deviceToken } from '../lib/auth'
 import { addPending, call, dropPending, settlePending, state, stopThread, takeRestored } from '../lib/store'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
@@ -27,8 +28,10 @@ type UploadedFile = { name: string; path: string; size: number }
 export async function uploadThreadFiles(thread: string, files: File[]): Promise<UploadedFile[]> {
   const out: UploadedFile[] = []
   for (const f of files) {
+    const token = deviceToken()
     const r = await fetch(`/upload/${encodeURIComponent(thread)}?name=${encodeURIComponent(f.name || 'file')}`, {
       method: 'POST',
+      headers: token ? { authorization: `Bearer ${token}` } : undefined,
       body: f,
     })
     if (!r.ok) {

@@ -12,6 +12,7 @@ import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import { liveStatus, state } from '../lib/store'
+import { hubConfigured, localConnected } from '../lib/desktop'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
@@ -324,10 +325,26 @@ function HubBadge() {
   const up = () => state.conn === 'open'
   return (
     <Show when={!up()}>
-      <a href="#/settings" class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute">
-        <span class="size-1.5 rounded-full bg-warn" />
-        Reconnecting
-      </a>
+      <Show
+        when={localConnected()}
+        fallback={
+          <Show when={hubConfigured()}>
+            <a href="#/settings" class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute">
+              <span class="size-1.5 rounded-full bg-warn" />
+              Reconnecting
+            </a>
+          </Show>
+        }
+      >
+        <a
+          href="#/settings"
+          title={hubConfigured() ? 'Hub offline · local computer active' : 'Local computer active'}
+          class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:text-ink"
+        >
+          <span class="size-1.5 rounded-full bg-ok" />
+          Local
+        </a>
+      </Show>
     </Show>
   )
 }

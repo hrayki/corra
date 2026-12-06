@@ -2,7 +2,10 @@ import { batch } from 'solid-js'
 import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
 import { createStore, produce, reconcile } from 'solid-js/store'
+import { authState, clearDeviceToken, deviceToken, setHubOrigin } from './auth'
 import { Conn, type ConnState } from './conn'
+import { desktop, localConnected, setHubConfigured, setLocalConnected, setLocalUnsynced } from './desktop'
+import { mergeSources, pickTransport, type SourceSnapshot } from './dual'
 import { checkBuild } from './version'
 import { apply, applyDelta, buildView, emptyView, patchItemDetail, type ThreadView } from './timeline'
 import type { ItemBody } from '../proto/ItemBody'
@@ -108,10 +111,44 @@ export function waitingSince(t: Thread): number | undefined {
 }
 
 let conn: Conn | null = null
+let hubSnap: SourceSnapshot | null = null
+let localSnap: SourceSnapshot | null = null
+let localMachineId: string | null = null
+let localProjectId: string | null = null
+const localThreadIds = new Set<string>()
 const raw = new Map<string, StoredEvent[]>()
 const subscribed = new Set<string>()
 const catching = new Map<string, StoredEvent[]>()
 const TAIL = 4
+
+function isLocalThread(id: string): boolean {
+  if (localThreadIds.has(id)) return true
+  const t = state.threads[id]
+  return !!(localMachineId && t?.machine === localMachineId)
+}
+
+function isLocalProject(id: string): boolean {
+  if (localProjectId && id === localProjectId) return true
+  const p = state.projects[id]
+  return !!(localMachineId && p?.default_machine === localMachineId)
+}
+
+function dispatchCall<T = unknown>(c: AppCall): Promise<T> {
+  const d = desktop()
+  const target = pickTransport(c, {
+    hubConnected: !!conn && state.conn === 'open',
+    localConnected: !!d && localConnected(),
+    localMachineId,
+    localProjectId,
+    isLocalThread,
+    isLocalProject,
+  })
+  if (target === 'local' && d) {
+    return d.local.call<T>(c)
+  }
+  if (!conn) return Promise.reject(new Error("The hub isn't connected"))
+  return conn.call<T>(c)
+}
 
 let pendingId = 0
 
@@ -239,8 +276,7 @@ function subscribe(id: string) {
     catching.set(id, [])
     setState('loading', id, true)
   }
-  void conn
-    ?.call({ op: 'subscribe', thread: id, after_seq: raw.get(id)?.at(-1)?.seq ?? 0, tail: TAIL })
+  void dispatchCall({ op: 'subscribe', thread: id, after_seq: raw.get(id)?.at(-1)?.seq ?? 0, tail: TAIL })
     .then(() => {
       const caught = catching.get(id)
       catching.delete(id)
@@ -346,39 +382,75 @@ function putThread(t: Thread) {
   })
 }
 
-function applySnapshot(m: Extract<HubToApp, { t: 'snapshot' }>) {
+function recomputeMerged(extra?: { settings?: Record<string, unknown>; providers?: ProviderInfo[] }) {
+  const merged = mergeSources(hubSnap, localSnap)
+  localMachineId = merged.localMachineId
+  localProjectId = merged.localProjectId
+  localThreadIds.clear()
+  for (const id of merged.localThreadIds) localThreadIds.add(id)
   batch(() => {
     setState(
       produce((s) => {
         for (const k of Object.keys(s.projects)) delete s.projects[k]
-        const keepProjects = new Set(m.projects.map((p) => p.id))
+        const keepProjects = new Set(merged.projects.map((p) => p.id))
         for (const k of Object.keys(s.projectStatus)) if (!keepProjects.has(k)) delete s.projectStatus[k]
         for (const k of Object.keys(s.machines)) delete s.machines[k]
-        for (const k of Object.keys(s.working)) delete s.working[k]
-        for (const k of Object.keys(s.sent)) delete s.sent[k]
-        const keep = new Set(m.threads.map((t) => t.id))
+        if (extra) {
+          for (const k of Object.keys(s.working)) delete s.working[k]
+          for (const k of Object.keys(s.sent)) delete s.sent[k]
+        }
+        const keep = new Set(merged.threads.map((t) => t.id))
         for (const k of Object.keys(s.threads)) if (!keep.has(k)) delete s.threads[k]
-        for (const p of m.projects) s.projects[p.id] = p
-        for (const x of m.machines) s.machines[x.id] = x
-        if (m.settings && typeof m.settings === 'object') s.settings = m.settings
-        if (Array.isArray(m.providers)) s.providers = m.providers
+        for (const p of merged.projects) s.projects[p.id] = p
+        for (const x of merged.machines) s.machines[x.id] = x
+        if (extra?.settings && typeof extra.settings === 'object') s.settings = extra.settings
+        if (Array.isArray(extra?.providers)) s.providers = extra.providers
         s.loaded = true
       }),
     )
-    for (const t of m.threads) putThread(t)
+    for (const t of merged.threads) putThread(t)
   })
 }
 
-function onMessage(m: HubToApp) {
+function upsertInSnap(snap: SourceSnapshot | null, t: Thread): SourceSnapshot | null {
+  if (!snap) return snap
+  const idx = snap.threads.findIndex((x) => x.id === t.id)
+  if (idx >= 0) snap.threads[idx] = t
+  else snap.threads.push(t)
+  return snap
+}
+
+function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
   switch (m.t) {
     case 'snapshot':
-      checkBuild(m.build)
-      applySnapshot(m)
+      if (source === 'hub') {
+        checkBuild(m.build)
+        hubSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
+        recomputeMerged({ settings: m.settings, providers: m.providers })
+      } else {
+        localSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
+        if (typeof m.settings?.local_unsynced_events === 'number') {
+          setLocalUnsynced(m.settings.local_unsynced_events)
+        }
+        recomputeMerged()
+        if (state.boot === 'loading' || state.boot === 'unreachable') {
+          setState('boot', 'ready')
+        }
+        for (const t of subscribed) {
+          if (isLocalThread(t) && !raw.get(t)?.length) subscribe(t)
+        }
+      }
       break
     case 'project':
+      if (source === 'hub' && hubSnap) {
+        hubSnap.projects = [...hubSnap.projects.filter((p) => p.id !== m.project.id), m.project]
+      }
       setState('projects', m.project.id, m.project)
       break
     case 'project_removed':
+      if (source === 'hub' && hubSnap) {
+        hubSnap.projects = hubSnap.projects.filter((p) => p.id !== m.project)
+      }
       setState('projects', m.project, undefined!)
       setState('projectStatus', m.project, undefined!)
       break
@@ -386,12 +458,41 @@ function onMessage(m: HubToApp) {
       setState('projectStatus', m.project, { stage: m.stage, setup: m.setup })
       break
     case 'machine':
-      setState('machines', m.machine.id, m.machine)
+      if (source === 'hub' && hubSnap) {
+        hubSnap.machines = [...hubSnap.machines.filter((x) => x.id !== m.machine.id), m.machine]
+      } else if (source === 'local' && localSnap) {
+        localSnap.machines = [m.machine]
+      }
+      if (source === 'hub' && localMachineId === m.machine.id && localConnected()) {
+        setState('machines', m.machine.id, { ...m.machine, status: 'connected' })
+      } else {
+        setState('machines', m.machine.id, m.machine)
+      }
       break
     case 'thread':
-      putThread(m.thread)
+      if (source === 'local') {
+        localThreadIds.add(m.thread.id)
+        upsertInSnap(localSnap, m.thread)
+        const existing = state.threads[m.thread.id]
+        const hubProjectForLocal = localMachineId
+          ? Object.values(state.projects).find((p) => p.default_machine === localMachineId && p.id !== localProjectId)
+          : undefined
+        putThread({
+          ...m.thread,
+          project: existing?.project ?? hubProjectForLocal?.id ?? m.thread.project,
+        })
+      } else {
+        upsertInSnap(hubSnap, m.thread)
+        putThread(m.thread)
+      }
       break
     case 'thread_removed':
+      if (source === 'local') {
+        localThreadIds.delete(m.thread)
+        if (localSnap) localSnap.threads = localSnap.threads.filter((t) => t.id !== m.thread)
+      } else if (hubSnap) {
+        hubSnap.threads = hubSnap.threads.filter((t) => t.id !== m.thread)
+      }
       setState('threads', m.thread, undefined!)
       break
     case 'reset':
@@ -476,15 +577,18 @@ export function b64bytes(s: string): Uint8Array {
 }
 
 let connGen = 0
+let hubRetryTimer: number | undefined
 
 function startConn(url: () => string, onRefused?: () => void, onSignedOut?: () => void) {
   conn?.close()
   const gen = ++connGen
   conn = new Conn(
     url,
-    onMessage,
+    (m) => onMessage(m, 'hub'),
     () => {
-      for (const t of subscribed) subscribe(t)
+      for (const t of subscribed) {
+        if (!isLocalThread(t) || !localConnected()) subscribe(t)
+      }
     },
     onRefused,
     (s) => {
@@ -497,34 +601,50 @@ function startConn(url: () => string, onRefused?: () => void, onSignedOut?: () =
 
 const sameOrigin = () => `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
 
-export async function boot() {
+function wsOriginFrom(httpOrigin: string): string {
+  const u = new URL(httpOrigin)
+  return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`
+}
+
+export function enterOfflineMode() {
+  clearTimeout(hubRetryTimer)
+  setState('boot', 'ready')
+}
+
+async function connectHub(httpOrigin: string, canRunLocalOnly: boolean): Promise<void> {
+  clearTimeout(hubRetryTimer)
   let auth: { signed_in: boolean }
   try {
-    const token = localStorage.getItem('corra_token')
-    const r = await fetch('/auth/state', { credentials: 'include', headers: token ? { authorization: `Bearer ${token}` } : {} })
-    auth = await r.json()
+    auth = await authState()
   } catch {
-    setState('boot', 'unreachable')
+    if (canRunLocalOnly && localConnected()) {
+      setState('boot', 'ready')
+      hubRetryTimer = window.setTimeout(() => void connectHub(httpOrigin, true), 5000)
+    } else {
+      setState('boot', 'unreachable')
+      if (canRunLocalOnly) {
+        hubRetryTimer = window.setTimeout(() => void connectHub(httpOrigin, true), 5000)
+      }
+    }
     return
   }
   if (!auth.signed_in) {
-    localStorage.removeItem('corra_token')
+    clearDeviceToken()
     setState('boot', 'signin')
     return
   }
   const signedOut = () => {
-    localStorage.removeItem('corra_token')
+    clearDeviceToken()
     setState('boot', 'signin')
   }
+  const wsBase = wsOriginFrom(httpOrigin)
   startConn(
     () => {
-      const token = localStorage.getItem('corra_token')
-      return `${sameOrigin()}/app${token ? `?token=${encodeURIComponent(token)}` : ''}`
+      const token = deviceToken()
+      return `${wsBase}/app${token ? `?token=${encodeURIComponent(token)}` : ''}`
     },
     () => {
-      const token = localStorage.getItem('corra_token')
-      void fetch('/auth/state', { credentials: 'include', headers: token ? { authorization: `Bearer ${token}` } : {} })
-        .then((r) => r.json())
+      void authState()
         .then((a) => {
           if (a.signed_in) return
           conn?.close()
@@ -537,9 +657,45 @@ export async function boot() {
   setState('boot', 'ready')
 }
 
+export async function boot() {
+  const d = desktop()
+  if (d) {
+    d.local.onMessage((m) => onMessage(m, 'local'))
+    d.local.onConnected((up) => {
+      setLocalConnected(up)
+      if (up) {
+        if (state.boot === 'loading' || state.boot === 'unreachable') setState('boot', 'ready')
+        for (const t of subscribed) {
+          if (isLocalThread(t)) subscribe(t)
+        }
+      }
+    })
+    const up = await d.local.connected().catch(() => false)
+    setLocalConnected(up)
+    if (up) {
+      setState('boot', 'ready')
+    }
+    const activeHub = await d.hubs.active().catch(() => null)
+    const fallbackHttp = location.protocol === 'http:' || location.protocol === 'https:' ? location.origin : null
+    const hubOrigin = activeHub?.url ?? fallbackHttp
+    if (!hubOrigin) {
+      setHubOrigin('')
+      setHubConfigured(false)
+      if (!up) setState('boot', 'unreachable')
+      return
+    }
+    setHubOrigin(hubOrigin)
+    setHubConfigured(true)
+    await connectHub(hubOrigin, true)
+    return
+  }
+  setHubOrigin('')
+  setHubConfigured(true)
+  await connectHub(sameOrigin().replace(/^ws/, 'http'), false)
+}
+
 export function call<T = unknown>(c: AppCall): Promise<T> {
-  if (!conn) return Promise.reject(new Error("The hub isn't connected"))
-  return conn.call<T>(c)
+  return dispatchCall<T>(c)
 }
 
 export function openThread(id: string) {
@@ -550,7 +706,7 @@ export function openThread(id: string) {
 
 export function closeThread(id: string) {
   if (!subscribed.delete(id)) return
-  void conn?.call({ op: 'unsubscribe', thread: id }).catch(() => {})
+  void dispatchCall({ op: 'unsubscribe', thread: id }).catch(() => {})
 }
 
 export const eventsOf = (id: string) => raw.get(id) ?? []

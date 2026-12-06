@@ -13,7 +13,7 @@ import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import { renderSVG } from 'uqr'
 import { call, state, updateSettings } from '../../lib/store'
-import { newPairingCode, signOut } from '../../lib/auth'
+import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
 import { agoText } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
@@ -689,7 +689,7 @@ function Devices() {
         <div class="mt-3 flex flex-wrap items-center gap-4 rounded-xl border border-line px-3.5 py-3.5">
           <div
             class="size-36 shrink-0 rounded-lg bg-white p-2 text-black [&_svg]:size-full"
-            innerHTML={renderSVG(`${location.origin}/#/pair/${code()}`, { border: 0, pixelSize: 6 })}
+            innerHTML={renderSVG(`${hubOrigin() || location.origin}/#/pair/${code()}`, { border: 0, pixelSize: 6 })}
           />
           <div class="min-w-0 flex-1 basis-56">
             <div class="text-[13.5px] font-medium">Add a device</div>

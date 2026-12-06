@@ -1,12 +1,13 @@
 import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
 import { pairDevice, signInWithKey } from '../lib/auth'
+import { localConnected } from '../lib/desktop'
 import { Btn, inputClass } from './bits'
 
 function codeFromHash() {
   return location.hash.match(/^#\/pair\/([A-Za-z0-9-]+)/)?.[1] ?? ''
 }
 
-export function Gate(props: { onDone: () => void }) {
+export function Gate(props: { onDone: () => void; onOffline?: () => void }) {
   const [mode, setMode] = createSignal<'key' | 'pair'>(codeFromHash() ? 'pair' : 'key')
   const [key, setKey] = createSignal('')
   const [code, setCode] = createSignal(codeFromHash())
@@ -99,6 +100,17 @@ export function Gate(props: { onDone: () => void }) {
         </Switch>
         <Show when={error()}>
           <p class="mt-3 text-[13px] text-bad">{error()}</p>
+        </Show>
+        <Show when={localConnected() && props.onOffline}>
+          <div class="mt-6 border-t border-line pt-4">
+            <button
+              type="button"
+              class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
+              onClick={() => props.onOffline?.()}
+            >
+              Use this computer offline
+            </button>
+          </div>
         </Show>
       </div>
     </div>
