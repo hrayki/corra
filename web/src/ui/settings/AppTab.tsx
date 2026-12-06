@@ -12,7 +12,8 @@ import TriangleAlert from 'lucide-solid/icons/triangle-exclamation-point'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import { renderSVG } from 'uqr'
-import { call, openHubSetup, state, updateSettings } from '../../lib/store'
+import { call, openHubSetup, state, thisComputer, thisComputerName, updateSettings } from '../../lib/store'
+import { createPairingCode } from '../../lib/machines'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { desktop, desktopUpdate, desktopUpdateReady, localConnected } from '../../lib/desktop'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
@@ -42,6 +43,14 @@ export function AppTab() {
     </>
   )
 }
+
+type RunnerRow =
+  | { kind: 'stopped'; installed: boolean }
+  | { kind: 'pairing' }
+  | { kind: 'running' }
+  | { kind: 'paired' }
+  | { kind: 'unpaired' }
+  | { kind: 'elsewhere'; hub: string }
 
 function DesktopApp() {
   const d = desktop()!
@@ -76,6 +85,59 @@ function DesktopApp() {
       setError((e as Error).message)
     } finally {
       setRunnerBusy(false)
+    }
+  }
+
+  const [pairing, setPairing] = createSignal(false)
+  const row = (): RunnerRow => {
+    if (pairing()) return { kind: 'pairing' }
+    if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
+    const link = thisComputer()
+    if (link.kind === 'paired') return { kind: 'paired' }
+    if (!activeHub() || state.conn !== 'open') return { kind: 'running' }
+    if (link.kind === 'unpaired') return { kind: 'unpaired' }
+    if (link.kind === 'elsewhere') return { kind: 'elsewhere', hub: link.hub }
+    return { kind: 'running' }
+  }
+  const runnerLine = () => {
+    const r = row()
+    switch (r.kind) {
+      case 'stopped':
+        return r.installed ? 'Stopped' : 'Not running'
+      case 'pairing':
+        return 'Pairing with this hub…'
+      case 'running':
+        return 'Running on this computer'
+      case 'paired':
+        return 'Running · paired with this hub'
+      case 'unpaired':
+        return 'Running offline · not paired with this hub'
+      case 'elsewhere':
+        return `Running · paired with ${r.hub}`
+    }
+  }
+
+  const pair = async () => {
+    const hub = activeHub()
+    if (!hub || pairing()) return
+    setPairing(true)
+    setError('')
+    try {
+      const name = thisComputerName()
+      const { code } = await createPairingCode(name)
+      await d.runner.pair({ hubUrl: hub.url, code, name })
+      const deadline = Date.now() + 20000
+      while (thisComputer().kind !== 'paired' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250))
+      }
+      if (thisComputer().kind !== 'paired') {
+        setError("Paired, but the runner hasn't reached the hub yet. It keeps trying in the background.")
+      }
+      await refetchRunner()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setPairing(false)
     }
   }
 
@@ -156,24 +218,34 @@ function DesktopApp() {
           </span>
           <div class="min-w-0 flex-1">
             <div class="truncate text-[13.5px] font-medium">Local runner</div>
-            <div class="text-[12.5px] text-mute">
-              {localConnected() ? 'Running on this computer' : runner()?.installed ? 'Stopped' : 'Not running'}
-            </div>
+            <div class="truncate text-[12.5px] text-mute">{runnerLine()}</div>
           </div>
-          <Show
-            when={localConnected()}
-            fallback={
+          <Switch>
+            <Match when={row().kind === 'stopped'}>
               <Btn small kind="ghost" disabled={runnerBusy()} onClick={() => void startRunner()}>
                 {runnerBusy() ? 'Starting…' : 'Start'}
               </Btn>
-            }
-          >
-            <Show when={runner()?.installed}>
+            </Match>
+            <Match when={row().kind === 'unpaired' || row().kind === 'pairing'}>
+              <Btn
+                small
+                kind="primary"
+                disabled={row().kind === 'pairing'}
+                title="Connect this computer to the hub so its threads show on your other devices"
+                onClick={() => void pair()}
+              >
+                {row().kind === 'pairing' ? 'Pairing…' : 'Pair this computer'}
+              </Btn>
+            </Match>
+            <Match when={row().kind === 'elsewhere'}>
+              <InlineConfirm label="Pair with this hub" confirmLabel="Move it here" onConfirm={pair} />
+            </Match>
+            <Match when={runner()?.installed}>
               <Btn small kind="ghost" disabled={runnerBusy()} onClick={() => void restartRunner()}>
                 {runnerBusy() ? 'Restarting…' : 'Restart'}
               </Btn>
-            </Show>
-          </Show>
+            </Match>
+          </Switch>
         </div>
 
         <VersionRow
