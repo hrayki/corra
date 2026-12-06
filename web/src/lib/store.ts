@@ -24,12 +24,20 @@ export type ProjectRuntimeStatus = {
   setup?: SetupLog
 }
 
+export type ReminderItem = {
+  id: string
+  at: number
+  message: string
+  created_at: number
+}
+
 export type LiveStatus = {
   context?: { used_tokens: number; window_tokens?: number }
   background?: number
   agents?: string[]
   continue_at?: number
   continue_off?: boolean
+  reminders?: ReminderItem[]
   rate_limit?: { rate_limit_info?: { unifiedWindows?: Record<string, { utilization: number; resetsAt: number; status: string }> } }
 }
 

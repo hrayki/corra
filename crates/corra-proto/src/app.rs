@@ -204,6 +204,10 @@ pub enum AppCall {
         thread: ThreadId,
         on: bool,
     },
+    CancelReminder {
+        thread: ThreadId,
+        reminder: String,
+    },
     StopAgent {
         thread: ThreadId,
         tool: String,

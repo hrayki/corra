@@ -31,14 +31,27 @@ pub fn spawn(hub: Arc<Hub>) {
     let mut shutdown = hub.subscribe_shutdown();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
+        let mut reminder_tick = tokio::time::interval(Duration::from_secs(10));
         let mut rounds: u64 = 0;
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
+                _ = reminder_tick.tick() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                    if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
+                        tracing::warn!("firing reminders failed: {e:#}");
+                    }
+                    continue;
+                }
                 _ = tick.tick() => {}
             }
             if *shutdown.borrow() {
                 break;
+            }
+            if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
+                tracing::warn!("firing reminders failed: {e:#}");
             }
             if let Err(e) = sweep(&hub).await {
                 tracing::warn!("machine sweep failed: {e:#}");

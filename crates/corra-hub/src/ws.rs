@@ -920,6 +920,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             json!({ "queued": queued })
         }
         AppCall::DeleteThread { thread } => {
+            crate::reminders::clear_thread(hub, thread);
             hub.delete_trashed(thread)?;
             Value::Null
         }
@@ -935,6 +936,10 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
         AppCall::Interrupt { thread } => json!({ "unsent": hub.interrupt(thread)? }),
         AppCall::SetResume { thread, on } => {
             crate::schedule::set_resume(hub, thread, on)?;
+            Value::Null
+        }
+        AppCall::CancelReminder { thread, reminder } => {
+            crate::reminders::cancel(hub, thread, &reminder)?;
             Value::Null
         }
         AppCall::StopAgent { thread, tool } => {
@@ -983,6 +988,9 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             }
             if let Some(h) = hidden {
                 t.hidden_at = h.then_some(now);
+                if h {
+                    crate::reminders::clear_thread(hub, thread);
+                }
             }
             hub.db.update_thread(&t)?;
             hub.publish_thread(&t);
