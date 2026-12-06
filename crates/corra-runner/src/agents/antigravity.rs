@@ -199,7 +199,12 @@ fn env_for(cmd: &mut Command, ctx: &SessionCtx) {
     for (k, v) in &ctx.spec.agent_env {
         cmd.env(k, v);
     }
-    crate::git::thread_header_env(cmd, &ctx.hub_url, ctx.spec.thread);
+    crate::git::apply_git_env(
+        cmd,
+        &ctx.hub_url,
+        ctx.git_proxy.as_deref(),
+        Some(ctx.spec.thread),
+    );
 }
 
 fn has_key(ctx: &SessionCtx) -> bool {
@@ -2726,6 +2731,7 @@ mod tests {
             baseline: Default::default(),
             hub_url: String::new(),
             git_token: String::new(),
+            git_proxy: None,
             hub: hub_tx,
             sync: None,
             spec: StartSpec {

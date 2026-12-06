@@ -18,6 +18,7 @@ pub struct HubAuth<'a> {
     pub url: &'a str,
     pub token: &'a str,
     pub git_token: &'a str,
+    pub git_proxy: Option<&'a str>,
 }
 
 pub async fn prepare(
@@ -31,7 +32,9 @@ pub async fn prepare(
 ) -> Result<Value> {
     tokio::fs::create_dir_all(root).await?;
     let mut log = String::new();
-    let problems = crate::git::ensure_repos(root, hub.url, hub.git_token, repos).await;
+    let problems =
+        crate::git::ensure_repos_with_proxy(root, hub.url, hub.git_token, hub.git_proxy, repos)
+            .await;
     for p in &problems {
         log.push_str(p);
         log.push('\n');
@@ -39,7 +42,15 @@ pub async fn prepare(
     let mut ok = problems.is_empty();
     if let Some(version) = kit
         && let Err(e) = apply(
-            root, hub.url, hub.token, version, setup, env, force, &mut log,
+            root,
+            hub.url,
+            hub.token,
+            hub.git_proxy,
+            version,
+            setup,
+            env,
+            force,
+            &mut log,
         )
         .await
     {
@@ -91,6 +102,7 @@ async fn apply(
     root: &Path,
     hub_url: &str,
     token: &str,
+    git_proxy: Option<&str>,
     version: &str,
     setup: Option<&str>,
     env: &[(String, String)],
@@ -115,6 +127,7 @@ async fn apply(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let mut envs: Vec<(String, String)> = env.to_vec();
+    envs.extend(crate::git::proxy_env_pairs(hub_url, git_proxy, None));
     envs.push(("CORRA_PROJECT".into(), project));
     envs.push((
         "CORRA_PROJECT_DIR".into(),

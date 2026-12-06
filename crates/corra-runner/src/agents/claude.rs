@@ -153,7 +153,12 @@ fn spawn_claude(
     if let Some(url) = proxy_url {
         cmd.env("ANTHROPIC_BASE_URL", url);
     }
-    crate::git::thread_header_env(&mut cmd, &ctx.hub_url, ctx.spec.thread);
+    crate::git::apply_git_env(
+        &mut cmd,
+        &ctx.hub_url,
+        ctx.git_proxy.as_deref(),
+        Some(ctx.spec.thread),
+    );
     let rec = super::record::Recorder::open(
         ctx.spec.thread,
         json!({
