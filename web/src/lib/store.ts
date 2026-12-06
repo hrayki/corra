@@ -5,7 +5,7 @@ import { createStore, produce, reconcile } from 'solid-js/store'
 import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin } from './auth'
 import { Conn, type ConnState } from './conn'
 import { desktop, localConnected, setHubConfigured, setLocalConnected, setLocalUnsynced } from './desktop'
-import { computerLink, mergeSources, pickTransport, type ComputerLink, type SourceSnapshot } from './dual'
+import { computerLink, mergeSources, pickTransport, withLocal, type ComputerLink, type SourceSnapshot } from './dual'
 import { checkBuild } from './version'
 import { apply, applyDelta, buildView, emptyView, patchItemDetail, type ThreadView } from './timeline'
 import type { ItemBody } from '../proto/ItemBody'
@@ -498,7 +498,8 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
         })
       } else {
         upsertInSnap(hubSnap, m.thread)
-        putThread(m.thread)
+        const local = localConnected() ? localSnap?.threads.find((t) => t.id === m.thread.id) : undefined
+        putThread(local ? withLocal(m.thread, local) : m.thread)
       }
       break
     case 'thread_removed':

@@ -18,6 +18,16 @@ export type MergedSnapshot = {
   localThreadIds: Set<string>
 }
 
+export function withLocal(hub: Thread, local: Thread): Thread {
+  return {
+    ...hub,
+    status: local.status,
+    last_seq: Math.max(hub.last_seq, local.last_seq),
+    updated_at: Math.max(hub.updated_at, local.updated_at),
+    session_id: local.session_id ?? hub.session_id,
+  }
+}
+
 export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot | null): MergedSnapshot {
   const localMachine = local?.machines[0] ?? null
   const localProject = local?.projects[0] ?? null
@@ -50,13 +60,7 @@ export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot |
   for (const lt of local?.threads ?? []) {
     const existing = threadsById.get(lt.id)
     if (existing) {
-      threadsById.set(lt.id, {
-        ...existing,
-        status: lt.status,
-        last_seq: Math.max(existing.last_seq, lt.last_seq),
-        updated_at: Math.max(existing.updated_at, lt.updated_at),
-        session_id: lt.session_id ?? existing.session_id,
-      })
+      threadsById.set(lt.id, withLocal(existing, lt))
     } else {
       threadsById.set(lt.id, {
         ...lt,
