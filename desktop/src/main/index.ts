@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Menu, app, ipcMain, safeStorage } from "electron";
 import type {
@@ -8,10 +7,15 @@ import type {
   TrayStats,
 } from "../shared/types.ts";
 import { ConfigStore, SecretBox } from "./config.ts";
-import { LocalSocketClient, defaultLocalSocketPath } from "./localSocket.ts";
+import {
+  LocalSocketClient,
+  defaultLocalSocketPath,
+  socketReachable,
+} from "./localSocket.ts";
 import { NotificationCenter } from "./notifications.ts";
 import {
   controlRunnerService,
+  defaultLocalDbPath,
   pairThisComputer,
   queryRunnerService,
   readRunnerLogs,
@@ -102,7 +106,10 @@ function handleAction(argv: readonly string[]): void {
       return;
     case "pair":
       windows.showOrFocus();
-      void pairThisComputer({ hubUrl: action.hub, code: action.code })
+      void pairThisComputer(
+        { hubUrl: action.hub, code: action.code },
+        { socketPath: localSocket.path },
+      )
         .then((res) => {
           config.addHub({
             name: new URL(res.hubUrl).host,
@@ -111,6 +118,7 @@ function handleAction(argv: readonly string[]): void {
             runnerTokenFile: res.tokenFile,
           });
           tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
+          localSocket.retryNow();
           windows.reloadForActiveHub();
         })
         .catch(() => undefined);
@@ -171,13 +179,15 @@ function registerIpc(): void {
   );
   ipcMain.handle("corra:runner:pair", async (_e, req: PairRequest) => {
     const res = await pairThisComputer(req, { socketPath: localSocket.path });
+    const active = config.activeHub();
     config.addHub({
-      name: new URL(res.hubUrl).host,
-      url: res.hubUrl,
+      name: active?.name ?? new URL(res.hubUrl).host,
+      url: active?.url ?? res.hubUrl,
       machineId: res.machineId,
       runnerTokenFile: res.tokenFile,
     });
     tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
+    localSocket.retryNow();
     return res;
   });
   ipcMain.handle("corra:runner:start", async () => {
@@ -264,11 +274,12 @@ if (gotLock) {
     updater.on("state", (st) => {
       windows.broadcast("corra:updates:state", st);
     });
-    if (
-      !fs.existsSync(localSocket.path) &&
-      fs.existsSync(path.join(os.homedir(), ".corra", "local.db"))
-    ) {
-      void startLocalRunner(localSocket.path).catch(() => undefined);
+    if (fs.existsSync(defaultLocalDbPath())) {
+      void socketReachable(localSocket.path).then(async (up) => {
+        if (up) return;
+        await startLocalRunner(localSocket.path).catch(() => undefined);
+        localSocket.retryNow();
+      });
     }
     localSocket.start();
     tray.init(windows.appIconPath());

@@ -10,6 +10,24 @@ export function defaultLocalSocketPath(): string {
   );
 }
 
+export function socketReachable(
+  socketPath: string,
+  timeoutMs = 1000,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection(socketPath);
+    const done = (up: boolean) => {
+      clearTimeout(timer);
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(up);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+}
+
 type PendingCall = {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
