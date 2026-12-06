@@ -3,114 +3,34 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use corra_proto::*;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use corra_proto::ThreadId;
+use corra_proto::app::{AppCall, AppRequest, HubToApp};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc};
 
-use super::store::LocalThread;
-
-#[derive(Debug, Deserialize)]
-pub struct LocalRequest {
-    pub id: u64,
-    #[serde(flatten)]
-    pub op: LocalOp,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum LocalOp {
-    Status,
-    ListThreads,
-    Subscribe {
-        thread: ThreadId,
-        #[serde(default)]
-        after_seq: i64,
+pub enum LocalCommand {
+    Connected {
+        client_tx: mpsc::UnboundedSender<String>,
     },
-    Unsubscribe {
-        thread: ThreadId,
-    },
-    CreateThread {
-        agent: AgentKind,
-        cwd: String,
-        #[serde(default)]
-        settings: AgentSettings,
-        input: Vec<InputPart>,
-    },
-    Send {
-        thread: ThreadId,
-        input: Vec<InputPart>,
-        #[serde(default)]
-        settings: Option<AgentSettings>,
-    },
-    Interrupt {
-        thread: ThreadId,
-    },
-    Respond {
-        thread: ThreadId,
-        request: String,
-        response: RequestResponse,
-    },
-    ListFolders {
-        #[serde(default)]
-        path: String,
-    },
-    RecentFolders,
-}
-
-#[derive(Debug, Serialize)]
-pub struct LocalReply {
-    pub id: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ok: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub err: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "push", rename_all = "snake_case")]
-pub enum LocalPush {
-    HubState {
-        connected: bool,
-    },
-    Thread {
-        thread: LocalThread,
-    },
-    Event {
-        thread: ThreadId,
-        seq: i64,
-        ts: i64,
-        event: Event,
-    },
-    Delta {
-        thread: ThreadId,
-        turn: String,
-        item: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        parent: Option<String>,
-        delta: Delta,
-    },
-    ThreadStatus {
-        thread: ThreadId,
-        status: ThreadStatus,
-    },
-    Status {
-        thread: ThreadId,
-        status: Value,
+    Call {
+        id: u64,
+        call: Box<AppCall>,
+        client_tx: mpsc::UnboundedSender<String>,
+        subs: Arc<Mutex<HashSet<ThreadId>>>,
     },
 }
 
-pub struct LocalCommand {
-    pub op: LocalOp,
-    pub reply: oneshot::Sender<Result<Value, String>>,
+pub fn send_app_msg(tx: &mpsc::UnboundedSender<String>, msg: &HubToApp) {
+    if let Ok(line) = serde_json::to_string(msg) {
+        let _ = tx.send(line);
+    }
 }
 
 #[cfg(unix)]
 pub fn spawn(
     path: PathBuf,
     cmd_tx: mpsc::UnboundedSender<LocalCommand>,
-    push_tx: broadcast::Sender<LocalPush>,
+    push_tx: broadcast::Sender<HubToApp>,
 ) -> Result<tokio::task::JoinHandle<()>> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -150,7 +70,7 @@ pub fn spawn(
 async fn handle_client(
     stream: tokio::net::UnixStream,
     cmd_tx: mpsc::UnboundedSender<LocalCommand>,
-    mut push_rx: broadcast::Receiver<LocalPush>,
+    mut push_rx: broadcast::Receiver<HubToApp>,
 ) -> Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -165,6 +85,10 @@ async fn handle_client(
         }
     });
 
+    let _ = cmd_tx.send(LocalCommand::Connected {
+        client_tx: out_tx.clone(),
+    });
+
     let subs_push = subs.clone();
     let out_push = out_tx.clone();
     let pusher = tokio::spawn(async move {
@@ -172,14 +96,20 @@ async fn handle_client(
             match push_rx.recv().await {
                 Ok(msg) => {
                     let forward = match &msg {
-                        LocalPush::HubState { .. }
-                        | LocalPush::Thread { .. }
-                        | LocalPush::ThreadStatus { .. } => true,
-                        LocalPush::Event { thread, .. }
-                        | LocalPush::Delta { thread, .. }
-                        | LocalPush::Status { thread, .. } => {
+                        HubToApp::Events { thread, .. }
+                        | HubToApp::Window { thread, .. }
+                        | HubToApp::Status { thread, .. }
+                        | HubToApp::Reset { thread }
+                        | HubToApp::Queue { thread, .. }
+                        | HubToApp::NotSent { thread, .. }
+                        | HubToApp::TermOutput { thread, .. }
+                        | HubToApp::TermExit { thread, .. } => {
                             subs_push.lock().unwrap().contains(thread)
                         }
+                        HubToApp::Delta { delta } => {
+                            subs_push.lock().unwrap().contains(&delta.thread)
+                        }
+                        _ => true,
                     };
                     if forward
                         && let Ok(line) = serde_json::to_string(&msg)
@@ -206,58 +136,29 @@ async fn handle_client(
         if line.is_empty() {
             continue;
         }
-        let req: LocalRequest = match serde_json::from_str(line) {
+        let req: AppRequest = match serde_json::from_str(line) {
             Ok(r) => r,
             Err(e) => {
-                let err_line = serde_json::to_string(&LocalReply {
-                    id: 0,
-                    ok: None,
-                    err: Some(format!("bad request: {e}")),
-                })?;
-                let _ = out_tx.send(err_line);
+                send_app_msg(
+                    &out_tx,
+                    &HubToApp::Reply {
+                        id: 0,
+                        ok: None,
+                        err: Some(format!("bad app message: {e}")),
+                    },
+                );
                 continue;
             }
         };
-        if let LocalOp::Subscribe { thread, .. } = &req.op {
-            subs.lock().unwrap().insert(*thread);
-        } else if let LocalOp::Unsubscribe { thread } = &req.op {
-            subs.lock().unwrap().remove(thread);
-            let reply = LocalReply {
-                id: req.id,
-                ok: Some(Value::Null),
-                err: None,
-            };
-            let _ = out_tx.send(serde_json::to_string(&reply)?);
-            continue;
-        }
-        let (tx, rx) = oneshot::channel();
         if cmd_tx
-            .send(LocalCommand {
-                op: req.op,
-                reply: tx,
+            .send(LocalCommand::Call {
+                id: req.id,
+                call: Box::new(req.body),
+                client_tx: out_tx.clone(),
+                subs: subs.clone(),
             })
             .is_err()
         {
-            break;
-        }
-        let reply = match rx.await {
-            Ok(Ok(v)) => LocalReply {
-                id: req.id,
-                ok: Some(v),
-                err: None,
-            },
-            Ok(Err(e)) => LocalReply {
-                id: req.id,
-                ok: None,
-                err: Some(e),
-            },
-            Err(_) => LocalReply {
-                id: req.id,
-                ok: None,
-                err: Some("local daemon stopped".into()),
-            },
-        };
-        if out_tx.send(serde_json::to_string(&reply)?).is_err() {
             break;
         }
     }

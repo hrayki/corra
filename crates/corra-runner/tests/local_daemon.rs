@@ -1,35 +1,45 @@
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use corra_proto::app::{AppCall, AppRequest, HubToApp};
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use corra_runner::local::store::{LocalStore, LocalThread};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio_tungstenite::tungstenite::Message;
 
-async fn rpc(
+async fn next_app(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> HubToApp {
+    let mut buf = String::new();
+    let n = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut buf))
+        .await
+        .expect("timed out waiting for local HubToApp")
+        .unwrap();
+    assert!(n > 0, "local socket closed");
+    serde_json::from_str(buf.trim()).unwrap()
+}
+
+async fn call_app(
     reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
     writer: &mut tokio::net::unix::OwnedWriteHalf,
-    req: Value,
-) -> Value {
-    let id = req["id"].as_u64().unwrap();
-    let mut line = serde_json::to_string(&req).unwrap();
+    id: u64,
+    body: AppCall,
+) -> (Value, Vec<HubToApp>) {
+    let mut line = serde_json::to_string(&AppRequest { id, body }).unwrap();
     line.push('\n');
     writer.write_all(line.as_bytes()).await.unwrap();
-    let mut buf = String::new();
+    let mut pushed = vec![];
     loop {
-        buf.clear();
-        let n = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut buf))
-            .await
-            .expect("timed out waiting for local reply")
-            .unwrap();
-        assert!(n > 0, "local socket closed");
-        let v: Value = serde_json::from_str(buf.trim()).unwrap();
-        if v.get("id").and_then(Value::as_u64) == Some(id) {
-            return v;
+        let msg = next_app(reader).await;
+        if let HubToApp::Reply { id: rid, ok, err } = msg {
+            if rid == id {
+                assert!(err.is_none(), "call {id} failed: {err:?}");
+                return (ok.unwrap_or(Value::Null), pushed);
+            }
+        } else {
+            pushed.push(msg);
         }
     }
 }
@@ -48,12 +58,13 @@ async fn next_ws(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStre
 }
 
 #[tokio::test]
-async fn local_daemon_serves_offline_and_replays_unsynced_events_on_reconnect() {
+async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     let sock_path = dir.path().join("local.sock");
     let db_path = dir.path().join("local.db");
     let work_dir = dir.path().join("work-repo");
     std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(work_dir.join("README.md"), "# Offline project\n").unwrap();
 
     let store = LocalStore::open(&db_path).unwrap();
     let offline_tid = new_id();
@@ -71,6 +82,9 @@ async fn local_daemon_serves_offline_and_replays_unsynced_events_on_reconnect() 
             updated_at: now,
             last_seq: 0,
             synced_thread: false,
+            pinned_at: None,
+            settled_at: None,
+            hidden_at: None,
         })
         .unwrap();
     store
@@ -81,7 +95,7 @@ async fn local_daemon_serves_offline_and_replays_unsynced_events_on_reconnect() 
             &Event::TurnStarted {
                 turn: "t1".into(),
                 input: vec![InputPart::Text {
-                    text: "hello offline".into(),
+                    text: "hello offline searchterm".into(),
                 }],
                 settings: AgentSettings::default(),
                 cause: None,
@@ -134,51 +148,87 @@ async fn local_daemon_serves_offline_and_replays_unsynced_events_on_reconnect() 
     let (rh, mut wh) = stream.into_split();
     let mut reader = BufReader::new(rh);
 
-    let status = rpc(&mut reader, &mut wh, json!({ "id": 1, "op": "status" })).await;
-    assert_eq!(status["ok"]["hub_connected"], false);
-    assert_eq!(status["ok"]["unsynced_events"], 2);
+    let HubToApp::Snapshot {
+        projects,
+        machines,
+        threads,
+        settings,
+        ..
+    } = next_app(&mut reader).await
+    else {
+        panic!("expected immediate Snapshot on connect");
+    };
+    assert_eq!(projects.len(), 1);
+    assert_eq!(machines.len(), 1);
+    assert_eq!(machines[0].status, MachineStatus::Connected);
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].id, offline_tid);
+    assert_eq!(settings["local_hub_connected"], false);
+    assert_eq!(settings["local_unsynced_events"], 2);
 
-    let list = rpc(
+    let (sub_reply, pushed) = call_app(
         &mut reader,
         &mut wh,
-        json!({ "id": 2, "op": "list_threads" }),
+        1,
+        AppCall::Subscribe {
+            thread: offline_tid,
+            after_seq: 0,
+            tail: Some(4),
+        },
     )
     .await;
-    assert_eq!(list["ok"]["threads"].as_array().unwrap().len(), 1);
-    assert_eq!(list["ok"]["threads"][0]["id"], offline_tid.to_string());
+    assert_eq!(sub_reply["last_seq"], 2);
+    assert!(pushed.iter().any(|m| matches!(
+        m,
+        HubToApp::Window { thread, events, .. } if *thread == offline_tid && events.len() == 2
+    )));
 
-    let sub = rpc(
+    let (folders, _) = call_app(
         &mut reader,
         &mut wh,
-        json!({ "id": 3, "op": "subscribe", "thread": offline_tid, "after_seq": 0 }),
-    )
-    .await;
-    assert_eq!(sub["ok"]["events"].as_array().unwrap().len(), 2);
-
-    let folders = rpc(
-        &mut reader,
-        &mut wh,
-        json!({ "id": 4, "op": "list_folders", "path": dir.path().to_string_lossy() }),
+        2,
+        AppCall::ListFolders {
+            machine: machines[0].id,
+            path: dir.path().to_string_lossy().into(),
+        },
     )
     .await;
     assert!(
-        folders["ok"]["entries"]
+        folders["entries"]
             .as_array()
             .unwrap()
             .iter()
             .any(|e| e["name"] == "work-repo")
     );
 
-    let recent = rpc(
+    let (file_val, _) = call_app(
         &mut reader,
         &mut wh,
-        json!({ "id": 5, "op": "recent_folders" }),
+        3,
+        AppCall::ReadFile {
+            thread: offline_tid,
+            path: "README.md".into(),
+        },
     )
     .await;
-    assert_eq!(
-        recent["ok"]["folders"][0],
-        work_dir.to_string_lossy().as_ref()
+    assert!(
+        file_val["text"]
+            .as_str()
+            .unwrap()
+            .contains("Offline project")
     );
+
+    let (found, _) = call_app(
+        &mut reader,
+        &mut wh,
+        4,
+        AppCall::Find {
+            thread: offline_tid,
+            query: "searchterm".into(),
+        },
+    )
+    .await;
+    assert_eq!(found["hits"].as_array().unwrap().len(), 1);
 
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     let (sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
@@ -186,13 +236,17 @@ async fn local_daemon_serves_offline_and_replays_unsynced_events_on_reconnect() 
         .expect("runner did not reconnect to hub")
         .unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
-    let RunnerMsg::Hello { threads, .. } = next_ws(&mut ws).await else {
+    let RunnerMsg::Hello {
+        threads: hello_t, ..
+    } = next_ws(&mut ws).await
+    else {
         panic!("expected Hello");
     };
-    assert!(threads.iter().any(|t| t.thread == offline_tid));
+    assert!(hello_t.iter().any(|t| t.thread == offline_tid));
 
+    let hub_machine_id = new_id();
     let welcome = HubMsg::Welcome {
-        machine: new_id(),
+        machine: hub_machine_id,
         acks: vec![],
         runner: None,
         git_token: None,
@@ -230,13 +284,16 @@ async fn local_daemon_serves_offline_and_replays_unsynced_events_on_reconnect() 
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let st = rpc(&mut reader, &mut wh, json!({ "id": 6, "op": "status" })).await;
-        if st["ok"]["hub_connected"] == true && st["ok"]["unsynced_events"] == 0 {
+        let (st, _) = call_app(&mut reader, &mut wh, 5, AppCall::GetSettings).await;
+        if st["local_hub_connected"] == true
+            && st["local_unsynced_events"] == 0
+            && st["local_machine_id"] == hub_machine_id.to_string()
+        {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "unsynced_events never drained: {st}"
+            "local daemon did not reflect hub reconnect: {st}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

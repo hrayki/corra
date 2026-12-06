@@ -19,14 +19,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use corra_proto::runner::{HubMsg, RunnerMsg, RunningThread};
+use corra_proto::app::{AppCall, HubToApp};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd, SessionCtx};
-use crate::local::socket::{LocalCommand, LocalOp, LocalPush};
+use crate::local::socket::{LocalCommand, send_app_msg};
 use crate::local::store::{LocalStore, LocalThread};
 
 pub struct Options {
@@ -155,7 +156,8 @@ struct Runner {
     connected: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     hub_up: bool,
     local_store: Option<LocalStore>,
-    local_push: broadcast::Sender<LocalPush>,
+    local_push: broadcast::Sender<HubToApp>,
+    local_terms: HashMap<String, ThreadId>,
 }
 
 pub async fn run(cli: Options) -> Result<()> {
@@ -171,17 +173,19 @@ pub async fn run(cli: Options) -> Result<()> {
     let (agent_tx, mut agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, mut hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
-<<<<<<< HEAD
-    let git_proxy = match git_proxy::GitProxy::start(cli.hub.clone(), token.clone()).await {
-        Ok(p) => Some(p),
-        Err(e) => {
-            tracing::warn!("couldn't start local git proxy: {e:#}");
-            None
+    let git_proxy = if !cli.hub.is_empty() {
+        match git_proxy::GitProxy::start(cli.hub.clone(), token.clone()).await {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!("couldn't start local git proxy: {e:#}");
+                None
+            }
         }
+    } else {
+        None
     };
-=======
     let (local_cmd_tx, mut local_cmd_rx) = mpsc::unbounded_channel::<LocalCommand>();
-    let (local_push, _) = broadcast::channel::<LocalPush>(4096);
+    let (local_push, _) = broadcast::channel::<HubToApp>(4096);
 
     let local_store = match (&cli.local_db, &cli.local_socket) {
         (Some(p), _) => Some(LocalStore::open(p)?),
@@ -196,8 +200,6 @@ pub async fn run(cli: Options) -> Result<()> {
     } else {
         None
     };
-
->>>>>>> 7400af5 (Add local-first daemon socket, SQLite store, and offline sync)
     let mut runner = Runner {
         sessions: HashMap::new(),
         outbox: Outbox::default(),
@@ -233,6 +235,7 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_up: false,
         local_store,
         local_push,
+        local_terms: HashMap::new(),
         bg_tx,
     };
     let mut sync_tick = tokio::time::interval(Duration::from_secs(120));
@@ -250,7 +253,9 @@ pub async fn run(cli: Options) -> Result<()> {
                 Some(c) = hub_rx.recv() => {
                     let _ = c.reply.send(Err("running in local-only mode".into()));
                 }
-                Some(_) = bg_rx.recv() => {}
+                Some(item) = bg_rx.recv() => {
+                    runner.forward_local_term(&item.0);
+                }
             }
         }
     }
@@ -270,7 +275,9 @@ pub async fn run(cli: Options) -> Result<()> {
                 Some(c) = hub_rx.recv() => {
                     let _ = c.reply.send(Err("corra's hub is unreachable right now".into()));
                 }
-                Some(_) = bg_rx.recv() => {}
+                Some(item) = bg_rx.recv() => {
+                    runner.forward_local_term(&item.0);
+                }
             }
         };
         match connected {
@@ -308,7 +315,9 @@ pub async fn run(cli: Options) -> Result<()> {
                 Some(c) = hub_rx.recv() => {
                     let _ = c.reply.send(Err("corra's hub is unreachable right now".into()));
                 }
-                Some(_) = bg_rx.recv() => {}
+                Some(item) = bg_rx.recv() => {
+                    runner.forward_local_term(&item.0);
+                }
             }
         }
         backoff = (backoff * 2).min(Duration::from_secs(15));
@@ -526,12 +535,15 @@ async fn run_connection(
                     Ok(m) => m,
                     Err(e) => { tracing::warn!("bad hub message: {e}"); continue; }
                 };
-                if let HubMsg::Welcome { acks, runner: build, git_token, managed, .. } = &msg {
+                if let HubMsg::Welcome { machine, acks, runner: build, git_token, managed, .. } = &msg {
                     runner.git_token = git_token.clone();
                     if let Some(p) = &runner.git_proxy {
                         p.set_token(runner.git_token());
                     }
                     runner.managed = *managed;
+                    if let Some(store) = &runner.local_store {
+                        store.set_machine_id(*machine);
+                    }
                     if runner.keep_agents {
                         runner.agents_at = Some(tokio::time::Instant::now() + AGENTS_AFTER_CONNECT);
                     }
@@ -599,6 +611,7 @@ async fn run_connection(
                 runner.on_local(cmd, welcomed.then_some(&out_tx));
             }
             Some(item) = bg_rx.recv() => {
+                runner.forward_local_term(&item.0);
                 if welcomed { out_tx.send_item(item); }
             }
             _ = sync_tick.tick() => {
@@ -1072,6 +1085,9 @@ impl Runner {
                 updated_at: now,
                 last_seq: spec.next_seq.saturating_sub(1),
                 synced_thread: true,
+                pinned_at: None,
+                settled_at: None,
+                hidden_at: None,
             });
             let _ = store.record_folder(&spec.cwd);
         }
@@ -1134,10 +1150,7 @@ impl Runner {
                 status: ThreadStatus::Starting,
             });
         }
-        let _ = self.local_push.send(LocalPush::ThreadStatus {
-            thread,
-            status: ThreadStatus::Starting,
-        });
+        self.publish_local_thread(thread);
         agents::spawn(SessionCtx {
             baseline: self.sessions[&thread].baseline.clone(),
             hub_url: self.hub_url.clone(),
@@ -1272,71 +1285,315 @@ impl Runner {
         }
     }
 
+    fn local_machine(&self) -> Option<Machine> {
+        let store = self.local_store.as_ref()?;
+        let id = store.machine_id();
+        let name = std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "this-computer".into());
+        let cached = self.agents.lock().unwrap().clone();
+        let info = Some(MachineInfo {
+            hostname: name.clone(),
+            os: std::env::consts::OS.into(),
+            cpus: std::thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(1),
+            memory_mb: memory_limit_mb(),
+            runner_version: env!("CARGO_PKG_VERSION").to_string(),
+            runner_build: self.own_build.clone(),
+            home: files::home().to_string_lossy().to_string(),
+            agents: cached.unwrap_or_default(),
+            disk_used_mb: disk_used_mb(),
+            kvm: kvm(),
+        });
+        Some(Machine {
+            id,
+            name,
+            provider: "existing".into(),
+            kind: None,
+            status: MachineStatus::Connected,
+            project: None,
+            size: String::new(),
+            info,
+            created_at: 0,
+            last_seen: Some(now_ms()),
+            update_pending: false,
+            sleeping: false,
+            ephemeral: false,
+            expires_at: None,
+            use_hub_claude: false,
+            apply_kit: false,
+        })
+    }
+
+    fn local_project(&self) -> Option<Project> {
+        let store = self.local_store.as_ref()?;
+        let m = self.local_machine()?;
+        Some(Project {
+            id: store.project_id(),
+            name: m.name,
+            repos: vec![],
+            default_machine: Some(m.id),
+            provider: "existing".into(),
+            kind: None,
+            size: String::new(),
+            settings: AgentSettings::default(),
+            picks: vec![],
+            path: Some("~".into()),
+            setup: None,
+            env: vec![],
+            allow_main: false,
+            trusted: false,
+            personal: true,
+            created_at: 0,
+        })
+    }
+
+    fn local_settings(&self) -> serde_json::Value {
+        let unsynced = self
+            .local_store
+            .as_ref()
+            .and_then(|s| s.unsynced_event_count().ok())
+            .unwrap_or(0);
+        let machine_id = self.local_store.as_ref().map(|s| s.machine_id());
+        let project_id = self.local_store.as_ref().map(|s| s.project_id());
+        let recent_folders = self
+            .local_store
+            .as_ref()
+            .and_then(|s| s.recent_folders(20).ok())
+            .unwrap_or_default();
+        serde_json::json!({
+            "local_hub_connected": self.hub_up,
+            "local_hub_url": self.hub_url,
+            "local_unsynced_events": unsynced,
+            "local_machine_id": machine_id,
+            "local_project_id": project_id,
+            "local_recent_folders": recent_folders,
+        })
+    }
+
+    fn local_snapshot(&self) -> Option<HubToApp> {
+        let store = self.local_store.as_ref()?;
+        let m = self.local_machine()?;
+        let p = self.local_project()?;
+        let threads = store
+            .list_threads()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.to_thread(p.id, m.id))
+            .collect();
+        Some(HubToApp::Snapshot {
+            projects: vec![p],
+            machines: vec![m],
+            threads,
+            build: None,
+            settings: self.local_settings(),
+            providers: vec![],
+            tools: vec![],
+        })
+    }
+
+    fn publish_local_thread(&self, thread: ThreadId) {
+        let Some(store) = &self.local_store else {
+            return;
+        };
+        if let Ok(Some(lt)) = store.get_thread(thread) {
+            let t = lt.to_thread(store.project_id(), store.machine_id());
+            let _ = self.local_push.send(HubToApp::Thread { thread: t });
+        }
+    }
+
+    fn forward_local_term(&mut self, msg: &RunnerMsg) {
+        match msg {
+            RunnerMsg::TermOutput { term, data } => {
+                if let Some(&thread) = self.local_terms.get(term) {
+                    let _ = self.local_push.send(HubToApp::TermOutput {
+                        thread,
+                        term: term.clone(),
+                        data: data.clone(),
+                    });
+                }
+            }
+            RunnerMsg::TermExit { term } => {
+                if let Some(thread) = self.local_terms.remove(term) {
+                    let _ = self.local_push.send(HubToApp::TermExit {
+                        thread,
+                        term: term.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn set_connected(&mut self, on: bool) {
         self.hub_up = on;
         if let Some(c) = &self.connected {
             c.store(on, std::sync::atomic::Ordering::Relaxed);
         }
-        let _ = self.local_push.send(LocalPush::HubState { connected: on });
+        if let Some(snap) = self.local_snapshot() {
+            let _ = self.local_push.send(snap);
+        }
     }
 
     fn on_local(&mut self, cmd: LocalCommand, tx: Option<&OutTx>) {
-        let res = match cmd.op {
-            LocalOp::Status => {
-                let unsynced = self
-                    .local_store
-                    .as_ref()
-                    .and_then(|s| s.unsynced_event_count().ok())
-                    .unwrap_or(0);
-                let agents = self.agents.lock().unwrap().clone().unwrap_or_default();
-                Ok(serde_json::json!({
-                    "hub_connected": self.hub_up,
-                    "hub_url": self.hub_url,
-                    "unsynced_events": unsynced,
-                    "active_threads": self.sessions.len(),
-                    "agents": agents,
-                }))
-            }
-            LocalOp::ListThreads => match &self.local_store {
-                Some(store) => store
-                    .list_threads()
-                    .map(|threads| serde_json::json!({ "threads": threads }))
-                    .map_err(|e| format!("{e:#}")),
-                None => Ok(serde_json::json!({ "threads": [] })),
-            },
-            LocalOp::Subscribe { thread, after_seq } => match &self.local_store {
-                Some(store) => {
-                    let info = store.get_thread(thread).map_err(|e| format!("{e:#}"));
-                    let events = store
-                        .events_after(thread, after_seq)
-                        .map_err(|e| format!("{e:#}"));
-                    match (info, events) {
-                        (Ok(t), Ok(ev)) => Ok(serde_json::json!({
-                            "thread": t,
-                            "events": ev,
-                        })),
-                        (Err(e), _) | (_, Err(e)) => Err(e),
-                    }
+        match cmd {
+            LocalCommand::Connected { client_tx } => {
+                if let Some(snap) = self.local_snapshot() {
+                    send_app_msg(&client_tx, &snap);
                 }
-                None => Err("local store is not enabled".into()),
+            }
+            LocalCommand::Call {
+                id,
+                call,
+                client_tx,
+                subs,
+            } => {
+                self.handle_local_call(id, *call, client_tx, subs, tx);
+            }
+        }
+    }
+
+    fn handle_local_call(
+        &mut self,
+        id: u64,
+        call: AppCall,
+        client_tx: mpsc::UnboundedSender<String>,
+        subs: std::sync::Arc<std::sync::Mutex<HashSet<ThreadId>>>,
+        tx: Option<&OutTx>,
+    ) {
+        let reply_ok = |client: &mpsc::UnboundedSender<String>, ok: serde_json::Value| {
+            send_app_msg(
+                client,
+                &HubToApp::Reply {
+                    id,
+                    ok: Some(ok),
+                    err: None,
+                },
+            );
+        };
+        let reply_err = |client: &mpsc::UnboundedSender<String>, err: String| {
+            send_app_msg(
+                client,
+                &HubToApp::Reply {
+                    id,
+                    ok: None,
+                    err: Some(err),
+                },
+            );
+        };
+
+        let Some(store) = self.local_store.clone() else {
+            reply_err(&client_tx, "local store is not enabled".into());
+            return;
+        };
+
+        match call {
+            AppCall::Presence { .. } => reply_ok(&client_tx, serde_json::Value::Null),
+            AppCall::GetSettings => reply_ok(&client_tx, self.local_settings()),
+            AppCall::ListProviders => reply_ok(&client_tx, serde_json::json!([])),
+            AppCall::ListTools => reply_ok(&client_tx, serde_json::json!([])),
+            AppCall::Subscribe {
+                thread,
+                after_seq,
+                tail: _,
+            } => {
+                subs.lock().unwrap().insert(thread);
+                let last = store
+                    .get_thread(thread)
+                    .ok()
+                    .flatten()
+                    .map(|t| t.last_seq)
+                    .unwrap_or(0);
+                let mut after = after_seq;
+                if after > last {
+                    send_app_msg(&client_tx, &HubToApp::Reset { thread });
+                    after = 0;
+                }
+                match store.events_after(thread, after) {
+                    Ok(events) => {
+                        let last_sent = events.last().map(|e| e.seq).unwrap_or(after);
+                        if after == 0 {
+                            send_app_msg(
+                                &client_tx,
+                                &HubToApp::Window {
+                                    thread,
+                                    events,
+                                    from_seq: 0,
+                                    earlier: false,
+                                },
+                            );
+                        } else if !events.is_empty() {
+                            send_app_msg(&client_tx, &HubToApp::Events { thread, events });
+                        }
+                        send_app_msg(
+                            &client_tx,
+                            &HubToApp::Queue {
+                                thread,
+                                items: vec![],
+                            },
+                        );
+                        reply_ok(&client_tx, serde_json::json!({ "last_seq": last_sent }));
+                    }
+                    Err(e) => reply_err(&client_tx, format!("{e:#}")),
+                }
+            }
+            AppCall::Unsubscribe { thread } => {
+                subs.lock().unwrap().remove(&thread);
+                reply_ok(&client_tx, serde_json::Value::Null);
+            }
+            AppCall::Earlier {
+                thread,
+                before_seq,
+                to_seq: _,
+            } => match store.events_before(thread, before_seq) {
+                Ok(events) => reply_ok(
+                    &client_tx,
+                    serde_json::json!({ "events": events, "from_seq": 0, "earlier": false }),
+                ),
+                Err(e) => reply_err(&client_tx, format!("{e:#}")),
             },
-            LocalOp::Unsubscribe { .. } => Ok(serde_json::Value::Null),
-            LocalOp::CreateThread {
+            AppCall::EventDetail { thread, seq } => match store.event_at(thread, seq) {
+                Ok(Some(ev)) => match serde_json::to_value(ev) {
+                    Ok(v) => reply_ok(&client_tx, v),
+                    Err(e) => reply_err(&client_tx, format!("{e:#}")),
+                },
+                Ok(None) => reply_err(&client_tx, "no such event".into()),
+                Err(e) => reply_err(&client_tx, format!("{e:#}")),
+            },
+            AppCall::Find { thread, query } => match store.find(thread, &query) {
+                Ok(found) => match serde_json::to_value(found) {
+                    Ok(v) => reply_ok(&client_tx, v),
+                    Err(e) => reply_err(&client_tx, format!("{e:#}")),
+                },
+                Err(e) => reply_err(&client_tx, format!("{e:#}")),
+            },
+            AppCall::CreateThread {
+                project: _,
                 agent,
+                machine: _,
                 cwd,
                 settings,
                 input,
+                fresh: _,
+                max_hours: _,
             } => {
-                let id = new_id();
+                let tid = new_id();
                 let now = now_ms();
-                let cwd = if cwd.trim().is_empty() {
-                    "~".to_string()
-                } else {
-                    cwd.trim().to_string()
-                };
+                let cwd = cwd
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| "~".into());
                 let title = local_title_from(&input);
                 let lt = LocalThread {
-                    id,
+                    id: tid,
                     title: title.clone(),
                     agent,
                     cwd: cwd.clone(),
@@ -1347,17 +1604,23 @@ impl Runner {
                     updated_at: now,
                     last_seq: 0,
                     synced_thread: false,
+                    pinned_at: None,
+                    settled_at: None,
+                    hidden_at: None,
                 };
-                if let Some(store) = &self.local_store {
-                    let _ = store.upsert_thread(&lt);
-                    let _ = store.record_folder(&cwd);
+                if let Err(e) = store.upsert_thread(&lt) {
+                    reply_err(&client_tx, format!("{e:#}"));
+                    return;
                 }
-                let _ = self
-                    .local_push
-                    .send(LocalPush::Thread { thread: lt.clone() });
+                let _ = store.record_folder(&cwd);
+                subs.lock().unwrap().insert(tid);
+                let thread = lt.to_thread(store.project_id(), store.machine_id());
+                let _ = self.local_push.send(HubToApp::Thread {
+                    thread: thread.clone(),
+                });
                 if let Some(out) = tx {
                     out.send(RunnerMsg::SyncLocalThread {
-                        thread: id,
+                        thread: tid,
                         title,
                         agent,
                         cwd: cwd.clone(),
@@ -1368,7 +1631,7 @@ impl Runner {
                     });
                 }
                 let spec = StartSpec {
-                    thread: id,
+                    thread: tid,
                     agent,
                     cwd,
                     extra_dirs: vec![],
@@ -1383,20 +1646,23 @@ impl Runner {
                     resume_at: None,
                 };
                 self.start(spec, Some(input), tx);
-                serde_json::to_value(lt).map_err(|e| format!("{e:#}"))
+                match serde_json::to_value(thread) {
+                    Ok(v) => reply_ok(&client_tx, v),
+                    Err(e) => reply_err(&client_tx, format!("{e:#}")),
+                }
             }
-            LocalOp::Send {
+            AppCall::Send {
                 thread,
                 input,
                 settings,
+                queue: _,
+                client_id: _,
             } => {
                 if let Some(s) = self.sessions.get_mut(&thread) {
                     s.idle_since = None;
                     let _ = s.cmds.send(SessionCmd::Send { input, settings });
-                    Ok(serde_json::json!({ "ok": true }))
-                } else if let Some(store) = &self.local_store
-                    && let Ok(Some(t)) = store.get_thread(thread)
-                {
+                    reply_ok(&client_tx, serde_json::json!({ "queued": false }));
+                } else if let Ok(Some(t)) = store.get_thread(thread) {
                     let mut merged = t.settings.clone();
                     if let Some(s) = &settings {
                         merged.merge(s);
@@ -1417,33 +1683,196 @@ impl Runner {
                         resume_at: None,
                     };
                     self.start(spec, Some(input), tx);
-                    Ok(serde_json::json!({ "ok": true }))
+                    reply_ok(&client_tx, serde_json::json!({ "queued": false }));
                 } else {
-                    Err("no such local thread".into())
+                    reply_err(&client_tx, "no such thread".into());
                 }
             }
-            LocalOp::Interrupt { thread } => {
+            AppCall::Interrupt { thread } => {
                 self.cmd(thread, SessionCmd::Interrupt);
-                Ok(serde_json::json!({ "ok": true }))
+                reply_ok(&client_tx, serde_json::json!({ "unsent": 0 }));
             }
-            LocalOp::Respond {
+            AppCall::StopAgent { thread, tool } => {
+                self.cmd(thread, SessionCmd::StopTask { tool });
+                reply_ok(&client_tx, serde_json::Value::Null);
+            }
+            AppCall::Respond {
                 thread,
                 request,
                 response,
             } => {
                 self.cmd(thread, SessionCmd::Respond { request, response });
-                Ok(serde_json::json!({ "ok": true }))
+                reply_ok(&client_tx, serde_json::Value::Null);
             }
-            LocalOp::ListFolders { path } => files::folders(&path).map_err(|e| format!("{e:#}")),
-            LocalOp::RecentFolders => match &self.local_store {
-                Some(store) => store
-                    .recent_folders(20)
-                    .map(|folders| serde_json::json!({ "folders": folders }))
-                    .map_err(|e| format!("{e:#}")),
-                None => Ok(serde_json::json!({ "folders": [] })),
+            AppCall::UpdateThread {
+                thread,
+                title,
+                pinned,
+                settled,
+                hidden,
+                settings,
+            } => match store.update_thread_meta(
+                thread,
+                title,
+                pinned,
+                settled,
+                hidden,
+                settings.clone(),
+            ) {
+                Ok(Some(updated)) => {
+                    if let Some(s) = settings {
+                        self.cmd(thread, SessionCmd::Settings(s));
+                    }
+                    let _ = self.local_push.send(HubToApp::Thread {
+                        thread: updated.to_thread(store.project_id(), store.machine_id()),
+                    });
+                    reply_ok(&client_tx, serde_json::Value::Null);
+                }
+                Ok(None) => reply_err(&client_tx, "no such thread".into()),
+                Err(e) => reply_err(&client_tx, format!("{e:#}")),
             },
-        };
-        let _ = cmd.reply.send(res);
+            AppCall::DeleteThread { thread } => {
+                self.cmd(thread, SessionCmd::Stop);
+                match store.delete_thread(thread) {
+                    Ok(()) => {
+                        let _ = self.local_push.send(HubToApp::ThreadRemoved { thread });
+                        reply_ok(&client_tx, serde_json::Value::Null);
+                    }
+                    Err(e) => reply_err(&client_tx, format!("{e:#}")),
+                }
+            }
+            AppCall::TermOpen { thread, cols, rows } => {
+                let cwd = match store.get_thread(thread) {
+                    Ok(Some(t)) => t.cwd,
+                    _ => "~".into(),
+                };
+                let term = new_id().to_string();
+                match self.terms.open(
+                    term.clone(),
+                    &files::expand(&cwd),
+                    cols,
+                    rows,
+                    &[],
+                    self.bg_tx.clone(),
+                ) {
+                    Ok(()) => {
+                        self.local_terms.insert(term.clone(), thread);
+                        reply_ok(&client_tx, serde_json::json!({ "term": term }));
+                    }
+                    Err(e) => reply_err(&client_tx, format!("{e:#}")),
+                }
+            }
+            AppCall::TermAttach { thread: _, term } => match self.terms.scrollback(&term) {
+                Ok(data) => reply_ok(&client_tx, serde_json::json!({ "data": data })),
+                Err(e) => reply_err(&client_tx, format!("{e:#}")),
+            },
+            AppCall::TermInput {
+                thread: _,
+                term,
+                data,
+            } => {
+                self.terms.input(&term, &data);
+                reply_ok(&client_tx, serde_json::Value::Null);
+            }
+            AppCall::TermResize {
+                thread: _,
+                term,
+                cols,
+                rows,
+            } => {
+                self.terms.resize(&term, cols, rows);
+                reply_ok(&client_tx, serde_json::Value::Null);
+            }
+            AppCall::TermClose { thread: _, term } => {
+                self.terms.close(&term);
+                self.local_terms.remove(&term);
+                reply_ok(&client_tx, serde_json::Value::Null);
+            }
+            AppCall::ListFolders { machine: _, path } => {
+                self.spawn_local_request(id, RunnerRequest::Folders { path }, client_tx);
+            }
+            AppCall::ClaudeSessions { machine: _ } => {
+                self.spawn_local_request(id, RunnerRequest::ClaudeSessions, client_tx);
+            }
+            AppCall::ListDir { thread, path } => match store.get_thread(thread) {
+                Ok(Some(t)) => {
+                    let target = resolve_local_path(&t.cwd, &path);
+                    self.spawn_local_request(
+                        id,
+                        RunnerRequest::ListDir { path: target },
+                        client_tx,
+                    );
+                }
+                _ => reply_err(&client_tx, "no such thread".into()),
+            },
+            AppCall::ReadFile { thread, path } => match store.get_thread(thread) {
+                Ok(Some(t)) => {
+                    let target = resolve_local_path(&t.cwd, &path);
+                    self.spawn_local_request(
+                        id,
+                        RunnerRequest::ReadFile {
+                            path: target,
+                            max_bytes: 4 << 20,
+                        },
+                        client_tx,
+                    );
+                }
+                _ => reply_err(&client_tx, "no such thread".into()),
+            },
+            AppCall::Changes { thread } => match store.get_thread(thread) {
+                Ok(Some(t)) => {
+                    self.spawn_local_request(id, RunnerRequest::Changes { cwd: t.cwd }, client_tx);
+                }
+                _ => reply_err(&client_tx, "no such thread".into()),
+            },
+            AppCall::Git { thread, repo, args } => match store.get_thread(thread) {
+                Ok(Some(t)) => {
+                    let cwd = match repo.as_deref() {
+                        None | Some(".") | Some("") => t.cwd,
+                        Some(r) if !r.contains("..") && !r.starts_with('/') => {
+                            format!("{}/{r}", t.cwd)
+                        }
+                        Some(_) => {
+                            reply_err(&client_tx, "bad repo name".into());
+                            return;
+                        }
+                    };
+                    self.spawn_local_request(id, RunnerRequest::Git { cwd, args }, client_tx);
+                }
+                _ => reply_err(&client_tx, "no such thread".into()),
+            },
+            _ => reply_err(
+                &client_tx,
+                "this action needs the hub to be connected".into(),
+            ),
+        }
+    }
+
+    fn spawn_local_request(
+        &self,
+        id: u64,
+        req: RunnerRequest,
+        client_tx: mpsc::UnboundedSender<String>,
+    ) {
+        let hub_url = self.hub_url.clone();
+        let token = self.token.clone();
+        let git_token = self.git_token();
+        let sync = self.sync.clone();
+        tokio::spawn(async move {
+            let reply = match files::handle(req, &hub_url, &token, &git_token, sync).await {
+                Ok(v) => HubToApp::Reply {
+                    id,
+                    ok: Some(v),
+                    err: None,
+                },
+                Err(e) => HubToApp::Reply {
+                    id,
+                    ok: None,
+                    err: Some(format!("{e:#}")),
+                },
+            };
+            send_app_msg(&client_tx, &reply);
+        });
     }
 
     fn park_idle(&mut self) {
@@ -1477,7 +1906,7 @@ impl Runner {
                     );
                 }
                 if let Ok(status) = serde_json::to_value(&event) {
-                    let _ = self.local_push.send(LocalPush::Status {
+                    let _ = self.local_push.send(HubToApp::Status {
                         thread,
                         status: status.clone(),
                     });
@@ -1506,11 +1935,13 @@ impl Runner {
                 if let Some(store) = &self.local_store {
                     let _ = store.append_event(thread, seq, ts, &event);
                 }
-                let _ = self.local_push.send(LocalPush::Event {
+                let _ = self.local_push.send(HubToApp::Events {
                     thread,
-                    seq,
-                    ts,
-                    event: event.clone(),
+                    events: vec![StoredEvent {
+                        seq,
+                        ts,
+                        event: event.clone(),
+                    }],
                 });
                 self.outbox.push(thread, seq, ts, event.clone());
                 if let Some(tx) = tx {
@@ -1532,12 +1963,14 @@ impl Runner {
                 parent,
                 delta,
             } => {
-                let _ = self.local_push.send(LocalPush::Delta {
-                    thread,
-                    turn: turn.clone(),
-                    item: item.clone(),
-                    parent: parent.clone(),
-                    delta: delta.clone(),
+                let _ = self.local_push.send(HubToApp::Delta {
+                    delta: LiveDelta {
+                        thread,
+                        turn: turn.clone(),
+                        item: item.clone(),
+                        parent: parent.clone(),
+                        delta: delta.clone(),
+                    },
                 });
                 if let Some(tx) = tx {
                     tx.send(RunnerMsg::Delta {
@@ -1558,9 +1991,7 @@ impl Runner {
                 if let Some(store) = &self.local_store {
                     let _ = store.update_status(thread, status);
                 }
-                let _ = self
-                    .local_push
-                    .send(LocalPush::ThreadStatus { thread, status });
+                self.publish_local_thread(thread);
                 if let Some(tx) = tx {
                     tx.send(RunnerMsg::ThreadStatus { thread, status });
                 }
@@ -1636,6 +2067,16 @@ impl Runner {
                 }
             }
         }
+    }
+}
+
+fn resolve_local_path(cwd: &str, path: &str) -> String {
+    if path.is_empty() || path == "." {
+        cwd.to_string()
+    } else if path.starts_with('/') || path.starts_with("~/") || path == "~" {
+        path.to_string()
+    } else {
+        format!("{}/{path}", cwd.trim_end_matches('/'))
     }
 }
 

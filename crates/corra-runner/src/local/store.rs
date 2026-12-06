@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use corra_proto::app::{FindHit, Found};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,39 @@ pub struct LocalThread {
     pub updated_at: i64,
     pub last_seq: i64,
     pub synced_thread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_at: Option<i64>,
+}
+
+impl LocalThread {
+    pub fn to_thread(&self, project: ProjectId, machine: MachineId) -> Thread {
+        Thread {
+            id: self.id,
+            project,
+            title: if self.title.trim().is_empty() {
+                "Local thread".into()
+            } else {
+                self.title.clone()
+            },
+            agent: self.agent,
+            machine: Some(machine),
+            session_id: self.session_id.clone(),
+            cwd: self.cwd.clone(),
+            settings: self.settings.clone(),
+            status: self.status,
+            last_seq: self.last_seq,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            pinned_at: self.pinned_at,
+            settled_at: self.settled_at,
+            hidden_at: self.hidden_at,
+            started_by: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -37,6 +71,10 @@ impl LocalStore {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS threads (
                  id TEXT PRIMARY KEY,
                  title TEXT NOT NULL,
@@ -48,7 +86,10 @@ impl LocalStore {
                  created_at INTEGER NOT NULL,
                  updated_at INTEGER NOT NULL,
                  last_seq INTEGER NOT NULL DEFAULT 0,
-                 synced_thread INTEGER NOT NULL DEFAULT 0
+                 synced_thread INTEGER NOT NULL DEFAULT 0,
+                 pinned_at INTEGER,
+                 settled_at INTEGER,
+                 hidden_at INTEGER
              );
              CREATE TABLE IF NOT EXISTS events (
                  thread_id TEXT NOT NULL,
@@ -64,17 +105,64 @@ impl LocalStore {
                  last_used INTEGER NOT NULL
              );",
         )?;
+        for col in ["pinned_at", "settled_at", "hidden_at"] {
+            let _ = conn.execute(&format!("ALTER TABLE threads ADD COLUMN {col} INTEGER"), []);
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    pub fn meta_get(&self, key: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn machine_id(&self) -> MachineId {
+        if let Some(raw) = self.meta_get("machine_id")
+            && let Ok(id) = raw.parse::<MachineId>()
+        {
+            return id;
+        }
+        let id = new_id();
+        let _ = self.meta_set("machine_id", &id.to_string());
+        id
+    }
+
+    pub fn set_machine_id(&self, id: MachineId) {
+        let _ = self.meta_set("machine_id", &id.to_string());
+    }
+
+    pub fn project_id(&self) -> ProjectId {
+        if let Some(raw) = self.meta_get("project_id")
+            && let Ok(id) = raw.parse::<ProjectId>()
+        {
+            return id;
+        }
+        let id = new_id();
+        let _ = self.meta_set("project_id", &id.to_string());
+        id
     }
 
     pub fn upsert_thread(&self, t: &LocalThread) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let settings = serde_json::to_string(&t.settings)?;
         conn.execute(
-            "INSERT INTO threads (id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "INSERT INTO threads (id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread, pinned_at, settled_at, hidden_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET
                  title = CASE WHEN threads.title = '' THEN excluded.title ELSE threads.title END,
                  cwd = excluded.cwd,
@@ -96,8 +184,64 @@ impl LocalStore {
                 t.updated_at,
                 t.last_seq,
                 if t.synced_thread { 1 } else { 0 },
+                t.pinned_at,
+                t.settled_at,
+                t.hidden_at,
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn update_thread_meta(
+        &self,
+        id: ThreadId,
+        title: Option<String>,
+        pinned: Option<bool>,
+        settled: Option<bool>,
+        hidden: Option<bool>,
+        settings: Option<AgentSettings>,
+    ) -> Result<Option<LocalThread>> {
+        let Some(mut t) = self.get_thread(id)? else {
+            return Ok(None);
+        };
+        let now = now_ms();
+        if let Some(title) = title {
+            t.title = title;
+        }
+        if let Some(p) = pinned {
+            t.pinned_at = p.then_some(now);
+        }
+        if let Some(s) = settled {
+            t.settled_at = s.then_some(now);
+        }
+        if let Some(h) = hidden {
+            t.hidden_at = h.then_some(now);
+        }
+        if let Some(s) = settings {
+            t.settings.merge(&s);
+        }
+        t.updated_at = now;
+        let conn = self.conn.lock().unwrap();
+        let raw_settings = serde_json::to_string(&t.settings)?;
+        conn.execute(
+            "UPDATE threads SET title = ?2, settings = ?3, updated_at = ?4, pinned_at = ?5, settled_at = ?6, hidden_at = ?7 WHERE id = ?1",
+            params![
+                id.to_string(),
+                t.title,
+                raw_settings,
+                t.updated_at,
+                t.pinned_at,
+                t.settled_at,
+                t.hidden_at,
+            ],
+        )?;
+        Ok(Some(t))
+    }
+
+    pub fn delete_thread(&self, id: ThreadId) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM events WHERE thread_id = ?1", [id.to_string()])?;
+        conn.execute("DELETE FROM threads WHERE id = ?1", [id.to_string()])?;
         Ok(())
     }
 
@@ -105,7 +249,7 @@ impl LocalStore {
         let conn = self.conn.lock().unwrap();
         let row = conn
             .query_row(
-                "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread
+                "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread, pinned_at, settled_at, hidden_at
                  FROM threads WHERE id = ?1",
                 [id.to_string()],
                 row_to_thread,
@@ -117,7 +261,7 @@ impl LocalStore {
     pub fn list_threads(&self) -> Result<Vec<LocalThread>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread
+            "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread, pinned_at, settled_at, hidden_at
              FROM threads ORDER BY updated_at DESC, created_at DESC",
         )?;
         let rows = stmt
@@ -158,16 +302,33 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn event_at(&self, thread: ThreadId, seq: i64) -> Result<Option<StoredEvent>> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT ts, event FROM events WHERE thread_id = ?1 AND seq = ?2",
+                params![thread.to_string(), seq],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(ts, raw)| {
+            serde_json::from_str::<Event>(&raw)
+                .ok()
+                .map(|event| StoredEvent { seq, ts, event })
+        }))
+    }
+
     pub fn events_after(&self, thread: ThreadId, after_seq: i64) -> Result<Vec<StoredEvent>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT seq, ts, event FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![thread.to_string(), after_seq], |r| {
-            let seq: i64 = r.get(0)?;
-            let ts: i64 = r.get(1)?;
-            let raw: String = r.get(2)?;
-            Ok((seq, ts, raw))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         let mut out = vec![];
         for row in rows {
@@ -177,6 +338,76 @@ impl LocalStore {
             }
         }
         Ok(out)
+    }
+
+    pub fn events_before(&self, thread: ThreadId, before_seq: i64) -> Result<Vec<StoredEvent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT seq, ts, event FROM events WHERE thread_id = ?1 AND seq < ?2 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![thread.to_string(), before_seq], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (seq, ts, raw) = row?;
+            if let Ok(event) = serde_json::from_str::<Event>(&raw) {
+                out.push(StoredEvent { seq, ts, event });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn find(&self, thread: ThreadId, query: &str) -> Result<Found> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(Found::default());
+        }
+        let events = self.events_after(thread, 0)?;
+        let mut hits = vec![];
+        let mut capped = false;
+        for ev in events {
+            let text = match &ev.event {
+                Event::TurnStarted { input, .. } => input
+                    .iter()
+                    .filter_map(|p| match p {
+                        InputPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Event::ItemCompleted { item, .. } => match &item.body {
+                    ItemBody::AgentMessage { text } => text.clone(),
+                    ItemBody::UserMessage { content } => content
+                        .iter()
+                        .filter_map(|p| match p {
+                            InputPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                },
+                Event::Notice { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let count = text.to_lowercase().matches(&needle).count() as u32;
+            if count > 0 {
+                hits.push(FindHit {
+                    seq: ev.seq,
+                    n: count,
+                });
+                if hits.len() >= 200 {
+                    capped = true;
+                    break;
+                }
+            }
+        }
+        Ok(Found { hits, capped })
     }
 
     pub fn mark_thread_synced(&self, thread: ThreadId) -> Result<()> {
@@ -204,7 +435,7 @@ impl LocalStore {
     pub fn unsynced_threads(&self) -> Result<Vec<LocalThread>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread
+            "SELECT id, title, agent, cwd, settings, session_id, status, created_at, updated_at, last_seq, synced_thread, pinned_at, settled_at, hidden_at
              FROM threads WHERE synced_thread = 0 ORDER BY created_at ASC",
         )?;
         let rows = stmt
@@ -219,11 +450,12 @@ impl LocalStore {
             "SELECT thread_id, seq, ts, event FROM events WHERE synced = 0 ORDER BY thread_id ASC, seq ASC",
         )?;
         let rows = stmt.query_map([], |r| {
-            let tid: String = r.get(0)?;
-            let seq: i64 = r.get(1)?;
-            let ts: i64 = r.get(2)?;
-            let raw: String = r.get(3)?;
-            Ok((tid, seq, ts, raw))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
         })?;
         let mut out = vec![];
         for row in rows {
@@ -299,6 +531,9 @@ fn row_to_thread(r: &rusqlite::Row) -> rusqlite::Result<LocalThread> {
     let updated_at: i64 = r.get(8)?;
     let last_seq: i64 = r.get(9)?;
     let synced_int: i64 = r.get(10)?;
+    let pinned_at: Option<i64> = r.get(11)?;
+    let settled_at: Option<i64> = r.get(12)?;
+    let hidden_at: Option<i64> = r.get(13)?;
     Ok(LocalThread {
         id: id_str.parse().unwrap_or_else(|_| new_id()),
         title,
@@ -311,5 +546,8 @@ fn row_to_thread(r: &rusqlite::Row) -> rusqlite::Result<LocalThread> {
         updated_at,
         last_seq,
         synced_thread: synced_int != 0,
+        pinned_at,
+        settled_at,
+        hidden_at,
     })
 }
