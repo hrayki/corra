@@ -10,11 +10,20 @@ use crate::store::{Blobs, Cond};
 
 pub const FILES: [&str; 3] = ["corra-hub", "corra-runner", "corra-modal"];
 pub const SUMS: &str = "SHA256SUMS";
+pub const SUMS_SIG: &str = "SHA256SUMS.sig";
 pub const VERSION_FILE: &str = "VERSION";
+
+#[derive(Clone, Debug)]
+pub enum VerifyPolicy {
+    None,
+    Enforce(corra_sign::PublicKeys),
+    AdoptOnFirstSigned(corra_sign::PublicKeys),
+}
 
 pub trait Releases: Send + Sync {
     fn newest(&self) -> Result<String>;
     fn get(&self, version: &str, name: &str) -> Result<Vec<u8>>;
+    fn get_optional(&self, version: &str, name: &str) -> Result<Option<Vec<u8>>>;
 }
 
 pub struct Http {
@@ -41,6 +50,22 @@ impl Http {
         }
         Ok(r.body_mut().with_config().limit(1 << 30).read_to_vec()?)
     }
+    fn fetch_optional(&self, url: &str) -> Result<Option<Vec<u8>>> {
+        let mut r = self
+            .agent
+            .get(url)
+            .call()
+            .with_context(|| format!("fetching {url}"))?;
+        if r.status() == 404 {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("{url} answered {}", r.status());
+        }
+        Ok(Some(
+            r.body_mut().with_config().limit(1 << 30).read_to_vec()?,
+        ))
+    }
 }
 
 impl Releases for Http {
@@ -55,6 +80,10 @@ impl Releases for Http {
 
     fn get(&self, version: &str, name: &str) -> Result<Vec<u8>> {
         self.fetch(&format!("{}/download/{version}/{name}", self.base))
+    }
+
+    fn get_optional(&self, version: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        self.fetch_optional(&format!("{}/download/{version}/{name}", self.base))
     }
 }
 
@@ -92,10 +121,38 @@ pub fn check(sums: &HashMap<String, String>, name: &str, bytes: &[u8]) -> Result
 
 pub struct Files {
     sums: Vec<u8>,
+    sig: Option<Vec<u8>>,
+    signed: bool,
     files: Vec<(&'static str, Vec<u8>)>,
 }
 
-fn verified(sums: Vec<u8>, get: impl Fn(&str) -> Result<Option<Vec<u8>>>) -> Result<Option<Files>> {
+fn check_signature(policy: &VerifyPolicy, sums: &[u8], sig: Option<&[u8]>) -> Result<bool> {
+    match policy {
+        VerifyPolicy::None => Ok(false),
+        VerifyPolicy::Enforce(keys) => {
+            let Some(sig) = sig else {
+                bail!("release is missing {SUMS_SIG}");
+            };
+            corra_sign::verify(keys, sums, sig)?;
+            Ok(true)
+        }
+        VerifyPolicy::AdoptOnFirstSigned(keys) => match sig {
+            Some(sig) => {
+                corra_sign::verify(keys, sums, sig)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        },
+    }
+}
+
+fn verified(
+    sums: Vec<u8>,
+    sig: Option<Vec<u8>>,
+    policy: &VerifyPolicy,
+    get: impl Fn(&str) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Files>> {
+    let signed = check_signature(policy, &sums, sig.as_deref())?;
     let table = parse_sums(&String::from_utf8_lossy(&sums))?;
     let mut files = Vec::new();
     for name in FILES {
@@ -105,28 +162,40 @@ fn verified(sums: Vec<u8>, get: impl Fn(&str) -> Result<Option<Vec<u8>>>) -> Res
         check(&table, name, &bytes)?;
         files.push((name, bytes));
     }
-    Ok(Some(Files { sums, files }))
+    Ok(Some(Files {
+        sums,
+        sig,
+        signed,
+        files,
+    }))
 }
 
-fn from_blobs(b: &dyn Blobs, version: &str) -> Result<Option<Files>> {
+fn from_blobs(b: &dyn Blobs, version: &str, policy: &VerifyPolicy) -> Result<Option<Files>> {
     let Some((sums, _)) = b.get(&format!("releases/{version}/{SUMS}"))? else {
         return Ok(None);
     };
-    verified(sums, |name| {
+    let sig = b
+        .get(&format!("releases/{version}/{SUMS_SIG}"))?
+        .map(|(x, _)| x);
+    verified(sums, sig, policy, |name| {
         Ok(b.get(&format!("releases/{version}/{name}"))?
             .map(|(x, _)| x))
     })
 }
 
-fn from_releases(r: &dyn Releases, version: &str) -> Result<Files> {
+fn from_releases(r: &dyn Releases, version: &str, policy: &VerifyPolicy) -> Result<Files> {
     let sums = r.get(version, SUMS)?;
-    verified(sums, |name| r.get(version, name).map(Some))?
+    let sig = r.get_optional(version, SUMS_SIG)?;
+    verified(sums, sig, policy, |name| r.get(version, name).map(Some))?
         .ok_or_else(|| anyhow!("release {version} is missing a file"))
 }
 
 fn upload(b: &dyn Blobs, version: &str, f: &Files) -> Result<()> {
     for (name, bytes) in &f.files {
         b.put(&format!("releases/{version}/{name}"), bytes, Cond::Any)?;
+    }
+    if let Some(sig) = &f.sig {
+        b.put(&format!("releases/{version}/{SUMS_SIG}"), sig, Cond::Any)?;
     }
     b.put(&format!("releases/{version}/{SUMS}"), &f.sums, Cond::Any)?;
     Ok(())
@@ -136,11 +205,18 @@ pub fn local_dir(local: &Path, version: &str) -> PathBuf {
     local.join("releases").join(version)
 }
 
-fn verify_dir(dir: &Path) -> Result<()> {
+fn verify_dir(dir: &Path, policy: &VerifyPolicy) -> Result<bool> {
     let sums = std::fs::read(dir.join(SUMS))?;
-    verified(sums, |name| Ok(Some(std::fs::read(dir.join(name))?)))?
-        .map(|_| ())
-        .ok_or_else(|| anyhow!("incomplete"))
+    let sig = match std::fs::read(dir.join(SUMS_SIG)) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    verified(sums, sig, policy, |name| {
+        Ok(Some(std::fs::read(dir.join(name))?))
+    })?
+    .map(|f| f.signed)
+    .ok_or_else(|| anyhow!("incomplete"))
 }
 
 fn write_dir(local: &Path, version: &str, f: &Files) -> Result<PathBuf> {
@@ -154,6 +230,9 @@ fn write_dir(local: &Path, version: &str, f: &Files) -> Result<PathBuf> {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
     }
     std::fs::write(tmp.join(SUMS), &f.sums)?;
+    if let Some(sig) = &f.sig {
+        std::fs::write(tmp.join(SUMS_SIG), sig)?;
+    }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&tmp, &dir)?;
     Ok(dir)
@@ -166,36 +245,58 @@ pub enum From {
     Release,
 }
 
+#[derive(Debug)]
+pub struct Ensured {
+    pub dir: PathBuf,
+    pub from: From,
+    pub signed: bool,
+}
+
 pub fn ensure(
     version: &str,
     local: &Path,
     bucket: Option<&dyn Blobs>,
     releases: &dyn Releases,
-) -> Result<(PathBuf, From)> {
+    policy: &VerifyPolicy,
+) -> Result<Ensured> {
     if !valid_version(version) {
         bail!("{version:?} isn't a version");
     }
     let dir = local_dir(local, version);
-    if verify_dir(&dir).is_ok() {
-        return Ok((dir, From::Disk));
+    if let Ok(signed) = verify_dir(&dir, policy) {
+        return Ok(Ensured {
+            dir,
+            from: From::Disk,
+            signed,
+        });
     }
     if let Some(b) = bucket {
-        match from_blobs(b, version) {
-            Ok(Some(f)) => return Ok((write_dir(local, version, &f)?, From::Bucket)),
+        match from_blobs(b, version, policy) {
+            Ok(Some(f)) => {
+                return Ok(Ensured {
+                    dir: write_dir(local, version, &f)?,
+                    from: From::Bucket,
+                    signed: f.signed,
+                });
+            }
             Ok(None) => {}
             Err(e) => crate::log!(
                 "the bucket's copy of {version} is no good ({e:#}), so it's fetched again"
             ),
         }
     }
-    let f =
-        from_releases(releases, version).with_context(|| format!("getting release {version}"))?;
+    let f = from_releases(releases, version, policy)
+        .with_context(|| format!("getting release {version}"))?;
     if let Some(b) = bucket
         && let Err(e) = upload(b, version, &f)
     {
         crate::log!("couldn't keep a copy of {version} in the bucket: {e:#}");
     }
-    Ok((write_dir(local, version, &f)?, From::Release))
+    Ok(Ensured {
+        dir: write_dir(local, version, &f)?,
+        from: From::Release,
+        signed: f.signed,
+    })
 }
 
 pub fn prune(local: &Path, bucket: Option<&dyn Blobs>, keep: &[String]) {
@@ -218,7 +319,7 @@ pub fn prune(local: &Path, bucket: Option<&dyn Blobs>, keep: &[String]) {
     match b.dirs("releases") {
         Ok(versions) => {
             for v in versions.iter().filter(|v| gone(v)) {
-                for name in [SUMS].iter().chain(FILES.iter()) {
+                for name in [SUMS, SUMS_SIG].iter().chain(FILES.iter()) {
                     if let Err(e) = b.delete(&format!("releases/{v}/{name}")) {
                         crate::log!("couldn't delete {v} from the bucket: {e:#}");
                         break;
@@ -249,6 +350,15 @@ pub mod testing {
         }
 
         pub fn publish(&self, version: &str, tamper: Option<&str>) {
+            self.publish_signed(version, tamper, None);
+        }
+
+        pub fn publish_signed(
+            &self,
+            version: &str,
+            tamper: Option<&str>,
+            signer: Option<(&str, &str)>,
+        ) {
             let d = self.dir.join(version);
             std::fs::create_dir_all(&d).unwrap();
             let mut sums = String::new();
@@ -262,7 +372,16 @@ pub mod testing {
                 };
                 std::fs::write(d.join(name), body).unwrap();
             }
-            std::fs::write(d.join(SUMS), sums).unwrap();
+            if let Some((pq, ec)) = signer {
+                let sig = corra_sign::sign(sums.as_bytes(), pq, ec).unwrap();
+                std::fs::write(d.join(SUMS_SIG), sig).unwrap();
+            }
+            let sums_out = if tamper == Some(SUMS) {
+                format!("{sums}# tampered\n")
+            } else {
+                sums
+            };
+            std::fs::write(d.join(SUMS), sums_out).unwrap();
             std::fs::write(self.dir.join(VERSION_FILE), version).unwrap();
         }
 
@@ -280,6 +399,15 @@ pub mod testing {
         fn get(&self, version: &str, name: &str) -> Result<Vec<u8>> {
             self.calls.lock().unwrap().push(format!("{version}/{name}"));
             Ok(std::fs::read(self.dir.join(version).join(name))?)
+        }
+
+        fn get_optional(&self, version: &str, name: &str) -> Result<Option<Vec<u8>>> {
+            self.calls.lock().unwrap().push(format!("{version}/{name}"));
+            match std::fs::read(self.dir.join(version).join(name)) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
         }
     }
 
@@ -347,10 +475,18 @@ mod tests {
     fn a_new_version_comes_from_the_release_and_is_kept_in_the_bucket() {
         let d = dirs();
         d.releases.publish("v1", None);
-        let (dir, from) = ensure("v1", &d.local, Some(&d.bucket), &d.releases).unwrap();
-        assert_eq!(from, From::Release);
+        let got = ensure(
+            "v1",
+            &d.local,
+            Some(&d.bucket),
+            &d.releases,
+            &VerifyPolicy::None,
+        )
+        .unwrap();
+        assert_eq!(got.from, From::Release);
+        assert!(!got.signed);
         for name in FILES {
-            let meta = std::fs::metadata(dir.join(name)).unwrap();
+            let meta = std::fs::metadata(got.dir.join(name)).unwrap();
             assert_eq!(meta.permissions().mode() & 0o111, 0o111);
             assert!(
                 d.bucket
@@ -366,19 +502,38 @@ mod tests {
     fn a_cached_version_needs_no_release_server() {
         let d = dirs();
         d.releases.publish("v1", None);
-        ensure("v1", &d.local, Some(&d.bucket), &d.releases).unwrap();
+        ensure(
+            "v1",
+            &d.local,
+            Some(&d.bucket),
+            &d.releases,
+            &VerifyPolicy::None,
+        )
+        .unwrap();
         let before = d.releases.calls().len();
         assert_eq!(
-            ensure("v1", &d.local, Some(&d.bucket), &d.releases)
-                .unwrap()
-                .1,
+            ensure(
+                "v1",
+                &d.local,
+                Some(&d.bucket),
+                &d.releases,
+                &VerifyPolicy::None
+            )
+            .unwrap()
+            .from,
             From::Disk
         );
         std::fs::remove_dir_all(&d.local).unwrap();
         assert_eq!(
-            ensure("v1", &d.local, Some(&d.bucket), &d.releases)
-                .unwrap()
-                .1,
+            ensure(
+                "v1",
+                &d.local,
+                Some(&d.bucket),
+                &d.releases,
+                &VerifyPolicy::None
+            )
+            .unwrap()
+            .from,
             From::Bucket
         );
         assert_eq!(d.releases.calls().len(), before);
@@ -388,10 +543,12 @@ mod tests {
     fn without_a_bucket_the_data_folder_is_the_cache() {
         let d = dirs();
         d.releases.publish("v1", None);
-        ensure("v1", &d.local, None, &d.releases).unwrap();
+        ensure("v1", &d.local, None, &d.releases, &VerifyPolicy::None).unwrap();
         let before = d.releases.calls().len();
         assert_eq!(
-            ensure("v1", &d.local, None, &d.releases).unwrap().1,
+            ensure("v1", &d.local, None, &d.releases, &VerifyPolicy::None)
+                .unwrap()
+                .from,
             From::Disk
         );
         assert_eq!(d.releases.calls().len(), before);
@@ -401,7 +558,14 @@ mod tests {
     fn a_checksum_mismatch_is_refused_and_nothing_is_kept() {
         let d = dirs();
         d.releases.publish("v1", Some("corra-runner"));
-        let err = ensure("v1", &d.local, Some(&d.bucket), &d.releases).unwrap_err();
+        let err = ensure(
+            "v1",
+            &d.local,
+            Some(&d.bucket),
+            &d.releases,
+            &VerifyPolicy::None,
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("corra-runner doesn't match its checksum"),
             "{err:#}"
@@ -424,15 +588,29 @@ mod tests {
     fn a_damaged_copy_on_disk_or_in_the_bucket_is_fetched_again() {
         let d = dirs();
         d.releases.publish("v1", None);
-        let (dir, _) = ensure("v1", &d.local, Some(&d.bucket), &d.releases).unwrap();
-        std::fs::write(dir.join("corra-hub"), b"half a file").unwrap();
+        let got = ensure(
+            "v1",
+            &d.local,
+            Some(&d.bucket),
+            &d.releases,
+            &VerifyPolicy::None,
+        )
+        .unwrap();
+        std::fs::write(got.dir.join("corra-hub"), b"half a file").unwrap();
         d.bucket
             .put("releases/v1/corra-hub", b"half a file", Cond::Any)
             .unwrap();
-        let (dir, from) = ensure("v1", &d.local, Some(&d.bucket), &d.releases).unwrap();
-        assert_eq!(from, From::Release);
+        let got = ensure(
+            "v1",
+            &d.local,
+            Some(&d.bucket),
+            &d.releases,
+            &VerifyPolicy::None,
+        )
+        .unwrap();
+        assert_eq!(got.from, From::Release);
         assert!(
-            std::fs::read_to_string(dir.join("corra-hub"))
+            std::fs::read_to_string(got.dir.join("corra-hub"))
                 .unwrap()
                 .contains("corra-hub v1")
         );
@@ -445,7 +623,14 @@ mod tests {
         let d = dirs();
         for v in ["v1", "v2", "v3"] {
             d.releases.publish(v, None);
-            ensure(v, &d.local, Some(&d.bucket), &d.releases).unwrap();
+            ensure(
+                v,
+                &d.local,
+                Some(&d.bucket),
+                &d.releases,
+                &VerifyPolicy::None,
+            )
+            .unwrap();
         }
         prune(&d.local, Some(&d.bucket), &["v2".into(), "v3".into()]);
         assert!(!local_dir(&d.local, "v1").exists());
@@ -471,7 +656,67 @@ mod tests {
     #[test]
     fn a_version_that_isnt_a_plain_name_is_refused() {
         let d = dirs();
-        assert!(ensure("../../etc", &d.local, None, &d.releases).is_err());
+        assert!(
+            ensure(
+                "../../etc",
+                &d.local,
+                None,
+                &d.releases,
+                &VerifyPolicy::None
+            )
+            .is_err()
+        );
         assert!(d.releases.calls().is_empty());
+    }
+
+    #[test]
+    fn signed_release_verifies_caches_and_rejects_tampering_or_unsigned() {
+        let d = dirs();
+        let keys = corra_sign::generate().unwrap();
+        let enforce = VerifyPolicy::Enforce(keys.public.clone());
+        let adopt = VerifyPolicy::AdoptOnFirstSigned(keys.public.clone());
+
+        d.releases.publish("v0", None);
+        assert!(ensure("v0", &d.local, Some(&d.bucket), &d.releases, &enforce).is_err());
+        let got0 = ensure("v0", &d.local, Some(&d.bucket), &d.releases, &adopt).unwrap();
+        assert!(!got0.signed);
+
+        d.releases.publish_signed(
+            "v1",
+            None,
+            Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
+        );
+        let got1 = ensure("v1", &d.local, Some(&d.bucket), &d.releases, &enforce).unwrap();
+        assert_eq!(got1.from, From::Release);
+        assert!(got1.signed);
+        assert!(got1.dir.join(SUMS_SIG).exists());
+        assert!(
+            d.bucket
+                .get("releases/v1/SHA256SUMS.sig")
+                .unwrap()
+                .is_some()
+        );
+
+        let from_disk = ensure("v1", &d.local, Some(&d.bucket), &d.releases, &enforce).unwrap();
+        assert_eq!(from_disk.from, From::Disk);
+        assert!(from_disk.signed);
+
+        std::fs::remove_dir_all(&d.local).unwrap();
+        let from_bucket = ensure("v1", &d.local, Some(&d.bucket), &d.releases, &enforce).unwrap();
+        assert_eq!(from_bucket.from, From::Bucket);
+        assert!(from_bucket.signed);
+
+        std::fs::remove_file(from_bucket.dir.join(SUMS_SIG)).unwrap();
+        d.bucket.delete("releases/v1/SHA256SUMS.sig").unwrap();
+        let refetched = ensure("v1", &d.local, Some(&d.bucket), &d.releases, &enforce).unwrap();
+        assert_eq!(refetched.from, From::Release);
+
+        d.releases.publish_signed(
+            "v2",
+            Some(SUMS),
+            Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
+        );
+        assert!(ensure("v2", &d.local, Some(&d.bucket), &d.releases, &adopt).is_err());
+        assert!(!local_dir(&d.local, "v2").exists());
     }
 }

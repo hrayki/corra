@@ -335,6 +335,8 @@ struct Launcher {
     bucket: Option<Arc<dyn Blobs>>,
     state: Arc<dyn Blobs>,
     st: State,
+    keys: Option<corra_sign::PublicKeys>,
+    require_signed: bool,
     term: bool,
     exits: VecDeque<(i32, i32)>,
     fetching: Option<Fetch>,
@@ -515,7 +517,22 @@ impl Launcher {
         }
     }
 
-    fn fetched(&mut self, version: String, r: std::result::Result<(), String>, live: bool) -> bool {
+    fn verify_policy(&self) -> fetch::VerifyPolicy {
+        match &self.keys {
+            None => fetch::VerifyPolicy::None,
+            Some(k) if self.require_signed || self.st.signed_only => {
+                fetch::VerifyPolicy::Enforce(k.clone())
+            }
+            Some(k) => fetch::VerifyPolicy::AdoptOnFirstSigned(k.clone()),
+        }
+    }
+
+    fn fetched(
+        &mut self,
+        version: String,
+        r: std::result::Result<bool, String>,
+        live: bool,
+    ) -> bool {
         let Some(mut f) = self.fetching.take() else {
             return false;
         };
@@ -529,10 +546,15 @@ impl Launcher {
         }
         let answer = match r {
             Err(e) => Err(e),
-            Ok(()) if !live => Err("the hub stopped while the new version was downloading".into()),
-            Ok(()) => store::update(&*self.state, |s| s.switch(&version))
-                .map(|(st, _)| self.st = st)
-                .map_err(|e| format!("couldn't record the new version: {e:#}")),
+            Ok(_) if !live => Err("the hub stopped while the new version was downloading".into()),
+            Ok(signed) => store::update(&*self.state, |s| {
+                if signed {
+                    s.mark_signed();
+                }
+                s.switch(&version);
+            })
+            .map(|(st, _)| self.st = st)
+            .map_err(|e| format!("couldn't record the new version: {e:#}")),
         };
         let ok = answer.is_ok();
         let msg = match answer {
@@ -606,16 +628,17 @@ impl Launcher {
             waiting: vec![reply],
             late: false,
         });
-        let (local, bucket, releases, tx) = (
+        let (local, bucket, releases, policy, tx) = (
             self.cfg.local.clone(),
             self.bucket.clone(),
             self.releases.clone(),
+            self.verify_policy(),
             self.tx.clone(),
         );
         log!("getting {version}");
         std::thread::spawn(move || {
-            let r = fetch::ensure(&version, &local, bucket.as_deref(), &*releases)
-                .map(|_| ())
+            let r = fetch::ensure(&version, &local, bucket.as_deref(), &*releases, &policy)
+                .map(|got| got.signed)
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Event::Fetched(version, r));
         });
@@ -755,28 +778,41 @@ impl Launcher {
                 }
             };
             let trial = self.st.trial;
-            let (v, local, bucket, releases) = (
+            let (v, local, bucket, releases, policy) = (
                 version.clone(),
                 self.cfg.local.clone(),
                 self.bucket.clone(),
                 self.releases.clone(),
+                self.verify_policy(),
             );
-            let Some(got) =
-                self.wait_for(move || fetch::ensure(&v, &local, bucket.as_deref(), &*releases))
-            else {
+            let Some(got) = self.wait_for(move || {
+                fetch::ensure(&v, &local, bucket.as_deref(), &*releases, &policy)
+            }) else {
                 return 0;
             };
             let outcome = match got {
-                Ok((dir, from)) => {
+                Ok(ensured) => {
+                    if ensured.signed && !self.st.signed_only {
+                        let s = state.clone();
+                        if let Some((st, _)) =
+                            self.retry("record signed release enforcement", move || {
+                                store::update(&*s, |st| {
+                                    st.mark_signed();
+                                })
+                            })
+                        {
+                            self.st = st;
+                        }
+                    }
                     log!(
                         "hub {version} is from {}",
-                        match from {
+                        match ensured.from {
                             fetch::From::Disk => "the data folder",
                             fetch::From::Bucket => "the bucket",
                             fetch::From::Release => "its release",
                         }
                     );
-                    self.run_one(&version, &dir)
+                    self.run_one(&version, &ensured.dir)
                 }
                 Err(e) => Outcome::Failed(format!("couldn't get it: {e:#}"), Vec::new()),
             };
@@ -844,10 +880,79 @@ impl Launcher {
     }
 }
 
+fn run_cli(args: &[String]) -> Result<bool> {
+    let Some(sub) = args.get(1).map(String::as_str) else {
+        return Ok(false);
+    };
+    match sub {
+        "release-keygen" => {
+            let keys = corra_sign::generate()?;
+            println!("CORRA_RELEASE_KEY_MLDSA87={}", keys.mldsa87_pkcs8_b64);
+            println!("CORRA_RELEASE_KEY_P384={}", keys.p384_pkcs8_b64);
+            println!("CORRA_RELEASE_PUBKEY='{}'", keys.public_json);
+            Ok(true)
+        }
+        "release-sign" => {
+            let path = args.get(2).map(PathBuf::from).ok_or_else(|| {
+                anyhow::anyhow!("usage: corra-launcher release-sign <SHA256SUMS>")
+            })?;
+            let pq = env("CORRA_RELEASE_KEY_MLDSA87")
+                .ok_or_else(|| anyhow::anyhow!("CORRA_RELEASE_KEY_MLDSA87 is not set"))?;
+            let ec = env("CORRA_RELEASE_KEY_P384")
+                .ok_or_else(|| anyhow::anyhow!("CORRA_RELEASE_KEY_P384 is not set"))?;
+            let sums =
+                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let sig = corra_sign::sign(&sums, &pq, &ec)?;
+            let sig_path = PathBuf::from(format!("{}.sig", path.display()));
+            std::fs::write(&sig_path, &sig)
+                .with_context(|| format!("writing {}", sig_path.display()))?;
+            Ok(true)
+        }
+        "release-verify" => {
+            let path = args.get(2).map(PathBuf::from).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "usage: corra-launcher release-verify <SHA256SUMS> [SHA256SUMS.sig]"
+                )
+            })?;
+            let sig_path = args
+                .get(3)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(format!("{}.sig", path.display())));
+            let keys = corra_sign::release_public_keys()?
+                .ok_or_else(|| anyhow::anyhow!("no release public key is configured"))?;
+            let sums =
+                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let sig = std::fs::read(&sig_path)
+                .with_context(|| format!("reading {}", sig_path.display()))?;
+            corra_sign::verify(&keys, &sums, &sig)?;
+            println!("ok");
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let args: Vec<String> = std::env::args().collect();
+    match run_cli(&args) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+    }
     let sigs = block_signals();
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
+    let keys = match corra_sign::release_public_keys() {
+        Ok(k) => k,
+        Err(e) => {
+            log!("{e:#}");
+            std::process::exit(2);
+        }
+    };
+    let require_signed = corra_sign::require_signed_env();
     let cfg = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -888,6 +993,8 @@ fn main() {
         bucket,
         state,
         st: State::default(),
+        keys,
+        require_signed,
         term: false,
         exits: VecDeque::new(),
         fetching: None,
@@ -973,6 +1080,8 @@ mod tests {
             bucket,
             state: Arc::new(Disk::new(&local)),
             st: State::default(),
+            keys: None,
+            require_signed: false,
             term: false,
             exits: VecDeque::new(),
             fetching: None,
@@ -1007,7 +1116,14 @@ mod tests {
             releases.publish(v, None);
         }
         for v in ["z", "a", "b"] {
-            fetch::ensure(v, &l.cfg.local, l.bucket.as_deref(), &*releases).unwrap();
+            fetch::ensure(
+                v,
+                &l.cfg.local,
+                l.bucket.as_deref(),
+                &*releases,
+                &fetch::VerifyPolicy::None,
+            )
+            .unwrap();
         }
         set(&mut l, |s| {
             s.start_with("a");
@@ -1034,8 +1150,57 @@ mod tests {
         }
         assert!(bucket.get("releases/z/corra-hub").unwrap().is_none());
         assert!(bucket.get("releases/a/corra-hub").unwrap().is_some());
-        let (_, from) = fetch::ensure("c", &l.cfg.local, None, &*releases).unwrap();
-        assert_eq!(from, fetch::From::Disk);
+        let got = fetch::ensure(
+            "c",
+            &l.cfg.local,
+            None,
+            &*releases,
+            &fetch::VerifyPolicy::None,
+        )
+        .unwrap();
+        assert_eq!(got.from, fetch::From::Disk);
+    }
+
+    #[test]
+    fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_downgrade() {
+        let t = tempfile::tempdir().unwrap();
+        let keys = corra_sign::generate().unwrap();
+        let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
+        releases.publish("v1", None);
+        releases.publish_signed(
+            "v2",
+            None,
+            Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
+        );
+        let mut l = launcher(t.path(), None, releases);
+        l.keys = Some(keys.public.clone());
+        set(&mut l, |s| {
+            s.start_with("v1");
+            s.confirm("v1");
+        });
+        assert!(!l.st.signed_only);
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        l.ask_switch("v2".into(), "v1", reply);
+        assert!(fetched(&mut l));
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!({ "ok": true })
+        );
+        assert!(l.st.signed_only);
+        assert!(store::load(&*l.state).unwrap().0.signed_only);
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        l.ask_switch("v1".into(), "v2", reply);
+        assert!(!fetched(&mut l));
+        let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            told["error"]
+                .as_str()
+                .unwrap()
+                .contains("missing SHA256SUMS.sig"),
+            "{told}"
+        );
     }
 
     #[test]
