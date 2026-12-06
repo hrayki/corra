@@ -172,7 +172,7 @@ export class WindowManager {
       });
     });
     win.on("closed", () => {
-      this.mainWindow = null;
+      if (this.mainWindow === win) this.mainWindow = null;
     });
     this.mainWindow = win;
     this.loadTarget(win);
@@ -258,7 +258,7 @@ export class WindowManager {
     }
     this.configureSecurity(win);
     win.on("closed", () => {
-      this.popouts.delete(threadId);
+      if (this.popouts.get(threadId) === win) this.popouts.delete(threadId);
     });
     this.popouts.set(threadId, win);
     this.loadTarget(win, `#/t/${encodeURIComponent(threadId)}`);

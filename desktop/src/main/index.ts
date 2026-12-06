@@ -155,9 +155,10 @@ function registerIpc(): void {
     return true;
   });
 
-  ipcMain.handle("corra:local:connected", (event) => {
-    if (localSocket.connected && localSocket.lastSnapshot) {
-      event.sender.send("corra:local:message", localSocket.lastSnapshot);
+  ipcMain.handle("corra:local:connected", async (event) => {
+    const snap = await localSocket.snapshot();
+    if (snap && !event.sender.isDestroyed()) {
+      event.sender.send("corra:local:message", snap);
     }
     return localSocket.connected;
   });
