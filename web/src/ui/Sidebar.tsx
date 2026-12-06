@@ -28,7 +28,7 @@ import { toggleSidebar } from '../lib/layout'
 import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
-import { hints, jumpKeys } from '../lib/jump'
+import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { lastSentBy } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { isPersonalMachine, machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
@@ -525,9 +525,9 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         >
           <kbd
             class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
-            title={`Ctrl+Shift+${props.num}`}
+            title={jumpNeedsShift() ? `Ctrl+Shift+${props.num}` : `Ctrl+${props.num}`}
           >
-            <Show when={hints() === 'ctrl'}>
+            <Show when={hints() === 'ctrl' && jumpNeedsShift()}>
               <ArrowBigUp size={11} class="mr-px text-mute" aria-label="Shift" />
             </Show>
             {props.num}
