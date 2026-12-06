@@ -91,6 +91,8 @@ pub struct Hub {
     pub delivering: Mutex<HashMap<ThreadId, usize>>,
     pub presence: Mutex<HashMap<u64, Instant>>,
     pub github_api: Mutex<String>,
+    pub exa_url: Mutex<String>,
+    pub exa: crate::exa::ExaCache,
     pub usage: crate::usage::UsageTracker,
     pub pr_cache: Mutex<HashMap<(String, String), (Instant, Value)>>,
     pub kit_cache: Mutex<Option<(Instant, Arc<crate::kit::Kit>)>>,
@@ -150,6 +152,11 @@ impl Hub {
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
+            exa_url: Mutex::new(
+                std::env::var("CORRA_EXA_MCP_URL")
+                    .unwrap_or_else(|_| crate::exa::DEFAULT_MCP_URL.to_string()),
+            ),
+            exa: crate::exa::ExaCache::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: Mutex::new(HashMap::new()),
             kit_cache: Mutex::new(None),

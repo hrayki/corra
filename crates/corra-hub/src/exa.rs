@@ -1,0 +1,275 @@
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use corra_proto::ToolDef;
+use serde_json::{Value, json};
+
+use crate::hub::{HubRef, hash_token};
+
+pub const DEFAULT_MCP_URL: &str =
+    "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_run";
+pub const SECRET_NAME: &str = "exa.api_key";
+
+const TOOLS_CACHE_TTL: Duration = Duration::from_secs(3600);
+const LIST_TIMEOUT: Duration = Duration::from_secs(8);
+const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+struct CachedTools {
+    fetched: Instant,
+    key_hash: String,
+    url: String,
+    defs: Vec<ToolDef>,
+}
+
+#[derive(Default)]
+pub struct ExaCache {
+    inner: Mutex<Option<CachedTools>>,
+}
+
+impl ExaCache {
+    pub fn invalidate(&self) {
+        *self.inner.lock().unwrap() = None;
+    }
+}
+
+fn api_key(hub: &HubRef) -> Result<Option<String>> {
+    Ok(hub
+        .secrets
+        .get(SECRET_NAME)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn parse_sse_rpc(body: &str, want_id: u64) -> Option<Value> {
+    let mut fallback: Option<Value> = None;
+    let normalized = body.replace("\r\n", "\n");
+    for block in normalized.split("\n\n") {
+        let mut data_lines = Vec::new();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("data:") {
+                data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+        }
+        if data_lines.is_empty() {
+            continue;
+        }
+        let payload = data_lines.join("\n");
+        let Ok(v) = serde_json::from_str::<Value>(&payload) else {
+            continue;
+        };
+        if v.get("result").is_none() && v.get("error").is_none() {
+            continue;
+        }
+        if v.get("id").and_then(Value::as_u64) == Some(want_id) {
+            return Some(v);
+        }
+        fallback = Some(v);
+    }
+    fallback
+}
+
+fn parse_rpc_response(
+    status: reqwest::StatusCode,
+    content_type: &str,
+    body: &str,
+    want_id: u64,
+) -> Result<Value> {
+    let parsed = if content_type.contains("text/event-stream") || body.lstrip_has_sse() {
+        parse_sse_rpc(body, want_id)
+    } else {
+        serde_json::from_str::<Value>(body).ok()
+    };
+
+    if let Some(msg) = parsed {
+        if let Some(err) = msg.get("error") {
+            let text = err["message"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| err.to_string());
+            bail!("Exa MCP error: {text}");
+        }
+        if !status.is_success() {
+            bail!("Exa MCP returned HTTP {}", status.as_u16());
+        }
+        return msg
+            .get("result")
+            .cloned()
+            .ok_or_else(|| anyhow!("Exa MCP response had no result"));
+    }
+
+    let snippet: String = body.trim().chars().take(300).collect();
+    if !status.is_success() {
+        if snippet.is_empty() {
+            bail!("Exa MCP returned HTTP {}", status.as_u16());
+        }
+        bail!("Exa MCP returned HTTP {}: {snippet}", status.as_u16());
+    }
+    bail!("Exa MCP returned an unreadable response")
+}
+
+trait SseHint {
+    fn lstrip_has_sse(&self) -> bool;
+}
+
+impl SseHint for str {
+    fn lstrip_has_sse(&self) -> bool {
+        let t = self.trim_start();
+        t.starts_with("event:") || t.starts_with("data:")
+    }
+}
+
+async fn post_rpc(
+    http: &reqwest::Client,
+    url: &str,
+    key: &str,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value> {
+    let id = 1u64;
+    let resp = http
+        .post(url)
+        .timeout(timeout)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("x-api-key", key)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .send()
+        .await
+        .with_context(|| format!("Exa MCP {method} request failed"))?;
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let body = resp
+        .text()
+        .await
+        .with_context(|| format!("reading Exa MCP {method} response failed"))?;
+    parse_rpc_response(status, &content_type, &body, id)
+}
+
+fn parse_tool_defs(result: &Value) -> Vec<ToolDef> {
+    let Some(list) = result["tools"].as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|item| {
+            let name = item["name"].as_str()?;
+            if !valid_tool_name(name) {
+                return None;
+            }
+            let description = item["description"].as_str().unwrap_or("").to_string();
+            let input_schema = item
+                .get("inputSchema")
+                .cloned()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            Some(ToolDef {
+                action: format!("exa.{name}"),
+                description,
+                input_schema,
+            })
+        })
+        .collect()
+}
+
+pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
+    let key = match api_key(hub) {
+        Ok(Some(k)) => k,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            tracing::warn!("couldn't read {SECRET_NAME}: {e:#}");
+            return Vec::new();
+        }
+    };
+    let key_hash = hash_token(&key);
+    let url = hub.exa_url.lock().unwrap().clone();
+    if let Some(cached) = hub.exa.inner.lock().unwrap().as_ref()
+        && cached.fetched.elapsed() < TOOLS_CACHE_TTL
+        && cached.key_hash == key_hash
+        && cached.url == url
+    {
+        return cached.defs.clone();
+    }
+    match post_rpc(&hub.http, &url, &key, "tools/list", json!({}), LIST_TIMEOUT).await {
+        Ok(result) => {
+            let defs = parse_tool_defs(&result);
+            if !defs.is_empty() {
+                *hub.exa.inner.lock().unwrap() = Some(CachedTools {
+                    fetched: Instant::now(),
+                    key_hash,
+                    url,
+                    defs: defs.clone(),
+                });
+            }
+            defs
+        }
+        Err(e) => {
+            tracing::warn!("couldn't fetch Exa MCP tools: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+fn extract_call_text(result: &Value) -> String {
+    if let Some(items) = result["content"].as_array() {
+        let parts: Vec<String> = items
+            .iter()
+            .filter_map(|item| {
+                if item["type"].as_str() == Some("text") {
+                    item["text"].as_str().map(String::from)
+                } else {
+                    Some(item.to_string())
+                }
+            })
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n\n");
+        }
+    }
+    match result {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+pub async fn call(hub: &HubRef, tool: &str, input: Value) -> Result<Value> {
+    if !valid_tool_name(tool) {
+        bail!("unknown Exa tool {tool}");
+    }
+    let key = api_key(hub)?
+        .ok_or_else(|| anyhow!("the hub has no Exa API key yet; add {SECRET_NAME} in Settings"))?;
+    let url = hub.exa_url.lock().unwrap().clone();
+    let args = if input.is_null() { json!({}) } else { input };
+    let result = post_rpc(
+        &hub.http,
+        &url,
+        &key,
+        "tools/call",
+        json!({ "name": tool, "arguments": args }),
+        CALL_TIMEOUT,
+    )
+    .await?;
+    let text = extract_call_text(&result);
+    if result["isError"].as_bool() == Some(true) {
+        bail!("{text}");
+    }
+    Ok(Value::String(text))
+}

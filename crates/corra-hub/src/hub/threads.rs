@@ -634,7 +634,7 @@ impl Hub {
             .db
             .project(t.project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let tools = crate::tools::defs_for(self, &p, machine);
+        let tools = crate::tools::defs_for_async(self, &p, machine).await;
         let agent_env = {
             let mut env = self.agent_env(t.agent)?;
             env.extend(self.project_env(&p));
