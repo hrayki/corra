@@ -33,11 +33,14 @@ And if you need them:
   keys and pairing codes are rate limited per visitor rather than per proxy.
 - `CORRA_RELEASES`: where to look for releases. Default is corra's GitHub releases; a folder made by `scripts/release`
   works too.
+- `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
+- `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
 
 Open the address, sign in with the key, and in Settings add:
 
 - `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google.
+- `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
 - `github.token`: fine-grained, for your repos, with Contents, Pull requests and Issues read and write, Actions and
   Checks read.
 - `modal.token_id` and `modal.token_secret` for Modal machines.
@@ -46,10 +49,17 @@ Open the address, sign in with the key, and in Settings add:
 
 ## A machine of your own
 
-Any Linux computer can be a machine: `corra-hub machine add NAME --token-file FILE` on the hub, then run `corra-runner`
-there with `CORRA_HUB` set to the hub's address and `CORRA_TOKEN_FILE` (or `CORRA_TOKEN`) to its token.
-`CORRA_PARK_MINUTES` sets how long an idle Claude Code process with nothing running in the background is kept
-(default 30), and `CORRA_CLAUDE_BIN` where to find it. Settings › Machines removes it.
+Any Linux computer can be paired from Settings › Machines with a one-time pairing code: run
+`corra-runner pair --hub URL --code CODE` (or pair directly from Corra Desktop). You can also add one from the hub CLI
+with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and `CORRA_TOKEN_FILE`
+(or `CORRA_TOKEN`).
+
+Paired machines use their own Claude Code install and login by default; enable the hub's Claude token per machine in
+Settings if you want it instead. Pass `--local-socket` (default `~/.corra/local.sock`) so Corra Desktop can talk to
+the runner directly when offline. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process with nothing running
+in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS rejects P-256 CA chains,
+so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes a paired machine and revokes its
+token.
 
 ## The setup repo
 

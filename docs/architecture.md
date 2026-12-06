@@ -8,13 +8,21 @@
 - **Launcher** (`crates/corra-launcher`): the image's entry point and PID 1. It runs the hub version it's been told to,
   from corra's releases, and goes back to the one before when a new one doesn't come up.
 - **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
-  and serves the thread's panel: changes, files, terminal. It updates itself from the hub once nothing has needed it for
-  two minutes and nothing runs in the background, or on demand from Settings or the project page. On Linux it starts
-  as a small parent that reaps orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
+  proxies local git traffic and file transfers, and serves the thread's panel (changes, files, streaming downloads,
+  terminal). When started with `--local-socket` (default `~/.corra/local.sock`, mode `0600`), it also speaks native
+  `AppCall`/`HubToApp` directly to Desktop and stores local thread state in `~/.corra/local.db` so threads keep working
+  offline and replay idempotently on reconnect. It updates itself from the hub once nothing has needed it for two
+  minutes and nothing runs in the background, or on demand from Settings or the project page. On Linux it starts as a
+  small parent that reaps orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
-- `crates/corra-proto` holds the types everything shares (the app's are generated from them), `helpers/modal` a small Go
-  helper since Modal's SDK has no Rust version, and `machines` the base image's Dockerfile.
+- **Desktop** (`desktop`, Electron): loads the bundled `web/dist` locally over `corra-app://local/` and proxies
+  `/auth/*` calls to the active hub from the main process. Its web store merges the hub and local runner snapshots so
+  local computer threads keep working in the same interface when the hub is offline. It also handles multi-hub
+  switching, system tray, Wayland flags, pop-out thread windows and signed self-updates.
+- `crates/corra-proto` holds the types everything shares (the app's are generated from them), `crates/corra-sign` signs
+  and verifies releases with hybrid ML-DSA-87 and P-384 keys, `helpers/modal` is a small Go helper since Modal's SDK
+  has no Rust version, and `machines` holds the base image's Dockerfile.
 
 The harnesses and sandboxes corra supports, and what's particular to each, are in [providers.md](providers.md).
 
@@ -29,9 +37,15 @@ repos through it and applies the setup kit, streaming each stage to open apps. A
 an app shows the thread or a question waits, the hub puts it to sleep. The next message wakes it with its disk as it
 was; running programs aren't kept. A machine that dies comes back with the next message, from its last sleep or fresh. A
 message for a machine that's going to sleep or has lost its connection waits for it; after ten minutes, or once its
-provider says it's gone, it counts as dead. Reset on the project page deletes the machine and its disk. Once a day the
-runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine on its providers that it
-doesn't know.
+provider says it's gone, it counts as dead. Delete machine on the project page or in Settings deletes the machine and
+its disk. Empty projects stay in the sidebar. Once a day the runner updates the harnesses it installed itself. Every
+ten minutes the hub deletes any machine on its providers that it doesn't know.
+
+A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
+for that thread and destroys it when idle or when the thread is deleted.
+
+On a paired personal computer, each thread can pick any local folder. Claude Code uses that computer's own binary and
+login by default unless the hub token is turned on for that machine in Settings.
 
 ## The setup kit
 
@@ -57,19 +71,24 @@ An env var is saved once in Settings with a label, the variable it sets and a va
 attached to the projects that use it. A setup's `env` file names the variables it needs, and the new-project page asks
 for each.
 
-Machines reach GitHub only through the hub: their git remotes point at it, and it passes fetches and pushes on with its
-own token, for the project's repos only. Agents may push or delete any branch but the default one. Pushing to the
-default branch or a tag, and merging, wait for my yes in the thread unless the project allows them. A yes covers the
-exact commits it showed, and a merge merges only the head commit I saw. Approvals are kept in the hub's database with
-exactly what they allow, so they survive a restart and a runner's lost connection. A workflow that runs on any branch
-runs that branch's code with the repo's secrets, so secrets belong in workflows that run only on the default branch or
-tags.
+Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
+channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or
+delete any branch but the default one. Pushing to the default branch or a tag, and merging, wait for my yes in the
+thread unless the project allows them. A yes covers the exact commits it showed, and a merge merges only the head commit
+I saw. Approvals are kept in the hub's database with exactly what they allow, so they survive a restart and a runner's
+lost connection. A workflow that runs on any branch runs that branch's code with the repo's secrets, so secrets belong
+in workflows that run only on the default branch or tags.
+
+Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback,
+and runners reject P-256 CA certificate chains.
 
 Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests, checks, issues, merging),
-`secret.request`, and thread tools scoped to their project. A requested secret goes straight to the machine, which keeps
-it a day in `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is governed by the harness's own
-permission mode, picked per thread; corra adds no approvals of its own. A thread's keys, env vars and tools are fixed
-when its process starts, and an idle thread restarts on the same session to pick up changes.
+`secret.request`, thread tools scoped to their project, one-shot reminders (`reminders.set`, `reminders.list`,
+`reminders.cancel`), and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight
+to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is
+governed by the harness's own permission mode, picked per thread; corra adds no approvals of its own. A thread's keys,
+env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to pick up
+changes.
 
 A manager project is trusted with everything: its machine gets the hub's own keys, every repo with no push guard,
 merging without asking, and the tools that manage corra. Only the app can turn it on.
@@ -90,8 +109,10 @@ releases the lease.
 ## Updates
 
 Each push to main that passes CI publishes a release named for its commit time and short hash, like
-`2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper, `VERSION` and
-`SHA256SUMS`.
+`2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper,
+`corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. Releases sign
+`SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and desktop updater verify
+both the SHA-256 checksum and the signature against the built-in public key before switching.
 
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
 one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads and checks the new version while
@@ -101,12 +122,17 @@ before and records why. A hub won't open a database whose schema is newer than i
 roll back to a version with an older schema. The launcher keeps its state and the current and previous versions in the
 bucket, or in the data folder without one.
 
+Desktop checks the same `VERSION` file, downloads and verifies `corra-desktop-<os>-<arch>.tar.gz` into `desktop.next`,
+swaps it into place (keeping `desktop.prev` for rollback), and relaunches Desktop while `corra-runner` keeps running.
+When both have a newer release, the Update button lets you update Desktop, the hub, or both.
+
 ## Threads
 
 A thread is one harness session. The hub keeps its events and session files, so it survives a machine reset. A thread
 can move between machines with its uncommitted work, fork from any turn, or rewind to before one. Any Claude Code
 session already on a machine can come in as a thread. A new thread is named by Claude Haiku from its first message, and
-starts with the model and effort last used in its project.
+starts with the model and effort last used in its project. The composer accepts arbitrary file attachments, and local
+images referenced by an agent render inline in thread markdown.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:
@@ -123,11 +149,16 @@ the gaps: a `claude setup-token` token lacks the scope it needs.
 
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle thread
-over the token threshold just before its cache expires, unless a usage limit is in force.
+over the token threshold after the configured `auto_compact_window` (default 50 minutes), unless a usage limit is in
+force.
 
-A thread can follow another: when the followed thread finishes, fails or waits on me, the follower gets a short message.
-A thread started with `threads.start` is followed by the one that started it. Each thread has one follower, and
-following can't go in a circle.
+A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
+follower gets a short message. Cross-project follow notes carry status only, without reply text. A thread started with
+`threads.start` is followed by the one that started it. Each thread has one follower, and following can't go in a
+circle.
+
+Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
+wake a sleeping machine when due.
 
 When a thread waits on me, finishes or fails, the hub notifies me unless an app is open and focused: Web Push, signed
 with the hub's VAPID key and encrypted so the push service can't read it, or a notice in an open tab where push isn't

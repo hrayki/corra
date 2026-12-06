@@ -4,6 +4,7 @@
 
     scripts/build                                       # everything, as static binaries
     scripts/release DIR                                 # a release's files, as CI publishes them
+    scripts/release-desktop DIR                         # desktop archive and installer, added to DIR
     cargo run -p corra-hub -- serve                     # a hub on 127.0.0.1:7810
     cd web && pnpm dev                                  # the app on :7820, against the hub at CORRA_HUB
     cargo test --workspace                              # the tests
@@ -13,6 +14,7 @@ Before pushing, run what CI runs, and format:
 
     cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace
     cd web && pnpm build && pnpm test && pnpm format
+    cd desktop && ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm build && pnpm test && pnpm format
     cd helpers/modal && go vet ./... && go test ./...
 
 For a local hub:

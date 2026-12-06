@@ -21,9 +21,10 @@ hub made. One you installed yourself is left alone; the project page says when i
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours
   at most, so one still awake is put to sleep before then, even mid-turn. Modal rewrites `/etc/resolv.conf` on every
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
-- **Paired machine**: supported. Any Linux computer running the runner, set up as in
-  [self-hosting.md](self-hosting.md#a-machine-of-your-own). The hub never starts or stops it, and removing it in
-  Settings revokes its token.
+- **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
+  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Threads can pick any local folder, and Claude Code uses that
+  computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
+  token.
 
 ## Not supported
 
