@@ -1125,6 +1125,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         env: parse(r.get(10)?),
         allow_main: r.get(11)?,
         trusted: r.get(12)?,
+        personal: false,
         kind: r.get(13)?,
         created_at: r.get(7)?,
     })
@@ -1147,6 +1148,8 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         sleeping: false,
         ephemeral: false,
         expires_at: None,
+        use_hub_claude: false,
+        apply_kit: false,
     })
 }
 

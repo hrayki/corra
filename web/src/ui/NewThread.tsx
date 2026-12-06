@@ -1,20 +1,36 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
+import Folder from 'lucide-solid/icons/folder'
+import FolderOpen from 'lucide-solid/icons/folder-open'
+import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import { addPending, call, state } from '../lib/store'
 import { InputBox, SendButton, SettingsPickers, uploadThreadFiles, useInput } from './Composer'
 import { AgentIcon, Menu, ModalMono, type MenuItem } from './bits'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
-import { machineLook, projectMachine } from '../lib/machines'
+import {
+  folderBasename,
+  folders,
+  isPersonalMachine,
+  machineLook,
+  personalMachineOf,
+  projectMachine,
+  recentMachineFolders,
+} from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
+import type { AppCall } from '../proto/AppCall'
+import type { InputPart } from '../proto/InputPart'
 import type { Thread } from '../proto/Thread'
 import type { Project } from '../proto/Project'
+import type { Machine } from '../proto/Machine'
 
-type Target = { key: string; project: Project; machine?: string; label: string; laptop: boolean }
+type Target =
+  | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
+  | { kind: 'machine'; key: string; machine: Machine; label: string; laptop: true }
 
 const AGENTS: { id: AgentKind; name: string; hint: string }[] = [
   { id: 'claude', name: 'Claude Code', hint: 'Anthropic' },
@@ -26,36 +42,101 @@ const lastKey = (a: AgentKind) => (a === 'claude' ? 'corra_last_settings' : `cor
 const lastMode = (a: AgentKind): string =>
   (JSON.parse(localStorage.getItem(lastKey(a)) ?? 'null') as AgentSettings | null)?.permission_mode ?? 'default'
 
-export function NewThread(props: { project?: string }) {
-  const names = createMemo(() => [...new Set(Object.values(state.projects).map((p) => p.name))].sort((a, b) => a.localeCompare(b)))
+export function NewThread(props: { project?: string; machine?: string }) {
+  const projects = createMemo(() =>
+    Object.values(state.projects)
+      .filter((p) => !p.personal)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  )
+  const names = createMemo(() => [...new Set(projects().map((p) => p.name))])
+  const personalMachines = createMemo(() =>
+    Object.values(state.machines)
+      .filter(isPersonalMachine)
+      .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || a.name.localeCompare(b.name)),
+  )
+
+  const [pickedMachineId, setPickedMachineId] = createSignal<string | undefined>(props.machine)
   const [name, setName] = createSignal<string | undefined>(props.project ?? localStorage.getItem('corra_last_project') ?? undefined)
   createEffect(() => {
-    if (props.project) setName(props.project)
+    if (props.machine) {
+      setPickedMachineId(props.machine)
+    } else if (props.project) {
+      setPickedMachineId(undefined)
+      setName(props.project)
+    }
   })
+
   const recent = () => {
     const t = Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
-    return t ? state.projects[t.project]?.name : undefined
+    if (!t) return undefined
+    const p = state.projects[t.project]
+    return p && !p.personal ? p.name : undefined
   }
   const current = () => (name() && names().includes(name()!) ? name()! : (recent() ?? names()[0]))
+
   const target = createMemo<Target | undefined>(() => {
-    const p = Object.values(state.projects).find((x) => x.name === current())
-    if (!p) return undefined
-    if (providerOf(p.provider)?.creates_machines)
-      return { key: `hub:${p.provider}`, project: p, label: `${providerLabel(p.provider)} machine`, laptop: false }
-    const m = p.default_machine ? state.machines[p.default_machine] : undefined
-    return m ? { key: `hub:${m.id}`, project: p, machine: m.id, label: m.name, laptop: true } : undefined
+    const mid = pickedMachineId()
+    if (mid) {
+      const m = state.machines[mid]
+      if (m && isPersonalMachine(m)) return { kind: 'machine', key: `machine:${m.id}`, machine: m, label: m.name, laptop: true }
+    }
+    const p = projects().find((x) => x.name === current())
+    if (p) {
+      if (providerOf(p.provider)?.creates_machines)
+        return { kind: 'project', key: `hub:${p.provider}`, project: p, label: `${providerLabel(p.provider)} machine`, laptop: false }
+      const m = p.default_machine ? state.machines[p.default_machine] : undefined
+      return m ? { kind: 'project', key: `hub:${m.id}`, project: p, machine: m.id, label: m.name, laptop: true } : undefined
+    }
+    const firstPc = personalMachines()[0]
+    if (firstPc) return { kind: 'machine', key: `machine:${firstPc.id}`, machine: firstPc, label: firstPc.name, laptop: true }
+    return undefined
   })
+
   const machine = () => {
     const t = target()
     if (!t) return undefined
+    if (t.kind === 'machine') return t.machine
     return t.laptop ? state.machines[t.machine!] : projectMachine(t.project)
   }
+
+  const [folder, setFolder] = createSignal('~')
+  const [browsing, setBrowsing] = createSignal(false)
+  const [browsePath, setBrowsePath] = createSignal('')
+  createEffect(() => {
+    const t = target()
+    if (t?.kind === 'machine') {
+      const recents = recentMachineFolders(t.machine.id)
+      const saved = localStorage.getItem(`corra_last_folder:${t.machine.id}`)
+      setFolder(saved || recents[0] || '~')
+      setBrowsing(false)
+      setBrowsePath('')
+    } else {
+      setBrowsing(false)
+    }
+  })
+
+  const [dirList] = createResource(
+    () => {
+      const t = target()
+      if (!browsing() || t?.kind !== 'machine' || t.machine.status !== 'connected') return null
+      return { machine: t.machine.id, path: browsePath() }
+    },
+    async (req) => folders(req.machine, req.path),
+  )
+
+  const recentFolders = createMemo(() => {
+    const t = target()
+    return t?.kind === 'machine' ? recentMachineFolders(t.machine.id).slice(0, 5) : []
+  })
+
   const [agent, setAgentRaw] = createSignal<AgentKind>(
     localStorage.getItem('corra_last_agent') === 'antigravity' ? 'antigravity' : 'claude',
   )
   const [picked, setPicked] = createSignal<AgentSettings>({})
   const projectPick = (): AgentSettings => {
-    const k = target()?.project.picks?.find((x) => x.agent === agent())
+    const t = target()
+    if (t?.kind !== 'project') return {}
+    const k = t.project.picks?.find((x) => x.agent === agent())
     return { ...(k?.model ? { model: k.model } : {}), ...(k?.effort ? { effort: k.effort } : {}) }
   }
   const settings = (): AgentSettings => ({ permission_mode: lastMode(agent()), ...projectPick(), ...picked() })
@@ -77,21 +158,36 @@ export function NewThread(props: { project?: string }) {
     setError('')
     setBusy(true)
     try {
-      localStorage.setItem('corra_last_project', t.project.name)
       localStorage.setItem('corra_last_agent', agent())
       localStorage.setItem(lastKey(agent()), JSON.stringify({ permission_mode: settings().permission_mode }))
       const pendingFiles = input.files()
-      const useFresh = !t.laptop && fresh()
-      if (pendingFiles.length) {
-        const thread = await call<Thread>({
+      const createOpts = (initialInput: InputPart[]): AppCall => {
+        if (t.kind === 'machine') {
+          const cwd = folder().trim() || '~'
+          localStorage.setItem(`corra_last_folder:${t.machine.id}`, cwd)
+          return {
+            op: 'create_thread',
+            machine: t.machine.id,
+            cwd,
+            agent: agent(),
+            settings: settings(),
+            input: initialInput,
+          }
+        }
+        localStorage.setItem('corra_last_project', t.project.name)
+        const useFresh = !t.laptop && fresh()
+        return {
           op: 'create_thread',
           project: t.project.id,
           agent: agent(),
           machine: useFresh ? undefined : t.machine,
           settings: settings(),
-          input: [],
+          input: initialInput,
           fresh: useFresh || undefined,
-        })
+        }
+      }
+      if (pendingFiles.length) {
+        const thread = await call<Thread>(createOpts([]))
         const saved = await uploadThreadFiles(thread.id, pendingFiles)
         const parts = input.parts(saved)
         addPending(thread.id, parts, false)
@@ -106,15 +202,7 @@ export function NewThread(props: { project?: string }) {
         })
       } else {
         const parts = input.parts()
-        const thread = await call<Thread>({
-          op: 'create_thread',
-          project: t.project.id,
-          agent: agent(),
-          machine: useFresh ? undefined : t.machine,
-          settings: settings(),
-          input: parts,
-          fresh: useFresh || undefined,
-        })
+        const thread = await call<Thread>(createOpts(parts))
         addPending(thread.id, parts, false)
         input.clear()
         location.hash = `#/t/${thread.id}`
@@ -128,7 +216,27 @@ export function NewThread(props: { project?: string }) {
 
   const hasPaired = createMemo(() => Object.values(state.machines).some((m) => paired(m.provider) && m.status === 'connected'))
   const projectItems = createMemo<MenuItem[]>(() => {
-    const items: MenuItem[] = names().map((n) => ({ label: n, checked: n === current(), onSelect: () => setName(n) }))
+    const t = target()
+    const items: MenuItem[] = names().map((n) => ({
+      label: n,
+      checked: t?.kind === 'project' && t.project.name === n,
+      onSelect: () => {
+        setPickedMachineId(undefined)
+        setName(n)
+      },
+    }))
+    const pcs = personalMachines()
+    if (pcs.length) {
+      if (items.length) items.push('sep')
+      for (const m of pcs) {
+        items.push({
+          label: m.name,
+          hint: 'Computer',
+          checked: t?.kind === 'machine' && t.machine.id === m.id,
+          onSelect: () => setPickedMachineId(m.id),
+        })
+      }
+    }
     if (hasPaired())
       items.push(...(items.length ? (['sep'] as MenuItem[]) : []), {
         label: 'Bring in a Claude Code session…',
@@ -149,6 +257,7 @@ export function NewThread(props: { project?: string }) {
     onChange: (s) => setPicked({ ...picked(), ...s }),
   })
   const ready = () => state.loaded
+  const hasAnyTarget = () => names().length > 0 || personalMachines().length > 0
 
   const needsYou = createMemo(() =>
     Object.values(state.threads)
@@ -156,14 +265,22 @@ export function NewThread(props: { project?: string }) {
       .sort((a, b) => b.updated_at - a.updated_at),
   )
   const recentHere = createMemo(() => {
-    const p = target()?.project
-    if (!p) return []
-    const shown = new Set(needsYou().map((t) => t.id))
+    const t = target()
+    if (!t) return []
+    const shown = new Set(needsYou().map((x) => x.id))
     return Object.values(state.threads)
-      .filter((t) => t.project === p.id && !t.hidden_at && !shown.has(t.id))
+      .filter((th) => {
+        if (th.hidden_at || shown.has(th.id)) return false
+        return t.kind === 'machine' ? personalMachineOf(th)?.id === t.machine.id : th.project === t.project.id
+      })
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, 3)
   })
+  const targetTitle = () => {
+    const t = target()
+    if (!t) return current() ?? ''
+    return t.kind === 'machine' ? t.machine.name : t.project.name
+  }
 
   return (
     <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
@@ -174,15 +291,20 @@ export function NewThread(props: { project?: string }) {
         <h1 class="text-[16px] font-semibold">New thread</h1>
       </div>
       <Show
-        when={names().length > 0}
+        when={hasAnyTarget()}
         fallback={
           <Show when={ready()}>
             <div class="m-auto px-4 py-8 text-center">
               <h2 class="text-[20px] font-semibold tracking-tight text-balance">No projects yet</h2>
-              <p class="mx-auto mt-2 max-w-sm text-[13.5px] text-mute">Make one from a GitHub repo to start a thread.</p>
-              <div class="mt-5 flex justify-center">
+              <p class="mx-auto mt-2 max-w-sm text-[13.5px] text-mute">
+                Make a project from a GitHub repo or pair a computer in Settings to start a thread.
+              </p>
+              <div class="mt-5 flex justify-center gap-5">
                 <a class="text-[13px] underline decoration-line underline-offset-4" href="#/new-project">
                   New project
+                </a>
+                <a class="text-[13px] underline decoration-line underline-offset-4" href="#/settings">
+                  Pair a computer
                 </a>
               </div>
             </div>
@@ -192,27 +314,37 @@ export function NewThread(props: { project?: string }) {
         <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:flex-none md:pt-[12vh] md:pb-12">
           <div class="shrink-0 max-md:order-2 max-md:pt-2 max-md:pb-3">
             <div class="mb-3 flex items-center gap-2">
-              <Menu label="Project" items={projectItems()} class={pill}>
-                <span class="text-mute max-md:hidden">Project</span>
-                <span class="max-w-40 truncate font-medium">{current()}</span>
+              <Menu label={target()?.kind === 'machine' ? 'Computer' : 'Project'} items={projectItems()} class={pill}>
+                <span class="text-mute max-md:hidden">{target()?.kind === 'machine' ? 'Computer' : 'Project'}</span>
+                <span class="max-w-40 truncate font-medium">{targetTitle()}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
               <Show when={target()} fallback={<span class="text-[12.5px] text-mute">This project has nowhere to run yet.</span>}>
                 <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
-                  <span class="text-mute max-md:hidden">on</span>
+                  <Show when={target()?.kind === 'project'}>
+                    <span class="text-mute max-md:hidden">on</span>
+                  </Show>
                   <Show
                     when={machine()}
                     fallback={
-                      <span class="flex min-w-0 items-center gap-1 text-mute">
-                        <Dynamic component={target()!.project.provider === 'modal' ? ModalMono : Cloud} size={14} class="shrink-0" />
-                        <span class="truncate">{target()!.label}</span>
-                      </span>
+                      <Show when={target()?.kind === 'project'}>
+                        <span class="flex min-w-0 items-center gap-1 text-mute">
+                          <Dynamic
+                            component={(target() as Extract<Target, { kind: 'project' }>).project.provider === 'modal' ? ModalMono : Cloud}
+                            size={14}
+                            class="shrink-0"
+                          />
+                          <span class="truncate">{target()!.label}</span>
+                        </span>
+                      </Show>
                     }
                   >
                     {(m) => (
                       <span class={`flex min-w-0 items-center gap-1 font-medium ${machineLook(m()).tone}`}>
                         <Dynamic component={machineLook(m()).icon} size={14} class="shrink-0" />
-                        <span class="truncate">{target()!.laptop ? m().name : machineLook(m()).word}</span>
+                        <span class="truncate">
+                          {target()!.kind === 'machine' ? machineLook(m()).word : target()!.laptop ? m().name : machineLook(m()).word}
+                        </span>
                       </span>
                     )}
                   </Show>
@@ -229,6 +361,134 @@ export function NewThread(props: { project?: string }) {
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
             </div>
+            <Show when={target()?.kind === 'machine'}>
+              {(() => {
+                const m = () => (target() as Extract<Target, { kind: 'machine' }>).machine
+                return (
+                  <div class="mb-2.5">
+                    <div class="flex items-center gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5">
+                      <Folder size={14} class="shrink-0 text-mute" />
+                      <input
+                        aria-label="Folder path"
+                        class="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-ink placeholder:text-faint"
+                        placeholder="~/projects/my-app"
+                        value={folder()}
+                        onInput={(e) => setFolder(e.currentTarget.value)}
+                      />
+                      <Show when={m().status === 'connected'}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !browsing()
+                            setBrowsing(next)
+                            if (next) setBrowsePath(folder().trim() === '~' ? '' : folder().trim())
+                          }}
+                          class="shrink-0 rounded-md border border-line px-2 py-0.5 text-[12px] text-mute hover:border-faint hover:text-ink"
+                        >
+                          {browsing() ? 'Close' : 'Browse'}
+                        </button>
+                      </Show>
+                    </div>
+                    <Show when={recentFolders().length > 0 && !browsing()}>
+                      <div class="mt-1.5 flex flex-wrap items-center gap-1">
+                        <For each={recentFolders()}>
+                          {(path) => (
+                            <button
+                              type="button"
+                              title={path}
+                              onClick={() => setFolder(path)}
+                              class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px]"
+                              classList={{
+                                'border-accent/40 bg-accent/10 font-medium text-accent': folder().trim() === path,
+                                'border-line text-mute hover:border-faint hover:text-ink': folder().trim() !== path,
+                              }}
+                            >
+                              <FolderOpen size={11} class="shrink-0" />
+                              <span class="max-w-36 truncate">{folderBasename(path)}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={browsing()}>
+                      <div class="mt-1.5 overflow-hidden rounded-lg border border-line bg-raised">
+                        <div class="flex items-center gap-2 border-b border-line/60 px-2.5 py-1.5 text-[12px]">
+                          <Show when={dirList()?.parent}>
+                            {(parent) => (
+                              <button
+                                type="button"
+                                aria-label="Parent folder"
+                                onClick={() => setBrowsePath(parent())}
+                                class="flex items-center gap-1 rounded px-1.5 py-0.5 text-mute hover:bg-ink/[0.06] hover:text-ink"
+                              >
+                                <CornerLeftUp size={12} />
+                                Up
+                              </button>
+                            )}
+                          </Show>
+                          <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-mute">
+                            {dirList()?.path ?? (browsePath() || '~')}
+                          </span>
+                          <Show when={dirList()?.path}>
+                            {(cur) => (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFolder(cur())
+                                  setBrowsing(false)
+                                }}
+                                class="shrink-0 rounded-md bg-ink/[0.07] px-2 py-0.5 text-[11.5px] font-medium text-ink hover:bg-ink/[0.12]"
+                              >
+                                Use folder
+                              </button>
+                            )}
+                          </Show>
+                        </div>
+                        <div class="max-h-44 overflow-y-auto">
+                          <Show when={!dirList.loading} fallback={<p class="px-3 py-2 text-[12px] text-faint">Loading folders…</p>}>
+                            <Show
+                              when={!dirList.error}
+                              fallback={<p class="px-3 py-2 text-[12px] text-bad">{(dirList.error as Error).message}</p>}
+                            >
+                              <For
+                                each={dirList()?.entries ?? []}
+                                fallback={<p class="px-3 py-2 text-[12px] text-faint">No subfolders here.</p>}
+                              >
+                                {(entry) => (
+                                  <div class="flex items-center gap-2 px-2.5 py-1.5 text-[12.5px] hover:bg-ink/[0.03]">
+                                    <button
+                                      type="button"
+                                      onClick={() => setBrowsePath(entry.path)}
+                                      class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                    >
+                                      <Folder size={13} class="shrink-0 text-mute" />
+                                      <span class="truncate">{entry.name}</span>
+                                      <Show when={entry.git}>
+                                        <span class="rounded bg-ink/[0.06] px-1 text-[10.5px] text-faint">git</span>
+                                      </Show>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFolder(entry.path)
+                                        setBrowsing(false)
+                                      }}
+                                      class="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink"
+                                    >
+                                      Pick
+                                    </button>
+                                  </div>
+                                )}
+                              </For>
+                            </Show>
+                          </Show>
+                        </div>
+                      </div>
+                    </Show>
+                  </div>
+                )
+              })()}
+            </Show>
             <InputBox
               input={input}
               autofocus
@@ -262,8 +522,8 @@ export function NewThread(props: { project?: string }) {
                 </>
               }
             />
-            <Show when={target()?.project.path}>
-              <p class="mt-2 px-1 font-mono text-[11.5px] text-faint">{target()!.project.path}</p>
+            <Show when={target()?.kind === 'project' && (target() as Extract<Target, { kind: 'project' }>).project.path}>
+              <p class="mt-2 px-1 font-mono text-[11.5px] text-faint">{(target() as Extract<Target, { kind: 'project' }>).project.path}</p>
             </Show>
             <Show when={error()}>
               <div class="mt-3 text-[12.5px] text-bad">{error()}</div>
@@ -274,17 +534,19 @@ export function NewThread(props: { project?: string }) {
               <section>
                 <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
                   Needs you
-                  <span class="num rounded-md bg-warn/15 px-1.5 text-[11.5px] font-medium text-warn">{needsYou().length}</span>
+                  <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{needsYou().length}</span>
                 </h2>
-                <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
                   <For each={needsYou()}>{(t) => <ThreadLine t={t} project />}</For>
                 </div>
               </section>
             </Show>
             <Show when={recentHere().length}>
               <section>
-                <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {current()}</h2>
-                <div class="overflow-hidden rounded-xl border border-line bg-raised">
+                <h2 class="mb-2 px-1 text-[13px] font-semibold">
+                  {target()?.kind === 'machine' ? `Recent on ${targetTitle()}` : `Recent in ${targetTitle()}`}
+                </h2>
+                <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
                   <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
                 </div>
               </section>

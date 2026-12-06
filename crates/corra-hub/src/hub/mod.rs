@@ -53,6 +53,20 @@ pub struct Delivery {
 type Pending = Mutex<HashMap<u64, (MachineId, oneshot::Sender<Result<Value, String>>)>>;
 pub type GitPendingMap = Mutex<HashMap<String, watch::Receiver<Option<Result<(), String>>>>>;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePrefs {
+    #[serde(default)]
+    pub use_hub_claude: bool,
+    #[serde(default)]
+    pub apply_kit: bool,
+}
+
+#[derive(Clone)]
+pub struct MachinePairingCode {
+    pub name: Option<String>,
+    pub created: Instant,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Background {
     pub agents: u32,
@@ -106,6 +120,7 @@ pub struct Hub {
     pub project_stages: Mutex<HashMap<ProjectId, String>>,
     pub downloads: crate::downloads::Downloads,
     pub uploads: crate::uploads::Uploads,
+    pub machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
     shutdown: watch::Sender<bool>,
     removed: watch::Sender<u64>,
     me: Weak<Hub>,
@@ -170,6 +185,7 @@ impl Hub {
             project_stages: Mutex::new(HashMap::new()),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),
+            machine_pairing: Mutex::new(HashMap::new()),
             shutdown,
             removed,
             data,
@@ -321,6 +337,9 @@ impl Hub {
             m.ephemeral = true;
             m.expires_at = Some(eph.expires_at);
         }
+        let prefs = self.machine_prefs_for(m.id, &m.provider);
+        m.use_hub_claude = prefs.use_hub_claude;
+        m.apply_kit = prefs.apply_kit;
     }
 
     pub fn ephemeral_info(&self, machine: MachineId) -> Option<EphemeralMachine> {
@@ -358,6 +377,114 @@ impl Hub {
             .filter(|n| *n > 0)
             .unwrap_or(6);
         (per_project, total)
+    }
+
+    pub fn machine_prefs_for(&self, id: MachineId, provider: &str) -> MachinePrefs {
+        if provider != "existing" {
+            return MachinePrefs {
+                use_hub_claude: true,
+                apply_kit: true,
+            };
+        }
+        self.db
+            .kv_get(&format!("machine_prefs:{id}"))
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(MachinePrefs {
+                use_hub_claude: false,
+                apply_kit: false,
+            })
+    }
+
+    pub fn machine_prefs(&self, id: MachineId) -> MachinePrefs {
+        let provider = self
+            .db
+            .machine(id)
+            .ok()
+            .flatten()
+            .map(|m| m.provider)
+            .unwrap_or_else(|| "existing".into());
+        self.machine_prefs_for(id, &provider)
+    }
+
+    pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
+        self.db.kv_set(
+            &format!("machine_prefs:{id}"),
+            &serde_json::to_string(&prefs)?,
+        )
+    }
+
+    pub fn is_personal_project(&self, id: ProjectId) -> bool {
+        self.db
+            .kv_get(&format!("personal_project_owner:{id}"))
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub fn create_machine_pairing_code(&self, name: Option<String>) -> (String, u64) {
+        use rand::RngExt;
+        const ALPHA: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let mut rng = rand::rng();
+        let code: String = (0..8)
+            .map(|_| ALPHA[rng.random_range(0..ALPHA.len())] as char)
+            .collect();
+        let name = name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().filter(|c| !c.is_control()).take(64).collect());
+        let mut map = self.machine_pairing.lock().unwrap();
+        map.retain(|_, v| v.created.elapsed() < Duration::from_secs(600));
+        map.insert(
+            code.clone(),
+            MachinePairingCode {
+                name,
+                created: Instant::now(),
+            },
+        );
+        (code, 600)
+    }
+
+    pub fn consume_machine_pairing_code(
+        &self,
+        code: &str,
+        name_override: Option<String>,
+    ) -> Result<Option<(Machine, String)>> {
+        let normalized = code.trim().to_uppercase().replace(['-', ' '], "");
+        let entry = {
+            let mut map = self.machine_pairing.lock().unwrap();
+            map.retain(|_, v| v.created.elapsed() < Duration::from_secs(600));
+            map.remove(&normalized)
+        };
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let pick_name = name_override
+            .or(entry.name)
+            .map(|s| {
+                s.trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "computer".into());
+        let token = new_token("cm");
+        let mut m = self.db.insert_machine(crate::db::NewMachine {
+            name: pick_name,
+            provider: "existing".into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })?;
+        self.decorate_machine(&mut m);
+        self.publish_machine(m.id);
+        Ok(Some((m, token)))
     }
 
     pub fn going_to_sleep(&self, machine: MachineId) -> bool {
@@ -406,6 +533,7 @@ impl Hub {
         let mut ps = self.db.projects()?;
         for p in &mut ps {
             p.picks = self.picks(p.id);
+            p.personal = self.is_personal_project(p.id);
         }
         Ok(ps)
     }
@@ -413,6 +541,7 @@ impl Hub {
     pub fn publish_project(&self, p: &Project) {
         let mut project = p.clone();
         project.picks = self.picks(p.id);
+        project.personal = self.is_personal_project(p.id);
         self.publish(Outbound::All(HubToApp::Project { project }));
     }
 
@@ -632,6 +761,17 @@ impl Hub {
             }
         }
         Ok(env)
+    }
+
+    pub(crate) fn agent_env_for_machine(
+        &self,
+        agent: AgentKind,
+        machine: MachineId,
+    ) -> Result<Vec<(String, String)>> {
+        if agent == AgentKind::Claude && !self.machine_prefs(machine).use_hub_claude {
+            return Ok(vec![]);
+        }
+        self.agent_env(agent)
     }
 
     pub fn thread_kv(&self, thread: ThreadId, key: &str) -> Option<String> {

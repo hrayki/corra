@@ -3,12 +3,20 @@ import { liveStatus, state } from '../lib/store'
 import { shownStatus } from '../lib/status'
 import { unread } from '../lib/seen'
 import { ago } from '../lib/format'
+import { personalMachineOf, threadFolderLabel } from '../lib/machines'
 import type { Thread } from '../proto/Thread'
 import { AgentIcon, StatusMark, statusTone, statusWord } from './bits'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false)
   const word = () => (props.t.settled_at && shown() === 'idle' ? 'Settled' : statusWord[shown()])
+  const label = () => {
+    const pm = personalMachineOf(props.t)
+    const proj = state.projects[props.t.project]?.name ?? 'Other'
+    if (!pm) return proj
+    const folder = threadFolderLabel(props.t, proj)
+    return folder && folder !== pm.name ? `${pm.name} · ${folder}` : pm.name
+  }
   return (
     <a
       href={`#/t/${props.t.id}`}
@@ -21,7 +29,7 @@ export function ThreadLine(props: { t: Thread; project?: boolean }) {
         <span class="block truncate text-[14px]">{props.t.title}</span>
         <Show when={props.project}>
           <span class="block truncate text-[12.5px] text-mute">
-            {state.projects[props.t.project]?.name ?? 'Other'} · <span class={statusTone[shown()]}>{word()}</span>
+            {label()} · <span class={statusTone[shown()]}>{word()}</span>
           </span>
         </Show>
       </span>

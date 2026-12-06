@@ -144,7 +144,7 @@ function Main() {
             {(id) => <ProjectPage id={id} />}
           </Match>
           <Match when={true}>
-            <NewThread project={(r() as { project?: string }).project} />
+            <NewThread project={(r() as { project?: string }).project} machine={(r() as { machine?: string }).machine} />
           </Match>
         </Switch>
       </main>

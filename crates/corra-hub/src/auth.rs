@@ -541,6 +541,67 @@ pub async fn pair_finish(
     }
 }
 
+#[derive(Default, Deserialize)]
+pub struct MachinePairStart {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+pub async fn pair_machine_start(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    body: Option<Json<MachinePairStart>>,
+) -> Response {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+        return err(StatusCode::UNAUTHORIZED, "Sign in first.");
+    }
+    let name = body.and_then(|Json(b)| b.name);
+    let (code, expires_in) = s.hub.create_machine_pairing_code(name);
+    Json(json!({
+        "code": code,
+        "expires_in": expires_in,
+        "hub_url": s.hub.providers.hub_url,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct MachinePairFinish {
+    code: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+pub async fn pair_machine_finish(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    ext: Extensions,
+    Json(body): Json<MachinePairFinish>,
+) -> Response {
+    let client = s.auth.client(&headers, &ext);
+    if s.auth.locked_out(&client) {
+        return too_many();
+    }
+    match s.hub.consume_machine_pairing_code(&body.code, body.name) {
+        Ok(Some((m, token))) => Json(json!({
+            "machine_id": m.id,
+            "name": m.name,
+            "token": token,
+            "hub_url": s.hub.providers.hub_url,
+        }))
+        .into_response(),
+        Ok(None) => {
+            s.auth.failed(&client);
+            err(
+                StatusCode::UNAUTHORIZED,
+                "That code isn't valid or has expired.",
+            )
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

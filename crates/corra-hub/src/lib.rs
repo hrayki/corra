@@ -109,6 +109,8 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/auth/key", post(auth::key_login))
         .route("/auth/pair/start", post(auth::pair_start))
         .route("/auth/pair/finish", post(auth::pair_finish))
+        .route("/auth/pair/machine", post(auth::pair_machine_start))
+        .route("/pair/machine", post(auth::pair_machine_finish))
         .route("/dist/runner", get(files::runner_binary))
         .route("/dist/runner/sums", get(files::runner_sums))
         .route("/dist/runner/sig", get(files::runner_sig))

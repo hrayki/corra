@@ -521,9 +521,10 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             let v = exec_call(
                 hub,
                 AppCall::CreateThread {
-                    project: p.id,
+                    project: Some(p.id),
                     agent: target_agent,
                     machine: if fresh { None } else { machine },
+                    cwd: None,
                     settings,
                     input: vec![InputPart::Text {
                         text: text(&input, "prompt")?,

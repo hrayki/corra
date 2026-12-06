@@ -232,6 +232,8 @@ pub struct Project {
     pub allow_main: bool,
     #[serde(default)]
     pub trusted: bool,
+    #[serde(default)]
+    pub personal: bool,
     pub created_at: i64,
 }
 
@@ -325,6 +327,10 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub use_hub_claude: bool,
+    #[serde(default)]
+    pub apply_kit: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

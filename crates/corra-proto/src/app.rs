@@ -125,6 +125,17 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        use_hub_claude: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        apply_kit: Option<bool>,
+    },
+    CreatePairingCode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        name: Option<String>,
     },
     UpdateRunner {
         machine: MachineId,
@@ -168,11 +179,16 @@ pub enum AppCall {
         agent: Option<AgentKind>,
     },
     CreateThread {
-        project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project: Option<ProjectId>,
         agent: AgentKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         machine: Option<MachineId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cwd: Option<String>,
         settings: AgentSettings,
         input: Vec<InputPart>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

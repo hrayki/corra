@@ -253,7 +253,8 @@ pub async fn prepare_with(
         None => "Cloning repos & preparing workspace…".into(),
     };
     hub.set_project_stage(p.id, Some(stage));
-    let wants_kit = hub.db.kv_get(&format!("machine:{machine}:kit"))?.as_deref() != Some("off");
+    let wants_kit = hub.machine_prefs(machine).apply_kit
+        && hub.db.kv_get(&format!("machine:{machine}:kit"))?.as_deref() != Some("off");
     let kit = match current(hub).await {
         Ok(k) if wants_kit => k.map(|k| version_for(&k, &machine_setups(hub, machine))),
         Ok(_) => None,
