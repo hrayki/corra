@@ -433,6 +433,40 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     Ok(())
 }
 
+pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
+    let m = hub
+        .db
+        .machine(machine)?
+        .ok_or_else(|| anyhow!("no such machine"))?;
+    let Some(provider) = hub.providers.get(&m.provider) else {
+        hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
+        hub.publish_machine(m.id);
+        return Ok(());
+    };
+    if !provider.creates_machines() {
+        anyhow::bail!("{} is a paired machine; remove it instead", m.name);
+    }
+    stop_sessions(hub, m.id).await;
+    if let Some(r) = hub.db.machine_provider_ref(m.id)?
+        && m.status != MachineStatus::Asleep
+    {
+        provider.destroy(hub, &r).await?;
+    }
+    if let Some(s) = hub.db.machine_sleep_ref(m.id)? {
+        provider.forget(hub, &s).await?;
+    }
+    hub.db.set_machine_sleep_ref(m.id, None)?;
+    hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
+    let _ = hub.secrets.delete(&format!("machine_token.{}", m.id));
+    let _ = hub.db.kv_delete(&format!("awake_since:{}", m.id));
+    let _ = hub.db.kv_delete(&crate::providers::starting_key(m.id));
+    hub.publish_machine(m.id);
+    settle_threads(hub, m.id, None);
+    hub.activity.lock().unwrap().remove(&m.id);
+    hub.compact_woke.lock().unwrap().remove(&m.id);
+    Ok(())
+}
+
 pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     let machines: Vec<Machine> = hub
         .db
@@ -441,27 +475,13 @@ pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         .filter(|m| m.project == Some(project) && m.status != MachineStatus::Destroyed)
         .collect();
     for m in machines {
-        let provider = hub
-            .providers
-            .get(&m.provider)
-            .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
+        let Some(provider) = hub.providers.get(&m.provider) else {
+            continue;
+        };
         if !provider.creates_machines() {
             continue;
         }
-        stop_sessions(hub, m.id).await;
-        if let Some(r) = hub.db.machine_provider_ref(m.id)?
-            && m.status != MachineStatus::Asleep
-        {
-            provider.destroy(hub, &r).await?;
-        }
-        if let Some(s) = hub.db.machine_sleep_ref(m.id)? {
-            provider.forget(hub, &s).await?;
-        }
-        hub.db.set_machine_sleep_ref(m.id, None)?;
-        hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
-        let _ = hub.secrets.delete(&format!("machine_token.{}", m.id));
-        hub.publish_machine(m.id);
-        settle_threads(hub, m.id, None);
+        delete_machine(hub, m.id).await?;
     }
     Ok(())
 }

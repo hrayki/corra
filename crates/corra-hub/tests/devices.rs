@@ -461,3 +461,119 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
         "an agent's message counted as mine"
     );
 }
+
+struct FakeCloud {
+    destroyed: std::sync::Mutex<Vec<String>>,
+    forgotten: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl corra_hub::providers::Provider for FakeCloud {
+    fn name(&self) -> &'static str {
+        "fakecloud"
+    }
+    fn describe(&self) -> corra_hub::providers::Description {
+        corra_hub::providers::Description {
+            label: "FakeCloud",
+            about: "",
+            credentials: &[],
+            kinds: vec![],
+            listed: true,
+        }
+    }
+    fn creates_machines(&self) -> bool {
+        true
+    }
+    fn sleeps(&self) -> bool {
+        true
+    }
+    async fn destroy(&self, _hub: &corra_hub::hub::Hub, r: &str) -> anyhow::Result<()> {
+        self.destroyed.lock().unwrap().push(r.into());
+        Ok(())
+    }
+    async fn forget(&self, _hub: &corra_hub::hub::Hub, s: &str) -> anyhow::Result<()> {
+        self.forgotten.lock().unwrap().push(s.into());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = serve(dir.path()).await;
+    let fake = std::sync::Arc::new(FakeCloud {
+        destroyed: Default::default(),
+        forgotten: Default::default(),
+    });
+    hub.providers.add(fake.clone());
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let m = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "cloud-asleep".into(),
+            provider: "fakecloud".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: hash_token("t"),
+            provider_ref: Some("sb-1".into()),
+            status: MachineStatus::Asleep,
+            kind: None,
+        })
+        .unwrap()
+        .id;
+    hub.db.set_machine_sleep_ref(m, Some("snap-1")).unwrap();
+    hub.secrets.set(&format!("machine_token.{m}"), "t").unwrap();
+    let thread = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+    };
+    hub.db.insert_thread(&thread).unwrap();
+
+    let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let mut ws = app(&addr, &me).await;
+    ask(
+        &mut ws,
+        1,
+        json!({ "op": "destroy_machine", "machine": m.to_string() }),
+    )
+    .await
+    .unwrap();
+
+    assert!(fake.destroyed.lock().unwrap().is_empty());
+    assert_eq!(*fake.forgotten.lock().unwrap(), vec!["snap-1"]);
+    assert!(hub.db.machine_sleep_ref(m).unwrap().is_none());
+    assert!(
+        hub.secrets
+            .get(&format!("machine_token.{m}"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        hub.db.machine(m).unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert_eq!(
+        hub.db.thread(thread.id).unwrap().unwrap().status,
+        ThreadStatus::Idle
+    );
+}
