@@ -58,6 +58,27 @@ pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Opt
     }
 }
 
+pub fn status_note(t: &Thread, project: &str, event: &Event) -> Option<String> {
+    match event {
+        Event::TurnCompleted { outcome, .. } => {
+            let what = match outcome {
+                TurnOutcome::Completed => {
+                    "finished its turn. Use threads.read if you need its reply"
+                }
+                TurnOutcome::Interrupted => "was stopped mid-turn",
+                TurnOutcome::Failed => "stopped with an error. Use threads.read for details",
+            };
+            Some(line(t, project, what))
+        }
+        Event::Request { .. } => Some(line(
+            t,
+            project,
+            "is waiting for the user. Use threads.read for details",
+        )),
+        _ => None,
+    }
+}
+
 pub fn last_message(tail: &[StoredEvent], turn: &str) -> Option<String> {
     tail.iter().rev().find_map(|e| match &e.event {
         Event::ItemCompleted { turn: t, item } if t == turn && item.parent.is_none() => {

@@ -62,8 +62,13 @@ impl Hub {
         let Some((follower, t, project)) = self.followed(thread) else {
             return;
         };
-        let mut last = None;
-        if let Event::TurnCompleted { turn, outcome, .. } = event {
+        let same_project = self
+            .db
+            .thread(follower)
+            .ok()
+            .flatten()
+            .is_some_and(|f| f.project == t.project);
+        if let Event::TurnCompleted { outcome, .. } = event {
             if crate::schedule::take_quiet_turn(self, thread) {
                 return;
             }
@@ -73,13 +78,21 @@ impl Hub {
             {
                 return;
             }
-            last = self
-                .db
-                .events_tail(thread, 200)
-                .ok()
-                .and_then(|tail| crate::follow::last_message(&tail, turn));
         }
-        if let Some(text) = crate::follow::note(&t, &project, event, last.as_deref()) {
+        let text = if same_project {
+            let last = match event {
+                Event::TurnCompleted { turn, .. } => self
+                    .db
+                    .events_tail(thread, 200)
+                    .ok()
+                    .and_then(|tail| crate::follow::last_message(&tail, turn)),
+                _ => None,
+            };
+            crate::follow::note(&t, &project, event, last.as_deref())
+        } else {
+            crate::follow::status_note(&t, &project, event)
+        };
+        if let Some(text) = text {
             self.say_to(thread, follower, text);
         }
     }
