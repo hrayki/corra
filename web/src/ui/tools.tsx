@@ -134,6 +134,21 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
             detail: first ? first.split('\n')[0].slice(0, 120) : '',
           }
         }
+        if (m[1] === 'corra' && m[2] === 'reminders_set') {
+          return {
+            verb: 'Set reminder',
+            detail: String(f('message') ?? '')
+              .split('\n')[0]
+              .slice(0, 120),
+            plain: true,
+          }
+        }
+        if (m[1] === 'corra' && m[2] === 'reminders_list') {
+          return { verb: 'Listed reminders', detail: '', plain: true }
+        }
+        if (m[1] === 'corra' && m[2] === 'reminders_cancel') {
+          return { verb: 'Cancelled reminder', detail: String(f('id') ?? '') }
+        }
         const what = m[2].replace(/_/g, ' ')
         const arg = Object.values(i).find((v) => typeof v === 'string') as string | undefined
         return {

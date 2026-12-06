@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack, type JSX } from 'solid-js'
 import ArrowUp from 'lucide-solid/icons/arrow-up'
+import Bell from 'lucide-solid/icons/bell'
 import Square from 'lucide-solid/icons/square'
 import X from 'lucide-solid/icons/x'
 import Paperclip from 'lucide-solid/icons/paperclip'
@@ -474,6 +475,7 @@ export function Composer(props: { thread: Thread }) {
         <Show when={offline()}>
           <div class="mb-2 text-[12.5px] text-mute">{offline()} is offline. The thread carries on when it's back.</div>
         </Show>
+        <RemindersTray thread={props.thread.id} />
         <QueueTray thread={props.thread} onEdit={edit} />
         <InputBox
           input={input}
@@ -637,6 +639,49 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
         <Show when={error()}>
           <p class="px-2 pt-0.5 pb-1 text-[12px] text-bad">{error()}</p>
         </Show>
+      </section>
+    </Show>
+  )
+}
+
+function RemindersTray(props: { thread: string }) {
+  const items = () => state.live[props.thread]?.reminders ?? []
+  const [cancelling, setCancelling] = createSignal<string | null>(null)
+  const cancel = async (id: string) => {
+    if (cancelling()) return
+    setCancelling(id)
+    try {
+      await call({ op: 'cancel_reminder', thread: props.thread, reminder: id })
+    } catch (e) {
+      pushToast((e as Error).message)
+    } finally {
+      setCancelling(null)
+    }
+  }
+  return (
+    <Show when={items().length > 0}>
+      <section aria-label="Reminders" class="mb-2 space-y-1">
+        <For each={items()}>
+          {(r) => (
+            <div class="flex min-w-0 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 text-[12.5px]">
+              <Bell size={13} class="shrink-0 text-accent" />
+              <span class="num shrink-0 font-medium text-ink">{clock(r.at)}</span>
+              <span class="min-w-0 flex-1 truncate text-mute" title={r.message}>
+                {r.message}
+              </span>
+              <button
+                type="button"
+                aria-label="Cancel reminder"
+                title="Cancel reminder"
+                disabled={cancelling() === r.id}
+                onClick={() => void cancel(r.id)}
+                class={`${trayBtn} w-6 max-md:w-8`}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+        </For>
       </section>
     </Show>
   )

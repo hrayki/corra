@@ -14,6 +14,7 @@ pub mod lifecycle;
 pub mod manage;
 pub mod notify;
 pub mod providers;
+pub mod reminders;
 pub mod schedule;
 pub mod secrets;
 pub mod storage;

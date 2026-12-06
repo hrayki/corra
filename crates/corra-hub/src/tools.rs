@@ -13,6 +13,9 @@ const TOOL_ACTIONS: &[&str] = &[
     "threads.send",
     "threads.stop",
     "threads.follow",
+    "reminders.set",
+    "reminders.list",
+    "reminders.cancel",
     "secret.request",
     "files.download",
     "github.pr.list",
@@ -97,6 +100,30 @@ fn all_defs() -> Vec<ToolDef> {
                 "follow": { "type": "boolean", "description": "False to stop following. Defaults to true." }
             }),
             &["thread"],
+        ),
+        tool(
+            "reminders.set",
+            "Schedule a one-shot reminder that wakes this thread after a delay or at a given time, so the machine can sleep in between.",
+            json!({
+                "in_minutes": { "type": "number", "description": "Minutes from now to fire (mutually exclusive with at)." },
+                "at": { "type": "string", "description": "RFC 3339 timestamp when the reminder should fire, like 2026-12-06T15:30:00Z (mutually exclusive with in_minutes)." },
+                "message": { "type": "string", "description": "What to remind yourself when the thread wakes." }
+            }),
+            &["message"],
+        ),
+        tool(
+            "reminders.list",
+            "List pending reminders for this thread.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "reminders.cancel",
+            "Cancel a pending reminder by its id.",
+            json!({
+                "id": { "type": "string", "description": "The reminder id from reminders.set or reminders.list." }
+            }),
+            &["id"],
         ),
         tool(
             "secret.request",
@@ -559,6 +586,16 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             input["follow"].as_bool().unwrap_or(true),
             Some(p.id),
         ),
+        "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input),
+        "reminders.list" => Ok(serde_json::to_value(crate::reminders::list(hub, t.id)?)?),
+        "reminders.cancel" => {
+            let id = req_str("id")?;
+            let cancelled = crate::reminders::cancel(hub, t.id, &id)?;
+            if !cancelled {
+                bail!("no pending reminder {id}");
+            }
+            Ok(json!({ "cancelled": true, "id": id }))
+        }
         a if a.starts_with("github.") => crate::github::run(hub, p, a, &input).await,
         _ => bail!("unknown tool {action}"),
     }
@@ -597,6 +634,13 @@ pub fn info(hub: &Hub) -> Vec<ToolInfo> {
             "threads",
             "Other threads",
             "List, read, start, message, stop and follow threads in this project.",
+            &[],
+            None,
+        ),
+        tool(
+            "reminders",
+            "Reminders",
+            "Schedule one-shot wakeups for a thread so cloud machines can sleep in between.",
             &[],
             None,
         ),

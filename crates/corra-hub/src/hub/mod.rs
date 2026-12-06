@@ -548,6 +548,14 @@ impl Hub {
                 crate::schedule::resume_off(self, thread).into(),
             );
         }
+        if let Ok(rems) = crate::reminders::list(self, thread)
+            && !rems.is_empty()
+            && let Ok(val) = serde_json::to_value(rems)
+        {
+            status
+                .get_or_insert_default()
+                .insert("reminders".into(), val);
+        }
         status.map(Value::Object)
     }
 
