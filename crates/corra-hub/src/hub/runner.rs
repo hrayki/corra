@@ -47,7 +47,7 @@ impl Hub {
             }
             return self.db.runner_seq(s.thread);
         }
-        let project = self.ensure_local_machine_project(&m)?;
+        let project = self.ensure_personal_project(machine)?;
         let title = if s.title.trim().is_empty() {
             "Local thread".to_string()
         } else {
@@ -78,44 +78,6 @@ impl Hub {
         self.db.insert_thread(&t)?;
         self.publish_thread(&t);
         Ok(0)
-    }
-
-    fn ensure_local_machine_project(&self, m: &Machine) -> Result<Project> {
-        let key = format!("personal_project:{}", m.id);
-        if let Ok(Some(raw)) = self.db.kv_get(&key)
-            && let Ok(pid) = raw.parse::<ProjectId>()
-            && let Ok(Some(existing)) = self.db.project(pid)
-        {
-            return Ok(existing);
-        }
-        let sanitized: String = m
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let base = if sanitized.trim_matches('-').is_empty() {
-            "computer".to_string()
-        } else {
-            sanitized
-        };
-        let p = self.create_project(crate::hub::NewProject {
-            name: base,
-            machine: Some(m.id),
-            path: Some("~".into()),
-            ..Default::default()
-        })?;
-        self.db.kv_set(&key, &p.id.to_string())?;
-        self.db.kv_set(
-            &format!("personal_project_owner:{}", p.id),
-            &m.id.to_string(),
-        )?;
-        Ok(p)
     }
 
     pub fn send_runner_pub(&self, machine: MachineId, msg: HubMsg) -> Result<()> {
