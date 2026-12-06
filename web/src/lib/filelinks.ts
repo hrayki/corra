@@ -69,6 +69,17 @@ export function joinPath(base: string, rel: string) {
   return (abs ? '/' : '') + out.join('/')
 }
 
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|svg)$/i
+
+export function localImageMediaUrl(src: string, thread?: string, base?: string): { url: string; path: string } | null {
+  if (!thread) return null
+  const ref = fileInHref(src)
+  if (!ref) return null
+  const path = base !== undefined ? joinPath(base, ref.path) : ref.path
+  if (!IMAGE_EXT.test(path)) return null
+  return { url: `/media/${encodeURIComponent(thread)}?path=${encodeURIComponent(path)}`, path }
+}
+
 export function inside(cwd: string, path: string): string {
   const root = cwd.replace(/\/+$/, '')
   if (root && path.startsWith(root + '/')) return path.slice(root.length + 1)
