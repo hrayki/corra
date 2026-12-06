@@ -17,10 +17,9 @@ fn hex(b: &[u8]) -> String {
 
 pub async fn fetch(hub: &str, token: &str, want: &str) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("finding this runner")?;
-    let bytes = reqwest::Client::new()
+    let bytes = crate::tls::hub_http_client(Some(Duration::from_secs(300)))
         .get(format!("{}/dist/runner", hub.trim_end_matches('/')))
         .bearer_auth(token)
-        .timeout(Duration::from_secs(300))
         .send()
         .await?
         .error_for_status()?

@@ -44,10 +44,7 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 impl Syncer {
     pub fn new(hub: &str, token: &str) -> SyncRef {
         Arc::new(Syncer {
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .expect("http client"),
+            http: crate::tls::hub_http_client(Some(std::time::Duration::from_secs(120))),
             base: hub.trim_end_matches('/').to_string(),
             token: token.to_string(),
             sent: std::sync::Mutex::new(HashMap::new()),
