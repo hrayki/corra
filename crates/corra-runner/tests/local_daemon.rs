@@ -77,7 +77,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             cwd: work_dir.to_string_lossy().into(),
             settings: AgentSettings::default(),
             session_id: Some("local-sess".into()),
-            status: ThreadStatus::Idle,
+            status: ThreadStatus::Running,
             created_at: now,
             updated_at: now,
             last_seq: 0,
@@ -153,6 +153,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         machines,
         threads,
         settings,
+        providers,
         ..
     } = next_app(&mut reader).await
     else {
@@ -161,8 +162,19 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     assert_eq!(projects.len(), 1);
     assert_eq!(machines.len(), 1);
     assert_eq!(machines[0].status, MachineStatus::Connected);
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.name == machines[0].provider && !p.creates_machines),
+        "offline app needs the provider of this computer to offer it for new threads"
+    );
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].id, offline_tid);
+    assert_eq!(
+        threads[0].status,
+        ThreadStatus::Idle,
+        "a turn cut off by the last shutdown must not show as still running"
+    );
     assert_eq!(settings["local_hub_connected"], false);
     assert_eq!(settings["local_unsynced_events"], 2);
 

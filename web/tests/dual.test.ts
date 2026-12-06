@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mergeSources, pickTransport, type SourceSnapshot } from '../src/lib/dual.ts'
+import { computerLink, mergeSources, pickTransport, type SourceSnapshot } from '../src/lib/dual.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { Project } from '../src/proto/Project.ts'
 import type { Thread } from '../src/proto/Thread.ts'
@@ -116,4 +116,30 @@ test('pickTransport routes local threads and folders locally and cloud ops to th
   assert.equal(pickTransport({ op: 'changes', thread: 't-cloud' }, { ...ctx, hubConnected: false }), 'hub')
   assert.equal(pickTransport({ op: 'get_settings' }, { ...ctx, hubConnected: false }), 'local')
   assert.equal(pickTransport({ op: 'send', thread: 't-local', input: [], queue: false }, { ...ctx, localConnected: false }), 'hub')
+})
+
+test('this computer counts as paired only when the hub lists its runner', () => {
+  const local: SourceSnapshot = {
+    machines: [machine('m-local', 'laptop', 'existing', 'connected')],
+    projects: [project('p-local', 'laptop', 'existing', 'm-local')],
+    threads: [],
+  }
+  const hub = (machines: Machine[]): SourceSnapshot => ({ machines, projects: [], threads: [] })
+  const origin = 'https://hub.example.test'
+
+  assert.deepEqual(computerLink(null, null, '', origin), { kind: 'none' })
+  assert.deepEqual(computerLink(null, local, '', origin), { kind: 'unknown' })
+  assert.deepEqual(computerLink(hub([machine('m-local', 'laptop', 'existing', 'offline')]), local, origin, origin), {
+    kind: 'paired',
+  })
+  assert.deepEqual(computerLink(hub([machine('m-local', 'laptop', 'existing', 'destroyed')]), local, origin, origin), {
+    kind: 'unpaired',
+  })
+  assert.deepEqual(computerLink(hub([machine('m-other', 'desk', 'existing', 'connected')]), local, '', origin), {
+    kind: 'unpaired',
+  })
+  assert.deepEqual(computerLink(hub([]), local, 'https://other.example.test/', origin), {
+    kind: 'elsewhere',
+    hub: 'other.example.test',
+  })
 })

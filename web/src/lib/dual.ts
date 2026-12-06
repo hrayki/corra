@@ -18,6 +18,16 @@ export type MergedSnapshot = {
   localThreadIds: Set<string>
 }
 
+export function withLocal(hub: Thread, local: Thread): Thread {
+  return {
+    ...hub,
+    status: local.status,
+    last_seq: Math.max(hub.last_seq, local.last_seq),
+    updated_at: Math.max(hub.updated_at, local.updated_at),
+    session_id: local.session_id ?? hub.session_id,
+  }
+}
+
 export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot | null): MergedSnapshot {
   const localMachine = local?.machines[0] ?? null
   const localProject = local?.projects[0] ?? null
@@ -50,13 +60,7 @@ export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot |
   for (const lt of local?.threads ?? []) {
     const existing = threadsById.get(lt.id)
     if (existing) {
-      threadsById.set(lt.id, {
-        ...existing,
-        status: lt.status,
-        last_seq: Math.max(existing.last_seq, lt.last_seq),
-        updated_at: Math.max(existing.updated_at, lt.updated_at),
-        session_id: lt.session_id ?? existing.session_id,
-      })
+      threadsById.set(lt.id, withLocal(existing, lt))
     } else {
       threadsById.set(lt.id, {
         ...lt,
@@ -74,6 +78,32 @@ export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot |
     localProjectId,
     localThreadIds,
   }
+}
+
+export type ComputerLink =
+  { kind: 'none' } | { kind: 'unknown' } | { kind: 'paired' } | { kind: 'unpaired' } | { kind: 'elsewhere'; hub: string }
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+export function computerLink(
+  hub: SourceSnapshot | null,
+  local: SourceSnapshot | null,
+  runnerHubUrl: string,
+  hubOrigin: string,
+): ComputerLink {
+  const id = local?.machines[0]?.id
+  if (!id) return { kind: 'none' }
+  if (!hub) return { kind: 'unknown' }
+  if (hub.machines.some((m) => m.id === id && m.status !== 'destroyed')) return { kind: 'paired' }
+  const runnerHub = runnerHubUrl.trim() ? hostOf(runnerHubUrl.trim()) : ''
+  if (runnerHub && runnerHub !== hostOf(hubOrigin)) return { kind: 'elsewhere', hub: runnerHub }
+  return { kind: 'unpaired' }
 }
 
 export type RouteContext = {

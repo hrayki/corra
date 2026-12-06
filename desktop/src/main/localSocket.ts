@@ -10,6 +10,24 @@ export function defaultLocalSocketPath(): string {
   );
 }
 
+export function socketReachable(
+  socketPath: string,
+  timeoutMs = 1000,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection(socketPath);
+    const done = (up: boolean) => {
+      clearTimeout(timer);
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(up);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+}
+
 type PendingCall = {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -48,6 +66,37 @@ export class LocalSocketClient extends EventEmitter {
   start(): void {
     this.closed = false;
     this.connect();
+  }
+
+  snapshot(timeoutMs = 2000): Promise<Record<string, unknown> | null> {
+    if (!this._connected) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const sock = net.createConnection(this.socketPath);
+      let buf = "";
+      const done = (snap: Record<string, unknown> | null) => {
+        clearTimeout(timer);
+        sock.removeAllListeners();
+        sock.destroy();
+        if (snap) this._lastSnapshot = snap;
+        resolve(snap ?? this._lastSnapshot);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      sock.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          try {
+            const parsed = JSON.parse(line) as Record<string, unknown>;
+            if (parsed.t === "snapshot") return done(parsed);
+          } catch {}
+          nl = buf.indexOf("\n");
+        }
+      });
+      sock.on("error", () => done(null));
+      sock.on("close", () => done(null));
+    });
   }
 
   retryNow(): void {
