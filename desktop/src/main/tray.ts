@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   Menu,
   Tray,
@@ -86,9 +87,6 @@ export function buildTrayTemplate(
   return items;
 }
 
-const TRAY_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22"><circle cx="11" cy="11" r="8" fill="none" stroke="#e5e7eb" stroke-width="2.4"/><circle cx="15.5" cy="6.5" r="2.5" fill="#f97316"/></svg>';
-
 export class DesktopTray {
   private tray: Tray | null = null;
   private stats: TrayStats = {
@@ -106,14 +104,22 @@ export class DesktopTray {
     this.cb = cb;
   }
 
-  init(): void {
-    const icon = nativeImage.createFromDataURL(
-      `data:image/svg+xml;base64,${Buffer.from(TRAY_SVG).toString("base64")}`,
-    );
-    this.tray = new Tray(icon);
-    this.tray.setToolTip("Corra");
-    this.tray.on("click", () => this.cb.onShow());
-    this.refresh();
+  init(iconPath?: string): void {
+    let icon = nativeImage.createEmpty();
+    if (iconPath && fs.existsSync(iconPath)) {
+      const loaded = nativeImage.createFromPath(iconPath);
+      if (!loaded.isEmpty()) {
+        icon = loaded.resize({ width: 22, height: 22 });
+      }
+    }
+    try {
+      this.tray = new Tray(icon);
+      this.tray.setToolTip("Corra");
+      this.tray.on("click", () => this.cb.onShow());
+      this.refresh();
+    } catch {
+      this.tray = null;
+    }
   }
 
   updateStats(stats: TrayStats): void {

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("corraDesktop", {
     status: () => ipcRenderer.invoke("corra:runner:status"),
     pair: (req: PairRequest) => ipcRenderer.invoke("corra:runner:pair", req),
     start: () => ipcRenderer.invoke("corra:runner:start"),
+    startLocal: () => ipcRenderer.invoke("corra:runner:start-local"),
     stop: () => ipcRenderer.invoke("corra:runner:stop"),
     restart: () => ipcRenderer.invoke("corra:runner:restart"),
     logs: (lines?: number) => ipcRenderer.invoke("corra:runner:logs", lines),

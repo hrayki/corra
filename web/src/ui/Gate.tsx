@@ -1,13 +1,13 @@
 import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
-import { pairDevice, signInWithKey } from '../lib/auth'
-import { localConnected } from '../lib/desktop'
+import { hubOrigin, pairDevice, signInWithKey } from '../lib/auth'
+import { desktop, localConnected } from '../lib/desktop'
 import { Btn, inputClass } from './bits'
 
 function codeFromHash() {
   return location.hash.match(/^#\/pair\/([A-Za-z0-9-]+)/)?.[1] ?? ''
 }
 
-export function Gate(props: { onDone: () => void; onOffline?: () => void }) {
+export function Gate(props: { onDone: () => void; onOffline?: () => void; onChangeHub?: () => void }) {
   const [mode, setMode] = createSignal<'key' | 'pair'>(codeFromHash() ? 'pair' : 'key')
   const [key, setKey] = createSignal('')
   const [code, setCode] = createSignal(codeFromHash())
@@ -32,9 +32,26 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void }) {
     if (codeFromHash()) void pair()
   })
   return (
-    <div class="flex h-full items-center justify-center p-6">
+    <div class="flex h-full items-center justify-center bg-bg p-6 text-ink">
       <div class="w-full max-w-sm">
-        <div class="mb-6 text-[15px] font-semibold tracking-tight">corra</div>
+        <div class="mb-6 flex items-center justify-between">
+          <div class="flex items-center gap-2.5">
+            <img src="/favicon.svg" alt="" class="size-7" />
+            <span class="text-[16px] font-semibold tracking-tight">corra</span>
+          </div>
+          <Show when={desktop() && props.onChangeHub}>
+            <button
+              type="button"
+              class="text-[12.5px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
+              onClick={() => props.onChangeHub?.()}
+            >
+              Change hub
+            </button>
+          </Show>
+        </div>
+        <Show when={desktop() && hubOrigin()}>
+          <p class="mb-3 truncate font-mono text-[12px] text-faint">{hubOrigin()}</p>
+        </Show>
         <Switch>
           <Match when={mode() === 'key'}>
             <h1 class="text-[20px] font-semibold tracking-tight">Sign in</h1>

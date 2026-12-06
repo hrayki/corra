@@ -34,8 +34,14 @@ export function hubPartition(hubId: string): string {
 }
 
 export function normalizeHubUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
+  let trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) throw new Error("Hub URL cannot be empty");
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|$)/i.test(
+      trimmed,
+    );
+    trimmed = `${isLocal ? "http" : "https"}://${trimmed}`;
+  }
   const u = new URL(trimmed);
   if (u.protocol !== "https:" && u.protocol !== "http:") {
     throw new Error("Hub URL must use http:// or https://");

@@ -4,14 +4,16 @@ import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
 import { Settings } from './ui/Settings'
 import { Gate } from './ui/Gate'
+import { DesktopSetup } from './ui/DesktopSetup'
 import { ContextMenuHost, PictureViewer } from './ui/bits'
 import { RenameDialog, ToastHost } from './ui/Overlays'
 import { CommandPalette } from './ui/CommandPalette'
 import { NewProject } from './ui/NewProject'
 import { ImportSession } from './ui/ImportSession'
 import { ProjectPage } from './ui/ProjectPage'
-import { boot, enterOfflineMode, state } from './lib/store'
-import { hubConfigured, initDesktopBridge, localConnected, localUnsynced } from './lib/desktop'
+import { hubOrigin } from './lib/auth'
+import { boot, canLeaveHubSetup, closeHubSetup, enterOfflineMode, openHubSetup, state } from './lib/store'
+import { desktop, hubConfigured, initDesktopBridge, localConnected, localUnsynced } from './lib/desktop'
 import { route } from './lib/route'
 import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
@@ -34,18 +36,35 @@ export default function App() {
       <Match when={state.boot === 'loading'}>
         <div class="h-full" />
       </Match>
+      <Match when={state.boot === 'setup'}>
+        <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
+      </Match>
       <Match when={state.boot === 'unreachable'}>
-        <div class="flex h-full items-center justify-center p-6 text-center">
-          <div>
-            <p class="text-[14px] font-medium">Can't reach corra.</p>
-            <button class="mt-3 text-[13px] underline decoration-line underline-offset-4" onClick={() => location.reload()}>
-              Try again
-            </button>
+        <div class="flex h-full items-center justify-center bg-bg p-6 text-center text-ink">
+          <div class="w-full max-w-sm">
+            <img src="/favicon.svg" alt="" class="mx-auto mb-4 size-8" />
+            <p class="text-[15px] font-medium">Can&apos;t reach corra.</p>
+            <Show when={desktop() && hubOrigin()}>
+              <p class="mt-1 truncate font-mono text-[12px] text-mute">{hubOrigin()}</p>
+            </Show>
+            <div class="mt-4 flex flex-wrap items-center justify-center gap-4">
+              <button class="text-[13px] underline decoration-line underline-offset-4 hover:text-ink" onClick={() => location.reload()}>
+                Try again
+              </button>
+              <Show when={desktop()}>
+                <button
+                  class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
+                  onClick={() => openHubSetup()}
+                >
+                  Change hub
+                </button>
+              </Show>
+            </div>
           </div>
         </div>
       </Match>
       <Match when={state.boot === 'signin'}>
-        <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} />
+        <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
       </Match>
       <Match when={state.boot === 'ready'}>
         <Main />

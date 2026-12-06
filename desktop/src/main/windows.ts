@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { BrowserWindow, app, protocol, session, shell } from "electron";
+import {
+  BrowserWindow,
+  app,
+  nativeTheme,
+  protocol,
+  session,
+  shell,
+} from "electron";
 import type { ConfigStore } from "./config.ts";
 import { hubPartition } from "./config.ts";
 import {
@@ -63,14 +70,27 @@ export class WindowManager {
     const appPath = app.getAppPath();
     const candidates = [
       path.join(appPath, "web"),
-      path.join(path.dirname(appPath), "web"),
       path.join(process.resourcesPath, "web"),
       path.resolve(appPath, "..", "web", "dist"),
+      path.join(path.dirname(appPath), "web"),
     ];
     for (const dir of candidates) {
       if (fs.existsSync(path.join(dir, "index.html"))) return dir;
     }
-    return candidates[candidates.length - 1];
+    return candidates[0];
+  }
+
+  appIconPath(): string | undefined {
+    const dir = this.packagedWebDir();
+    for (const name of ["icon-512.png", "icon.png"]) {
+      const candidate = path.join(dir, name);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return undefined;
+  }
+
+  private windowBackground(): string {
+    return nativeTheme.shouldUseDarkColors ? "#121211" : "#fcfcfb";
   }
 
   private partition(): string {
@@ -122,6 +142,9 @@ export class WindowManager {
       minWidth: 760,
       minHeight: 540,
       title: "Corra",
+      icon: this.appIconPath(),
+      backgroundColor: this.windowBackground(),
+      autoHideMenuBar: true,
       show: false,
       webPreferences: {
         preload: this.preloadPath,
@@ -132,6 +155,9 @@ export class WindowManager {
         webSecurity: true,
       },
     });
+    if (process.platform !== "darwin") {
+      win.removeMenu();
+    }
     this.configureSecurity(win);
     win.once("ready-to-show", () => win.show());
     win.on("close", (e) => {
@@ -184,17 +210,19 @@ export class WindowManager {
       if (!win.isDestroyed()) win.close();
     }
     this.popouts.clear();
-    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-      const bounds = this.mainWindow.getBounds();
+    const old =
+      this.mainWindow && !this.mainWindow.isDestroyed()
+        ? this.mainWindow
+        : null;
+    if (old) {
+      const bounds = old.getBounds();
       this.config.update({ windowBounds: bounds });
-      const old = this.mainWindow;
       this.mainWindow = null;
-      const prevCloseToTray = this.config.get().closeToTray;
-      this.config.update({ closeToTray: false });
-      old.destroy();
-      this.config.update({ closeToTray: prevCloseToTray });
     }
     this.showOrFocus();
+    if (old && !old.isDestroyed()) {
+      old.destroy();
+    }
   }
 
   openThreadPopout(threadId: string): BrowserWindow {
@@ -213,6 +241,9 @@ export class WindowManager {
       minWidth: 540,
       minHeight: 440,
       title: "Corra",
+      icon: this.appIconPath(),
+      backgroundColor: this.windowBackground(),
+      autoHideMenuBar: true,
       webPreferences: {
         preload: this.preloadPath,
         partition,
@@ -222,6 +253,9 @@ export class WindowManager {
         webSecurity: true,
       },
     });
+    if (process.platform !== "darwin") {
+      win.removeMenu();
+    }
     this.configureSecurity(win);
     win.on("closed", () => {
       this.popouts.delete(threadId);

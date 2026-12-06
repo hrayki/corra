@@ -1,5 +1,6 @@
 {
   "name": "corra-desktop",
+  "desktopName": "corra-desktop.desktop",
   "private": true,
   "version": "0.1.0",
   "description": "Corra desktop application",

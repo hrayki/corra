@@ -33,6 +33,7 @@ printf '%s\n' "$CORRA_VERSION" > "$stage/VERSION"
 cat > "$stage/package.json" <<'EOF'
 {
   "name": "corra-desktop",
+  "desktopName": "corra-desktop.desktop",
   "private": true,
   "main": "dist/main/index.cjs"
 }

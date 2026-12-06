@@ -12,8 +12,9 @@ import TriangleAlert from 'lucide-solid/icons/triangle-exclamation-point'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import { renderSVG } from 'uqr'
-import { call, state, updateSettings } from '../../lib/store'
+import { call, openHubSetup, state, updateSettings } from '../../lib/store'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
+import { desktop, desktopUpdate, desktopUpdateReady, localConnected } from '../../lib/desktop'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
 import { agoText } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
@@ -28,6 +29,9 @@ export function AppTab() {
   return (
     <>
       <Appearance />
+      <Show when={desktop()}>
+        <DesktopApp />
+      </Show>
       <Show when={hubUp()}>
         <Notifications />
         <AutoCompact />
@@ -36,6 +40,169 @@ export function AppTab() {
       </Show>
       <Devices />
     </>
+  )
+}
+
+function DesktopApp() {
+  const d = desktop()!
+  const [activeHub] = createResource(() => d.hubs.active().catch(() => null))
+  const [info] = createResource(() => d.info().catch(() => null))
+  const [runner, { refetch: refetchRunner }] = createResource(() => d.runner.status().catch(() => null))
+  const [runnerBusy, setRunnerBusy] = createSignal(false)
+  const [checking, setChecking] = createSignal(false)
+  const [installing, setInstalling] = createSignal(false)
+  const [error, setError] = createSignal('')
+
+  const startRunner = async () => {
+    setRunnerBusy(true)
+    setError('')
+    try {
+      await d.runner.startLocal()
+      await refetchRunner()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setRunnerBusy(false)
+    }
+  }
+
+  const restartRunner = async () => {
+    setRunnerBusy(true)
+    setError('')
+    try {
+      await d.runner.restart()
+      await refetchRunner()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setRunnerBusy(false)
+    }
+  }
+
+  const checkUpdates = async () => {
+    setChecking(true)
+    setError('')
+    try {
+      const next = await d.updates.check()
+      if (next.status === 'error' && next.error) setError(next.error)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const installUpdate = async () => {
+    setInstalling(true)
+    setError('')
+    try {
+      const next = await d.updates.install()
+      if (next.status === 'error' && next.error) setError(next.error)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setInstalling(false)
+    }
+  }
+
+  const updateState = () => desktopUpdate()
+  const versionText = () => info()?.version ?? updateState()?.currentVersion ?? '…'
+  const updateStatusLine = () => {
+    const u = updateState()
+    if (!u) return 'Desktop app'
+    switch (u.status) {
+      case 'checking':
+        return 'Checking for updates…'
+      case 'available':
+        return `Update available · ${versionName(u.availableVersion ?? '').when ?? u.availableVersion ?? ''}`
+      case 'downloading':
+        return `Downloading update… ${u.progressPct ?? 0}%`
+      case 'verifying':
+        return 'Verifying release signature…'
+      case 'restarting':
+        return 'Restarting Corra Desktop…'
+      case 'up_to_date':
+        return 'Up to date'
+      case 'error':
+        return u.error || 'Update check failed'
+      default:
+        return 'Desktop app'
+    }
+  }
+  const updateBusy = () => {
+    const s = updateState()?.status
+    return installing() || s === 'downloading' || s === 'verifying' || s === 'restarting'
+  }
+
+  return (
+    <Section title="Desktop" hint="Hub connection, local runner and updates for this desktop app.">
+      <Card>
+        <div class="flex items-center gap-3 px-3.5 py-3">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
+            <Server size={16} />
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-[13.5px] font-medium">{activeHub()?.name ?? 'Offline only'}</div>
+            <div class="truncate font-mono text-[12px] text-mute">{activeHub()?.url ?? 'Not connected to a hub'}</div>
+          </div>
+          <Btn small kind="ghost" onClick={() => openHubSetup()}>
+            Change hub
+          </Btn>
+        </div>
+
+        <div class="flex items-center gap-3 px-3.5 py-3">
+          <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
+            <Laptop size={16} />
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-[13.5px] font-medium">Local runner</div>
+            <div class="text-[12.5px] text-mute">
+              {localConnected() ? 'Running on this computer' : runner()?.installed ? 'Stopped' : 'Not running'}
+            </div>
+          </div>
+          <Show
+            when={localConnected()}
+            fallback={
+              <Btn small kind="ghost" disabled={runnerBusy()} onClick={() => void startRunner()}>
+                {runnerBusy() ? 'Starting…' : 'Start'}
+              </Btn>
+            }
+          >
+            <Show when={runner()?.installed}>
+              <Btn small kind="ghost" disabled={runnerBusy()} onClick={() => void restartRunner()}>
+                {runnerBusy() ? 'Restarting…' : 'Restart'}
+              </Btn>
+            </Show>
+          </Show>
+        </div>
+
+        <VersionRow
+          icon={desktopUpdateReady(updateState()) ? <CircleArrowUp size={16} /> : <MonitorSmartphone size={16} />}
+          version={versionText()}
+          action={
+            <Show
+              when={updateState()?.status === 'available'}
+              fallback={
+                <Show when={!updateBusy()}>
+                  <Btn small kind="ghost" class="max-sm:-ml-2.5" disabled={checking()} onClick={() => void checkUpdates()}>
+                    {checking() ? 'Checking' : 'Check now'}
+                  </Btn>
+                </Show>
+              }
+            >
+              <Btn small kind="primary" disabled={installing()} onClick={() => void installUpdate()}>
+                Update
+              </Btn>
+            </Show>
+          }
+        >
+          <span classList={{ 'text-bad': updateState()?.status === 'error' }}>{updateStatusLine()}</span>
+        </VersionRow>
+      </Card>
+      <Show when={error()}>
+        <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
+      </Show>
+    </Section>
   )
 }
 
@@ -313,6 +480,8 @@ function Notifications() {
   }
   const status = () => {
     switch (push()) {
+      case 'desktop':
+        return 'Native desktop notifications'
       case 'on':
         return 'On'
       case 'open':
@@ -335,12 +504,17 @@ function Notifications() {
             <Bell size={15} />
           </span>
           <div class="min-w-0 flex-1">
-            <div class="truncate text-[13.5px] font-medium">This browser</div>
+            <div class="truncate text-[13.5px] font-medium">{push() === 'desktop' ? 'This desktop app' : 'This browser'}</div>
             <div class="text-[12.5px] text-mute">{status()}</div>
             <Show when={push() === 'open'}>
               <div class="mt-0.5 text-[12px] text-faint">{openOnlyReason()}</div>
             </Show>
           </div>
+          <Show when={push() === 'desktop'}>
+            <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
+              Send a test
+            </Btn>
+          </Show>
           <Show when={push() === 'off'}>
             <Btn small disabled={busy()} onClick={() => void act(turnOn)}>
               Turn on
