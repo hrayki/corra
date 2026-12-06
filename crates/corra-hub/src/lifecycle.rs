@@ -113,6 +113,26 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         if !provider.creates_machines() {
             continue;
         }
+        if let Some(eph) = hub.ephemeral_info(m.id)
+            && !matches!(m.status, MachineStatus::Destroyed)
+            && !hub.providers.is_starting(m.id)
+        {
+            let owner = threads.iter().find(|t| t.id == eph.thread);
+            let done = owner.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some());
+            let expired = eph.expires_at <= now;
+            if done || expired {
+                tracing::info!(machine = %m.name, done, expired, "retiring temporary machine");
+                retire(
+                    hub,
+                    m.id,
+                    expired.then_some(
+                        "This temporary machine reached its time limit and was removed.",
+                    ),
+                )
+                .await;
+                continue;
+            }
+        }
         let on_machine: Vec<&Thread> = threads.iter().filter(|t| t.machine == Some(m.id)).collect();
         let running = on_machine
             .iter()
@@ -372,9 +392,27 @@ async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
     let _ = hub.secrets.delete(&format!("machine_token.{machine}"));
     let _ = hub.db.kv_delete(&format!("awake_since:{machine}"));
     let _ = hub.db.kv_delete(&crate::providers::starting_key(machine));
+    hub.clear_ephemeral(machine);
     settle_threads(hub, machine, notice);
     hub.activity.lock().unwrap().remove(&machine);
     hub.compact_woke.lock().unwrap().remove(&machine);
+}
+
+pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
+    let ids: Vec<MachineId> = hub
+        .db
+        .machines()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| {
+            m.status != MachineStatus::Destroyed
+                && hub.ephemeral_info(m.id).is_some_and(|e| e.thread == thread)
+        })
+        .map(|m| m.id)
+        .collect();
+    for id in ids {
+        retire(hub, id, None).await;
+    }
 }
 
 pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
@@ -419,7 +457,11 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         .db
         .machines()?
         .into_iter()
-        .find(|m| m.project == Some(project) && m.status == MachineStatus::Connected)
+        .find(|m| {
+            m.project == Some(project)
+                && !hub.is_ephemeral(m.id)
+                && m.status == MachineStatus::Connected
+        })
         .ok_or_else(|| anyhow!("this project has no awake machine"))?;
     let provider = hub
         .providers
@@ -485,7 +527,11 @@ pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         .db
         .machines()?
         .into_iter()
-        .filter(|m| m.project == Some(project) && m.status != MachineStatus::Destroyed)
+        .filter(|m| {
+            m.project == Some(project)
+                && !hub.is_ephemeral(m.id)
+                && m.status != MachineStatus::Destroyed
+        })
         .collect();
     for m in machines {
         let Some(provider) = hub.providers.get(&m.provider) else {

@@ -35,7 +35,7 @@ export function projectMachine(p: Project): Machine | undefined {
     return m?.status === 'destroyed' ? undefined : m
   }
   return Object.values(state.machines)
-    .filter((m) => m.project === p.id && m.status !== 'destroyed')
+    .filter((m) => m.project === p.id && m.status !== 'destroyed' && !m.ephemeral)
     .sort((a, b) => b.created_at - a.created_at)[0]
 }
 

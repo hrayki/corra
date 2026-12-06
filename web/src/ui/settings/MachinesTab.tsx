@@ -5,7 +5,7 @@ import Undo2 from 'lucide-solid/icons/undo-2'
 import Trash2 from 'lucide-solid/icons/trash'
 import { backgroundOn, call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
-import { agoText } from '../../lib/format'
+import { agoText, clock } from '../../lib/format'
 import { machineLook, machineWord, seenAgo } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
 import { Btn, IconBtn, ProviderIcon, inputClass } from '../bits'
@@ -35,6 +35,7 @@ function Machines() {
   const gone = (m: Machine) => providers().length > 0 && !providerOf(m.provider)
   const extraDetail = (m: Machine) => {
     const parts: string[] = []
+    if (m.ephemeral && m.expires_at) parts.push(`until ${clock(m.expires_at)}`)
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
     if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
     return parts
@@ -78,6 +79,9 @@ function Machines() {
                 <div class="flex flex-wrap items-center gap-2 text-[13.5px] font-medium">
                   <span class="truncate">{m.name}</span>
                   <span class={`shrink-0 text-[12px] font-medium ${machineLook(m).tone}`}>{machineWord(m)}</span>
+                  <Show when={m.ephemeral}>
+                    <span class="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mute">Temporary</span>
+                  </Show>
                   <Show when={m.update_pending}>
                     <span class="rounded-md bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">Runner update pending</span>
                   </Show>
@@ -132,6 +136,20 @@ function Machines() {
                   class="max-md:h-10"
                   title="Signs its runner out and removes it from corra. Its threads keep their history."
                   onConfirm={() => remove(m.id)}
+                />
+              </Show>
+              <Show when={m.ephemeral && !paired(m.provider) && !gone(m)}>
+                <InlineConfirm
+                  label="Delete"
+                  confirmLabel="Delete"
+                  danger
+                  class="max-md:h-10"
+                  title="Deletes this temporary cloud machine and its disk."
+                  onConfirm={() =>
+                    call({ op: 'destroy_machine', machine: m.id }).catch((e) => {
+                      setError((e as Error).message)
+                    })
+                  }
                 />
               </Show>
               <Show when={gone(m)}>

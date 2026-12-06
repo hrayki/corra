@@ -291,6 +291,21 @@ impl Hub {
         settings: AgentSettings,
         input: Vec<InputPart>,
     ) -> Result<Thread> {
+        self.create_thread_with_options(project, agent, machine, settings, input, false, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_thread_with_options(
+        self: &Arc<Self>,
+        project: ProjectId,
+        agent: AgentKind,
+        machine: Option<MachineId>,
+        settings: AgentSettings,
+        input: Vec<InputPart>,
+        fresh: bool,
+        max_hours: Option<u32>,
+    ) -> Result<Thread> {
         let p = self
             .db
             .project(project)?
@@ -308,13 +323,20 @@ impl Hub {
             None => AgentSettings::default(),
         };
         s.merge(&settings);
+        let id = new_id();
+        let resolved_machine = if fresh {
+            let m = self.providers.reserve_ephemeral(self, &p, id, max_hours)?;
+            Some(m.id)
+        } else {
+            machine.or(p.default_machine)
+        };
         let now = now_ms();
         let t = Thread {
-            id: new_id(),
+            id,
             project,
             title: title_from(&input),
             agent,
-            machine: machine.or(p.default_machine),
+            machine: resolved_machine,
             session_id: None,
             cwd: Self::project_cwd(&p),
             settings: s,
@@ -327,10 +349,15 @@ impl Hub {
             hidden_at: None,
             started_by: None,
         };
-        self.db.insert_thread(&t)?;
+        if let Err(e) = self.db.insert_thread(&t) {
+            if fresh && let Some(m) = resolved_machine {
+                let _ = self.db.set_machine_status(m, MachineStatus::Destroyed);
+                self.clear_ephemeral(m);
+            }
+            return Err(e);
+        }
         self.publish_thread(&t);
         let hub = self.clone();
-        let id = t.id;
         let seed = t.title.clone();
         tokio::spawn(async move {
             let first = input.clone();
@@ -764,6 +791,13 @@ impl Hub {
 
     pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
         if let Some(m) = t.machine {
+            if self.is_ephemeral(m) {
+                let p = self
+                    .db
+                    .project(t.project)?
+                    .ok_or_else(|| anyhow!("no such project"))?;
+                return self.providers.ensure_ephemeral(self, &p, m).await;
+            }
             if self.runner_connected(m) && !self.providers.is_starting(m) {
                 self.prepare_paired(t.project, m).await?;
                 return Ok(m);
