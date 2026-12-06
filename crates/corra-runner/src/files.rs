@@ -129,7 +129,7 @@ pub async fn handle_with_git_proxy(
     }
 }
 
-fn folders(path: &str) -> Result<Value> {
+pub(crate) fn folders(path: &str) -> Result<Value> {
     let home = home();
     let path: PathBuf = if path.trim().is_empty() {
         home.clone()

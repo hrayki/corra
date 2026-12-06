@@ -11,9 +11,111 @@ use super::{Hub, Outbound};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
 
+pub struct LocalThreadSync {
+    pub thread: ThreadId,
+    pub title: String,
+    pub agent: AgentKind,
+    pub cwd: String,
+    pub settings: AgentSettings,
+    pub session_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 impl Hub {
     pub fn runner_connected(&self, machine: MachineId) -> bool {
         self.runners.lock().unwrap().contains_key(&machine)
+    }
+
+    pub fn sync_local_thread(&self, machine: MachineId, s: LocalThreadSync) -> Result<i64> {
+        let m = self
+            .db
+            .machine(machine)?
+            .ok_or_else(|| anyhow!("no such machine"))?;
+        if m.provider != "existing" {
+            bail!("local thread sync is only allowed for paired computers");
+        }
+        if let Some(mut existing) = self.db.thread(s.thread)? {
+            if existing.machine != Some(machine) {
+                bail!("thread belongs to another machine");
+            }
+            if existing.session_id.is_none() && s.session_id.is_some() {
+                existing.session_id = s.session_id;
+                existing.updated_at = existing.updated_at.max(s.updated_at);
+                self.db.update_thread(&existing)?;
+                self.publish_thread(&existing);
+            }
+            return self.db.runner_seq(s.thread);
+        }
+        let project = self.ensure_local_machine_project(&m)?;
+        let title = if s.title.trim().is_empty() {
+            "Local thread".to_string()
+        } else {
+            s.title.trim().chars().take(120).collect()
+        };
+        let t = Thread {
+            id: s.thread,
+            project: project.id,
+            title,
+            agent: s.agent,
+            machine: Some(machine),
+            session_id: s.session_id,
+            cwd: if s.cwd.trim().is_empty() {
+                "~".into()
+            } else {
+                s.cwd.trim().to_string()
+            },
+            settings: s.settings,
+            status: ThreadStatus::Idle,
+            last_seq: 0,
+            created_at: s.created_at,
+            updated_at: s.updated_at,
+            pinned_at: None,
+            settled_at: None,
+            hidden_at: None,
+            started_by: None,
+        };
+        self.db.insert_thread(&t)?;
+        self.publish_thread(&t);
+        Ok(0)
+    }
+
+    fn ensure_local_machine_project(&self, m: &Machine) -> Result<Project> {
+        let key = format!("personal_project:{}", m.id);
+        if let Ok(Some(raw)) = self.db.kv_get(&key)
+            && let Ok(pid) = raw.parse::<ProjectId>()
+            && let Ok(Some(existing)) = self.db.project(pid)
+        {
+            return Ok(existing);
+        }
+        let sanitized: String = m
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = if sanitized.trim_matches('-').is_empty() {
+            "computer".to_string()
+        } else {
+            sanitized
+        };
+        let p = self.create_project(crate::hub::NewProject {
+            name: base,
+            machine: Some(m.id),
+            path: Some("~".into()),
+            ..Default::default()
+        })?;
+        self.db.kv_set(&key, &p.id.to_string())?;
+        self.db.kv_set(
+            &format!("personal_project_owner:{}", p.id),
+            &m.id.to_string(),
+        )?;
+        Ok(p)
     }
 
     pub fn send_runner_pub(&self, machine: MachineId, msg: HubMsg) -> Result<()> {

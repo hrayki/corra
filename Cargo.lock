@@ -616,6 +616,7 @@ dependencies = [
  "mime_guess",
  "pty-process",
  "reqwest",
+ "rusqlite",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",

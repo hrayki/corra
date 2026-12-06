@@ -79,6 +79,17 @@ pub enum RunnerMsg {
         action: String,
         input: Value,
     },
+    SyncLocalThread {
+        thread: ThreadId,
+        title: String,
+        agent: AgentKind,
+        cwd: String,
+        settings: AgentSettings,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        created_at: i64,
+        updated_at: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
