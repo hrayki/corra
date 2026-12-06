@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import type {
   PairRequest,
@@ -25,7 +25,9 @@ export function defaultTokenFile(): string {
 }
 
 export function defaultRunnerBinary(): string {
+  const envBin = process.env.CORRA_RUNNER_BIN?.trim();
   const candidates = [
+    ...(envBin ? [envBin] : []),
     path.join(os.homedir(), ".local", "bin", "corra-runner"),
     "/usr/local/bin/corra-runner",
     "/usr/bin/corra-runner",
@@ -34,6 +36,37 @@ export function defaultRunnerBinary(): string {
     if (fs.existsSync(c)) return c;
   }
   return candidates[0];
+}
+
+export async function startLocalRunner(
+  socketPath: string = defaultLocalSocketPath(),
+  opts: {
+    runnerBinary?: string;
+    platform?: NodeJS.Platform;
+    home?: string;
+  } = {},
+): Promise<void> {
+  const platform = opts.platform ?? process.platform;
+  const home = opts.home ?? os.homedir();
+  const state = await queryRunnerService(false, socketPath, platform, home);
+  if (state.installed) {
+    if (!state.running) {
+      await controlRunnerService("start", platform, home);
+    }
+    return;
+  }
+  const bin = opts.runnerBinary ?? defaultRunnerBinary();
+  if (!fs.existsSync(bin)) {
+    throw new Error(
+      `corra-runner not found at ${bin}. Re-run the desktop installer to install it.`,
+    );
+  }
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+  const child = spawn(bin, ["--local-socket", socketPath], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
 }
 
 export function systemdUnitPath(home = os.homedir()): string {

@@ -1,4 +1,4 @@
-import { batch } from 'solid-js'
+import { batch, createSignal } from 'solid-js'
 import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
 import { createStore, produce, reconcile } from 'solid-js/store'
@@ -50,7 +50,7 @@ export type DraftRestore = {
 }
 
 type State = {
-  boot: 'loading' | 'signin' | 'ready' | 'unreachable'
+  boot: 'loading' | 'setup' | 'signin' | 'ready' | 'unreachable'
   conn: ConnState | 'none'
   loaded: boolean
   projects: Record<string, Project>
@@ -606,9 +606,28 @@ function wsOriginFrom(httpOrigin: string): string {
   return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`
 }
 
+const [bootBeforeSetup, setBootBeforeSetup] = createSignal<State['boot'] | null>(null)
+
 export function enterOfflineMode() {
   clearTimeout(hubRetryTimer)
+  setBootBeforeSetup(null)
   setState('boot', 'ready')
+}
+
+export function canLeaveHubSetup() {
+  const prev = bootBeforeSetup()
+  return prev !== null && prev !== 'loading' && prev !== 'setup'
+}
+
+export function openHubSetup() {
+  if (state.boot !== 'setup') setBootBeforeSetup(state.boot)
+  setState('boot', 'setup')
+}
+
+export function closeHubSetup() {
+  const prev = bootBeforeSetup()
+  setBootBeforeSetup(null)
+  if (prev && prev !== 'loading' && prev !== 'setup') setState('boot', prev)
 }
 
 async function connectHub(httpOrigin: string, canRunLocalOnly: boolean): Promise<void> {
@@ -681,7 +700,7 @@ export async function boot() {
     if (!hubOrigin) {
       setHubOrigin('')
       setHubConfigured(false)
-      if (!up) setState('boot', 'unreachable')
+      if (!up) setState('boot', 'setup')
       return
     }
     setHubOrigin(hubOrigin)

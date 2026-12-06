@@ -1,5 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { app, ipcMain, safeStorage } from "electron";
+import { Menu, app, ipcMain, safeStorage } from "electron";
 import type {
   DesktopNotifyPayload,
   PairRequest,
@@ -13,6 +15,7 @@ import {
   pairThisComputer,
   queryRunnerService,
   readRunnerLogs,
+  startLocalRunner,
 } from "./service.ts";
 import { DesktopTray } from "./tray.ts";
 import {
@@ -25,6 +28,9 @@ import { applyWaylandFlags, parseCliTrigger } from "./wayland.ts";
 import { WindowManager, registerCorraAppScheme } from "./windows.ts";
 
 applyWaylandFlags((k, v) => app.commandLine.appendSwitch(k, v));
+if (process.platform === "linux") {
+  app.setDesktopName("corra-desktop.desktop");
+}
 registerCorraAppScheme();
 
 const gotLock = app.requestSingleInstanceLock();
@@ -128,20 +134,24 @@ function registerIpc(): void {
     (_e, input: { name: string; url: string }) => {
       const added = config.addHub(input);
       tray.updateHubs(config.listHubs(), added.id);
-      windows.reloadForActiveHub();
+      setImmediate(() => windows.reloadForActiveHub());
       return added;
     },
   );
   ipcMain.handle("corra:hubs:switch", (_e, id: string) => {
     const switched = config.switchHub(id);
     tray.updateHubs(config.listHubs(), switched.id);
-    windows.reloadForActiveHub();
+    setImmediate(() => windows.reloadForActiveHub());
     return switched;
   });
   ipcMain.handle("corra:hubs:remove", (_e, id: string) => {
+    const prevActive = config.activeHub()?.id ?? null;
     config.removeHub(id);
-    tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
-    windows.reloadForActiveHub();
+    const nextActive = config.activeHub()?.id ?? null;
+    tray.updateHubs(config.listHubs(), nextActive);
+    if (prevActive !== nextActive) {
+      setImmediate(() => windows.reloadForActiveHub());
+    }
     return true;
   });
 
@@ -169,9 +179,19 @@ function registerIpc(): void {
     tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
     return res;
   });
-  ipcMain.handle("corra:runner:start", () => controlRunnerService("start"));
+  ipcMain.handle("corra:runner:start", async () => {
+    await controlRunnerService("start");
+    localSocket.retryNow();
+  });
+  ipcMain.handle("corra:runner:start-local", async () => {
+    await startLocalRunner(localSocket.path);
+    localSocket.retryNow();
+  });
   ipcMain.handle("corra:runner:stop", () => controlRunnerService("stop"));
-  ipcMain.handle("corra:runner:restart", () => controlRunnerService("restart"));
+  ipcMain.handle("corra:runner:restart", async () => {
+    await controlRunnerService("restart");
+    localSocket.retryNow();
+  });
   ipcMain.handle("corra:runner:logs", (_e, lines?: number) =>
     readRunnerLogs(lines),
   );
@@ -215,6 +235,11 @@ if (gotLock) {
     event.preventDefault();
     handleAction([url]);
   });
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin" && !config.get().closeToTray) {
+      app.quit();
+    }
+  });
   app.on("before-quit", () => {
     windows.markQuitting();
     localSocket.stop();
@@ -225,6 +250,9 @@ if (gotLock) {
   });
 
   void app.whenReady().then(() => {
+    if (process.platform !== "darwin") {
+      Menu.setApplicationMenu(null);
+    }
     registerIpc();
     localSocket.on("message", (msg: Record<string, unknown>) => {
       windows.broadcast("corra:local:message", msg);
@@ -235,8 +263,14 @@ if (gotLock) {
     updater.on("state", (st) => {
       windows.broadcast("corra:updates:state", st);
     });
+    if (
+      !fs.existsSync(localSocket.path) &&
+      fs.existsSync(path.join(os.homedir(), ".corra", "local.db"))
+    ) {
+      void startLocalRunner(localSocket.path).catch(() => undefined);
+    }
     localSocket.start();
-    tray.init();
+    tray.init(windows.appIconPath());
     tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
     windows.createMain();
     const initial = parseCliTrigger(process.argv);

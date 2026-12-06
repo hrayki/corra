@@ -50,6 +50,16 @@ export class LocalSocketClient extends EventEmitter {
     this.connect();
   }
 
+  retryNow(): void {
+    if (this.closed || this._connected) return;
+    this.backoffMs = 200;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connect();
+  }
+
   stop(): void {
     this.closed = true;
     if (this.reconnectTimer) {

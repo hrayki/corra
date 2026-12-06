@@ -191,15 +191,33 @@ EOF
 chmod +x "$BIN_DIR/corra-desktop"
 
 if [[ "$OS" == "linux" ]]; then
-  APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  ICON_BASE="$DATA_HOME/icons/hicolor"
+  if [[ -f "$INSTALL_DIR/web/icon-512.png" ]]; then
+    mkdir -p "$ICON_BASE/512x512/apps"
+    install -m 0644 "$INSTALL_DIR/web/icon-512.png" "$ICON_BASE/512x512/apps/corra-desktop.png"
+  fi
+  if [[ -f "$INSTALL_DIR/web/icon.png" ]]; then
+    mkdir -p "$ICON_BASE/256x256/apps"
+    install -m 0644 "$INSTALL_DIR/web/icon.png" "$ICON_BASE/256x256/apps/corra-desktop.png"
+  fi
+  if [[ -f "$INSTALL_DIR/web/favicon.svg" ]]; then
+    mkdir -p "$ICON_BASE/scalable/apps"
+    install -m 0644 "$INSTALL_DIR/web/favicon.svg" "$ICON_BASE/scalable/apps/corra-desktop.svg"
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$ICON_BASE" >/dev/null 2>&1 || true
+  fi
+
+  APPS_DIR="$DATA_HOME/applications"
   mkdir -p "$APPS_DIR"
-  cat > "$APPS_DIR/corra.desktop" <<EOF
+  rm -f "$APPS_DIR/corra.desktop"
+  cat > "$APPS_DIR/corra-desktop.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Corra
 Comment=AI coding agents across cloud machines and your computer
 Exec=$BIN_DIR/corra-desktop %u
-Icon=$INSTALL_DIR/web/favicon.svg
+Icon=corra-desktop
 Terminal=false
 Categories=Development;Utility;
 MimeType=x-scheme-handler/corra;

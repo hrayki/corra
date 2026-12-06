@@ -25,6 +25,7 @@ import {
   pairThisComputer,
   renderLaunchdPlist,
   renderSystemdUnit,
+  startLocalRunner,
 } from "../src/main/service.ts";
 import {
   DesktopUpdater,
@@ -152,6 +153,12 @@ test("config store manages multiple hubs with isolated partitions and secret box
     assert.equal(reloaded.activeHub()?.id, h1.id);
     assert.equal(reloaded.listHubs().length, 2);
 
+    assert.equal(
+      normalizeHubUrl("my-hub.example.test/"),
+      "https://my-hub.example.test",
+    );
+    assert.equal(normalizeHubUrl("localhost:7830"), "http://localhost:7830");
+    assert.equal(normalizeHubUrl("127.0.0.1:7831/"), "http://127.0.0.1:7831");
     assert.throws(() => normalizeHubUrl("ftp://invalid.test"));
 
     const encryptedBox = new SecretBox(dir, {
@@ -430,6 +437,37 @@ test("service unit generators and one-click computer pairing write decoupled run
       "https://hub.example.test/auth/pair/machine",
       "https://hub.example.test/pair/machine",
     ]);
+
+    const fakeBin = path.join(dir, "corra-runner");
+    const marker = path.join(dir, "args.txt");
+    fs.writeFileSync(
+      fakeBin,
+      `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${marker}"\n`,
+      { mode: 0o755 },
+    );
+    const sockPath = path.join(dir, "run", "local.sock");
+    await startLocalRunner(sockPath, {
+      runnerBinary: fakeBin,
+      platform: "linux",
+      home: dir,
+    });
+    const deadline = Date.now() + 2000;
+    while (!fs.existsSync(marker) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(
+      fs.readFileSync(marker, "utf8").trim(),
+      `--local-socket\n${sockPath}`,
+    );
+    await assert.rejects(
+      () =>
+        startLocalRunner(sockPath, {
+          runnerBinary: path.join(dir, "missing-runner"),
+          platform: "linux",
+          home: dir,
+        }),
+      /corra-runner not found/,
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -41,6 +41,7 @@ export type CorraDesktopApi = {
     status(): Promise<{ installed: boolean; running: boolean; socketReachable: boolean; detail?: string }>
     pair(req: { hubUrl: string; code?: string; sessionToken?: string; name?: string }): Promise<unknown>
     start(): Promise<void>
+    startLocal(): Promise<void>
     stop(): Promise<void>
     restart(): Promise<void>
     logs(lines?: number): Promise<string>

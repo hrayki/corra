@@ -1,4 +1,5 @@
 import { createEffect, createRoot } from 'solid-js'
+import { desktop } from './desktop'
 import { call, listenNotices, state } from './store'
 
 const focused = () => document.visibilityState === 'visible' && document.hasFocus()
@@ -30,7 +31,7 @@ createRoot(() =>
   }),
 )
 
-export type PushState = 'unsupported' | 'blocked' | 'off' | 'on' | 'open'
+export type PushState = 'unsupported' | 'blocked' | 'off' | 'on' | 'open' | 'desktop'
 
 export type Notice = { kind: string; thread?: string; title?: string; body?: string; resets_at?: number | null }
 
@@ -39,8 +40,10 @@ const LAST = 'corra:notified'
 let pushing = false
 
 const canNotify = () => 'Notification' in window && window.isSecureContext
+const canServiceWorker = () =>
+  !desktop() && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')
 
-export const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && canNotify()
+export const pushSupported = () => canServiceWorker() && 'PushManager' in window && canNotify()
 
 const isBrave = () => 'brave' in navigator
 
@@ -83,6 +86,7 @@ async function register(key: string) {
 }
 
 export async function pushState(): Promise<PushState> {
+  if (desktop()) return 'desktop'
   if (!canNotify()) return 'unsupported'
   if (Notification.permission === 'denied') return 'blocked'
   if (Notification.permission !== 'granted') return 'off'
@@ -97,9 +101,10 @@ export async function pushState(): Promise<PushState> {
 }
 
 export async function turnOn() {
+  if (desktop()) return
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('The browser said no to notifications.')
   localStorage.setItem(OPEN_ONLY, '1')
-  if (!('serviceWorker' in navigator)) return
+  if (!canServiceWorker()) return
   await navigator.serviceWorker.register('/sw.js').catch(() => {})
   if (!pushSupported()) return
   try {
@@ -111,9 +116,10 @@ export async function turnOn() {
 }
 
 export async function turnOff() {
+  if (desktop()) return
   localStorage.removeItem(OPEN_ONLY)
   pushing = false
-  const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined
+  const reg = canServiceWorker() ? await navigator.serviceWorker.getRegistration() : undefined
   const sub = await reg?.pushManager?.getSubscription()
   await sub?.unsubscribe()
   await call({ op: 'push_unsubscribe' })
@@ -147,6 +153,15 @@ function firstToShow(key: string) {
 }
 
 export async function showNotice(n: Notice) {
+  const d = desktop()
+  if (d) {
+    const thread = n.thread && n.kind !== 'test' ? n.thread : ''
+    const title = n.title || 'Corra'
+    const body = n.resets_at ? `${n.body ?? ''}. Continues at ${resetTime(n.resets_at)}.` : (n.body ?? '')
+    const kind = n.kind === 'failed' ? 'error' : n.kind === 'needs' ? 'waiting' : 'done'
+    await d.windows.notify({ threadId: thread, title, body, kind })
+    return
+  }
   if (!canNotify() || Notification.permission !== 'granted' || pushing || !localStorage.getItem(OPEN_ONLY)) return
   if (n.kind !== 'test' && focused()) return
   if (!(await firstToShow(JSON.stringify([n.kind, n.thread, n.title, n.body])))) return
@@ -159,7 +174,7 @@ export async function showNotice(n: Notice) {
     icon: '/icon.png',
     data: { hash },
   }
-  const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined
+  const reg = canServiceWorker() ? await navigator.serviceWorker.getRegistration() : undefined
   if (reg) return reg.showNotification(title, opts)
   const shown = new Notification(title, opts)
   shown.onclick = () => {
@@ -171,7 +186,7 @@ export async function showNotice(n: Notice) {
 
 listenNotices((n) => void showNotice(n as Notice).catch(() => {}))
 
-if ('serviceWorker' in navigator) {
+if (canServiceWorker()) {
   navigator.serviceWorker.addEventListener('message', (e) => {
     const open = (e.data as { open?: string } | null)?.open
     if (open?.startsWith('#/')) location.hash = open
