@@ -205,6 +205,11 @@ pub enum RunnerRequest {
         transfer: String,
         path: String,
     },
+    ReceiveUpload {
+        transfer: String,
+        thread: ThreadId,
+        name: String,
+    },
     Git {
         cwd: String,
         args: Vec<String>,

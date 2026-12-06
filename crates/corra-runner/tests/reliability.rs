@@ -808,6 +808,46 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
 }
 
 #[tokio::test]
+async fn receive_upload_saves_outside_repos_and_sanitizes_filename() {
+    let payload: Vec<u8> = (0..131_072).map(|i| (i % 197) as u8).collect();
+    let payload_srv = payload.clone();
+    let app = axum::Router::new().route(
+        "/runner/upload/{transfer}",
+        axum::routing::get(move || {
+            let body = payload_srv.clone();
+            async move { body }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hub_url = format!("http://{addr}");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tid = new_id();
+    let saved = corra_runner::files::handle(
+        RunnerRequest::ReceiveUpload {
+            transfer: "up-1".into(),
+            thread: tid,
+            name: "../../etc/..report.csv".into(),
+        },
+        &hub_url,
+        "tok",
+        "tok",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["name"].as_str(), Some("report.csv"));
+    assert_eq!(saved["size"].as_u64(), Some(payload.len() as u64));
+    let dest = std::path::PathBuf::from(saved["path"].as_str().unwrap());
+    assert!(dest.starts_with(corra_runner::files::upload_dir(tid)));
+    assert_eq!(tokio::fs::read(&dest).await.unwrap(), payload);
+    let _ = tokio::fs::remove_dir_all(corra_runner::files::upload_dir(tid)).await;
+}
+
+#[tokio::test]
 async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     let store: StoreMap = Default::default();
     let tid = new_id();

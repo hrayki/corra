@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod storage;
 pub mod tools;
 pub mod update;
+pub mod uploads;
 pub mod usage;
 pub mod web;
 pub mod webpush;
@@ -79,6 +80,8 @@ pub fn build(opts: Options) -> Result<Built> {
             "/runner/download/{transfer}",
             axum::routing::put(downloads::receive),
         )
+        .route("/upload/{thread}", post(uploads::upload))
+        .route("/runner/upload/{transfer}", get(uploads::serve_to_runner))
         .layer(axum::extract::DefaultBodyLimit::disable());
     let router = Router::new()
         .route("/runner", get(ws::runner_ws))
