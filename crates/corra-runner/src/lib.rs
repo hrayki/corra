@@ -192,6 +192,11 @@ pub async fn run(cli: Options) -> Result<()> {
         (None, Some(_)) => Some(LocalStore::open(&local::default_db_path())?),
         (None, None) => None,
     };
+    if let Some(store) = &local_store
+        && let Err(e) = store.settle_interrupted()
+    {
+        tracing::warn!("couldn't settle threads interrupted by the last shutdown: {e:#}");
+    }
     #[cfg(unix)]
     let _local_server = if let Some(sock_path) = &cli.local_socket {
         let handle = local::socket::spawn(sock_path.clone(), local_cmd_tx, local_push.clone())?;
@@ -1316,7 +1321,7 @@ impl Runner {
         Some(Machine {
             id,
             name,
-            provider: "existing".into(),
+            provider: EXISTING_PROVIDER.into(),
             kind: None,
             status: MachineStatus::Connected,
             project: None,
@@ -1341,7 +1346,7 @@ impl Runner {
             name: m.name,
             repos: vec![],
             default_machine: Some(m.id),
-            provider: "existing".into(),
+            provider: EXISTING_PROVIDER.into(),
             kind: None,
             size: String::new(),
             settings: AgentSettings::default(),
@@ -1395,7 +1400,7 @@ impl Runner {
             threads,
             build: None,
             settings: self.local_settings(),
-            providers: vec![],
+            providers: vec![ProviderInfo::existing()],
             tools: vec![],
         })
     }
@@ -1498,7 +1503,9 @@ impl Runner {
         match call {
             AppCall::Presence { .. } => reply_ok(&client_tx, serde_json::Value::Null),
             AppCall::GetSettings => reply_ok(&client_tx, self.local_settings()),
-            AppCall::ListProviders => reply_ok(&client_tx, serde_json::json!([])),
+            AppCall::ListProviders => {
+                reply_ok(&client_tx, serde_json::json!([ProviderInfo::existing()]))
+            }
             AppCall::ListTools => reply_ok(&client_tx, serde_json::json!([])),
             AppCall::Subscribe {
                 thread,

@@ -7,13 +7,13 @@ pub struct Existing;
 #[async_trait]
 impl Provider for Existing {
     fn name(&self) -> &'static str {
-        "existing"
+        corra_proto::EXISTING_PROVIDER
     }
 
     fn describe(&self) -> Description {
         Description {
-            label: "Paired machine",
-            about: "Any Linux computer running corra's runner. Corra never starts or stops it.",
+            label: corra_proto::EXISTING_LABEL,
+            about: corra_proto::EXISTING_ABOUT,
             credentials: &[],
             kinds: vec![],
             listed: true,
