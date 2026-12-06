@@ -16,6 +16,9 @@ if [[ ! -f web/dist/index.html ]]; then
 fi
 
 (cd desktop && unset ELECTRON_SKIP_BINARY_DOWNLOAD && pnpm install --frozen-lockfile >/dev/null && pnpm build >/dev/null)
+if [[ ! -f desktop/node_modules/electron/dist/electron ]]; then
+  (cd desktop && unset ELECTRON_SKIP_BINARY_DOWNLOAD && node node_modules/electron/install.js)
+fi
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
