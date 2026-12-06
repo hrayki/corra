@@ -231,6 +231,37 @@ async fn handle_runner_msg(
 ) -> Result<()> {
     match msg {
         RunnerMsg::Hello { .. } => {}
+        RunnerMsg::SyncLocalThread {
+            thread,
+            title,
+            agent,
+            cwd,
+            settings,
+            session_id,
+            created_at,
+            updated_at,
+        } => {
+            match hub.sync_local_thread(
+                machine,
+                crate::hub::LocalThreadSync {
+                    thread,
+                    title,
+                    agent,
+                    cwd,
+                    settings,
+                    session_id,
+                    created_at,
+                    updated_at,
+                },
+            ) {
+                Ok(seq) => {
+                    let _ = tx.send(HubMsg::Ack { thread, seq });
+                }
+                Err(e) => {
+                    tracing::warn!(%machine, %thread, "local thread sync refused: {e:#}");
+                }
+            }
+        }
         RunnerMsg::Event {
             thread,
             seq,

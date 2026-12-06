@@ -18,6 +18,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 pub use approvals::{Approval, CallRef, CallRoute, Waiter};
+pub use runner::LocalThreadSync;
 
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;

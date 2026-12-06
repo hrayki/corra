@@ -11,9 +11,15 @@ use clap::Parser;
 )]
 struct Cli {
     #[arg(long, env = "CORRA_HUB")]
-    hub: String,
+    hub: Option<String>,
     #[arg(long, env = "CORRA_TOKEN_FILE")]
     token_file: Option<PathBuf>,
+    #[arg(long)]
+    local: bool,
+    #[arg(long, env = "CORRA_LOCAL_SOCKET")]
+    local_socket: Option<PathBuf>,
+    #[arg(long, env = "CORRA_LOCAL_DB")]
+    local_db: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -151,20 +157,33 @@ async fn run(cli: Cli) -> Result<()> {
                 .unwrap_or_else(|_| "corra_runner=info".into()),
         )
         .init();
-    let token = match (&cli.token_file, std::env::var("CORRA_TOKEN")) {
-        (Some(p), _) => std::fs::read_to_string(p)
-            .with_context(|| format!("reading {}", p.display()))?
-            .trim()
-            .to_string(),
-        (None, Ok(t)) => t,
-        (None, Err(_)) => return Err(anyhow!("set --token-file or CORRA_TOKEN")),
+    let local_socket = cli
+        .local_socket
+        .or_else(|| cli.local.then(corra_runner::local::default_socket_path));
+    let hub = cli.hub.unwrap_or_default();
+    let token = if hub.trim().is_empty() {
+        if local_socket.is_none() {
+            return Err(anyhow!("set --hub or run with --local / --local-socket"));
+        }
+        String::new()
+    } else {
+        match (&cli.token_file, std::env::var("CORRA_TOKEN")) {
+            (Some(p), _) => std::fs::read_to_string(p)
+                .with_context(|| format!("reading {}", p.display()))?
+                .trim()
+                .to_string(),
+            (None, Ok(t)) => t,
+            (None, Err(_)) => return Err(anyhow!("set --token-file or CORRA_TOKEN")),
+        }
     };
     corra_runner::run(corra_runner::Options {
-        hub: cli.hub,
+        hub,
         token,
         sync: true,
         update: true,
         connected: None,
+        local_socket,
+        local_db: cli.local_db,
     })
     .await
 }

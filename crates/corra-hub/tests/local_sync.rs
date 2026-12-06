@@ -1,0 +1,228 @@
+use std::time::Duration;
+
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{hash_token, new_token};
+use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::*;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+async fn connect_runner(
+    base_ws: &str,
+    token: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let mut req = format!("{base_ws}/runner").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let hello = RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo::default(),
+        threads: vec![],
+        takes: true,
+        prompt: true,
+        waiting: vec![],
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(t) = msg {
+            let parsed: HubMsg = serde_json::from_str(&t).unwrap();
+            if matches!(parsed, HubMsg::Welcome { .. }) {
+                break;
+            }
+        }
+    }
+    ws
+}
+
+async fn next_ack(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> (ThreadId, i64) {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(t) = msg {
+            let parsed: HubMsg = serde_json::from_str(&t).unwrap();
+            if let HubMsg::Ack { thread, seq } = parsed {
+                return (thread, seq);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: true,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, built.router).await;
+    });
+
+    let tok_a = new_token("cm");
+    let machine_a = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "laptop-a".into(),
+            provider: "existing".into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&tok_a),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .unwrap();
+    let tok_b = new_token("cm");
+    let _machine_b = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "laptop-b".into(),
+            provider: "existing".into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&tok_b),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .unwrap();
+
+    let base_ws = format!("ws://{addr}");
+    let mut ws_a = connect_runner(&base_ws, &tok_a).await;
+
+    let tid = new_id();
+    let now = now_ms();
+    let sync_msg = RunnerMsg::SyncLocalThread {
+        thread: tid,
+        title: "Offline refactor".into(),
+        agent: AgentKind::Claude,
+        cwd: "/home/alex/code/corra".into(),
+        settings: AgentSettings::default(),
+        session_id: Some("sess-1".into()),
+        created_at: now,
+        updated_at: now,
+    };
+    ws_a.send(Message::Text(
+        serde_json::to_string(&sync_msg).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_ack(&mut ws_a).await, (tid, 0));
+
+    let events = vec![
+        (
+            1,
+            Event::TurnStarted {
+                turn: "t1".into(),
+                input: vec![InputPart::Text {
+                    text: "refactor auth".into(),
+                }],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        ),
+        (
+            2,
+            Event::Notice {
+                level: NoticeLevel::Info,
+                text: "ran locally while offline".into(),
+            },
+        ),
+        (
+            3,
+            Event::TurnCompleted {
+                turn: "t1".into(),
+                outcome: TurnOutcome::Completed,
+                usage: None,
+                error: None,
+                resets_at: None,
+                anchor: None,
+            },
+        ),
+    ];
+
+    for (seq, ev) in &events {
+        let msg = RunnerMsg::Event {
+            thread: tid,
+            seq: *seq,
+            ts: now + *seq,
+            event: ev.clone(),
+        };
+        ws_a.send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_ack(&mut ws_a).await, (tid, *seq));
+    }
+
+    let stored_t = hub.db.thread(tid).unwrap().expect("synced thread exists");
+    assert_eq!(stored_t.machine, Some(machine_a.id));
+    assert_eq!(stored_t.cwd, "/home/alex/code/corra");
+    assert_eq!(stored_t.title, "Offline refactor");
+    assert_eq!(hub.db.events_between(tid, 0, i64::MAX).unwrap().len(), 3);
+
+    ws_a.send(Message::Text(
+        serde_json::to_string(&sync_msg).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_ack(&mut ws_a).await, (tid, 3));
+    for (seq, ev) in &events {
+        let msg = RunnerMsg::Event {
+            thread: tid,
+            seq: *seq,
+            ts: now + *seq,
+            event: ev.clone(),
+        };
+        ws_a.send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_ack(&mut ws_a).await, (tid, *seq));
+    }
+    assert_eq!(
+        hub.db.events_between(tid, 0, i64::MAX).unwrap().len(),
+        3,
+        "replaying already-acked events must not duplicate rows"
+    );
+
+    let mut ws_b = connect_runner(&base_ws, &tok_b).await;
+    let hijack = RunnerMsg::SyncLocalThread {
+        thread: tid,
+        title: "Hijack".into(),
+        agent: AgentKind::Claude,
+        cwd: "/tmp".into(),
+        settings: AgentSettings::default(),
+        session_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+    ws_b.send(Message::Text(
+        serde_json::to_string(&hijack).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after = hub.db.thread(tid).unwrap().unwrap();
+    assert_eq!(after.machine, Some(machine_a.id));
+    assert_eq!(after.title, "Offline refactor");
+}

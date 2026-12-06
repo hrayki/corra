@@ -36,6 +36,8 @@ async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_droppe
         sync: false,
         update: false,
         connected: None,
+        local_socket: None,
+        local_db: None,
     }));
     let (sock, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
