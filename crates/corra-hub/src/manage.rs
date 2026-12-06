@@ -100,7 +100,9 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "on": { "type": "string", "description": "A machine's name. Leave out for the project's usual machine." },
                 "model": { "type": "string", "description": "Optional model id." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                "follow": { "type": "boolean", "description": "False to start it without following it." }
+                "follow": { "type": "boolean", "description": "False to start it without following it." },
+                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with this project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
+                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine (1 to 24, default 4). Ignored unless fresh is true." }
             }),
             &["project", "prompt"],
         ),
@@ -514,16 +516,20 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                 ..base
             };
             let follow = input["follow"].as_bool().unwrap_or(true);
+            let fresh = input["fresh"].as_bool().unwrap_or(false);
+            let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
             let v = exec_call(
                 hub,
                 AppCall::CreateThread {
                     project: p.id,
                     agent: target_agent,
-                    machine,
+                    machine: if fresh { None } else { machine },
                     settings,
                     input: vec![InputPart::Text {
                         text: text(&input, "prompt")?,
                     }],
+                    fresh: fresh.then_some(true),
+                    max_hours,
                 },
             )
             .await?;
@@ -533,9 +539,13 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                     hub.set_follower(id, Some(caller.id));
                 }
             }
-            Ok(
-                json!({ "thread": v["id"], "title": v["title"], "agent": target_agent, "following": follow }),
-            )
+            Ok(json!({
+                "thread": v["id"],
+                "title": v["title"],
+                "agent": target_agent,
+                "following": follow,
+                "fresh": fresh,
+            }))
         }
         "threads.follow" => follow_thread(
             hub,

@@ -903,9 +903,19 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             machine,
             settings,
             input,
+            fresh,
+            max_hours,
         } => serde_json::to_value(
-            hub.create_thread(project, agent, machine, settings, input)
-                .await?,
+            hub.create_thread_with_options(
+                project,
+                agent,
+                machine,
+                settings,
+                input,
+                fresh.unwrap_or(false),
+                max_hours,
+            )
+            .await?,
         )?,
         AppCall::Send {
             thread,
@@ -921,6 +931,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
         }
         AppCall::DeleteThread { thread } => {
             crate::reminders::clear_thread(hub, thread);
+            crate::lifecycle::retire_thread_ephemeral(hub, thread).await;
             hub.delete_trashed(thread)?;
             Value::Null
         }
@@ -994,6 +1005,12 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             }
             hub.db.update_thread(&t)?;
             hub.publish_thread(&t);
+            if settled == Some(true) || hidden == Some(true) {
+                let hub_bg = hub.clone();
+                tokio::spawn(async move {
+                    crate::lifecycle::retire_thread_ephemeral(&hub_bg, thread).await;
+                });
+            }
             if let Some(s) = settings {
                 hub.update_settings(thread, s)?;
             }

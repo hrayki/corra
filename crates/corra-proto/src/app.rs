@@ -175,6 +175,12 @@ pub enum AppCall {
         machine: Option<MachineId>,
         settings: AgentSettings,
         input: Vec<InputPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        fresh: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        max_hours: Option<u32>,
     },
     Send {
         thread: ThreadId,

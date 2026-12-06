@@ -72,7 +72,9 @@ fn all_defs() -> Vec<ToolDef> {
                 "agent": { "type": "string", "enum": ["claude", "antigravity"], "description": "Which agent runs the new thread. Defaults to this thread's agent." },
                 "model": { "type": "string", "description": "Optional model id." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                "follow": { "type": "boolean", "description": "False to start it without following it." }
+                "follow": { "type": "boolean", "description": "False to start it without following it." },
+                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with this project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
+                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine (1 to 24, default 4). Ignored unless fresh is true." }
             }),
             &["prompt"],
         ),
@@ -535,6 +537,8 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             };
             let prompt = req_str("prompt")?;
             let follow = input["follow"].as_bool().unwrap_or(true);
+            let fresh = input["fresh"].as_bool().unwrap_or(false);
+            let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
             let mut settings = if target_agent == t.agent {
                 t.settings.clone()
             } else {
@@ -551,21 +555,27 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
                 settings.effort = Some(e.to_string());
             }
             let n = hub
-                .create_thread(
+                .create_thread_with_options(
                     p.id,
                     target_agent,
-                    t.machine,
+                    if fresh { None } else { t.machine },
                     settings,
                     vec![InputPart::Text { text: prompt }],
+                    fresh,
+                    max_hours,
                 )
                 .await?;
             hub.mark_started_by(n.id, t.id);
             if follow {
                 hub.set_follower(n.id, Some(t.id));
             }
-            Ok(
-                json!({ "thread": n.id, "title": n.title, "agent": target_agent, "following": follow }),
-            )
+            Ok(json!({
+                "thread": n.id,
+                "title": n.title,
+                "agent": target_agent,
+                "following": follow,
+                "fresh": fresh,
+            }))
         }
         "threads.send" => {
             crate::manage::send_thread(

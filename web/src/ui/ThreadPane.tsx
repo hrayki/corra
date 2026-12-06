@@ -12,7 +12,7 @@ import { closeThread, liveStatus, loadEarlier, openThread, state } from '../lib/
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
 import { machineLook, projectMachine } from '../lib/machines'
-import { dayKey, dayLabel, tokens } from '../lib/format'
+import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
@@ -236,9 +236,15 @@ export function ThreadPane(props: { id: string }) {
                   }
                 >
                   {(m) => (
-                    <span class={`inline-flex items-center gap-1 ${machineLook(m()).tone}`} title={m().name}>
+                    <span
+                      class={`inline-flex items-center gap-1 ${machineLook(m()).tone}`}
+                      title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
+                    >
                       <Dynamic component={machineLook(m()).icon} size={12} />
                       {paired(m().provider) ? m().name : machineLook(m()).word}
+                      <Show when={m().ephemeral}>
+                        <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
+                      </Show>
                     </span>
                   )}
                 </Show>

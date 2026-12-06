@@ -65,6 +65,10 @@ export function NewThread(props: { project?: string }) {
   }
   const [error, setError] = createSignal('')
   const [busy, setBusy] = createSignal(false)
+  const [fresh, setFresh] = createSignal(false)
+  createEffect(() => {
+    if (target()?.laptop) setFresh(false)
+  })
   const input = useInput(() => 'new')
 
   const start = async () => {
@@ -77,14 +81,16 @@ export function NewThread(props: { project?: string }) {
       localStorage.setItem('corra_last_agent', agent())
       localStorage.setItem(lastKey(agent()), JSON.stringify({ permission_mode: settings().permission_mode }))
       const pendingFiles = input.files()
+      const useFresh = !t.laptop && fresh()
       if (pendingFiles.length) {
         const thread = await call<Thread>({
           op: 'create_thread',
           project: t.project.id,
           agent: agent(),
-          machine: t.machine,
+          machine: useFresh ? undefined : t.machine,
           settings: settings(),
           input: [],
+          fresh: useFresh || undefined,
         })
         const saved = await uploadThreadFiles(thread.id, pendingFiles)
         const parts = input.parts(saved)
@@ -104,9 +110,10 @@ export function NewThread(props: { project?: string }) {
           op: 'create_thread',
           project: t.project.id,
           agent: agent(),
-          machine: t.machine,
+          machine: useFresh ? undefined : t.machine,
           settings: settings(),
           input: parts,
+          fresh: useFresh || undefined,
         })
         addPending(thread.id, parts, false)
         input.clear()
@@ -227,7 +234,27 @@ export function NewThread(props: { project?: string }) {
               autofocus
               placeholder="What should the agent do?"
               onSubmit={() => void start()}
-              left={pickers.mode}
+              left={
+                <>
+                  {pickers.mode}
+                  <Show when={target() && !target()!.laptop}>
+                    <button
+                      type="button"
+                      aria-pressed={fresh()}
+                      title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"
+                      onClick={() => setFresh(!fresh())}
+                      class="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12.5px] whitespace-nowrap max-md:h-9"
+                      classList={{
+                        'border-accent/40 bg-accent/10 font-medium text-accent': fresh(),
+                        'border-line text-mute hover:border-faint hover:text-ink': !fresh(),
+                      }}
+                    >
+                      <Cloud size={12} class="shrink-0" />
+                      Fresh machine
+                    </button>
+                  </Show>
+                </>
+              }
               right={
                 <>
                   {pickers.model}

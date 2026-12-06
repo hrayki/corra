@@ -320,6 +320,11 @@ pub struct Machine {
     pub update_pending: bool,
     #[serde(default)]
     pub sleeping: bool,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use corra_proto::*;
 
 use crate::db::NewMachine;
-use crate::hub::{Hub, hash_token, new_token};
+use crate::hub::{EphemeralMachine, Hub, hash_token, new_token};
 
 pub const BASE_DOCKERFILE: &str = include_str!("../../../../machines/base.Dockerfile");
 
@@ -214,6 +214,8 @@ pub trait Provider: Send + Sync {
 pub struct Providers {
     by_name: RwLock<HashMap<&'static str, Arc<dyn Provider>>>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
+    ephemeral_lock: Mutex<()>,
+    ephemeral_starting: Mutex<HashMap<MachineId, Arc<tokio::sync::Notify>>>,
     pub hub_url: String,
 }
 
@@ -294,6 +296,8 @@ impl Providers {
         Providers {
             by_name: RwLock::new(by_name),
             starting: Arc::default(),
+            ephemeral_lock: Mutex::new(()),
+            ephemeral_starting: Mutex::new(HashMap::new()),
             hub_url,
         }
     }
@@ -386,7 +390,7 @@ impl Providers {
             .db
             .machines()?
             .into_iter()
-            .find(|m| m.project == Some(p.id) && up(m.id))
+            .find(|m| m.project == Some(p.id) && !hub.is_ephemeral(m.id) && up(m.id))
             .map(|m| m.id))
     }
 
@@ -459,6 +463,7 @@ impl Providers {
         let disk = self.disk_kind(&p.provider, p.kind.as_deref());
         let ours = |m: &Machine| {
             m.project == Some(p.id)
+                && !hub.is_ephemeral(m.id)
                 && m.provider == p.provider
                 && self.disk_kind(&m.provider, m.kind.as_deref()) == disk
         };
@@ -551,6 +556,223 @@ impl Providers {
         Ok(m.id)
     }
 
+    pub fn reserve_ephemeral(
+        &self,
+        hub: &Hub,
+        p: &Project,
+        thread: ThreadId,
+        max_hours: Option<u32>,
+    ) -> Result<Machine> {
+        let provider = self
+            .get(&p.provider)
+            .ok_or_else(|| anyhow!("unknown provider {}", p.provider))?;
+        if !provider.creates_machines() {
+            bail!("project {} doesn't run on cloud machines", p.name);
+        }
+        let hours = max_hours.unwrap_or(4);
+        if !(1..=24).contains(&hours) {
+            bail!("max_hours must be between 1 and 24");
+        }
+        let kind = self.kind_name(&p.provider, p.kind.as_deref());
+        let (cap_project, cap_total) = Hub::ephemeral_caps();
+        let _guard = self.ephemeral_lock.lock().unwrap();
+        let active: Vec<Machine> = hub
+            .db
+            .machines()?
+            .into_iter()
+            .filter(|m| {
+                hub.is_ephemeral(m.id)
+                    && !matches!(
+                        m.status,
+                        MachineStatus::Destroyed
+                            | MachineStatus::Destroying
+                            | MachineStatus::Failed
+                    )
+            })
+            .collect();
+        let in_project = active.iter().filter(|m| m.project == Some(p.id)).count();
+        if in_project >= cap_project {
+            bail!(
+                "project {} already has {in_project} temporary machines (limit {cap_project}); settle or delete one first",
+                p.name
+            );
+        }
+        if active.len() >= cap_total {
+            bail!(
+                "corra already has {} temporary machines running (limit {cap_total}); settle or delete one first",
+                active.len()
+            );
+        }
+        let m = hub.db.insert_machine(NewMachine {
+            name: format!(
+                "corra-{}-tmp-{}",
+                p.name,
+                &new_id().simple().to_string()[26..]
+            ),
+            provider: p.provider.clone(),
+            project: Some(p.id),
+            size: p.size.clone(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Creating,
+            kind: Some(kind),
+        })?;
+        let now = now_ms();
+        hub.set_ephemeral(
+            m.id,
+            &EphemeralMachine {
+                thread,
+                expires_at: now + i64::from(hours) * 3600 * 1000,
+            },
+        )?;
+        hub.db.kv_set(&starting_key(m.id), &now.to_string())?;
+        hub.publish_machine(m.id);
+        Ok(m)
+    }
+
+    pub async fn ensure_ephemeral(
+        &self,
+        hub: &Arc<Hub>,
+        p: &Project,
+        machine: MachineId,
+    ) -> Result<MachineId> {
+        let waiting = {
+            let mut s = self.ephemeral_starting.lock().unwrap();
+            if hub.runner_connected(machine) && !self.is_starting(machine) {
+                return Ok(machine);
+            }
+            match s.get(&machine) {
+                Some(n) => Some(n.clone()),
+                None => {
+                    let n = Arc::new(tokio::sync::Notify::new());
+                    s.insert(machine, n);
+                    None
+                }
+            }
+        };
+        if let Some(n) = waiting {
+            let done = n.notified();
+            tokio::pin!(done);
+            done.as_mut().enable();
+            let still = self
+                .ephemeral_starting
+                .lock()
+                .unwrap()
+                .get(&machine)
+                .is_some_and(|x| Arc::ptr_eq(x, &n));
+            if still {
+                let _ = tokio::time::timeout(Duration::from_secs(900), done).await;
+            }
+            if hub.runner_connected(machine) && !self.is_starting(machine) {
+                return Ok(machine);
+            }
+            bail!("this thread's temporary machine didn't start");
+        }
+        let result = self.boot_or_wake_ephemeral(hub, p, machine).await;
+        if let Some(n) = self.ephemeral_starting.lock().unwrap().remove(&machine) {
+            n.notify_waiters();
+        }
+        result
+    }
+
+    async fn boot_or_wake_ephemeral(
+        &self,
+        hub: &Arc<Hub>,
+        p: &Project,
+        machine: MachineId,
+    ) -> Result<MachineId> {
+        let Some(eph) = hub.ephemeral_info(machine) else {
+            bail!("this thread's temporary machine is no longer available");
+        };
+        if eph.expires_at <= now_ms() {
+            bail!("this thread's temporary machine reached its time limit");
+        }
+        let m = hub
+            .db
+            .machine(machine)?
+            .ok_or_else(|| anyhow!("this thread's temporary machine is no longer available"))?;
+        let provider = self
+            .get(&m.provider)
+            .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
+        if hub.runner_connected(m.id) && !self.is_starting(m.id) {
+            return Ok(m.id);
+        }
+        match m.status {
+            MachineStatus::Connected => Ok(m.id),
+            MachineStatus::Offline => {
+                if self.await_offline(hub, provider.as_ref(), p, m.id).await? {
+                    Ok(m.id)
+                } else {
+                    bail!("this thread's temporary machine stopped")
+                }
+            }
+            MachineStatus::Creating | MachineStatus::Asleep => {
+                let woke = m.status == MachineStatus::Asleep;
+                let kind = self.kind_name(&m.provider, m.kind.as_deref());
+                self.starting.lock().unwrap().insert(m.id);
+                let _starting = Starting(self.starting.clone(), m.id);
+                let _stage = ProjectStageGuard(hub.clone(), p.id);
+                let label = provider.describe().label;
+                hub.set_project_stage(
+                    p.id,
+                    Some(if woke {
+                        format!("Waking temporary {label} machine…")
+                    } else {
+                        format!("Starting temporary {label} machine…")
+                    }),
+                );
+                hub.db.kv_set(&starting_key(m.id), &now_ms().to_string())?;
+                hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
+                hub.publish_machine(m.id);
+                let req = CreateRequest {
+                    name: m.name.clone(),
+                    machine: m.id,
+                    kind,
+                    size: Size::parse(&m.size),
+                    env: self.machine_env(hub, m.id)?,
+                };
+                let started = match (woke, hub.db.machine_sleep_ref(m.id)?) {
+                    (true, Some(sleep_ref)) => provider.wake(hub, &sleep_ref, req).await,
+                    _ => provider.create(hub, req).await,
+                };
+                let r = match started {
+                    Ok(r) => r,
+                    Err(e) => {
+                        hub.db.set_machine_status(
+                            m.id,
+                            if woke {
+                                MachineStatus::Asleep
+                            } else {
+                                MachineStatus::Failed
+                            },
+                        )?;
+                        hub.publish_machine(m.id);
+                        return Err(e);
+                    }
+                };
+                hub.db.set_machine_provider_ref(m.id, &r)?;
+                hub.db
+                    .kv_set(&format!("awake_since:{}", m.id), &now_ms().to_string())?;
+                hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
+                let kit = hub.clone();
+                tokio::spawn(async move {
+                    let _ = crate::kit::current(&kit).await;
+                });
+                if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
+                    hub.db.set_machine_status(m.id, MachineStatus::Failed)?;
+                    hub.publish_machine(m.id);
+                    let _ = provider.destroy(hub, &r).await;
+                    bail!(failure);
+                }
+                crate::kit::prepare(hub, p, m.id).await?;
+                Ok(m.id)
+            }
+            MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
+                bail!("this thread's temporary machine is no longer available")
+            }
+        }
+    }
+
     async fn await_offline(
         &self,
         hub: &Arc<Hub>,
@@ -607,6 +829,7 @@ impl Providers {
             .machine(id)?
             .ok_or_else(|| anyhow!("no such machine"))?;
         let Some(provider) = self.get(&m.provider) else {
+            hub.clear_ephemeral(id);
             hub.db.set_machine_status(id, MachineStatus::Destroyed)?;
             hub.publish_machine(id);
             return Ok(());
@@ -619,9 +842,16 @@ impl Providers {
         }
         hub.db.set_machine_status(id, MachineStatus::Destroying)?;
         hub.publish_machine(id);
-        if let Some(r) = hub.db.machine_provider_ref(id)? {
+        if let Some(r) = hub.db.machine_provider_ref(id)?
+            && m.status != MachineStatus::Asleep
+        {
             provider.destroy(hub, &r).await?;
         }
+        if let Some(s) = hub.db.machine_sleep_ref(id)? {
+            let _ = provider.forget(hub, &s).await;
+            let _ = hub.db.set_machine_sleep_ref(id, None);
+        }
+        hub.clear_ephemeral(id);
         hub.db.set_machine_status(id, MachineStatus::Destroyed)?;
         hub.publish_machine(id);
         Ok(())
