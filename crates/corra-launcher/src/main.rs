@@ -35,6 +35,7 @@ const NEWER_DATABASE: i32 = 65;
 const TOO_OLD: &str = "its database was changed by a newer version, and the hub can't roll back past a database change";
 
 pub fn http_agent() -> ureq::Agent {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -844,6 +845,7 @@ impl Launcher {
 }
 
 fn main() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let sigs = block_signals();
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
     let cfg = match Config::from_env() {
@@ -1113,5 +1115,16 @@ mod tests {
         assert_eq!(backoff(0), Duration::from_secs(2));
         assert_eq!(backoff(3), Duration::from_secs(16));
         assert_eq!(backoff(20), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn tls_prefers_hybrid_post_quantum_key_exchange() {
+        let _ = http_agent();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("http_agent installs the default crypto provider");
+        assert_eq!(
+            provider.kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
     }
 }
