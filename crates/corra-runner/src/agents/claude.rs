@@ -141,6 +141,8 @@ fn spawn_claude(
         .env_remove("NODE_OPTIONS")
         .env_remove("CORRA_TOKEN")
         .env_remove("CORRA_TOKEN_FILE")
+        .env_remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        .env_remove("DISABLE_AUTO_COMPACT")
         .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
         .env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")

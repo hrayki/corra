@@ -30,6 +30,7 @@ export function AppTab() {
       <Appearance />
       <Show when={hubUp()}>
         <Notifications />
+        <AutoCompact />
         <Compaction />
         <Version />
       </Show>
@@ -60,6 +61,145 @@ function Appearance() {
           )}
         </For>
       </div>
+    </Section>
+  )
+}
+
+const AUTO_COMPACT_PRESETS = [
+  { value: 200_000, label: '200k' },
+  { value: 400_000, label: '400k' },
+  { value: 600_000, label: '600k' },
+  { value: 1_000_000, label: '1M' },
+]
+
+function parseWindowTokens(raw: string): number | null {
+  const s = raw
+    .trim()
+    .replace(/[\s,_]/g, '')
+    .toLowerCase()
+  let n: number
+  if (s.endsWith('k') && /^[1-9][0-9]*$/.test(s.slice(0, -1))) {
+    n = Number(s.slice(0, -1)) * 1_000
+  } else if (s.endsWith('m') && /^[1-9][0-9]*$/.test(s.slice(0, -1))) {
+    n = Number(s.slice(0, -1)) * 1_000_000
+  } else if (/^[1-9][0-9]*$/.test(s)) {
+    n = Number(s)
+  } else {
+    return null
+  }
+  return Number.isSafeInteger(n) && n >= 100_000 ? n : null
+}
+
+function AutoCompact() {
+  const [draft, setDraft] = createSignal<string | null>(null)
+  const [error, setError] = createSignal('')
+  const raw = () => state.settings.auto_compact_window
+  const parsed = () => {
+    const v = raw()
+    if (v === 'off' || v === 'never' || v === false) return { mode: 'off' as const, tokens: 400_000 }
+    if (typeof v === 'number' && v >= 100_000) return { mode: 'custom' as const, tokens: v }
+    if (typeof v === 'string') {
+      const n = parseWindowTokens(v)
+      if (n !== null) return { mode: 'custom' as const, tokens: n }
+    }
+    return { mode: 'auto' as const, tokens: 400_000 }
+  }
+  const mode = () => parsed().mode
+  const tokens = () => parsed().tokens
+  const shown = () => draft() ?? tokens().toLocaleString('en-US')
+  const setValue = async (v: string | number) => {
+    setError('')
+    try {
+      await updateSettings({ auto_compact_window: v })
+      setDraft(null)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  const setMode = (next: 'auto' | 'custom' | 'off') => {
+    if (next === mode()) return
+    if (next === 'auto') void setValue('auto')
+    else if (next === 'off') void setValue('off')
+    else void setValue(tokens())
+  }
+  const save = () => {
+    const n = parseWindowTokens(shown())
+    if (n === null) {
+      setError('At least 100,000 tokens, like 400000 or 1m.')
+      return
+    }
+    void setValue(n)
+  }
+  const options = [
+    { value: 'auto' as const, label: 'Auto' },
+    { value: 'custom' as const, label: 'Custom' },
+    { value: 'off' as const, label: 'Off' },
+  ]
+  return (
+    <Section title="Claude auto-compact" hint="When Claude Code compacts an active thread on its own. Applies to idle and new threads.">
+      <div class="inline-flex max-w-full flex-wrap rounded-lg border border-line p-0.5">
+        <For each={options}>
+          {(o) => (
+            <button
+              class="h-7 rounded-md px-3 text-[13px]"
+              classList={{ 'bg-ink text-bg font-medium': mode() === o.value, 'text-mute hover:text-ink': mode() !== o.value }}
+              aria-pressed={mode() === o.value}
+              onClick={() => setMode(o.value)}
+            >
+              {o.label}
+            </button>
+          )}
+        </For>
+      </div>
+      <p class="mt-2 text-[12.5px] text-mute">
+        <Show
+          when={mode() === 'auto'}
+          fallback={
+            <Show when={mode() === 'off'} fallback="Capped to each model's context limit. Claude Code compacts shortly before this window.">
+              Claude Code won't auto-compact mid-turn. You can still send /compact yourself.
+            </Show>
+          }
+        >
+          Claude Code picks the window for each model.
+        </Show>
+      </p>
+      <Show when={mode() === 'custom'}>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5">
+          <For each={AUTO_COMPACT_PRESETS}>
+            {(p) => (
+              <button
+                type="button"
+                class="h-7 rounded-lg border px-2.5 text-[12.5px] tabular-nums"
+                classList={{
+                  'border-ink bg-ink text-bg font-medium': tokens() === p.value && draft() === null,
+                  'border-line bg-raised text-mute hover:border-faint hover:text-ink': tokens() !== p.value || draft() !== null,
+                }}
+                onClick={() => void setValue(p.value)}
+              >
+                {p.label}
+              </button>
+            )}
+          </For>
+        </div>
+        <div class="mt-2.5 flex flex-wrap items-center gap-2 text-[13px]">
+          <span>Window</span>
+          <input
+            aria-label="Claude auto-compact window in tokens"
+            class={`${inputClass} w-32 text-right tabular-nums`}
+            inputmode="numeric"
+            value={shown()}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => e.key === 'Enter' && save()}
+          />
+          <span class="text-mute">tokens</span>
+          <Btn small disabled={draft() === null} onClick={save}>
+            Save
+          </Btn>
+        </div>
+      </Show>
+      <Show when={error()}>
+        <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
+      </Show>
     </Section>
   )
 }
