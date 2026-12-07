@@ -1350,7 +1350,6 @@ impl Runner {
             kind: None,
             size: String::new(),
             settings: AgentSettings::default(),
-            picks: vec![],
             path: Some("~".into()),
             setup: None,
             env: vec![],
@@ -1402,6 +1401,7 @@ impl Runner {
             settings: self.local_settings(),
             providers: vec![ProviderInfo::existing()],
             tools: vec![],
+            picks: vec![],
         })
     }
 

@@ -183,12 +183,18 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
 }
 
 #[tokio::test]
-async fn a_new_thread_starts_with_the_last_pick_made_in_its_project_for_that_agent() {
+async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let p = hub
         .create_project(NewProject {
             name: "picks".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let q = hub
+        .create_project(NewProject {
+            name: "elsewhere".into(),
             ..Default::default()
         })
         .unwrap();
@@ -207,29 +213,29 @@ async fn a_new_thread_starts_with_the_last_pick_made_in_its_project_for_that_age
         first.settings.model, None,
         "with no pick a thread starts on the agent's default"
     );
-    assert!(hub.projects().unwrap().iter().all(|x| x.picks.is_empty()));
+    assert!(hub.picks().is_empty());
 
-    hub.record_pick(
-        p.id,
+    hub.set_pick(
         AgentKind::Claude,
         &AgentSettings {
             model: Some("sonnet".into()),
             effort: Some("high".into()),
             permission_mode: None,
         },
-    );
-    hub.record_pick(
-        p.id,
+    )
+    .unwrap();
+    hub.set_pick(
         AgentKind::Claude,
         &AgentSettings {
             model: None,
             effort: Some("max".into()),
             permission_mode: Some("bypassPermissions".into()),
         },
-    );
+    )
+    .unwrap();
     let next = hub
         .create_thread(
-            p.id,
+            q.id,
             AgentKind::Claude,
             None,
             AgentSettings::default(),
@@ -241,7 +247,7 @@ async fn a_new_thread_starts_with_the_last_pick_made_in_its_project_for_that_age
     assert_eq!(next.settings.effort.as_deref(), Some("max"));
     assert_eq!(
         next.settings.permission_mode, None,
-        "a pick never carries a permission mode"
+        "a thread started without a permission mode took the pick's"
     );
 
     let agy = hub
@@ -259,8 +265,15 @@ async fn a_new_thread_starts_with_the_last_pick_made_in_its_project_for_that_age
         "a Claude Code pick reached an Antigravity thread"
     );
 
-    let listed = hub.projects().unwrap();
-    let picks = &listed.iter().find(|x| x.id == p.id).unwrap().picks;
-    assert_eq!(picks.len(), 1);
-    assert_eq!(picks[0].model.as_deref(), Some("sonnet"));
+    assert_eq!(
+        hub.picks(),
+        [AgentPick {
+            agent: AgentKind::Claude,
+            settings: AgentSettings {
+                model: Some("sonnet".into()),
+                effort: Some("max".into()),
+                permission_mode: Some("bypassPermissions".into()),
+            },
+        }]
+    );
 }

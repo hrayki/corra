@@ -734,15 +734,6 @@ async fn handle_app_call(
             Value::Null
         }
         call @ (AppCall::CreateThread { .. } | AppCall::ForkThread { .. }) => {
-            if let AppCall::CreateThread {
-                project: Some(project),
-                agent,
-                settings,
-                ..
-            } = &call
-            {
-                hub.record_pick(*project, *agent, settings);
-            }
             let asked = matches!(&call, AppCall::CreateThread { input, .. } if !input.is_empty());
             let v = exec_call(hub, call).await?;
             if let Some(id) = v["id"].as_str().and_then(|s| s.parse::<ThreadId>().ok()) {
@@ -756,20 +747,6 @@ async fn handle_app_call(
             v
         }
         other => {
-            if let AppCall::Send {
-                thread,
-                settings: Some(s),
-                ..
-            }
-            | AppCall::UpdateThread {
-                thread,
-                settings: Some(s),
-                ..
-            } = &other
-                && let Ok(Some(t)) = hub.db.thread(*thread)
-            {
-                hub.record_pick(t.project, t.agent, s);
-            }
             let sent = match &other {
                 AppCall::Send { thread, .. } => Some(*thread),
                 _ => None,
@@ -1138,7 +1115,13 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 }
             }
             hub.db.kv_set("settings", &cur.to_string())?;
+            hub.publish(Outbound::All(HubToApp::Settings {
+                settings: cur.clone(),
+            }));
             cur
+        }
+        AppCall::SetPick { agent, settings } => {
+            serde_json::to_value(hub.set_pick(agent, &settings)?)?
         }
         AppCall::RefreshUsage { agent } => crate::usage::refresh_for(hub, agent).await?,
         AppCall::SetSecret { name, value } => {

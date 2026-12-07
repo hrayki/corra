@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS thread_files (
 ) WITHOUT ROWID;
 "#;
 
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 const OLDEST_VERSION: i64 = 12;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -155,6 +155,21 @@ fn migrate(conn: &Connection) -> Result<()> {
              DELETE FROM kv WHERE key LIKE 'thread:%:started_by' OR key LIKE 'thread:%:follower';",
         )?;
     }
+    if !fresh && v < 15 {
+        for agent in AgentKind::ALL {
+            conn.execute(
+                "INSERT OR IGNORE INTO kv(key, value)
+                 SELECT ?1, k.value FROM kv k
+                 LEFT JOIN (SELECT project, MAX(updated_at) AS used FROM threads WHERE agent = ?2 GROUP BY project) t
+                   ON k.key = 'pick:' || t.project || ':' || ?2
+                 WHERE k.key LIKE 'pick:%:' || ?2
+                 ORDER BY t.used IS NULL, t.used DESC
+                 LIMIT 1",
+                params![pick_key(agent), agent.as_str()],
+            )?;
+        }
+        conn.execute("DELETE FROM kv WHERE key LIKE 'pick:%:%'", [])?;
+    }
     conn.execute_batch(
         "UPDATE machines SET provider = 'existing' WHERE provider = 'local';
          UPDATE projects SET provider = 'existing' WHERE provider = 'local';",
@@ -163,6 +178,10 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     Ok(())
+}
+
+pub fn pick_key(agent: AgentKind) -> String {
+    format!("pick:{}", agent.as_str())
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -1119,7 +1138,6 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         provider: r.get(4)?,
         size: r.get(5)?,
         settings: parse(r.get(6)?),
-        picks: vec![],
         path: r.get(8)?,
         setup: r.get(9)?,
         env: parse(r.get(10)?),

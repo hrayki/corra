@@ -21,6 +21,8 @@ import type { SetupLog } from '../proto/SetupLog'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { ProviderInfo } from '../proto/ProviderInfo'
+import type { AgentPick } from '../proto/AgentPick'
+import type { AgentSettings } from '../proto/AgentSettings'
 
 export type ProjectRuntimeStatus = {
   stage?: string
@@ -69,6 +71,7 @@ type State = {
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   settings: Record<string, unknown>
+  picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
   pending: Record<string, { id: number; parts: InputPart[]; queued: boolean; client?: string }[]>
   restore: Record<string, DraftRestore | undefined>
@@ -94,6 +97,7 @@ const [state, setState] = createStore<State>({
   sent: {},
   hubUpdate: null,
   settings: {},
+  picks: {},
   providers: [],
   pending: {},
   restore: {},
@@ -385,6 +389,37 @@ export async function updateSettings(patch: Record<string, unknown>) {
   return next
 }
 
+export function rememberPick(agent: AgentKind, settings: AgentSettings) {
+  if (state.conn !== 'open' || !Object.keys(settings).length) return
+  void call({ op: 'set_pick', agent, settings }).catch(() => {})
+}
+
+function setPicks(picks: AgentPick[]) {
+  setState('picks', reconcile(Object.fromEntries(picks.map((p) => [p.agent, p]))))
+}
+
+const DEVICE_MODE_KEYS: Record<AgentKind, string> = { claude: 'corra_last_settings', antigravity: 'corra_last_settings_antigravity' }
+
+function adoptDeviceModes() {
+  for (const [agent, key] of Object.entries(DEVICE_MODE_KEYS) as [AgentKind, string][]) {
+    const saved = localStorage.getItem(key)
+    if (saved === null) continue
+    let mode: string | undefined
+    try {
+      mode = (JSON.parse(saved) as AgentSettings | null)?.permission_mode
+    } catch {
+      mode = undefined
+    }
+    if (!mode || state.picks[agent]?.permission_mode) {
+      localStorage.removeItem(key)
+      continue
+    }
+    void call({ op: 'set_pick', agent, settings: { permission_mode: mode } })
+      .then(() => localStorage.removeItem(key))
+      .catch(() => {})
+  }
+}
+
 export async function refreshCatalogState() {
   if (state.conn !== 'open') return
   setState('providers', await call<ProviderInfo[]>({ op: 'list_providers' }).catch(() => state.providers))
@@ -448,6 +483,8 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
         checkBuild(m.build)
         hubSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
         recomputeMerged('hub', { settings: m.settings, providers: m.providers })
+        setPicks(m.picks)
+        adoptDeviceModes()
       } else {
         localSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
         if (typeof m.settings?.local_unsynced_events === 'number') {
@@ -543,6 +580,12 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
     }
     case 'status':
       setState('live', m.thread, m.status as LiveStatus)
+      break
+    case 'settings':
+      if (source === 'hub') setState('settings', m.settings)
+      break
+    case 'picks':
+      if (source === 'hub') setPicks(m.picks)
       break
     case 'usage':
       setState('usage', m.usage.agent, m.usage)

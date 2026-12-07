@@ -89,3 +89,14 @@ export function pickerState(p: PickerInput) {
     mode,
   }
 }
+
+export function fitPick(p: PickerInput): AgentSettings {
+  const out: AgentSettings = { ...p.settings }
+  if (out.model && p.models.length && !findModel(p.models, out.model)) delete out.model
+  const st = pickerState({ ...p, settings: out })
+  if (out.effort && st.efforts.length) out.effort = fitEffort(out.effort, st.efforts)
+  const mode = normalizeModeId(out.permission_mode)
+  const known = p.modes?.length || st.model
+  if (mode && known && !st.modes.some((m) => m.id === mode)) delete out.permission_mode
+  return out
+}

@@ -6,8 +6,10 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Folder from 'lucide-solid/icons/folder'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
-import { addPending, call, loaded, state } from '../lib/store'
+import { addPending, call, loaded, rememberPick, state } from '../lib/store'
 import { InputBox, SendButton, SettingsPickers, uploadThreadFiles, useInput } from './Composer'
+import { rememberedChoices } from './Pickers'
+import { fitPick } from '../lib/choices'
 import { AgentIcon, Menu, ModalMono, type MenuItem } from './bits'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
@@ -36,11 +38,6 @@ const AGENTS: { id: AgentKind; name: string; hint: string }[] = [
   { id: 'claude', name: 'Claude Code', hint: 'Anthropic' },
   { id: 'antigravity', name: 'Antigravity', hint: 'Google, Gemini' },
 ]
-
-const lastKey = (a: AgentKind) => (a === 'claude' ? 'corra_last_settings' : `corra_last_settings_${a}`)
-
-const lastMode = (a: AgentKind): string =>
-  (JSON.parse(localStorage.getItem(lastKey(a)) ?? 'null') as AgentSettings | null)?.permission_mode ?? 'default'
 
 export function NewThread(props: { project?: string; machine?: string }) {
   const projects = createMemo(() =>
@@ -133,13 +130,10 @@ export function NewThread(props: { project?: string; machine?: string }) {
     localStorage.getItem('corra_last_agent') === 'antigravity' ? 'antigravity' : 'claude',
   )
   const [picked, setPicked] = createSignal<AgentSettings>({})
-  const projectPick = (): AgentSettings => {
-    const t = target()
-    if (t?.kind !== 'project') return {}
-    const k = t.project.picks?.find((x) => x.agent === agent())
-    return { ...(k?.model ? { model: k.model } : {}), ...(k?.effort ? { effort: k.effort } : {}) }
-  }
-  const settings = (): AgentSettings => ({ permission_mode: lastMode(agent()), ...projectPick(), ...picked() })
+  const settings = createMemo((): AgentSettings => {
+    const { agent: _, ...last } = state.picks[agent()] ?? { agent: agent() }
+    return fitPick({ agent: agent(), settings: { ...last, ...picked() }, ...rememberedChoices(agent()) })
+  })
   const setAgent = (a: AgentKind) => {
     setAgentRaw(a)
     setPicked({})
@@ -159,7 +153,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
     setBusy(true)
     try {
       localStorage.setItem('corra_last_agent', agent())
-      localStorage.setItem(lastKey(agent()), JSON.stringify({ permission_mode: settings().permission_mode }))
+      const used = { agent: agent(), settings: settings() }
       const pendingFiles = input.files()
       const createOpts = (initialInput: InputPart[]): AppCall => {
         if (t.kind === 'machine') {
@@ -207,6 +201,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
         input.clear()
         location.hash = `#/t/${thread.id}`
       }
+      rememberPick(used.agent, used.settings)
     } catch (e) {
       setError((e as Error).message)
     } finally {

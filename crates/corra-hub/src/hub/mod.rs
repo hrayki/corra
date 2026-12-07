@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use approvals::{Approval, CallRef, CallRoute, Waiter};
 pub use runner::LocalThreadSync;
 
-use crate::db::{Db, MachineAuth};
+use crate::db::{Db, MachineAuth, pick_key};
 use crate::providers::Providers;
 
 const AUTO_SETTLE_DAYS: i64 = 3;
@@ -533,7 +533,6 @@ impl Hub {
     pub fn projects(&self) -> Result<Vec<Project>> {
         let mut ps = self.db.projects()?;
         for p in &mut ps {
-            p.picks = self.picks(p.id);
             p.personal = self.is_personal_project(p.id);
         }
         Ok(ps)
@@ -541,49 +540,35 @@ impl Hub {
 
     pub fn publish_project(&self, p: &Project) {
         let mut project = p.clone();
-        project.picks = self.picks(p.id);
         project.personal = self.is_personal_project(p.id);
         self.publish(Outbound::All(HubToApp::Project { project }));
     }
 
-    pub fn pick(&self, project: ProjectId, agent: AgentKind) -> Option<ModelPick> {
-        let v = self
-            .db
-            .kv_get(&format!("pick:{project}:{}", agent.as_str()))
-            .ok()??;
+    pub fn pick(&self, agent: AgentKind) -> Option<AgentPick> {
+        let v = self.db.kv_get(&pick_key(agent)).ok()??;
         serde_json::from_str(&v).ok()
     }
 
-    pub fn picks(&self, project: ProjectId) -> Vec<ModelPick> {
-        [AgentKind::Claude, AgentKind::Antigravity]
+    pub fn picks(&self) -> Vec<AgentPick> {
+        AgentKind::ALL
             .into_iter()
-            .filter_map(|a| self.pick(project, a))
+            .filter_map(|a| self.pick(a))
             .collect()
     }
 
-    pub fn record_pick(&self, project: ProjectId, agent: AgentKind, s: &AgentSettings) {
-        if s.model.is_none() && s.effort.is_none() {
-            return;
-        }
-        let mut pick = self.pick(project, agent).unwrap_or(ModelPick {
+    pub fn set_pick(&self, agent: AgentKind, s: &AgentSettings) -> Result<Vec<AgentPick>> {
+        let mut pick = self.pick(agent).unwrap_or(AgentPick {
             agent,
-            model: None,
-            effort: None,
+            settings: AgentSettings::default(),
         });
-        if s.model.is_some() {
-            pick.model = s.model.clone();
-        }
-        if s.effort.is_some() {
-            pick.effort = s.effort.clone();
-        }
-        if let Ok(v) = serde_json::to_string(&pick) {
-            let _ = self
-                .db
-                .kv_set(&format!("pick:{project}:{}", agent.as_str()), &v);
-        }
-        if let Ok(Some(p)) = self.db.project(project) {
-            self.publish_project(&p);
-        }
+        pick.settings.merge(s);
+        self.db
+            .kv_set(&pick_key(agent), &serde_json::to_string(&pick)?)?;
+        let picks = self.picks();
+        self.publish(Outbound::All(HubToApp::Picks {
+            picks: picks.clone(),
+        }));
+        Ok(picks)
     }
 
     pub fn settings(&self) -> Value {
@@ -646,6 +631,7 @@ impl Hub {
             settings: self.settings(),
             providers: self.providers.info(self),
             tools: crate::tools::info(self),
+            picks: self.picks(),
         })
     }
 
