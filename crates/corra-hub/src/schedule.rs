@@ -16,8 +16,12 @@ fn off_key(thread: ThreadId) -> String {
     format!("continue_off:{thread}")
 }
 
+pub fn auto_resume(hub: &Hub) -> bool {
+    hub.settings()["auto_resume"].as_bool().unwrap_or(true)
+}
+
 pub fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
-    if resets_at > now_ms() && tries(hub, thread) < MAX_TRIES {
+    if resets_at > now_ms() && tries(hub, thread) < MAX_TRIES && auto_resume(hub) {
         let _ = hub.db.kv_set(&continue_key(thread), &resets_at.to_string());
         let _ = hub.db.kv_delete(&off_key(thread));
         hub.set_live_status(
@@ -67,6 +71,7 @@ fn tries(hub: &Hub, thread: ThreadId) -> u32 {
 }
 
 pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
+    let on = auto_resume(hub);
     for key in hub.db.kv_keys("continue:")? {
         let Some(thread) = key
             .strip_prefix("continue:")
@@ -77,6 +82,10 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         let Some(at) = planned_continue(hub, thread) else {
             continue;
         };
+        if !on {
+            cancel_continue(hub, thread);
+            continue;
+        }
         if continue_time(at) > now {
             continue;
         }

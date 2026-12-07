@@ -138,6 +138,7 @@ function Threads() {
       <Card>
         <AutoCompact onError={setError} />
         <CompactIdle onError={setError} />
+        <AutoResume onError={setError} />
         <Row title="Auto-settle idle threads" detail="Leave blank to never settle them.">
           <span class="text-mute">after</span>
           <DaysField
@@ -322,6 +323,23 @@ function CompactIdle(props: { onError: (e: string) => void }) {
         tokens
       </span>
       <Toggle label="Compact idle threads" on={enabled()} onChange={(v) => void setEnabled(v)} />
+    </Row>
+  )
+}
+
+function AutoResume(props: { onError: (e: string) => void }) {
+  const on = () => state.settings.auto_resume !== false
+  const set = async (v: boolean) => {
+    props.onError('')
+    try {
+      await updateSettings({ auto_resume: v })
+    } catch (e) {
+      props.onError((e as Error).message)
+    }
+  }
+  return (
+    <Row title="Auto-resume after usage limit" detail="Continues a thread that hit a usage limit a minute after the limit resets.">
+      <Toggle label="Auto-resume after usage limit" on={on()} onChange={(v) => void set(v)} />
     </Row>
   )
 }

@@ -775,3 +775,36 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
         "a resume switched back on didn't send"
     );
 }
+
+#[tokio::test]
+async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never_fires() {
+    use corra_hub::schedule::{continue_limited, planned_continue};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    let reset = now_ms() + 10 * 60 * 1000;
+
+    limited(&hub, thread, "a", reset);
+    assert_eq!(planned_continue(&hub, thread), Some(reset));
+    hub.set_setting("auto_resume", false.into()).unwrap();
+    continue_limited(&hub, now_ms()).await.unwrap();
+    assert_eq!(
+        planned_continue(&hub, thread),
+        None,
+        "a continue planned before auto-resume was turned off is still planned"
+    );
+    assert_eq!(hub.live_status(thread).unwrap()["continue_at"], 0);
+    continue_limited(&hub, reset + 61_000).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 0);
+
+    limited(&hub, thread, "b", reset);
+    assert_eq!(
+        planned_continue(&hub, thread),
+        None,
+        "a limit planned a continue with auto-resume off"
+    );
+
+    hub.set_setting("auto_resume", true.into()).unwrap();
+    limited(&hub, thread, "c", reset);
+    continue_limited(&hub, reset + 61_000).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 1);
+}
