@@ -55,10 +55,9 @@ async fn apps_hear_about_a_new_release_when_its_found_and_when_they_connect() {
     ))
     .await;
     let dir = tempfile::tempdir().unwrap();
-    unsafe {
-        std::env::set_var("CORRA_RELEASES", format!("http://{releases}/releases"));
-        std::env::set_var("CORRA_LAUNCHER", dir.path().join("no-launcher.sock"));
-    }
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_RELEASES", format!("http://{releases}/releases"));
+    env.set("CORRA_LAUNCHER", dir.path().join("no-launcher.sock"));
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().join("data"),
         public_url: "http://127.0.0.1:1".into(),

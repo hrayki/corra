@@ -93,6 +93,8 @@ fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
     .hub;
     let fake = Arc::new(fake);
     hub.providers.add(fake.clone());
+    hub.providers
+        .set_status_every(std::time::Duration::from_millis(50));
     (hub, fake)
 }
 

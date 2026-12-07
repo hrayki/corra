@@ -54,7 +54,10 @@ async fn pair(c: &reqwest::Client, url: &str, code: &str) -> StatusCode {
 #[tokio::test]
 async fn wrong_tries_lock_out_only_the_address_they_came_from() {
     let dir = tempfile::tempdir().unwrap();
-    let (url, key) = serve(dir.path()).await;
+    let (url, key) = {
+        let _env = crate::EnvGuard::lock().await;
+        serve(dir.path()).await
+    };
     let (attacker, owner, pairer) = (from("127.0.0.2"), from("127.0.0.1"), from("127.0.0.3"));
 
     for _ in 0..10 {
@@ -90,9 +93,11 @@ async fn wrong_tries_lock_out_only_the_address_they_came_from() {
     );
 
     let dir = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("CORRA_TRUST_IP_HEADER", "X-Real-IP") };
-    let (url, key) = serve(dir.path()).await;
-    unsafe { std::env::remove_var("CORRA_TRUST_IP_HEADER") };
+    let (url, key) = {
+        let mut env = crate::EnvGuard::lock().await;
+        env.set("CORRA_TRUST_IP_HEADER", "X-Real-IP");
+        serve(dir.path()).await
+    };
     let proxy = from("127.0.0.1");
     for _ in 0..10 {
         assert_eq!(

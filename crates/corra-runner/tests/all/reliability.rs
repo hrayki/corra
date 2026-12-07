@@ -809,6 +809,7 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
 
 #[tokio::test]
 async fn receive_upload_saves_outside_repos_and_sanitizes_filename() {
+    let _env = crate::EnvGuard::lock().await;
     let payload: Vec<u8> = (0..131_072).map(|i| (i % 197) as u8).collect();
     let payload_srv = payload.clone();
     let app = axum::Router::new().route(

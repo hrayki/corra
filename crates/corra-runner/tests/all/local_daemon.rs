@@ -59,6 +59,7 @@ async fn next_ws(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStre
 
 #[tokio::test]
 async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
+    let _env = crate::EnvGuard::lock().await;
     let dir = tempfile::tempdir().unwrap();
     let sock_path = dir.path().join("local.sock");
     let db_path = dir.path().join("local.db");

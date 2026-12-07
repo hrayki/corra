@@ -1454,7 +1454,10 @@ fn on_lifecycle(ctx: &SessionCtx, st: &mut State, msg: &Value) {
     }
 }
 
+#[cfg(not(test))]
 const UNENDED_TURN: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const UNENDED_TURN: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn parent_of(msg: &Value) -> Option<String> {
     msg["parent_tool_use_id"].as_str().map(String::from)
