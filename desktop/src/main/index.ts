@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Menu, app, ipcMain, safeStorage } from "electron";
+import { Menu, Notification, app, ipcMain, safeStorage } from "electron";
 import type {
   DesktopNotifyPayload,
   PairRequest,
@@ -44,7 +44,17 @@ if (!gotLock) {
 
 const config = new ConfigStore();
 const secrets = new SecretBox(undefined, safeStorage);
-const notifications = new NotificationCenter();
+const notifications = new NotificationCenter((payload, onClick) => {
+  if (!Notification.isSupported()) return false;
+  const n = new Notification({
+    title: payload.title,
+    body: payload.body,
+    silent: payload.kind === "done",
+  });
+  n.on("click", onClick);
+  n.show();
+  return true;
+});
 notifications.setEnabled(config.get().notifications);
 
 let lastWaitingThread: string | null = null;

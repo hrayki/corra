@@ -1,5 +1,11 @@
-import { Notification } from "electron";
 import type { DesktopNotifyPayload } from "../shared/types.ts";
+
+export type ShowNotification = (
+  payload: DesktopNotifyPayload,
+  onClick: () => void,
+) => boolean;
+
+const SAME_WITHIN_MS = 10_000;
 
 export function shouldSuppressNotification(opts: {
   enabled: boolean;
@@ -15,6 +21,14 @@ export function shouldSuppressNotification(opts: {
 
 export class NotificationCenter {
   private enabled = true;
+  private recent = new Map<string, number>();
+  private show: ShowNotification;
+  private now: () => number;
+
+  constructor(show: ShowNotification, now: () => number = Date.now) {
+    this.show = show;
+    this.now = now;
+  }
 
   setEnabled(on: boolean): void {
     this.enabled = on;
@@ -38,14 +52,19 @@ export class NotificationCenter {
     ) {
       return false;
     }
-    if (!Notification.isSupported()) return false;
-    const n = new Notification({
-      title: payload.title,
-      body: payload.body,
-      silent: payload.kind === "done",
-    });
-    n.on("click", () => ctx.onClick(payload.threadId));
-    n.show();
+    const at = this.now();
+    for (const [key, shown] of this.recent) {
+      if (at - shown >= SAME_WITHIN_MS) this.recent.delete(key);
+    }
+    const key = JSON.stringify([
+      payload.threadId,
+      payload.kind,
+      payload.title,
+      payload.body,
+    ]);
+    if (this.recent.has(key)) return false;
+    if (!this.show(payload, () => ctx.onClick(payload.threadId))) return false;
+    this.recent.set(key, at);
     return true;
   }
 }
