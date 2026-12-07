@@ -74,8 +74,8 @@ pub async fn upload(
     if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let (_, machine) = match s.hub.machine_for_thread(thread).await {
-        Ok(pair) => pair,
+    let machine = match s.hub.machine_for_upload(thread).await {
+        Ok(m) => m,
         Err(e) => {
             return (
                 StatusCode::BAD_GATEWAY,

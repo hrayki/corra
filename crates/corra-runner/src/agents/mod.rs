@@ -74,8 +74,64 @@ pub struct SessionCtx {
     pub initial: Option<Vec<InputPart>>,
 }
 
-pub fn spawn(ctx: SessionCtx) {
+pub async fn inline_images(input: Vec<InputPart>) -> Vec<InputPart> {
+    use base64::Engine;
+    let mut out = Vec::with_capacity(input.len());
+    for part in input {
+        out.push(match part {
+            InputPart::File {
+                name,
+                path,
+                size,
+                media_type: Some(media_type),
+            } if media_type.starts_with("image/") => {
+                match tokio::fs::read(crate::files::expand(&path)).await {
+                    Ok(bytes) => InputPart::Image {
+                        media_type,
+                        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    },
+                    Err(e) => {
+                        tracing::warn!("couldn't read the uploaded image {path}: {e}");
+                        InputPart::File {
+                            name,
+                            path,
+                            size,
+                            media_type: Some(media_type),
+                        }
+                    }
+                }
+            }
+            other => other,
+        });
+    }
+    out
+}
+
+fn inline_sends(ctx: &mut SessionCtx) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut upstream = std::mem::replace(&mut ctx.cmds, rx);
     tokio::spawn(async move {
+        while let Some(cmd) = upstream.recv().await {
+            let cmd = match cmd {
+                SessionCmd::Send { input, settings } => SessionCmd::Send {
+                    input: inline_images(input).await,
+                    settings,
+                },
+                other => other,
+            };
+            if tx.send(cmd).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+pub fn spawn(mut ctx: SessionCtx) {
+    tokio::spawn(async move {
+        inline_sends(&mut ctx);
+        if let Some(input) = ctx.initial.take() {
+            ctx.initial = Some(inline_images(input).await);
+        }
         for p in crate::git::ensure_repos_with_proxy(
             &ctx.cwd,
             &ctx.hub_url,
@@ -192,5 +248,66 @@ pub fn session_base(agent: AgentKind, cwd: &std::path::Path) -> std::path::PathB
     match agent {
         AgentKind::Claude => claude::session_base(cwd),
         AgentKind::Antigravity => antigravity::store_dir(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_uploaded_image_reaches_the_agent_as_an_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a]).unwrap();
+        let path = png.to_string_lossy().to_string();
+        let missing = dir.path().join("gone.png").to_string_lossy().to_string();
+        let input = vec![
+            InputPart::File {
+                name: "shot.png".into(),
+                path: path.clone(),
+                size: 6,
+                media_type: Some("image/png".into()),
+            },
+            InputPart::File {
+                name: "notes.txt".into(),
+                path: path.clone(),
+                size: 6,
+                media_type: Some("text/plain".into()),
+            },
+            InputPart::File {
+                name: "gone.png".into(),
+                path: missing.clone(),
+                size: 6,
+                media_type: Some("image/png".into()),
+            },
+            InputPart::Text {
+                text: "what's wrong here?".into(),
+            },
+        ];
+        assert_eq!(
+            inline_images(input).await,
+            vec![
+                InputPart::Image {
+                    media_type: "image/png".into(),
+                    data: "iVBORw0K".into(),
+                },
+                InputPart::File {
+                    name: "notes.txt".into(),
+                    path,
+                    size: 6,
+                    media_type: Some("text/plain".into()),
+                },
+                InputPart::File {
+                    name: "gone.png".into(),
+                    path: missing,
+                    size: 6,
+                    media_type: Some("image/png".into()),
+                },
+                InputPart::Text {
+                    text: "what's wrong here?".into(),
+                },
+            ]
+        );
     }
 }

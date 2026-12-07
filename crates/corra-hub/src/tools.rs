@@ -30,6 +30,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "github.issue.view",
     "github.issue.create",
     "github.issue.comment",
+    "github.repo.create",
 ];
 
 fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> ToolDef {
@@ -235,6 +236,17 @@ fn all_defs() -> Vec<ToolDef> {
             "Comment on an issue.",
             json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
             &["number", "body"],
+        ),
+        tool(
+            "github.repo.create",
+            "Create a GitHub repo and add it to this project, so you can push to it right away. While the machine is awake, the empty repo is cloned into the project folder; the answer says where.",
+            json!({
+                "name": { "type": "string", "description": "The repo's name: letters, digits, '-', '_' and '.'." },
+                "org": { "type": "string", "description": "An organization to create it in. Defaults to the account the hub's GitHub key belongs to." },
+                "description": { "type": "string", "description": "One line shown on GitHub." },
+                "private": { "type": "boolean", "description": "False for a public repo. Defaults to true." }
+            }),
+            &["name"],
         ),
     ]
 }
@@ -606,13 +618,20 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             }
             Ok(json!({ "cancelled": true, "id": id }))
         }
+        "github.repo.create" => crate::github::create_repo(hub, p, &input).await,
         a if a.starts_with("github.") => crate::github::run(hub, p, a, &input).await,
         _ => bail!("unknown tool {action}"),
     }
 }
 
 pub fn info(hub: &Hub) -> Vec<ToolInfo> {
-    let has = |k: &str| hub.secrets.get(k).ok().flatten().is_some();
+    let has = |k: &str| {
+        if k == crate::github_auth::PAT {
+            crate::github_auth::current(hub).is_some()
+        } else {
+            hub.secrets.get(k).ok().flatten().is_some()
+        }
+    };
     let tool = |name: &str, label: &str, about: &str, needs: &[&str], host: Option<&str>| {
         let missing: Vec<&str> = needs.iter().copied().filter(|k| !has(k)).collect();
         ToolInfo {
@@ -629,7 +648,7 @@ pub fn info(hub: &Hub) -> Vec<ToolInfo> {
         tool(
             "github",
             "GitHub",
-            "Clone, push, and work with pull requests, issues and checks. The hub holds the key.",
+            "Clone, push, create repos, and work with pull requests, issues and checks. The hub holds the key.",
             &["github.token"],
             None,
         ),

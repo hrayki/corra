@@ -114,6 +114,7 @@ pub struct Hub {
     pub presence: Mutex<HashMap<u64, Instant>>,
     pub devices: Mutex<HashMap<u64, crate::notify::Device>>,
     pub github_api: Mutex<String>,
+    pub github_auth: crate::github_auth::GithubAuth,
     pub exa_url: Mutex<String>,
     pub exa: crate::exa::ExaCache,
     pub usage: crate::usage::UsageTracker,
@@ -177,6 +178,7 @@ impl Hub {
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
+            github_auth: crate::github_auth::GithubAuth::default(),
             exa_url: Mutex::new(
                 std::env::var("CORRA_EXA_MCP_URL")
                     .unwrap_or_else(|_| crate::exa::DEFAULT_MCP_URL.to_string()),
@@ -603,7 +605,11 @@ impl Hub {
         TRUSTED_ENV
             .iter()
             .filter_map(|(secret, var)| {
-                let v = self.secrets.get(secret).ok().flatten()?;
+                let v = if *secret == crate::github_auth::PAT {
+                    crate::github_auth::current(self)?
+                } else {
+                    self.secrets.get(secret).ok().flatten()?
+                };
                 let v = v.trim().to_string();
                 (!v.is_empty()).then(|| (var.to_string(), v))
             })

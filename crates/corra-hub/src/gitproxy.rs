@@ -244,8 +244,9 @@ async fn handle(
         )));
     }
 
-    let Some(gh) = s.hub.secrets.get("github.token")? else {
-        return Ok(denied("the hub has no GitHub credential yet"));
+    let gh = match crate::github_auth::token(&s.hub).await {
+        Ok(t) => t,
+        Err(e) => return Ok(denied(&format!("{e:#}"))),
     };
 
     let push = if rest == "git-receive-pack" && !trusted {

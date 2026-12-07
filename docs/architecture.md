@@ -85,7 +85,8 @@ in workflows that run only on the default branch or tags.
 Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback,
 and runners reject P-256 CA certificate chains.
 
-Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests, checks, issues, merging),
+Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests, checks, issues, merging, and
+creating a repo, which joins the thread's project at once so its machine can push to it),
 `secret.request`, thread tools scoped to their project, one-shot reminders (`reminders.set`, `reminders.list`,
 `reminders.cancel`), and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight
 to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is
@@ -95,6 +96,18 @@ changes.
 
 A manager project is trusted with everything: its machine gets the hub's own keys, every repo with no push guard,
 merging without asking, and the tools that manage corra. Only the app can turn it on.
+
+Each thread's agent gets a few lines added to its system prompt (`StartSpec.context`, passed as Claude Code's
+`--append-system-prompt` and Antigravity's `_meta.antigravity.systemPrompt.append`): whether its project is a manager
+project, whether pushing to the default branch and merging wait for a yes, and the names of the env vars corra sets,
+never their values.
+
+The hub reaches GitHub with either a token saved in Settings or a GitHub sign-in through an OAuth App's device flow. A
+sign-in's access token lasts eight hours; the hub refreshes it with its refresh token shortly before then or when
+GitHub rejects it, one refresh at a time, and saves the new pair in one write. When the refresh token is refused or
+runs out, Settings asks to sign in again, and the saved token, if any, is used meanwhile. A manager machine's `GH_TOKEN`
+is the access token from when its thread's process started, so it stops working at the next refresh; the thread picks
+up the new one at its next message after a turn.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address.
@@ -138,7 +151,9 @@ The app starts it with the model, effort and permission mode last picked for its
 device; the hub keeps one pick per harness and sends changes to every open app. A model or mode the harness doesn't
 offer falls back to the harness's default. A thread started by an agent gets the pick's model and effort but never its
 permission mode. The composer accepts arbitrary file attachments, and local images referenced by an agent render inline
-in thread markdown.
+in thread markdown. Attachments, screenshots included, upload over HTTP to the thread's machine, waking it if needed,
+before the message goes; the message carries only their paths, and the runner turns an uploaded image back into an
+image for the agent. A paired computer's own threads, sent over its local socket, still carry images in the message.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:

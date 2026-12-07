@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod context;
 pub mod db;
 pub mod downloads;
 pub mod exa;
@@ -6,6 +7,7 @@ pub mod files;
 pub mod find;
 pub mod follow;
 pub mod github;
+pub mod github_auth;
 pub mod gitproxy;
 pub mod hub;
 pub mod import;

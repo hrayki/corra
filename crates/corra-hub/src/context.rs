@@ -1,0 +1,54 @@
+use corra_proto::Project;
+
+use crate::hub::Hub;
+
+pub fn render(p: &Project, env_names: &[&str]) -> String {
+    let mut names: Vec<&str> = vec![];
+    for n in env_names {
+        if !names.contains(n) {
+            names.push(n);
+        }
+    }
+    let role = if p.trusted {
+        "It is a manager project: this machine holds the hub's own keys, and you have the tools that manage corra (projects, machines, credentials, and threads in every project)."
+    } else {
+        "It is not a manager project: this machine reaches only this project's repos and threads, and holds none of the hub's own keys."
+    };
+    let main = match (p.trusted, p.allow_main) {
+        (true, _) => "allowed without asking, in any repo",
+        (false, true) => "allowed without asking, in this project's repos",
+        (false, false) => {
+            "each waits for the user's yes in this thread; other branches push without asking"
+        }
+    };
+    let env = if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    };
+    format!(
+        "Corra runtime for this thread:\n\
+         - Project: {name}. {role}\n\
+         - Pushing to the default branch or a tag, and merging pull requests (allow_main is {allow}): {main}.\n\
+         - Env vars corra sets for you, by name only; read their values from the environment: {env}.\n",
+        name = p.name,
+        allow = if p.allow_main { "on" } else { "off" },
+    )
+}
+
+impl Hub {
+    pub fn given_env(&self, p: &Project) -> Vec<(String, String)> {
+        let mut env = self.project_env(p);
+        if p.trusted {
+            env.extend(self.trusted_env());
+        }
+        env
+    }
+
+    pub fn runtime_context(&self, p: &Project, given: &[(String, String)]) -> String {
+        render(
+            p,
+            &given.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        )
+    }
+}

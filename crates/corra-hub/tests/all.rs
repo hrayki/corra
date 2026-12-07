@@ -54,6 +54,7 @@ mod all {
     mod find;
     mod follow;
     mod fresh_machines;
+    mod github_signin;
     mod history;
     mod kinds;
     mod kit;
@@ -69,6 +70,7 @@ mod all {
     mod reminders;
     mod restart;
     mod retention;
+    mod runtime_context;
     mod schema;
     mod secret;
     mod security;

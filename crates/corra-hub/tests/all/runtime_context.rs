@@ -1,0 +1,70 @@
+use corra_hub::db::Db;
+use corra_hub::hub::{Hub, HubRef, NewProject};
+use corra_hub::providers::Providers;
+use corra_hub::secrets::Secrets;
+
+fn test_hub() -> (tempfile::TempDir, HubRef) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("corra.db")).unwrap();
+    let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
+    let hub = Hub::new(
+        db,
+        Providers::new("http://127.0.0.1".into()),
+        secrets,
+        dir.path().to_path_buf(),
+    );
+    (dir, hub)
+}
+
+#[tokio::test]
+async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
+    let (_dir, hub) = test_hub();
+    let stripe = hub
+        .save_env(None, "Stripe test", "STRIPE_KEY", Some("sk_test_value_1"))
+        .unwrap();
+    hub.secrets.set("github.token", "ghp_value_2").unwrap();
+    hub.secrets.set("modal.token_id", "ak-value-3").unwrap();
+    hub.secrets.set("modal.token_secret", "as-value-4").unwrap();
+    let web = hub
+        .create_project(NewProject {
+            name: "web".into(),
+            provider: Some("modal".into()),
+            env: vec![stripe.key.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let ops = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("modal".into()),
+            env: vec![stripe.key.clone()],
+            allow_main: true,
+            trusted: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let normal = hub.runtime_context(&web, &hub.given_env(&web));
+    assert_eq!(
+        normal,
+        "Corra runtime for this thread:\n\
+         - Project: web. It is not a manager project: this machine reaches only this project's repos and threads, and holds none of the hub's own keys.\n\
+         - Pushing to the default branch or a tag, and merging pull requests (allow_main is off): each waits for the user's yes in this thread; other branches push without asking.\n\
+         - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
+    );
+
+    let manager = hub.runtime_context(&ops, &hub.given_env(&ops));
+    assert_eq!(
+        manager,
+        "Corra runtime for this thread:\n\
+         - Project: ops. It is a manager project: this machine holds the hub's own keys, and you have the tools that manage corra (projects, machines, credentials, and threads in every project).\n\
+         - Pushing to the default branch or a tag, and merging pull requests (allow_main is on): allowed without asking, in any repo.\n\
+         - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY, GH_TOKEN, MODAL_TOKEN_ID, MODAL_TOKEN_SECRET.\n"
+    );
+
+    for text in [&normal, &manager] {
+        for value in ["sk_test_value_1", "ghp_value_2", "ak-value-3", "as-value-4"] {
+            assert!(!text.contains(value), "{value} leaked into {text}");
+        }
+    }
+}

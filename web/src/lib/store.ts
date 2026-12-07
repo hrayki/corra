@@ -1,4 +1,5 @@
 import { batch, createSignal } from 'solid-js'
+import type { GithubSignIn } from '../proto/GithubSignIn'
 import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
 import { createStore, produce, reconcile } from 'solid-js/store'
@@ -70,6 +71,7 @@ type State = {
   working: Record<string, { agents: number; commands: number; since?: number }>
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
+  github: GithubSignIn | null
   settings: Record<string, unknown>
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
@@ -96,6 +98,7 @@ const [state, setState] = createStore<State>({
   working: {},
   sent: {},
   hubUpdate: null,
+  github: null,
   settings: {},
   picks: {},
   providers: [],
@@ -156,16 +159,28 @@ function isLocalProject(id: string): boolean {
   return !!(localMachineId && p?.default_machine === localMachineId)
 }
 
-function dispatchCall<T = unknown>(c: AppCall): Promise<T> {
-  const d = desktop()
-  const target = pickTransport(c, {
+function transportFor(c: AppCall) {
+  return pickTransport(c, {
     hubConnected: !!conn && state.conn === 'open',
-    localConnected: !!d && localConnected(),
+    localConnected: !!desktop() && localConnected(),
     localMachineId,
     localProjectId,
     isLocalThread,
     isLocalProject,
   })
+}
+
+export async function github(op: 'github_auth' | 'github_sign_in' | 'github_cancel_sign_in' | 'github_sign_out') {
+  setState('github', await call<GithubSignIn>({ op }))
+}
+
+export function sendsLocally(thread: string): boolean {
+  return transportFor({ op: 'send', thread, input: [], queue: false }) === 'local'
+}
+
+function dispatchCall<T = unknown>(c: AppCall): Promise<T> {
+  const d = desktop()
+  const target = transportFor(c)
   if (target === 'local' && d) {
     return d.local.call<T>(c)
   }
@@ -598,6 +613,9 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
       break
     case 'hub_update':
       setState('hubUpdate', { version: m.version ?? undefined, changes: m.changes ?? undefined })
+      break
+    case 'github_auth':
+      setState('github', m.auth)
       break
     case 'queue':
       setState('queues', m.thread, m.items)

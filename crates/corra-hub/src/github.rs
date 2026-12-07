@@ -2,71 +2,68 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
 use serde_json::{Value, json};
 
-use crate::hub::HubRef;
+use crate::hub::{Hub, HubRef};
 
-pub struct Gh<'a> {
-    hub: &'a HubRef,
-    token: String,
-    pub repo: String,
+pub struct Api<'a> {
+    hub: &'a Hub,
+    token: std::sync::Mutex<String>,
 }
 
-impl<'a> Gh<'a> {
-    pub fn new(hub: &'a HubRef, project: &Project, input: &Value) -> Result<Self> {
-        let token = hub.secrets.get("github.token")?.ok_or_else(|| {
-            anyhow!("the hub has no GitHub credential yet; add github.token in Settings")
-        })?;
-        let repos: Vec<&str> = project
-            .repos
-            .iter()
-            .filter_map(|r| r.github.as_deref())
-            .collect();
-        let repo = match input["repo"].as_str() {
-            Some(want) => repos
-                .iter()
-                .find(|r| {
-                    r.eq_ignore_ascii_case(want)
-                        || r.rsplit('/')
-                            .next()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(want))
-                })
-                .map(|r| r.to_string())
-                .ok_or_else(|| {
-                    anyhow!(
-                        "{want} isn't one of this project's repos ({})",
-                        repos.join(", ")
-                    )
-                })?,
-            None => match repos.as_slice() {
-                [one] => one.to_string(),
-                [] => bail!("this project has no GitHub repos"),
-                many => bail!("say which repo: {}", many.join(", ")),
-            },
-        };
-        Ok(Gh { hub, token, repo })
+impl<'a> Api<'a> {
+    pub async fn new(hub: &'a Hub) -> Result<Self> {
+        Ok(Api {
+            hub,
+            token: std::sync::Mutex::new(crate::github_auth::token(hub).await?),
+        })
     }
 
-    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let url = if path.starts_with("https://") {
+    fn url(&self, path: &str) -> String {
+        if path.starts_with("https://") || path.starts_with("http://") {
             path.to_string()
         } else {
-            format!(
-                "{}/repos/{}{}",
-                self.hub.github_api.lock().unwrap(),
-                self.repo,
-                path
-            )
-        };
-        self.hub
-            .http
-            .request(method, url)
-            .bearer_auth(&self.token)
-            .header("user-agent", "corra")
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
+            format!("{}{path}", self.hub.github_api.lock().unwrap())
+        }
     }
 
-    async fn send(&self, rb: reqwest::RequestBuilder) -> Result<Value> {
-        let r = rb.send().await?;
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response> {
+        let build = |token: &str| {
+            let rb = self
+                .hub
+                .http
+                .request(method.clone(), self.url(path))
+                .bearer_auth(token)
+                .header("user-agent", "corra")
+                .header("accept", "application/vnd.github+json")
+                .header("x-github-api-version", "2022-11-28");
+            match body {
+                Some(b) => rb.json(b),
+                None => rb,
+            }
+        };
+        let token = self.token.lock().unwrap().clone();
+        let r = build(&token).send().await?;
+        if r.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(r);
+        }
+        let Some(fresh) = crate::github_auth::token_after_rejected(self.hub, &token).await else {
+            return Ok(r);
+        };
+        *self.token.lock().unwrap() = fresh.clone();
+        Ok(build(&fresh).send().await?)
+    }
+
+    pub async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        let r = self.request(method, path, body).await?;
         let status = r.status();
         let text = r.text().await?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
@@ -84,27 +81,8 @@ impl<'a> Gh<'a> {
         Ok(v)
     }
 
-    pub async fn get(&self, path: &str) -> Result<Value> {
-        self.send(self.req(reqwest::Method::GET, path)).await
-    }
-
-    pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
-        self.send(self.req(reqwest::Method::POST, path).json(&body))
-            .await
-    }
-
-    pub async fn patch(&self, path: &str, body: Value) -> Result<Value> {
-        self.send(self.req(reqwest::Method::PATCH, path).json(&body))
-            .await
-    }
-
-    pub async fn put(&self, path: &str, body: Value) -> Result<Value> {
-        self.send(self.req(reqwest::Method::PUT, path).json(&body))
-            .await
-    }
-
     pub async fn text(&self, path: &str) -> Result<String> {
-        let r = self.req(reqwest::Method::GET, path).send().await?;
+        let r = self.request(reqwest::Method::GET, path, None).await?;
         if !r.status().is_success() {
             bail!("GitHub answered {}", r.status());
         }
@@ -112,12 +90,161 @@ impl<'a> Gh<'a> {
     }
 }
 
+pub struct Gh<'a> {
+    api: Api<'a>,
+    pub repo: String,
+}
+
+impl<'a> Gh<'a> {
+    pub async fn new(hub: &'a Hub, project: &Project, input: &Value) -> Result<Self> {
+        let repo = pick_repo(project, input)?;
+        Ok(Gh {
+            api: Api::new(hub).await?,
+            repo,
+        })
+    }
+
+    fn path(&self, path: &str) -> String {
+        if path.starts_with("https://") {
+            path.to_string()
+        } else {
+            format!("/repos/{}{path}", self.repo)
+        }
+    }
+
+    pub async fn get(&self, path: &str) -> Result<Value> {
+        self.api
+            .call(reqwest::Method::GET, &self.path(path), None)
+            .await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
+        self.api
+            .call(reqwest::Method::POST, &self.path(path), Some(&body))
+            .await
+    }
+
+    pub async fn patch(&self, path: &str, body: Value) -> Result<Value> {
+        self.api
+            .call(reqwest::Method::PATCH, &self.path(path), Some(&body))
+            .await
+    }
+
+    pub async fn put(&self, path: &str, body: Value) -> Result<Value> {
+        self.api
+            .call(reqwest::Method::PUT, &self.path(path), Some(&body))
+            .await
+    }
+
+    pub async fn text(&self, path: &str) -> Result<String> {
+        self.api.text(&self.path(path)).await
+    }
+}
+
+fn pick_repo(project: &Project, input: &Value) -> Result<String> {
+    let repos: Vec<&str> = project
+        .repos
+        .iter()
+        .filter_map(|r| r.github.as_deref())
+        .collect();
+    Ok(match input["repo"].as_str() {
+        Some(want) => repos
+            .iter()
+            .find(|r| {
+                r.eq_ignore_ascii_case(want)
+                    || r.rsplit('/')
+                        .next()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(want))
+            })
+            .map(|r| r.to_string())
+            .ok_or_else(|| {
+                anyhow!(
+                    "{want} isn't one of this project's repos ({})",
+                    repos.join(", ")
+                )
+            })?,
+        None => match repos.as_slice() {
+            [one] => one.to_string(),
+            [] => bail!("this project has no GitHub repos"),
+            many => bail!("say which repo: {}", many.join(", ")),
+        },
+    })
+}
+
+fn repo_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+pub async fn create_repo(hub: &HubRef, project: &Project, input: &Value) -> Result<Value> {
+    let name = text(input, "name")?.trim().to_string();
+    if !repo_name(&name) {
+        bail!("a repo name may use letters, digits, '-', '_' and '.'");
+    }
+    if let Some(r) = project
+        .repos
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(&name))
+    {
+        bail!(
+            "this project already has a repo called {} ({})",
+            r.name,
+            r.github.as_deref().unwrap_or("not on GitHub")
+        );
+    }
+    let org = input["org"]
+        .as_str()
+        .map(str::trim)
+        .filter(|o| !o.is_empty());
+    let mut body = json!({ "name": name, "private": input["private"].as_bool().unwrap_or(true) });
+    if let Some(d) = input["description"].as_str() {
+        body["description"] = json!(d);
+    }
+    let path = match org {
+        Some(o) => format!("/orgs/{}/repos", path_part(o)),
+        None => "/user/repos".to_string(),
+    };
+    let api = Api::new(hub).await?;
+    let made = api.call(reqwest::Method::POST, &path, Some(&body)).await?;
+    let full = made["full_name"]
+        .as_str()
+        .ok_or_else(|| anyhow!("GitHub didn't say what the new repo is called"))?
+        .to_string();
+    let (p, attached) = hub.attach_repo(project.id, &full)?;
+    let cloned = match attached {
+        Some(m) => match crate::kit::prepare(hub, &p, m).await {
+            Ok(()) => Some(format!(
+                "{}/{}",
+                crate::hub::Hub::project_cwd(&p),
+                full.rsplit('/').next().unwrap_or(&full)
+            )),
+            Err(e) => {
+                tracing::warn!(repo = %full, "couldn't clone the new repo: {e:#}");
+                None
+            }
+        },
+        None => None,
+    };
+    Ok(json!({
+        "repo": full,
+        "url": made["html_url"],
+        "private": made["private"],
+        "default_branch": made["default_branch"],
+        "cloned_to": cloned,
+    }))
+}
+
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
 pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Result<Value> {
-    let gh = Gh::new(hub, project, input)?;
+    let gh = Gh::new(hub, project, input).await?;
     let n = num(input, "number")?;
     let pr = gh.get(&format!("/pulls/{n}")).await?;
     if pr["merged_at"].is_string() {
@@ -173,7 +300,7 @@ fn text(input: &Value, key: &str) -> Result<String> {
 }
 
 pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -> Result<Value> {
-    let gh = Gh::new(hub, project, input)?;
+    let gh = Gh::new(hub, project, input).await?;
     match action {
         "github.pr.list" => {
             let state = input["state"].as_str().unwrap_or("open");
@@ -424,7 +551,7 @@ pub async fn branch_pr(
         Some(r) => json!({ "repo": r }),
         None => json!({}),
     };
-    let Ok(gh) = Gh::new(hub, project, &input) else {
+    let Ok(gh) = Gh::new(hub, project, &input).await else {
         return Ok(Value::Null);
     };
     let cache_key = (gh.repo.clone(), branch.to_string());
@@ -475,24 +602,15 @@ pub async fn branch_pr(
 }
 
 pub async fn list_repos(hub: &HubRef) -> Result<Value> {
-    let token = hub
-        .secrets
-        .get("github.token")?
-        .ok_or_else(|| anyhow::anyhow!("add github.token in Settings → Credentials first"))?;
+    let api = Api::new(hub).await?;
     let mut out = vec![];
     for page in 1..=5 {
-        let v: Value = hub
-            .http
-            .get(format!(
-                "https://api.github.com/user/repos?per_page=100&sort=pushed&page={page}"
-            ))
-            .bearer_auth(token.trim())
-            .header("user-agent", "corra")
-            .header("accept", "application/vnd.github+json")
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+        let v = api
+            .call(
+                reqwest::Method::GET,
+                &format!("/user/repos?per_page=100&sort=pushed&page={page}"),
+                None,
+            )
             .await?;
         let Some(list) = v.as_array() else { break };
         for r in list {
