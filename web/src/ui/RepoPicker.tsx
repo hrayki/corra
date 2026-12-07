@@ -19,7 +19,13 @@ export function listRepos(): Promise<RepoRow[]> {
   return cached
 }
 
-export function RepoPicker(props: { value?: string; placeholder?: string; exclude?: string[]; onPick: (repo: string) => void }) {
+export function RepoPicker(props: {
+  value?: string
+  placeholder?: string
+  exclude?: string[]
+  compact?: boolean
+  onPick: (repo: string) => void
+}) {
   const [open, setOpen] = createSignal(false)
   const [q, setQ] = createSignal('')
   const [repos, setRepos] = createSignal<RepoRow[] | null>(null)
@@ -54,7 +60,7 @@ export function RepoPicker(props: { value?: string; placeholder?: string; exclud
   onMount(() => document.addEventListener('pointerdown', onDoc, true))
   onCleanup(() => document.removeEventListener('pointerdown', onDoc, true))
   return (
-    <div ref={box} class="relative w-full sm:max-w-md">
+    <div ref={box} class={`relative ${props.compact ? 'w-56 max-w-full' : 'w-full sm:max-w-md'}`}>
       <button
         type="button"
         class="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-left text-[13px] hover:border-faint"
@@ -70,7 +76,9 @@ export function RepoPicker(props: { value?: string; placeholder?: string; exclud
         <ChevronDown size={14} class="shrink-0 text-faint" />
       </button>
       <Show when={open()}>
-        <div class="absolute top-9 right-0 left-0 z-30 overflow-hidden rounded-xl border border-line bg-raised shadow-[var(--shadow)]">
+        <div
+          class={`absolute top-9 right-0 z-30 overflow-hidden rounded-xl border border-line bg-raised shadow-[var(--shadow)] ${props.compact ? 'w-80 max-w-[calc(100vw-2rem)]' : 'left-0'}`}
+        >
           <label class="flex h-10 items-center gap-2 border-b border-line px-3 text-mute">
             <Search size={14} />
             <input

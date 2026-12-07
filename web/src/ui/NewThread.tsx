@@ -303,7 +303,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
                 <a class="text-[13px] underline decoration-line underline-offset-4" href="#/new-project">
                   New project
                 </a>
-                <a class="text-[13px] underline decoration-line underline-offset-4" href="#/settings">
+                <a class="text-[13px] underline decoration-line underline-offset-4" href="#/settings/machines">
                   Pair a computer
                 </a>
               </div>

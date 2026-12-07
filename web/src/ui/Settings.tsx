@@ -1,95 +1,131 @@
-import { For, Show, createMemo, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, type JSX } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
+import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
+import KeyRound from 'lucide-solid/icons/key-round'
+import Cpu from 'lucide-solid/icons/cpu'
+import Server from 'lucide-solid/icons/server'
 import { state } from '../lib/store'
-import { AppTab } from './settings/AppTab'
-import { SecretsTab } from './settings/SecretsTab'
-import { MachinesTab } from './settings/MachinesTab'
+import { route } from '../lib/route'
+import { GeneralPage } from './settings/GeneralPage'
+import { KeysPage } from './settings/KeysPage'
+import { MachinesPage } from './settings/MachinesPage'
+import { HubPage } from './settings/HubPage'
 
-const LEGACY_TAB: Record<string, string> = {
-  general: 'app',
-  devices: 'app',
-  keys: 'secrets',
-  providers: 'secrets',
-  tools: 'secrets',
-  env: 'secrets',
-  setup: 'secrets',
+type PageKey = 'general' | 'keys' | 'machines' | 'hub'
+
+const SAVED = 'corra_settings_page'
+
+const ALIASES: Record<string, PageKey> = {
+  general: 'general',
+  app: 'general',
+  keys: 'keys',
+  secrets: 'keys',
+  tools: 'keys',
+  env: 'keys',
   machines: 'machines',
-  data: 'machines',
-}
-
-function normalizeTab(saved: string | null): string {
-  if (!saved) return 'app'
-  return LEGACY_TAB[saved] ?? (saved === 'app' || saved === 'secrets' || saved === 'machines' ? saved : 'app')
+  providers: 'machines',
+  setup: 'machines',
+  hub: 'hub',
+  devices: 'hub',
+  data: 'hub',
 }
 
 export function Settings() {
   const hubUp = () => state.conn === 'open'
   const pages = createMemo(() => {
-    const all: { key: string; label: string; show: boolean }[] = [
-      { key: 'app', label: 'App', show: true },
-      { key: 'secrets', label: 'Secrets & Setup', show: hubUp() },
-      { key: 'machines', label: 'Machines & Data', show: true },
+    const all: { key: PageKey; label: string; icon: (p: { size: number }) => JSX.Element; show: boolean; dot?: boolean }[] = [
+      { key: 'general', label: 'General', icon: SlidersHorizontal, show: true },
+      { key: 'keys', label: 'Keys', icon: KeyRound, show: hubUp() },
+      { key: 'machines', label: 'Machines', icon: Cpu, show: true },
+      { key: 'hub', label: 'Hub', icon: Server, show: hubUp(), dot: !!state.hubUpdate?.version },
     ]
     return all.filter((p) => p.show)
   })
-  const [page, setPageRaw] = createSignal(normalizeTab(localStorage.getItem('corra_settings_page')))
-  const setPage = (k: string) => {
-    setPageRaw(k)
-    localStorage.setItem('corra_settings_page', k)
+  const wanted = (): PageKey => {
+    const r = route()
+    const asked = r.kind === 'settings' ? r.page : undefined
+    return ALIASES[asked ?? ''] ?? ALIASES[localStorage.getItem(SAVED) ?? ''] ?? 'general'
   }
-  const on = () => (pages().some((p) => p.key === page()) ? page() : 'app')
+  const on = () => (pages().some((p) => p.key === wanted()) ? wanted() : 'general')
+  createEffect(() => {
+    const r = route()
+    if (r.kind === 'settings' && r.page && ALIASES[r.page]) localStorage.setItem(SAVED, ALIASES[r.page])
+  })
+  const go = (k: PageKey) => location.replace(`#/settings/${k}`)
+  const link = (k: PageKey) => (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
+    e.preventDefault()
+    go(k)
+  }
   return (
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex max-w-4xl gap-10 px-4 pt-4 pb-16 sm:px-6 md:pt-10">
         <nav class="sticky top-10 hidden w-44 shrink-0 self-start md:block" aria-label="Settings">
-          <h1 class="mb-4 px-2.5 text-[20px] font-semibold tracking-tight">Settings</h1>
-          <For each={pages()}>
-            {(p) => (
-              <button
-                class="flex h-8 w-full items-center rounded-lg px-2.5 text-left text-[13px]"
-                classList={{
-                  'bg-ink/[0.06] font-medium text-ink': on() === p.key,
-                  'text-mute hover:bg-ink/[0.04] hover:text-ink': on() !== p.key,
-                }}
-                aria-current={on() === p.key ? 'page' : undefined}
-                onClick={() => setPage(p.key)}
-              >
-                {p.label}
-              </button>
-            )}
-          </For>
+          <div class="mb-3 px-2.5 text-[13px] font-medium text-mute">Settings</div>
+          <div class="space-y-0.5">
+            <For each={pages()}>
+              {(p) => (
+                <a
+                  href={`#/settings/${p.key}`}
+                  class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13.5px]"
+                  classList={{
+                    'bg-ink/[0.06] font-medium text-ink': on() === p.key,
+                    'text-mute hover:bg-ink/[0.04] hover:text-ink': on() !== p.key,
+                  }}
+                  aria-current={on() === p.key ? 'page' : undefined}
+                  onClick={link(p.key)}
+                >
+                  <span classList={{ 'text-accent': on() === p.key }}>
+                    <p.icon size={16} />
+                  </span>
+                  <span class="flex-1">{p.label}</span>
+                  <Show when={p.dot}>
+                    <span class="size-1.5 rounded-full bg-accent" title="A new version is ready" />
+                  </Show>
+                </a>
+              )}
+            </For>
+          </div>
         </nav>
-        <div class="min-w-0 flex-1 md:max-w-2xl md:pt-[46px]">
-          <div class="mb-4 flex items-center gap-2 md:hidden">
+        <div class="min-w-0 flex-1 md:max-w-2xl">
+          <div class="mb-3 flex items-center gap-2 md:hidden">
             <a href="#/" aria-label="Back" class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5">
               <ArrowLeft size={18} />
             </a>
-            <h1 class="text-[20px] font-semibold tracking-tight">Settings</h1>
+            <span class="text-[15px] font-semibold tracking-tight">Settings</span>
           </div>
           <div class="-mx-4 mb-6 flex gap-1 overflow-x-auto px-4 md:hidden">
             <For each={pages()}>
               {(p) => (
-                <button
-                  class="h-9 shrink-0 rounded-lg px-3 text-[13px] whitespace-nowrap"
+                <a
+                  href={`#/settings/${p.key}`}
+                  class="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[13px] whitespace-nowrap"
                   classList={{ 'bg-ink/[0.07] font-medium text-ink': on() === p.key, 'text-mute': on() !== p.key }}
-                  onClick={() => setPage(p.key)}
+                  aria-current={on() === p.key ? 'page' : undefined}
+                  onClick={link(p.key)}
                 >
                   {p.label}
-                </button>
+                  <Show when={p.dot}>
+                    <span class="size-1.5 rounded-full bg-accent" />
+                  </Show>
+                </a>
               )}
             </For>
           </div>
-          <div class="space-y-10">
-            <Show when={on() === 'app'}>
-              <AppTab />
-            </Show>
-            <Show when={on() === 'secrets'}>
-              <SecretsTab />
-            </Show>
-            <Show when={on() === 'machines'}>
-              <MachinesTab />
-            </Show>
-          </div>
+          <Switch>
+            <Match when={on() === 'general'}>
+              <GeneralPage />
+            </Match>
+            <Match when={on() === 'keys'}>
+              <KeysPage />
+            </Match>
+            <Match when={on() === 'machines'}>
+              <MachinesPage />
+            </Match>
+            <Match when={on() === 'hub'}>
+              <HubPage />
+            </Match>
+          </Switch>
         </div>
       </div>
     </div>

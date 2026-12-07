@@ -197,8 +197,10 @@ export const statusWord: Record<Shown, string> = {
   error: 'Failed',
 }
 
+export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
+
 type BtnProps = {
-  kind?: 'primary' | 'plain' | 'ghost' | 'danger'
+  kind?: BtnKind
   type?: 'button' | 'submit'
   small?: boolean
   disabled?: boolean
@@ -224,6 +226,7 @@ export function Btn(props: BtnProps) {
         'border border-line bg-raised hover:border-faint': kind() === 'plain',
         'text-mute hover:bg-ink/5 hover:text-ink': kind() === 'ghost',
         'border border-bad/40 text-bad hover:bg-bad/10': kind() === 'danger',
+        'text-bad hover:bg-bad/10': kind() === 'danger-ghost',
       }}
     >
       {props.children}

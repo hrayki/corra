@@ -27,9 +27,9 @@ export function NewProject() {
       const m = (e as Error).message
       setReposError(
         /401|Bad credentials/i.test(m)
-          ? 'GitHub refused the hub’s key. Replace the GitHub key in Settings → Secrets & Setup.'
+          ? 'GitHub refused the hub’s key. Replace the GitHub key in Settings → Keys.'
           : /no GitHub credential|github\.token/i.test(m)
-            ? 'The hub has no GitHub key yet. Add one in Settings → Secrets & Setup.'
+            ? 'The hub has no GitHub key yet. Add one in Settings → Keys.'
             : `Couldn't list your GitHub repos: ${m}`,
       )
       return []

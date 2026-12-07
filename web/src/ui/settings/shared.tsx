@@ -1,30 +1,181 @@
-import { Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
+import { For, Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
+import Plus from 'lucide-solid/icons/plus'
 import { call, state } from '../../lib/store'
 import { refreshCatalog } from '../../lib/catalog'
-import { Btn, IconBtn, inputClass } from '../bits'
+import { Btn, IconBtn, inputClass, type BtnKind } from '../bits'
 
-export function Section(props: { title: string; hint?: string; children: JSX.Element }) {
+export function Page(props: { title: string; subtitle: string; action?: JSX.Element; children: JSX.Element }) {
+  return (
+    <div>
+      <header class="mb-8 flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div class="min-w-0 flex-1 basis-56">
+          <h1 class="text-[20px] font-semibold tracking-tight">{props.title}</h1>
+          <p class="mt-1 text-[13.5px] text-mute">{props.subtitle}</p>
+        </div>
+        {props.action}
+      </header>
+      <div class="space-y-9">{props.children}</div>
+    </div>
+  )
+}
+
+export function Section(props: { title: string; hint?: JSX.Element; note?: JSX.Element; children: JSX.Element }) {
   return (
     <section>
-      <h2 class="text-[14px] font-semibold">{props.title}</h2>
-      <Show when={props.hint}>
-        <p class="mt-0.5 text-[13px] text-mute">{props.hint}</p>
+      <h2 class="mb-2.5 flex flex-wrap items-baseline gap-x-2.5 px-1 text-[13.5px] font-semibold">
+        {props.title}
+        <Show when={props.hint}>
+          <span class="text-[12.5px] font-normal text-mute">{props.hint}</span>
+        </Show>
+      </h2>
+      {props.children}
+      <Show when={props.note}>
+        <p class="mt-2 px-1 text-[12.5px] text-mute">{props.note}</p>
       </Show>
-      <div class="mt-3">{props.children}</div>
     </section>
   )
 }
 
 export function Card(props: { children: JSX.Element }) {
-  return <div class="divide-y divide-line overflow-hidden rounded-xl border border-line">{props.children}</div>
+  return (
+    <div class="divide-y divide-line rounded-xl border border-line bg-raised [&>*:first-child]:rounded-t-[11px] [&>*:last-child]:rounded-b-[11px]">
+      {props.children}
+    </div>
+  )
 }
 
-export function Status(props: { ok: boolean; text: string }) {
+export function IconBox(props: { children: JSX.Element; tone?: 'accent' | 'warn' }) {
   return (
-    <span class="inline-flex items-center gap-1.5 text-[12px]" classList={{ 'text-ok': props.ok, 'text-mute': !props.ok }}>
-      <span class="size-1.5 rounded-full" classList={{ 'bg-ok': props.ok, 'bg-faint': !props.ok }} />
-      {props.text}
+    <span
+      class="flex size-8 shrink-0 items-center justify-center rounded-lg"
+      classList={{
+        'bg-ink/[0.05] text-mute': !props.tone,
+        'bg-accent/10 text-accent': props.tone === 'accent',
+        'bg-warn/10 text-warn': props.tone === 'warn',
+      }}
+    >
+      {props.children}
     </span>
+  )
+}
+
+export function Row(props: {
+  icon?: JSX.Element
+  title: JSX.Element
+  detail?: JSX.Element
+  children?: JSX.Element
+  inset?: boolean
+  indent?: boolean
+  wide?: boolean
+}) {
+  return (
+    <div
+      class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
+      classList={{ 'bg-panel': props.inset, 'sm:pl-[60px]': props.indent }}
+    >
+      <div class="flex min-w-0 flex-1 items-center gap-3" classList={{ 'basis-52': !props.wide, 'basis-full sm:basis-52': props.wide }}>
+        {props.icon}
+        <div class="min-w-0 flex-1">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13.5px] font-medium">{props.title}</div>
+          <Show when={props.detail}>
+            <div class="text-[12.5px] text-mute">{props.detail}</div>
+          </Show>
+        </div>
+      </div>
+      <Show when={props.children}>
+        <div class="flex shrink-0 flex-wrap items-center gap-2 text-[13px] max-sm:ml-auto">{props.children}</div>
+      </Show>
+    </div>
+  )
+}
+
+export function AddRow(props: { label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      class="flex w-full items-center gap-2 px-4 py-3 text-left text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink disabled:opacity-40 max-md:min-h-12"
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <Plus size={15} />
+      {props.label}
+    </button>
+  )
+}
+
+export type Tone = 'ok' | 'warn' | 'bad' | 'accent' | 'off'
+
+export function Dot(props: { tone: Tone; text: JSX.Element }) {
+  return (
+    <span class="inline-flex min-w-0 items-start gap-1.5 text-[12.5px] font-normal text-mute">
+      <span
+        class="mt-[6.5px] size-1.5 shrink-0 rounded-full"
+        classList={{
+          'bg-ok': props.tone === 'ok',
+          'bg-warn': props.tone === 'warn',
+          'bg-bad': props.tone === 'bad',
+          'bg-accent': props.tone === 'accent',
+          'border border-faint': props.tone === 'off',
+        }}
+      />
+      <span classList={{ 'text-bad': props.tone === 'bad' }}>{props.text}</span>
+    </span>
+  )
+}
+
+export function Toggle(props: { on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.on}
+      aria-label={props.label}
+      disabled={props.disabled}
+      class="relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40"
+      classList={{ 'bg-accent': props.on, 'bg-ink/20': !props.on }}
+      onClick={() => props.onChange(!props.on)}
+    >
+      <span
+        class="absolute left-0.5 size-5 rounded-full bg-white shadow-sm transition-transform duration-150 motion-reduce:transition-none"
+        classList={{ 'translate-x-4': props.on }}
+      />
+    </button>
+  )
+}
+
+export function Segmented<T extends string | boolean>(props: {
+  label: string
+  value: T
+  options: { value: T; label: string }[]
+  onChange: (v: T) => void
+}) {
+  return (
+    <div role="group" aria-label={props.label} class="inline-flex max-w-full flex-wrap rounded-lg bg-panel p-0.5 ring-1 ring-line/80">
+      <For each={props.options}>
+        {(o) => (
+          <button
+            type="button"
+            class="h-7 rounded-md px-3 text-[13px]"
+            classList={{
+              'bg-raised font-medium text-ink shadow-sm ring-1 ring-ink/[0.08]': props.value === o.value,
+              'text-mute hover:text-ink': props.value !== o.value,
+            }}
+            aria-pressed={props.value === o.value}
+            onClick={() => props.onChange(o.value)}
+          >
+            {o.label}
+          </button>
+        )}
+      </For>
+    </div>
+  )
+}
+
+export function Problem(props: { text: string }) {
+  return (
+    <Show when={props.text}>
+      <p class="mt-2 px-1 text-[12.5px] text-bad">{props.text}</p>
+    </Show>
   )
 }
 
@@ -32,6 +183,7 @@ export function InlineConfirm(props: {
   label: string
   confirmLabel?: string
   danger?: boolean
+  kind?: BtnKind
   disabled?: boolean
   icon?: JSX.Element
   class?: string
@@ -57,7 +209,14 @@ export function InlineConfirm(props: {
         <Show
           when={props.icon}
           fallback={
-            <Btn small kind="ghost" class={props.class} title={props.title} disabled={props.disabled} onClick={() => setAsking(true)}>
+            <Btn
+              small
+              kind={props.kind ?? 'ghost'}
+              class={props.class}
+              title={props.title}
+              disabled={props.disabled}
+              onClick={() => setAsking(true)}
+            >
               {props.label}
             </Btn>
           }
@@ -94,10 +253,16 @@ export const refreshKeys = () => {
   refreshCatalog()
 }
 
-export function KeyRow(props: { name: string; label: string; hint?: string; inset?: boolean }) {
+export function KeyRow(props: { name: string; label: string; hint?: JSX.Element; indent?: boolean; inset?: boolean }) {
   const [open, setOpen] = createSignal(false)
   const [value, setValue] = createSignal('')
   const [error, setError] = createSignal('')
+  const saved = () => hasSecret(props.name)
+  const toggle = () => {
+    setOpen(!open())
+    setValue('')
+    setError('')
+  }
   const save = async () => {
     setError('')
     try {
@@ -113,39 +278,28 @@ export function KeyRow(props: { name: string; label: string; hint?: string; inse
     setError('')
     try {
       await call({ op: 'delete_secret', name: props.name })
+      setOpen(false)
       refreshKeys()
     } catch (e) {
       setError((e as Error).message)
     }
   }
   return (
-    <div classList={{ 'px-3.5 py-3': !props.inset, 'py-2': props.inset }}>
-      <div class="flex items-start gap-2">
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-baseline gap-x-2">
-            <span class="text-[13px] font-medium">{props.label}</span>
-            <span class="text-[12px]" classList={{ 'text-ok': hasSecret(props.name), 'text-faint': !hasSecret(props.name) }}>
-              {hasSecret(props.name) ? 'Saved' : 'Not set'}
-            </span>
-          </div>
-          <Show when={props.hint}>
-            <div class="mt-0.5 text-[12.5px] text-mute">{props.hint}</div>
-          </Show>
-        </div>
-        <Show when={hasSecret(props.name)}>
-          <InlineConfirm label="Remove" confirmLabel="Remove" danger onConfirm={remove} />
-        </Show>
-        <Btn small onClick={() => (setOpen(!open()), setValue(''))}>
-          {hasSecret(props.name) ? 'Replace' : 'Add'}
+    <>
+      <Row title={props.label} detail={props.hint} indent={props.indent} inset={props.inset}>
+        <Dot tone={saved() ? 'ok' : 'off'} text={saved() ? 'Saved' : 'Not set'} />
+        <Btn small kind={open() ? 'ghost' : 'plain'} class="ml-2 min-w-[4.5rem]" onClick={toggle}>
+          {open() ? 'Cancel' : saved() ? 'Replace' : 'Add'}
         </Btn>
-      </div>
+      </Row>
       <Show when={open()}>
-        <div class="mt-2 flex gap-2">
+        <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3" classList={{ 'sm:pl-[60px]': props.indent }}>
           <input
-            class={`${inputClass} flex-1`}
+            class={`${inputClass} min-w-48 flex-1`}
             type="password"
             autocomplete="off"
             autofocus
+            aria-label={props.label}
             placeholder="Paste the value"
             value={value()}
             onInput={(e) => setValue(e.currentTarget.value)}
@@ -154,11 +308,73 @@ export function KeyRow(props: { name: string; label: string; hint?: string; inse
           <Btn kind="primary" disabled={!value()} onClick={() => void save()}>
             Save
           </Btn>
+          <Show when={saved()}>
+            <InlineConfirm label="Remove" confirmLabel="Remove key" danger kind="danger-ghost" onConfirm={remove} />
+          </Show>
+          <Show when={error()}>
+            <p class="w-full text-[12.5px] text-bad">{error()}</p>
+          </Show>
         </div>
       </Show>
-      <Show when={error()}>
-        <p class="mt-1.5 text-[12.5px] text-bad">{error()}</p>
-      </Show>
-    </div>
+    </>
+  )
+}
+
+const WHOLE = /^[1-9][0-9]*$/
+
+export function DaysField(props: {
+  label: string
+  saved: string
+  invalid: string
+  save: (v: string) => Promise<unknown>
+  onError: (e: string) => void
+}) {
+  const [draft, setDraft] = createSignal<string | null>(null)
+  let seq = 0
+  const shown = () => draft() ?? props.saved
+  const commit = async (v: string) => {
+    if (v && !WHOLE.test(v)) {
+      props.onError(props.invalid)
+      return
+    }
+    props.onError('')
+    const mine = ++seq
+    setDraft(v)
+    try {
+      await props.save(v)
+      if (mine === seq) setDraft(null)
+    } catch (e) {
+      props.onError((e as Error).message)
+    }
+  }
+  const typed = () => {
+    const v = draft()?.trim()
+    if (v === undefined) return
+    if (v === props.saved) setDraft(null)
+    else void commit(v)
+  }
+  const step = (by: number) => {
+    const v = shown().trim()
+    const base = WHOLE.test(v) ? Number(v) : WHOLE.test(props.saved) ? Number(props.saved) : 0
+    const next = base + by
+    void commit(next < 1 ? '' : String(next))
+  }
+  return (
+    <input
+      aria-label={props.label}
+      class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
+      inputmode="numeric"
+      placeholder="never"
+      value={shown()}
+      onInput={(e) => setDraft(e.currentTarget.value)}
+      onBlur={typed}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') typed()
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault()
+          step(e.key === 'ArrowUp' ? 1 : -1)
+        }
+      }}
+    />
   )
 }

@@ -7,13 +7,14 @@ export type Route =
   | { kind: 'import'; machine?: string }
   | { kind: 'project'; id: string }
   | { kind: 'thread'; id: string }
-  | { kind: 'settings' }
+  | { kind: 'settings'; page?: string }
 
 function read(): Route {
   const h = location.hash
   let m = h.match(/^#\/t\/([0-9a-f-]+)/)
   if (m) return { kind: 'thread', id: m[1] }
-  if (h.startsWith('#/settings')) return { kind: 'settings' }
+  m = h.match(/^#\/settings(?:\/([a-z-]+))?/)
+  if (m) return { kind: 'settings', page: m[1] }
   if (h.startsWith('#/new-project')) return { kind: 'new-project' }
   m = h.match(/^#\/import(?:\/([0-9a-f-]+))?/)
   if (m) return { kind: 'import', machine: m[1] }
