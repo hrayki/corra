@@ -6,11 +6,12 @@ import Plus from 'lucide-solid/icons/plus'
 import { backgroundOn, call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, machineWord, seenAgo, type PairingCode } from '../../lib/machines'
+import { createPairingCode, machineWord, projectMachine, seenAgo, type PairingCode } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
+import type { Project } from '../../proto/Project'
 import { Btn, ProviderIcon } from '../bits'
 import { RepoPicker } from '../RepoPicker'
-import { Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
+import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
 
 const code = 'font-mono text-[12px]'
 
@@ -56,6 +57,7 @@ export function MachinesPage() {
         <Problem text={error()} />
       </Show>
       <Machines list={list()} />
+      <Projects />
       <Show when={hubUp()}>
         <Setup />
       </Show>
@@ -291,6 +293,63 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         </Row>
       </Show>
     </>
+  )
+}
+
+function Projects() {
+  const list = createMemo(() =>
+    Object.values(state.projects)
+      .filter((p) => !p.personal)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  )
+  const openThreads = (p: Project) => Object.values(state.threads).filter((t) => t.project === p.id && !t.hidden_at && !t.settled_at).length
+  return (
+    <Section title="Projects" hint="The sidebar shows a project once it has open threads">
+      <Card>
+        <For each={list()} fallback={<p class="px-4 py-3 text-[13px] text-mute">No projects yet.</p>}>
+          {(p) => {
+            const m = () => projectMachine(p)
+            const open = () => openThreads(p)
+            return (
+              <Row
+                icon={
+                  <IconBox>
+                    <ProviderIcon provider={p.provider} size={p.provider === 'modal' ? 13 : 16} />
+                  </IconBox>
+                }
+                title={
+                  <>
+                    <a href={`#/project/${p.id}`} class="min-w-0 truncate underline-offset-2 hover:underline">
+                      {p.name}
+                    </a>
+                    <Show when={m()} fallback={<Dot tone="off" text="No machine yet" />}>
+                      {(mm) => <Dot tone={machineTone(mm())} text={machineWord(mm())} />}
+                    </Show>
+                  </>
+                }
+                detail={
+                  <span class="block truncate">
+                    {paired(p.provider) ? (m()?.name ?? 'Personal computer') : providerLabel(p.provider)}
+                    {' · '}
+                    {open() ? `${open()} open ${open() === 1 ? 'thread' : 'threads'}` : 'No open threads'}
+                  </span>
+                }
+              >
+                <a
+                  href={`#/project/${p.id}`}
+                  class="inline-flex h-7 items-center rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium hover:border-faint"
+                >
+                  Settings
+                </a>
+              </Row>
+            )
+          }}
+        </For>
+        <Show when={state.conn === 'open'}>
+          <AddRow label="New project" onClick={() => (location.hash = '#/new-project')} />
+        </Show>
+      </Card>
+    </Section>
   )
 }
 

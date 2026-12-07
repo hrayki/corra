@@ -81,11 +81,6 @@ export function Sidebar() {
   const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, groupKeyOf))
   const groups = createMemo(() => {
     const byProject = new Map<string, Thread[]>()
-    if (!q().trim()) {
-      for (const p of Object.values(state.projects)) {
-        if (!p.personal) byProject.set(p.name, [])
-      }
-    }
     const byMachine = new Map<string, Thread[]>()
     for (const t of threads()) {
       if (t.pinned_at || t.settled_at) continue
@@ -207,8 +202,7 @@ export function Sidebar() {
         </Show>
         <For each={groups()}>
           {(g) => {
-            const hasRows = () => g.open.length > 0 || g.kind === 'machine'
-            const open = () => hasRows() && !folded()[g.foldKey]
+            const open = () => !folded()[g.foldKey]
             const listed = () => listedOf(g)
             const hidden = () => g.open.length - listed().length
             const p = () => (g.kind === 'project' ? hubProject(g.name) : undefined)
@@ -225,10 +219,9 @@ export function Sidebar() {
                 title={g.name}
                 folded={!open()}
                 activeCollapsed={onProjectPage() || (!open() && g.hasCurrent)}
-                count={hasRows() && !open() ? g.open.length : undefined}
+                count={open() ? undefined : g.open.length}
                 flag={open() ? undefined : g.flag}
-                onFold={hasRows() ? () => setFolded((f) => ({ ...f, [g.foldKey]: !f[g.foldKey] })) : undefined}
-                titleHref={!hasRows() && p() ? `#/project/${p()!.id}` : undefined}
+                onFold={() => setFolded((f) => ({ ...f, [g.foldKey]: !f[g.foldKey] }))}
                 newHref={newHref()}
                 settingsHref={p() ? `#/project/${p()!.id}` : undefined}
                 trusted={!!p()?.trusted}
@@ -372,7 +365,6 @@ function Block(props: {
   activeCollapsed?: boolean
   count?: number
   onFold?: () => void
-  titleHref?: string
   newHref?: string
   settingsHref?: string
   trusted?: boolean
@@ -422,25 +414,14 @@ function Block(props: {
         class="group flex h-9 items-center gap-1.5 pr-1 pl-3 max-md:h-11"
         classList={{ 'border-b border-line/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
       >
-        <Show
-          when={props.titleHref}
-          fallback={
-            <button
-              class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
-              aria-expanded={props.onFold ? !props.folded : undefined}
-              disabled={!props.onFold}
-              onClick={() => props.onFold?.()}
-            >
-              {heading()}
-            </button>
-          }
+        <button
+          class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
+          aria-expanded={props.onFold ? !props.folded : undefined}
+          disabled={!props.onFold}
+          onClick={() => props.onFold?.()}
         >
-          {(href) => (
-            <a href={href()} class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left">
-              {heading()}
-            </a>
-          )}
-        </Show>
+          {heading()}
+        </button>
         <div class="grid min-w-14 shrink-[4] items-center justify-items-end *:col-start-1 *:row-start-1 max-md:min-w-[13px]">
           <Show when={props.side}>
             <div
