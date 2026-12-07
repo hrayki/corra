@@ -305,6 +305,29 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
     let mut box_ws = runner(&addr, &token).await;
     let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
     let mut ws = app(&addr, &me).await;
+    let box_closed = tokio::spawn(async move {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), box_ws.next())
+                .await
+                .expect("the removed machine's runner stayed connected")
+            {
+                Some(Ok(Message::Text(t))) => {
+                    if let Ok(HubMsg::Request { id, .. }) = serde_json::from_str::<HubMsg>(&t) {
+                        let reply = RunnerMsg::Reply {
+                            id,
+                            ok: Some(Value::Null),
+                            err: None,
+                        };
+                        let _ = box_ws
+                            .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+                            .await;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    });
     ask(
         &mut ws,
         1,
@@ -312,16 +335,7 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
     )
     .await
     .unwrap();
-
-    loop {
-        match tokio::time::timeout(Duration::from_secs(5), box_ws.next())
-            .await
-            .expect("the removed machine's runner stayed connected")
-        {
-            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-            Some(Ok(_)) => continue,
-        }
-    }
+    box_closed.await.unwrap();
     let mut req = format!("ws://{addr}/runner").into_client_request().unwrap();
     req.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());

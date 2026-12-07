@@ -12,7 +12,10 @@ use tokio::process::Command;
 use super::child::{JsonlChild, with_output};
 use super::{AgentOut, SessionCmd, SessionCtx, mcp};
 
+#[cfg(not(test))]
 const WAKE_QUIET: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const WAKE_QUIET: Duration = Duration::from_millis(150);
 const WAKE_MID_REPLY: Duration = Duration::from_secs(120);
 const WAKE_TOOL_HOLD: Duration = Duration::from_secs(30 * 60);
 const BYPASS: &str = "bypassPermissions";
@@ -3572,7 +3575,7 @@ mod tests {
             matches!(o, AgentOut::Event(Event::TurnStarted { .. }))
         })
         .await;
-        let early = tokio::time::timeout(WAKE_QUIET + Duration::from_secs(2), async {
+        let early = tokio::time::timeout(WAKE_QUIET + Duration::from_millis(200), async {
             while let Some(o) = rx.recv().await {
                 if ended(&o) {
                     return;
@@ -3586,7 +3589,7 @@ mod tests {
             .await;
         let at = tokio::time::Instant::now();
         let mut out = vec![];
-        tokio::time::timeout(WAKE_QUIET + Duration::from_secs(3), async {
+        tokio::time::timeout(WAKE_QUIET + Duration::from_secs(1), async {
             while let Some(o) = rx.recv().await {
                 let done = ended(&o);
                 out.push(o);
@@ -3597,7 +3600,7 @@ mod tests {
         })
         .await
         .expect("the wake didn't end after its usage update");
-        assert!(at.elapsed() <= WAKE_QUIET + Duration::from_secs(2));
+        assert!(at.elapsed() <= WAKE_QUIET + Duration::from_secs(1));
         assert!(out.iter().any(|o| matches!(o, AgentOut::Event(Event::ItemCompleted { item: Item { body: ItemBody::AgentMessage { text }, .. }, .. }) if text == "The build finished; all green.")));
     }
 

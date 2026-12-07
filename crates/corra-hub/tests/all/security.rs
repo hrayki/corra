@@ -242,9 +242,11 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
 #[tokio::test]
 async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_rightmost_ip() {
     let dir = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("CORRA_TRUST_IP_HEADER", "X-Forwarded-For") };
-    let (url, state, key) = start_hub(dir.path()).await;
-    unsafe { std::env::remove_var("CORRA_TRUST_IP_HEADER") };
+    let (url, state, key) = {
+        let mut env = crate::EnvGuard::lock().await;
+        env.set("CORRA_TRUST_IP_HEADER", "X-Forwarded-For");
+        start_hub(dir.path()).await
+    };
 
     let client = reqwest::Client::new();
     // Spoofing the leftmost X-Forwarded-For IP cannot dodge rate limiting on the rightmost IP
@@ -327,21 +329,25 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
             r#"{"endpoint":"https://example.com"}"#,
         )
         .unwrap();
-    unsafe {
-        std::env::set_var(
+    {
+        let mut env = crate::EnvGuard::lock().await;
+        env.set(
             "CORRA_ACCESS_KEY",
             "a-brand-new-access-key-for-rotation-test",
-        )
-    };
-    corra_hub::auth::load_access_key(&state.hub, &state.auth, dir.path()).unwrap();
-    unsafe { std::env::remove_var("CORRA_ACCESS_KEY") };
+        );
+        corra_hub::auth::load_access_key(&state.hub, &state.auth, dir.path()).unwrap();
+        env.remove("CORRA_ACCESS_KEY");
+    }
     assert!(state.hub.db.kv_keys("push:").unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn body_limits_and_compression_and_streaming_push_guard() {
     let dir = tempfile::tempdir().unwrap();
-    let (url, state, _) = start_hub(dir.path()).await;
+    let (url, state, _) = {
+        let _env = crate::EnvGuard::lock().await;
+        start_hub(dir.path()).await
+    };
     let hub = &state.hub;
 
     let client = reqwest::Client::new();
@@ -383,15 +389,17 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     let fake_bin = dir.path().join("fake-runner");
     let bin_bytes = vec![0x7f; 64 * 1024];
     std::fs::write(&fake_bin, &bin_bytes).unwrap();
-    unsafe { std::env::set_var("CORRA_RUNNER_BIN", &fake_bin) };
-    let bin_res = client
-        .get(format!("{url}/dist/runner"))
-        .bearer_auth(&runner_token)
-        .header("accept-encoding", "gzip")
-        .send()
-        .await
-        .unwrap();
-    unsafe { std::env::remove_var("CORRA_RUNNER_BIN") };
+    let bin_res = {
+        let mut env = crate::EnvGuard::lock().await;
+        env.set("CORRA_RUNNER_BIN", &fake_bin);
+        client
+            .get(format!("{url}/dist/runner"))
+            .bearer_auth(&runner_token)
+            .header("accept-encoding", "gzip")
+            .send()
+            .await
+            .unwrap()
+    };
     assert_eq!(bin_res.status(), StatusCode::OK);
     assert!(
         bin_res.headers().get("content-encoding").is_none(),

@@ -1,0 +1,85 @@
+use std::ffi::{OsStr, OsString};
+use std::sync::OnceLock;
+
+use tokio::sync::{Mutex, MutexGuard};
+
+pub(crate) struct EnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    saved: Vec<(String, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    pub(crate) async fn lock() -> Self {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        Self {
+            _lock: LOCK.get_or_init(|| Mutex::new(())).lock().await,
+            saved: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set(&mut self, key: &str, val: impl AsRef<OsStr>) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+        unsafe { std::env::set_var(key, val) };
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+        unsafe { std::env::remove_var(key) };
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, prev) in self.saved.iter().rev() {
+            match prev {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+}
+
+mod all {
+    mod antigravity;
+    mod approvals;
+    mod deliveries;
+    mod devices;
+    mod downloads;
+    mod env;
+    mod exa;
+    mod find;
+    mod follow;
+    mod fresh_machines;
+    mod history;
+    mod kinds;
+    mod kit;
+    mod lease;
+    mod local_sync;
+    mod locking;
+    mod media;
+    mod merge;
+    mod personal_pc;
+    mod projects;
+    mod push;
+    mod queue;
+    mod reminders;
+    mod restart;
+    mod retention;
+    mod schema;
+    mod secret;
+    mod security;
+    mod signin;
+    mod status;
+    mod strays;
+    mod titles;
+    mod tools_scope;
+    mod update;
+    mod uploads;
+    mod usage;
+    mod wake;
+    mod window;
+}

@@ -109,6 +109,7 @@ fn build(dir: &std::path::Path, status: ProviderStatus) -> (corra_hub::Built, Ar
         nap: tokio::sync::Notify::new(),
     });
     hub.providers.add(fake.clone());
+    hub.providers.set_status_every(Duration::from_millis(50));
     let p = hub
         .create_project(NewProject {
             name: "p".into(),

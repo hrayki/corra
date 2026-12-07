@@ -1,0 +1,46 @@
+use std::ffi::{OsStr, OsString};
+use std::sync::OnceLock;
+
+use tokio::sync::{Mutex, MutexGuard};
+
+pub(crate) struct EnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    saved: Vec<(String, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    pub(crate) async fn lock() -> Self {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        Self {
+            _lock: LOCK.get_or_init(|| Mutex::new(())).lock().await,
+            saved: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set(&mut self, key: &str, val: impl AsRef<OsStr>) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), std::env::var_os(key)));
+        }
+        unsafe { std::env::set_var(key, val) };
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, prev) in self.saved.iter().rev() {
+            match prev {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+}
+
+mod all {
+    mod deliveries;
+    mod local_daemon;
+    mod local_store;
+    #[cfg(target_os = "linux")]
+    mod reaper;
+    mod reliability;
+}

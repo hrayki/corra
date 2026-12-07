@@ -4,6 +4,7 @@ mod modal;
 pub use modal::create_request as modal_create_request;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -216,6 +217,7 @@ pub struct Providers {
     starting: Arc<Mutex<HashSet<MachineId>>>,
     ephemeral_lock: Mutex<()>,
     ephemeral_starting: Mutex<HashMap<MachineId, Arc<tokio::sync::Notify>>>,
+    status_every_ms: AtomicU64,
     pub hub_url: String,
 }
 
@@ -243,6 +245,8 @@ pub async fn await_runner(
 ) -> std::result::Result<(), &'static str> {
     let began = tokio::time::Instant::now();
     let mut checked = began;
+    let every = hub.providers.status_every();
+    let poll = Duration::from_millis(250).min(every);
     loop {
         let up = hub.runner_up.notified();
         tokio::pin!(up);
@@ -253,7 +257,7 @@ pub async fn await_runner(
         if began.elapsed() >= RUNNER_WAIT {
             return Err("the machine didn't connect within 5 minutes");
         }
-        if checked.elapsed() >= STATUS_EVERY {
+        if checked.elapsed() >= every {
             checked = tokio::time::Instant::now();
             match provider.status(hub, r).await {
                 Ok(ProviderStatus::Gone) => {
@@ -265,7 +269,7 @@ pub async fn await_runner(
                 _ => {}
             }
         }
-        let _ = tokio::time::timeout(Duration::from_millis(250), up).await;
+        let _ = tokio::time::timeout(poll, up).await;
     }
 }
 
@@ -298,8 +302,18 @@ impl Providers {
             starting: Arc::default(),
             ephemeral_lock: Mutex::new(()),
             ephemeral_starting: Mutex::new(HashMap::new()),
+            status_every_ms: AtomicU64::new(STATUS_EVERY.as_millis() as u64),
             hub_url,
         }
+    }
+
+    pub fn set_status_every(&self, d: Duration) {
+        self.status_every_ms
+            .store(d.as_millis().max(1) as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn status_every(&self) -> Duration {
+        Duration::from_millis(self.status_every_ms.load(Ordering::Relaxed))
     }
 
     pub fn add(&self, p: Arc<dyn Provider>) {
@@ -785,6 +799,8 @@ impl Providers {
         let _stage = ProjectStageGuard(hub.clone(), p.id);
         hub.set_project_stage(p.id, Some("Waiting for the machine to reconnect…".into()));
         let mut checked: Option<tokio::time::Instant> = None;
+        let every = self.status_every();
+        let poll = Duration::from_millis(250).min(every);
         loop {
             let up = hub.runner_up.notified();
             tokio::pin!(up);
@@ -800,7 +816,7 @@ impl Providers {
                 MachineStatus::Offline => {
                     let quiet = now_ms() - cur.last_seen.unwrap_or(cur.created_at);
                     let overdue = quiet >= crate::lifecycle::LOST_AFTER_MS;
-                    if overdue || checked.is_none_or(|c| c.elapsed() >= STATUS_EVERY) {
+                    if overdue || checked.is_none_or(|c| c.elapsed() >= every) {
                         checked = Some(tokio::time::Instant::now());
                         let gone = crate::lifecycle::provider_gone(hub, provider, &cur).await?;
                         let still = hub
@@ -819,7 +835,7 @@ impl Providers {
                 }
                 _ => return Ok(false),
             }
-            let _ = tokio::time::timeout(Duration::from_millis(250), up).await;
+            let _ = tokio::time::timeout(poll, up).await;
         }
     }
 

@@ -27,7 +27,8 @@ async fn send(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>
 #[tokio::test]
 async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_dropped() {
     let home = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("HOME", home.path()) };
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("HOME", home.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {

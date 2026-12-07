@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 use std::process::Command;
 
 const NAME: &str = "an_orphan_of_the_runners_processes_is_adopted_and_collected";

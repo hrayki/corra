@@ -927,7 +927,10 @@ mod tests {
         put(&versions.join("notes"), b"x");
         let mut held = loop {
             match std::process::Command::new(versions.join("2.1.1"))
-                .args(["-c", "sleep 30; exit"])
+                .args(["-c", "read _"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
             {
                 Ok(c) => break c,

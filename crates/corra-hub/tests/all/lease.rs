@@ -119,24 +119,30 @@ async fn a_hub_that_cant_renew_stops_before_its_lease_goes_stale() {
 
 #[tokio::test]
 async fn two_hubs_starting_at_once_get_one_lease() {
+    let mut trials = tokio::task::JoinSet::new();
     for _ in 0..50 {
-        let b = Arc::new(Bucket::default());
-        let racers: Vec<_> = ["one", "two", "three"]
-            .into_iter()
-            .map(|h| {
-                let b = b.clone();
-                tokio::spawn(async move {
-                    tokio::time::timeout(Duration::from_millis(100), take(b.as_ref(), h, FAST))
-                        .await
-                        .is_ok()
+        trials.spawn(async {
+            let b = Arc::new(Bucket::default());
+            let racers: Vec<_> = ["one", "two", "three"]
+                .into_iter()
+                .map(|h| {
+                    let b = b.clone();
+                    tokio::spawn(async move {
+                        tokio::time::timeout(Duration::from_millis(100), take(b.as_ref(), h, FAST))
+                            .await
+                            .is_ok()
+                    })
                 })
-            })
-            .collect();
-        let mut won = 0;
-        for r in racers {
-            won += r.await.unwrap() as usize;
-        }
-        assert_eq!(won, 1);
+                .collect();
+            let mut won = 0;
+            for r in racers {
+                won += r.await.unwrap() as usize;
+            }
+            won
+        });
+    }
+    while let Some(won) = trials.join_next().await {
+        assert_eq!(won.unwrap(), 1);
     }
 }
 
