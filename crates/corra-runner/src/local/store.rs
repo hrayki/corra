@@ -46,6 +46,8 @@ impl LocalThread {
             settings: self.settings.clone(),
             status: self.status,
             last_seq: self.last_seq,
+            last_reply_seq: 0,
+            seen_seq: 0,
             created_at: self.created_at,
             updated_at: self.updated_at,
             pinned_at: self.pinned_at,

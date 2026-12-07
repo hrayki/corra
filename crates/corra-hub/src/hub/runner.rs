@@ -68,6 +68,8 @@ impl Hub {
             settings: s.settings,
             status: ThreadStatus::Idle,
             last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
             created_at: s.created_at,
             updated_at: s.updated_at,
             pinned_at: None,
@@ -199,6 +201,12 @@ impl Hub {
                     } else {
                         ThreadStatus::Idle
                     };
+                    if *outcome == TurnOutcome::Completed
+                        && !crate::schedule::is_quiet_turn(self, thread)
+                    {
+                        self.db.note_reply(thread, stored.seq)?;
+                        t.last_reply_seq = stored.seq;
+                    }
                     changed = true;
                 }
                 _ => {}

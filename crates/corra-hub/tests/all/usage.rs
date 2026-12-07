@@ -164,6 +164,8 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
         settings: Default::default(),
         status: ThreadStatus::Idle,
         last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: now_ms(),
         updated_at: now_ms(),
         pinned_at: None,

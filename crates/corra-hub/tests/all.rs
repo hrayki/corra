@@ -72,6 +72,7 @@ mod all {
     mod schema;
     mod secret;
     mod security;
+    mod seen;
     mod signin;
     mod status;
     mod strays;

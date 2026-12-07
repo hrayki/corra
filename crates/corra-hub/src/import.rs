@@ -129,6 +129,8 @@ pub async fn session(
         },
         status: ThreadStatus::Idle,
         last_seq: events.len() as i64,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: events.first().map(|e| e.ts).unwrap_or(now),
         updated_at: now,
         pinned_at: None,

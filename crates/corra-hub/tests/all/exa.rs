@@ -224,6 +224,8 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         settings: AgentSettings::default(),
         status: ThreadStatus::Idle,
         last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: 0,
         updated_at: 0,
         pinned_at: None,

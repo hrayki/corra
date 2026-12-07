@@ -56,6 +56,8 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
         settings: AgentSettings::default(),
         status: ThreadStatus::Idle,
         last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: 0,
         updated_at: 0,
         pinned_at: None,

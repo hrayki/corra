@@ -171,6 +171,10 @@ When a thread waits on me, finishes or fails, the hub notifies me unless an app 
 with the hub's VAPID key and encrypted so the push service can't read it, or a notice in an open tab where push isn't
 available.
 
+A thread shows Done in the sidebar once a turn finishes with a reply I haven't seen. The hub keeps what I've seen, so
+looking at the thread in any app clears it everywhere. Compaction the hub starts, checkpoints and stopped or failed
+turns don't count as replies.
+
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 
 An idle unpinned thread settles after 3 days, and a message unsettles it. A thread in the trash is deleted after 30 days
