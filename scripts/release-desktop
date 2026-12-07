@@ -48,7 +48,11 @@ exec "$DIR/electron/electron" "$DIR" "$@"
 EOF
 chmod +x "$stage/corra-desktop"
 
-tar -czf "$out/corra-desktop-linux-x64.tar.gz" -C "$stage" .
+if command -v pigz >/dev/null 2>&1; then
+  tar --use-compress-program=pigz -cf "$out/corra-desktop-linux-x64.tar.gz" -C "$stage" .
+else
+  tar -czf "$out/corra-desktop-linux-x64.tar.gz" -C "$stage" .
+fi
 cp scripts/install-desktop.sh "$out/install-desktop.sh"
 chmod +x "$out/install-desktop.sh"
 

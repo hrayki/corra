@@ -5,21 +5,42 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
-  rust:
+  rust-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: rust-lint
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
-      - run: cargo test --workspace
+
+  rust-test:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
+        with:
+          tool: cargo-nextest, mold
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: rust-test
+      - run: cargo nextest run --workspace
+      - run: cargo test --workspace --doc
       - name: The app's types match the protocol
         run: git diff --exit-code web/src/proto
 
@@ -28,66 +49,6 @@ jobs:
     defaults:
       run:
         working-directory: web
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          version: latest
-      - uses: actions/setup-node@v7
-        with:
-          node-version: latest
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm test
-
-  modal-helper:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: helpers/modal
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-          cache-dependency-path: helpers/modal/go.sum
-      - run: go vet ./...
-      - run: go build ./...
-      - run: go test ./...
-
-  desktop:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: desktop
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          version: latest
-      - uses: actions/setup-node@v7
-        with:
-          node-version: latest
-          cache: pnpm
-          cache-dependency-path: desktop/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm test
-
-  release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, web, modal-helper, desktop]
-    runs-on: ubuntu-latest
-    environment: release
-    permissions:
-      contents: write
-    concurrency:
-      group: release
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
@@ -98,34 +59,216 @@ jobs:
           node-version: latest
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  modal-helper:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: helpers/modal
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: stable
+          cache-dependency-path: helpers/modal/go.sum
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./...
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o corra-modal .
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: corra-modal
+          path: helpers/modal/corra-modal
+          retention-days: 1
+
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: latest
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: latest
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+
+  build-hub:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           targets: x86_64-unknown-linux-musl
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: 0.17.1
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+          use-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/cargo-zigbuild
+          key: zig-musl-0.17.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
         with:
           tool: cargo-zigbuild
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: stable
-          cache-dependency-path: helpers/modal/go.sum
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - run: scripts/release dist
-        env:
-          CORRA_RELEASE_KEY_MLDSA87: ${{ secrets.CORRA_RELEASE_KEY_MLDSA87 }}
-          CORRA_RELEASE_KEY_P384: ${{ secrets.CORRA_RELEASE_KEY_P384 }}
+        with:
+          shared-key: release-hub
+      - run: |
+          CORRA_VERSION=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S HEAD)-$(git rev-parse --short=7 HEAD)
+          export CORRA_VERSION
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p corra-hub
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: corra-hub
+          path: target/x86_64-unknown-linux-musl/release/corra-hub
+          retention-days: 1
+
+  build-runner:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cache/zig
+            ~/.cache/cargo-zigbuild
+          key: zig-musl-0.17.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
+        with:
+          tool: cargo-zigbuild
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: release-runner
+      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p corra-runner -p corra-launcher
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: corra-runner
+          path: target/x86_64-unknown-linux-musl/release/corra-runner
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: corra-launcher
+          path: target/x86_64-unknown-linux-musl/release/corra-launcher
+          retention-days: 1
+
+  build-desktop:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: latest
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: latest
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-linux-x64-${{ hashFiles('desktop/pnpm-lock.yaml') }}
       - run: scripts/release-desktop dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: corra-desktop
+          path: |
+            dist/corra-desktop-linux-x64.tar.gz
+            dist/install-desktop.sh
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rust-lint, rust-test, web, modal-helper, desktop, build-hub, build-runner, build-desktop]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: corra-hub
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: corra-runner
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: corra-modal
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: corra-desktop
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: corra-launcher
+          path: signer
+      - name: Sign and publish the release
         env:
           CORRA_RELEASE_KEY_MLDSA87: ${{ secrets.CORRA_RELEASE_KEY_MLDSA87 }}
           CORRA_RELEASE_KEY_P384: ${{ secrets.CORRA_RELEASE_KEY_P384 }}
-      - name: Publish the release
-        env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           export LC_ALL=C
-          v=$(cat dist/VERSION)
+          chmod +x dist/corra-hub dist/corra-runner dist/corra-modal dist/install-desktop.sh signer/corra-launcher
+          v=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S HEAD)-$(git rev-parse --short=7 HEAD)
+          printf '%s\n' "$v" > dist/VERSION
+          (cd dist && sha256sum corra-hub corra-runner corra-modal corra-desktop-linux-x64.tar.gz install-desktop.sh VERSION > SHA256SUMS)
+          if [[ -z "${CORRA_RELEASE_KEY_MLDSA87:-}" || -z "${CORRA_RELEASE_KEY_P384:-}" ]]; then
+            echo "set both CORRA_RELEASE_KEY_MLDSA87 and CORRA_RELEASE_KEY_P384 to sign a release" >&2
+            exit 1
+          fi
+          signer/corra-launcher release-sign dist/SHA256SUMS
           latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
           newest=--latest
           if [[ -n "$latest" && ! "$v" > "$latest" ]]; then newest=--latest=false; fi
