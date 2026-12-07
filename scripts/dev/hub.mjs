@@ -551,18 +551,95 @@ function threadEvents(t, now) {
       push({ kind: 'request', id: `seed-request-${t.n}`, turn, request })
     }
     if (turnSpec.open) continue
-    const usage = {
-      input_tokens: 4,
-      output_tokens: 900,
-      cache_read_tokens: 42000,
-      cache_write_tokens: 1800,
-      cost_usd: 0.0841,
-      duration_ms: 95000,
-    }
+    const usage = seedUsage(t, events.length)
     if (turnSpec.failed) push({ kind: 'turn_completed', turn, outcome: 'failed', usage, error: turnSpec.failed })
     else push({ kind: 'turn_completed', turn, outcome: 'completed', usage })
+    events.at(-1).compactions = turnSpec.items.filter((it) => it.compaction && !it.running && !it.compaction.error).length
   }
   return events
+}
+
+const PRICES = {
+  'claude-opus-5-5': [4, 20, 0.2, 5],
+  'claude-sonnet-5-5': [2, 10, 0.1, 2.5],
+  'claude-haiku-5-5': [0.1, 0.5, 0.01, 0.125],
+}
+
+function seeded(n) {
+  let a = n * 2654435761
+  return () => {
+    a = (a + 0x6d2b79f5) | 0
+    let x = Math.imul(a ^ (a >>> 15), 1 | a)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function seedUsage(t, salt) {
+  const rnd = seeded(t.n * 1000 + salt)
+  const between = (lo, hi) => Math.round(lo + rnd() * (hi - lo))
+  const part = (model, scale) => {
+    const m = {
+      model,
+      input_tokens: between(2, 60) * scale,
+      output_tokens: between(300, 7000) * scale,
+      cache_read_tokens: between(20_000, 420_000) * scale,
+      cache_write_tokens: between(800, 30_000) * scale,
+    }
+    const price = PRICES[model]
+    if (price)
+      m.cost_usd =
+        (m.input_tokens * price[0] + m.output_tokens * price[1] + m.cache_read_tokens * price[2] + m.cache_write_tokens * price[3]) /
+        1e6
+    return m
+  }
+  const models =
+    t.agent === 'antigravity'
+      ? [part('gemini-4-neon', 1)]
+      : [part(t.project === 2 ? 'claude-sonnet-5-5' : 'claude-opus-5-5', 1), ...(rnd() < 0.4 ? [part('claude-haiku-5-5', 1)] : [])]
+  const sum = (k) => models.reduce((a, m) => a + m[k], 0)
+  return {
+    input_tokens: sum('input_tokens'),
+    output_tokens: sum('output_tokens'),
+    cache_read_tokens: sum('cache_read_tokens'),
+    cache_write_tokens: sum('cache_write_tokens'),
+    ...(t.agent === 'antigravity' ? {} : { cost_usd: sum('cost_usd') }),
+    duration_ms: between(15_000, 420_000),
+    models,
+  }
+}
+
+function putUsage(db, thread, project, agent, turn, ts, usage, compactions = 0) {
+  const ins = db.prepare(
+    'INSERT OR IGNORE INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  )
+  usage.models.forEach((m, i) =>
+    ins.run(
+      turn,
+      ts,
+      m.model,
+      thread,
+      project,
+      agent,
+      m.input_tokens,
+      m.output_tokens,
+      m.cache_read_tokens,
+      m.cache_write_tokens,
+      m.cost_usd ?? null,
+      i === 0 ? 1 : 0,
+      i === 0 ? usage.duration_ms : 0,
+      i === 0 ? compactions : 0,
+    ),
+  )
+}
+
+function putHistory(db, t, tid, now) {
+  const rnd = seeded(t.n)
+  const count = 4 + Math.floor(rnd() * 14)
+  for (let i = 0; i < count; i++) {
+    const ts = now - t.ago - DAY - Math.floor(rnd() * 42 * DAY)
+    putUsage(db, tid, id('b', t.project), t.agent ?? 'claude', `seed-history-${t.n}-${i}`, ts, seedUsage(t, 500 + i), rnd() < 0.15 ? 1 : 0)
+  }
 }
 
 function putThread(db, t, now) {
@@ -596,6 +673,10 @@ function putThread(db, t, now) {
   )
   const ins = db.prepare('INSERT INTO events (thread, seq, ts, kind, data) VALUES (?, ?, ?, ?, ?)')
   events.forEach(({ ts, e }, i) => ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e)))
+  db.prepare('DELETE FROM usage_turns WHERE thread = ?').run(tid)
+  for (const { ts, e, compactions } of events)
+    if (e.kind === 'turn_completed') putUsage(db, tid, id('b', p.n), t.agent ?? 'claude', e.turn, ts, e.usage, compactions)
+  putHistory(db, t, tid, now)
   return { id: tid, last_seq: events.length, status: t.status }
 }
 
@@ -627,6 +708,9 @@ function seed() {
     const build = runnerBuild()
     for (const m of MACHINES) putMachine(db, m, now, build)
     const threads = THREADS.map((t) => putThread(db, t, now))
+    const gone = { n: 99, project: 2, ago: 2 * DAY }
+    db.prepare('DELETE FROM usage_turns WHERE thread = ?').run(id('c', gone.n))
+    putHistory(db, gone, id('c', gone.n), now)
     db.exec('COMMIT')
     fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2))
   } catch (e) {

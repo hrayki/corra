@@ -154,6 +154,12 @@ local proxy in the runner, Antigravity's `agy /usage` every five minutes while a
 only the windows its request touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
 fill the gaps: a `claude setup-token` token lacks the scope it needs.
 
+The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
+the thread header: tokens, cache reads and writes, running time, compactions and cost. Claude Code reports each turn's
+cost per model at API list prices. A turn with no reported cost, such as an Antigravity turn, is priced from the
+list-price table in `crates/corra-hub/src/prices.rs`, and the app marks that part as an estimate. A rewound or deleted
+thread keeps its usage counted, and a fork doesn't count the turns it copied.
+
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle thread
 over the token threshold after the configured `auto_compact_window` (default 50 minutes), unless a usage limit is in
