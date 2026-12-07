@@ -10,16 +10,19 @@
 - **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
   proxies local git traffic and file transfers, and serves the thread's panel (changes, files, streaming downloads,
   terminal). When started with `--local-socket` (default `~/.corra/local.sock`, mode `0600`), it also speaks native
-  `AppCall`/`HubToApp` directly to Desktop and stores local thread state in `~/.corra/local.db` so threads keep working
-  offline and replay idempotently on reconnect. It updates itself from the hub once nothing has needed it for two
-  minutes and nothing runs in the background, or on demand from Settings or the project page. On Linux it starts as a
-  small parent that reaps orphaned processes, since a machine's PID 1 may not (Modal's doesn't).
+  `AppCall`/`HubToApp` directly to Desktop and stores local thread state in `$XDG_DATA_HOME/corra/local.db` (default
+  `~/.local/share/corra/local.db`) so threads keep working offline and replay idempotently on reconnect. It updates
+  itself from the hub once nothing has needed it for two minutes and nothing runs in the background, or on demand from
+  Settings or the project page. On Linux it starts as a small parent that reaps orphaned processes, since a machine's
+  PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
 - **Desktop** (`desktop`, Electron): loads the bundled `web/dist` locally over `corra-app://local/` and proxies
   `/auth/*` calls to the active hub from the main process. Its web store merges the hub and local runner snapshots so
-  local computer threads keep working in the same interface when the hub is offline. It also handles multi-hub
-  switching, system tray, Wayland flags, pop-out thread windows and signed self-updates.
+  local computer threads keep working in the same interface when the hub is offline. Pressing Pair this computer in
+  Settings stops the offline runner and starts the hub-connected runner as a user service on the same socket and data,
+  so threads started offline sync to the hub. It also handles multi-hub switching, system tray, Wayland flags, pop-out
+  thread windows and signed self-updates.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), `crates/corra-sign` signs
   and verifies releases with hybrid ML-DSA-87 and P-384 keys, `helpers/modal` is a small Go helper since Modal's SDK
   has no Rust version, and `machines` holds the base image's Dockerfile.
