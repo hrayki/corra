@@ -279,6 +279,66 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn settle_interrupted(&self) -> Result<Vec<ThreadId>> {
+        let stuck: Vec<ThreadId> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id FROM threads WHERE status IN ('starting', 'running', 'waiting')",
+            )?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .filter_map(|r| r.ok()?.parse().ok())
+                .collect()
+        };
+        for &thread in &stuck {
+            let mut turn = None;
+            let mut requests: Vec<String> = vec![];
+            for e in self.events_after(thread, 0)? {
+                match e.event {
+                    Event::TurnStarted { turn: t, .. } => {
+                        turn = Some(t);
+                        requests.clear();
+                    }
+                    Event::TurnCompleted { .. } => {
+                        turn = None;
+                        requests.clear();
+                    }
+                    Event::Request { id, .. } => requests.push(id),
+                    Event::RequestResolved { id, .. } => requests.retain(|r| *r != id),
+                    _ => {}
+                }
+            }
+            let mut seq = self.get_thread(thread)?.map_or(0, |t| t.last_seq);
+            let now = now_ms();
+            let mut closing: Vec<Event> = requests
+                .into_iter()
+                .map(|id| Event::RequestResolved {
+                    id,
+                    response: RequestResponse::Cancelled,
+                })
+                .collect();
+            if let Some(turn) = turn {
+                closing.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    text: "The machine restarted; the agent stopped mid-turn.".into(),
+                });
+                closing.push(Event::TurnCompleted {
+                    turn,
+                    outcome: TurnOutcome::Interrupted,
+                    usage: None,
+                    error: None,
+                    resets_at: None,
+                    anchor: None,
+                });
+            }
+            for event in closing {
+                seq += 1;
+                self.append_event(thread, seq, now, &event)?;
+            }
+            self.update_status(thread, ThreadStatus::Idle)?;
+        }
+        Ok(stuck)
+    }
+
     pub fn update_session(&self, id: ThreadId, session_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{hash_token, new_token};
+use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -110,6 +111,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
 
     let base_ws = format!("ws://{addr}");
     let mut ws_a = connect_runner(&base_ws, &tok_a).await;
+    let mut apps = hub.apps.subscribe();
 
     let tid = new_id();
     let now = now_ms();
@@ -129,6 +131,20 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     .await
     .unwrap();
     assert_eq!(next_ack(&mut ws_a).await, (tid, 0));
+    let synced = hub.db.thread(tid).unwrap().unwrap();
+    let mut last_published = None;
+    while let Ok(msg) = apps.try_recv() {
+        if let corra_hub::hub::Outbound::All(HubToApp::Project { project }) = &*msg
+            && project.id == synced.project
+        {
+            last_published = Some(project.personal);
+        }
+    }
+    assert_eq!(
+        last_published,
+        Some(true),
+        "apps must learn the synced computer's project is personal, or it shows as a stray project"
+    );
 
     let events = vec![
         (

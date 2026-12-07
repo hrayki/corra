@@ -24,6 +24,16 @@ export function defaultTokenFile(): string {
   return path.join(os.homedir(), ".config", "corra", "token");
 }
 
+export function defaultLocalDbPath(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = os.homedir(),
+): string {
+  const xdg = env.XDG_DATA_HOME?.trim();
+  return xdg
+    ? path.join(xdg, "corra", "local.db")
+    : path.join(home, ".local", "share", "corra", "local.db");
+}
+
 export function defaultRunnerBinary(): string {
   const envBin = process.env.CORRA_RUNNER_BIN?.trim();
   const candidates = [
@@ -66,6 +76,7 @@ export async function startLocalRunner(
     detached: true,
     stdio: "ignore",
   });
+  child.on("error", () => undefined);
   child.unref();
 }
 
@@ -176,7 +187,11 @@ export async function installRunnerService(
       await execFileAsync("systemctl", [
         "--user",
         "enable",
-        "--now",
+        "corra-runner.service",
+      ]);
+      await execFileAsync("systemctl", [
+        "--user",
+        "restart",
         "corra-runner.service",
       ]);
       return { unitPath: unit, started: true };
@@ -199,6 +214,73 @@ export async function installRunnerService(
     }
   }
   throw new Error(`Unsupported platform for runner service: ${platform}`);
+}
+
+export function offlineRunnerPids(
+  psOutput: string,
+  socketPath: string,
+): number[] {
+  const pids: number[] = [];
+  for (const line of psOutput.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (!m) continue;
+    const args = m[2];
+    const flag = args.search(/\s--/);
+    const bin = flag === -1 ? args : args.slice(0, flag);
+    if (path.basename(bin) !== "corra-runner") continue;
+    const rest = flag === -1 ? "" : args.slice(flag);
+    const socketFlag = [
+      ` --local-socket ${socketPath}`,
+      ` --local-socket=${socketPath}`,
+    ].some((f) => rest.endsWith(f) || rest.includes(`${f} `));
+    if (!socketFlag) continue;
+    if (/\s--hub(\s|=|$)/.test(rest)) continue;
+    pids.push(Number(m[1]));
+  }
+  return pids;
+}
+
+export async function stopOfflineRunners(
+  socketPath: string,
+  opts: {
+    listProcesses?: () => Promise<string>;
+    kill?: (pid: number, signal: NodeJS.Signals | 0) => void;
+    timeoutMs?: number;
+  } = {},
+): Promise<number[]> {
+  const list =
+    opts.listProcesses ??
+    (async () =>
+      (
+        await execFileAsync("ps", ["-eo", "pid=,args="], {
+          maxBuffer: 16 * 1024 * 1024,
+        })
+      ).stdout);
+  const kill = opts.kill ?? ((pid, sig) => process.kill(pid, sig));
+  const pids = offlineRunnerPids(await list(), socketPath);
+  const alive = (pid: number) => {
+    try {
+      kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const pid of pids) {
+    try {
+      kill(pid, "SIGTERM");
+    } catch {}
+  }
+  const deadline = Date.now() + (opts.timeoutMs ?? 3000);
+  while (pids.some(alive) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  for (const pid of pids.filter(alive)) {
+    try {
+      kill(pid, "SIGKILL");
+    } catch {}
+  }
+  return pids;
 }
 
 export async function controlRunnerService(
@@ -342,6 +424,15 @@ export async function pairThisComputer(
   const fetcher = opts.fetchImpl ?? fetch;
   const hubUrl = req.hubUrl.trim().replace(/\/+$/, "");
   let code = req.code?.trim();
+  const runnerBinary =
+    opts.installService === false
+      ? null
+      : (req.runnerBinary ?? defaultRunnerBinary());
+  if (runnerBinary && !fs.existsSync(runnerBinary)) {
+    throw new Error(
+      `corra-runner not found at ${runnerBinary}. Re-run the desktop installer to install it.`,
+    );
+  }
 
   if (!code) {
     if (!req.sessionToken) {
@@ -390,14 +481,18 @@ export async function pairThisComputer(
   fs.writeFileSync(tokenFile, finishBody.token, { mode: 0o600 });
 
   let serviceInstalled = false;
-  if (opts.installService !== false) {
-    const installed = await installRunnerService({
-      runnerBinary: req.runnerBinary ?? defaultRunnerBinary(),
+  if (runnerBinary) {
+    const socketPath = opts.socketPath ?? defaultLocalSocketPath();
+    const spec = {
+      runnerBinary,
       hubUrl: finishBody.hub_url || hubUrl,
       tokenFile,
-      socketPath: opts.socketPath ?? defaultLocalSocketPath(),
-    });
-    serviceInstalled = installed.started || fs.existsSync(installed.unitPath);
+      socketPath,
+    };
+    await stopOfflineRunners(socketPath);
+    const installed = await installRunnerService(spec);
+    serviceInstalled = installed.started;
+    if (!installed.started) spawnRunner(spec);
   }
 
   return {
@@ -407,4 +502,25 @@ export async function pairThisComputer(
     tokenFile,
     serviceInstalled,
   };
+}
+
+function spawnRunner(spec: ServiceUnitSpec): void {
+  fs.mkdirSync(path.dirname(spec.socketPath), {
+    recursive: true,
+    mode: 0o700,
+  });
+  const child = spawn(
+    spec.runnerBinary,
+    [
+      "--hub",
+      spec.hubUrl,
+      "--token-file",
+      spec.tokenFile,
+      "--local-socket",
+      spec.socketPath,
+    ],
+    { detached: true, stdio: "ignore" },
+  );
+  child.on("error", () => undefined);
+  child.unref();
 }
