@@ -2,4 +2,4 @@
 import type { CredentialInfo } from "./CredentialInfo";
 import type { KindInfo } from "./KindInfo";
 
-export type ProviderInfo = { name: string, label: string, about: string, creates_machines: boolean, credentials: Array<CredentialInfo>, kinds: Array<KindInfo>, connected: boolean, };
+export type ProviderInfo = { name: string, label: string, about: string, creates_machines: boolean, credentials: Array<CredentialInfo>, kinds: Array<KindInfo>, connected: boolean, keys_url?: string, sleep_keeps_machine: boolean, };

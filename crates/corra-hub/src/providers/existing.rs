@@ -14,6 +14,7 @@ impl Provider for Existing {
         Description {
             label: corra_proto::EXISTING_LABEL,
             about: corra_proto::EXISTING_ABOUT,
+            keys_url: None,
             credentials: &[],
             kinds: vec![],
             listed: true,

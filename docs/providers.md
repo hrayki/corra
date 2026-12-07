@@ -21,6 +21,20 @@ hub made. One you installed yourself is left alone; the project page says when i
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours
   at most, so one still awake is put to sleep before then, even mid-turn. Modal rewrites `/etc/resolv.conf` on every
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
+- **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so corra
+  offers no sizes. The runner runs as a sprite service and, through the sprite's API socket, holds a task that keeps it
+  awake, since a sprite otherwise pauses about 30 seconds after its last command and an outgoing WebSocket doesn't
+  count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk; waking
+  starts the service again.
+- **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
+  base image there once, as a named image, and makes persistent sandboxes from it that boot at the project's CPU and
+  memory limits (a Daytona core is two CPUs). Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours
+  after it starts, so one still awake is put to sleep before then.
+- **E2B**: supported. A sandbox starts from the `base` template, or the one in `e2b.template`, with that template's CPUs
+  and memory (base has 2 CPUs and 512 MB), so corra offers no sizes. The runner runs as root, started through the
+  sandbox's process API. Asleep, a sandbox is paused with its memory, so programs are still running when it wakes; one
+  whose memory can't be restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows
+  on Pro; on Hobby a sandbox runs an hour at most and pauses then.
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Threads can pick any local folder, and Claude Code uses that
   computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its

@@ -12,12 +12,12 @@ impl Hub {
         if let Some(p) = self.setting_str("default_provider") {
             return p;
         }
-        let has = |k: &str| self.secrets.get(k).ok().flatten().is_some();
-        if has("modal.token_id") {
-            "modal".into()
-        } else {
-            self.providers.default_name().to_string()
-        }
+        self.providers
+            .info(self)
+            .into_iter()
+            .find(|p| p.creates_machines && p.connected && !p.credentials.is_empty())
+            .map(|p| p.name)
+            .unwrap_or_else(|| self.providers.default_name().to_string())
     }
 
     pub fn create_project(&self, n: NewProject) -> Result<Project> {

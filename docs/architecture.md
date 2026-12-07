@@ -38,11 +38,12 @@ descriptions, so nothing outside a provider's own file names it.
 The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
 repos through it and applies the setup kit, streaming each stage to open apps. After 15 idle minutes, or an hour while
 an app shows the thread or a question waits, the hub puts it to sleep. The next message wakes it with its disk as it
-was; running programs aren't kept. A machine that dies comes back with the next message, from its last sleep or fresh. A
-message for a machine that's going to sleep or has lost its connection waits for it; after ten minutes, or once its
-provider says it's gone, it counts as dead. Delete machine on the project page or in Settings deletes the machine and
-its disk. Empty projects stay in the sidebar. Once a day the runner updates the harnesses it installed itself. Every
-ten minutes the hub deletes any machine on its providers that it doesn't know.
+was; running programs aren't kept, except on E2B, which pauses a machine with its memory. A machine that dies comes back
+with the next message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its
+connection waits for it; after ten minutes, or once its provider says it's gone, it counts as dead. Delete machine on
+the project page or in Settings deletes the machine and its disk. Empty projects stay in the sidebar. Once a day the
+runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine on its providers that
+it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.

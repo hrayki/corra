@@ -38,6 +38,7 @@ impl Provider for Fake {
         Description {
             label: "Fake",
             about: "",
+            keys_url: None,
             credentials: &[],
             kinds: vec![],
             listed: true,

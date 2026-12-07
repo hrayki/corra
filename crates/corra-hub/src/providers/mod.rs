@@ -1,5 +1,9 @@
+pub mod daytona;
+pub mod e2b;
 mod existing;
+pub mod http;
 mod modal;
+pub mod sprites;
 
 pub use modal::create_request as modal_create_request;
 
@@ -29,11 +33,16 @@ pub struct Credential {
     pub name: &'static str,
     pub label: &'static str,
     pub hint: &'static str,
+    pub optional: bool,
+    pub check: Option<CredentialCheck>,
 }
+
+pub type CredentialCheck = fn(&str) -> std::result::Result<(), &'static str>;
 
 pub struct Description {
     pub label: &'static str,
     pub about: &'static str,
+    pub keys_url: Option<&'static str>,
     pub credentials: &'static [Credential],
     pub kinds: Vec<KindInfo>,
     pub listed: bool,
@@ -281,6 +290,40 @@ pub fn boot_command() -> Vec<String> {
     ]
 }
 
+pub const RUNNER_ONCE_SCRIPT: &str = "set -e; b=\"$HOME/.local/bin\"; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; mkdir -p \"$b\"; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o \"$b/corra-runner.new\"; chmod +x \"$b/corra-runner.new\"; mv -f \"$b/corra-runner.new\" \"$b/corra-runner\"; export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\"";
+
+pub const SANDBOX_ENV: &[(&str, &str)] = &[("IS_SANDBOX", "1"), ("DISABLE_AUTOUPDATER", "1")];
+
+pub fn with_sandbox_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    SANDBOX_ENV
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .chain(env.iter().cloned())
+        .collect()
+}
+
+pub fn runner_label(hub: &Hub) -> String {
+    format!("corra-hub-{}", hub_tag(hub))
+}
+
+pub fn dns_name(name: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let c = c.to_ascii_lowercase();
+        let c = if c.is_ascii_alphanumeric() { c } else { '-' };
+        if c == '-' && (out.is_empty() || out.ends_with('-')) {
+            continue;
+        }
+        out.push(c);
+    }
+    let out = out.trim_end_matches('-');
+    if out.len() <= max {
+        return out.to_string();
+    }
+    let tail = &out[out.len() - 6..];
+    format!("{}-{tail}", out[..max - 7].trim_end_matches('-'))
+}
+
 struct ProjectStageGuard(Arc<Hub>, ProjectId);
 
 impl Drop for ProjectStageGuard {
@@ -292,8 +335,13 @@ impl Drop for ProjectStageGuard {
 impl Providers {
     pub fn new(hub_url: String) -> Self {
         let mut by_name: HashMap<&'static str, Arc<dyn Provider>> = HashMap::new();
-        let all: Vec<Arc<dyn Provider>> =
-            vec![Arc::new(existing::Existing), Arc::new(modal::Modal::new())];
+        let all: Vec<Arc<dyn Provider>> = vec![
+            Arc::new(existing::Existing),
+            Arc::new(modal::Modal::new()),
+            Arc::new(sprites::Sprites::new()),
+            Arc::new(daytona::Daytona::new()),
+            Arc::new(e2b::E2b::new()),
+        ];
         for p in all {
             by_name.insert(p.name(), p);
         }
@@ -338,6 +386,19 @@ impl Providers {
         "existing"
     }
 
+    pub fn check_credential(&self, name: &str, value: &str) -> Result<()> {
+        for p in self.by_name.read().unwrap().values() {
+            for c in p.describe().credentials {
+                if c.name == name
+                    && let Some(check) = c.check
+                {
+                    check(value.trim()).map_err(|e| anyhow!("{name}: {e}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn kind(&self, provider: &str, kind: Option<&str>) -> Option<KindInfo> {
         let kinds = self.get(provider)?.describe().kinds;
         match kind {
@@ -377,6 +438,7 @@ impl Providers {
                             label: c.label.into(),
                             hint: c.hint.into(),
                             set: has(c.name),
+                            optional: c.optional,
                         })
                         .collect();
                     ProviderInfo {
@@ -384,9 +446,11 @@ impl Providers {
                         label: d.label.into(),
                         about: d.about.into(),
                         creates_machines: p.creates_machines(),
-                        connected: credentials.iter().all(|c| c.set),
+                        connected: credentials.iter().all(|c| c.set || c.optional),
                         credentials,
                         kinds: d.kinds,
+                        keys_url: d.keys_url.map(String::from),
+                        sleep_keeps_machine: p.sleep_keeps_machine(),
                     }
                 })
             })
@@ -877,4 +941,28 @@ impl Providers {
 pub fn hub_tag(hub: &Hub) -> String {
     let id = hub_id(hub);
     id[id.len().saturating_sub(8)..].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_names_become_names_clouds_accept() {
+        assert_eq!(
+            dns_name("corra-My_App.web-a1b2c3", 63),
+            "corra-my-app-web-a1b2c3"
+        );
+        assert_eq!(dns_name("corra--x__-a1b2c3-", 63), "corra-x-a1b2c3");
+        let long = format!("corra-{}-a1b2c3", "p".repeat(80));
+        let short = dns_name(&long, 63);
+        assert_eq!(short.len(), 63);
+        assert!(short.ends_with("-a1b2c3"), "{short}");
+        let edge = format!("corra-{}-x-a1b2c3", "p".repeat(49));
+        let short = dns_name(&edge, 63);
+        assert!(
+            !short.contains("--") && short.ends_with("-a1b2c3"),
+            "{short}"
+        );
+    }
 }

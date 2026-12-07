@@ -1,0 +1,851 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use corra_hub::hub::HubRef;
+use corra_hub::providers::daytona::Daytona;
+use corra_hub::providers::e2b::E2b;
+use corra_hub::providers::sprites::Sprites;
+use corra_hub::providers::{CreateRequest, Provider, ProviderStatus, Size, hub_tag};
+use corra_proto::*;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug)]
+struct Req {
+    method: Method,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Req {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("")
+    }
+    fn line(&self) -> String {
+        format!("{} {}", self.method, self.path)
+    }
+}
+
+type Log = Arc<Mutex<Vec<Req>>>;
+
+async fn fake<F>(answer: F) -> (String, Log)
+where
+    F: Fn(&Req) -> Response + Send + Sync + 'static,
+{
+    let log: Log = Arc::default();
+    let answer = Arc::new(answer);
+    let seen = log.clone();
+    let app = axum::Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+            let answer = answer.clone();
+            let seen = seen.clone();
+            async move {
+                let query = uri
+                    .query()
+                    .map(|q| {
+                        url::form_urlencoded::parse(q.as_bytes())
+                            .into_owned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let req = Req {
+                    method,
+                    path: uri.path().to_string(),
+                    query,
+                    headers,
+                    body,
+                };
+                seen.lock().unwrap().push(req.clone());
+                answer(&req)
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, log)
+}
+
+fn take(log: &Log) -> Vec<Req> {
+    std::mem::take(&mut *log.lock().unwrap())
+}
+
+fn lines(reqs: &[Req]) -> Vec<String> {
+    reqs.iter().map(Req::line).collect()
+}
+
+fn ok(v: Value) -> Response {
+    (StatusCode::OK, axum::Json(v)).into_response()
+}
+
+fn status(code: u16, v: Value) -> Response {
+    (StatusCode::from_u16(code).unwrap(), axum::Json(v)).into_response()
+}
+
+fn hub(dir: &std::path::Path, secrets: &[(&str, &str)]) -> HubRef {
+    let hub = corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+    })
+    .unwrap()
+    .state
+    .hub;
+    for (k, v) in secrets {
+        hub.secrets.set(k, v).unwrap();
+    }
+    hub
+}
+
+fn req(name: &str, size: &str) -> CreateRequest {
+    CreateRequest {
+        name: name.into(),
+        machine: new_id(),
+        kind: "sandbox".into(),
+        size: Size::parse(size),
+        env: vec![
+            ("CORRA_HUB".into(), "https://hub.example".into()),
+            ("CORRA_TOKEN".into(), "cm_secret".into()),
+        ],
+    }
+}
+
+#[tokio::test]
+async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]);
+    let sprites: Arc<Mutex<HashMap<String, &'static str>>> = Arc::default();
+    let state = sprites.clone();
+    let (url, log) = fake(move |r| {
+        let mut s = state.lock().unwrap();
+        let parts: Vec<&str> = r.path.trim_start_matches('/').split('/').collect();
+        match (r.method.as_str(), parts.as_slice()) {
+            ("POST", ["v1", "sprites"]) => {
+                let name = r.json()["name"].as_str().unwrap().to_string();
+                s.insert(name.clone(), "cold");
+                status(
+                    201,
+                    json!({ "id": "sprite-1", "name": name, "status": "cold", "organization": "o",
+                        "url": "https://x.sprites.app", "url_settings": { "auth": "sprite" },
+                        "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z" }),
+                )
+            }
+            ("PUT", ["v1", "sprites", name, "services", "corra-runner"]) => {
+                s.insert(name.to_string(), "running");
+                (
+                    StatusCode::OK,
+                    "{\"type\":\"started\",\"timestamp\":1780420274555}\n{\"type\":\"complete\",\"log_files\":{\"combined\":\"/.sprite/logs/services/corra-runner.log\"},\"timestamp\":1780420277555}\n",
+                )
+                    .into_response()
+            }
+            ("POST", ["v1", "sprites", _, "services", "corra-runner", "start"]) => {
+                (StatusCode::CONFLICT, "service is already running").into_response()
+            }
+            ("POST", ["v1", "sprites", name, "services", "corra-runner", "stop"]) => {
+                s.insert(name.to_string(), "warm");
+                (StatusCode::OK, "{\"type\":\"stopped\"}\n").into_response()
+            }
+            ("GET", ["v1", "sprites", name]) => match s.get(*name) {
+                Some(st) => ok(json!({ "id": "sprite-1", "name": name, "status": st })),
+                None => status(404, json!({ "error": "sprite not found" })),
+            },
+            ("DELETE", ["v1", "sprites", name]) => match s.remove(*name) {
+                Some(_) => StatusCode::NO_CONTENT.into_response(),
+                None => status(404, json!({ "error": "sprite not found" })),
+            },
+            _ => status(500, json!({ "error": format!("unexpected {}", r.line()) })),
+        }
+    })
+    .await;
+    let p = Sprites::with_api(&url, Duration::from_millis(5));
+
+    let name = p
+        .create(&hub, req("corra-My_App.web-a1b2c3", "4x8"))
+        .await
+        .unwrap();
+    assert_eq!(name, "corra-my-app-web-a1b2c3");
+    let reqs = take(&log);
+    assert_eq!(
+        lines(&reqs),
+        [
+            "POST /v1/sprites",
+            "PUT /v1/sprites/corra-my-app-web-a1b2c3/services/corra-runner",
+            "POST /v1/sprites/corra-my-app-web-a1b2c3/services/corra-runner/start",
+        ]
+    );
+    assert!(
+        reqs.iter()
+            .all(|r| r.header("authorization") == "Bearer fm2_abc")
+    );
+    assert_eq!(
+        reqs[0].json(),
+        json!({ "name": name, "labels": [format!("corra-hub-{}", hub_tag(&hub))] })
+    );
+    let service = reqs[1].json();
+    assert_eq!(service["cmd"], "bash");
+    assert_eq!(service["args"][0], "-c");
+    assert!(
+        service["args"][1]
+            .as_str()
+            .unwrap()
+            .contains("\"$CORRA_HUB/dist/runner\"")
+    );
+    assert_eq!(service["env"]["CORRA_TOKEN"], "cm_secret");
+    assert_eq!(service["env"]["CORRA_HUB"], "https://hub.example");
+    assert_eq!(service["env"]["IS_SANDBOX"], "1");
+    assert_eq!(
+        p.status(&hub, &name).await.unwrap(),
+        ProviderStatus::Running
+    );
+
+    let slept = p.sleep(&hub, &name).await.unwrap();
+    assert_eq!(slept, name);
+    assert_eq!(
+        p.status(&hub, &name).await.unwrap(),
+        ProviderStatus::Stopped
+    );
+    take(&log);
+
+    let woke = p.wake(&hub, &slept, req("ignored", "2x4")).await.unwrap();
+    assert_eq!(woke, name);
+    assert_eq!(
+        lines(&take(&log)),
+        [
+            format!("PUT /v1/sprites/{name}/services/corra-runner"),
+            format!("POST /v1/sprites/{name}/services/corra-runner/start"),
+        ]
+    );
+    assert_eq!(
+        p.status(&hub, &name).await.unwrap(),
+        ProviderStatus::Running
+    );
+
+    p.forget(&hub, &name).await.unwrap();
+    assert_eq!(p.status(&hub, &name).await.unwrap(), ProviderStatus::Gone);
+    p.destroy(&hub, &name).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_sprite_whose_runner_dies_at_once_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]);
+    let (url, log) = fake(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/v1/sprites") => status(201, json!({ "name": r.json()["name"], "status": "cold" })),
+        ("PUT", _) => (
+            StatusCode::OK,
+            "{\"type\":\"started\"}\n{\"type\":\"stderr\",\"data\":\"curl: (6) Could not resolve host: hub.example\"}\n{\"type\":\"exit\",\"exit_code\":6}\n",
+        )
+            .into_response(),
+        ("DELETE", _) => StatusCode::NO_CONTENT.into_response(),
+        _ => status(500, json!({})),
+    })
+    .await;
+    let p = Sprites::with_api(&url, Duration::from_millis(5));
+    let err = p
+        .create(&hub, req("corra-p-abc123", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("exited with code 6"), "{err}");
+    assert!(err.contains("Could not resolve host"), "{err}");
+    assert_eq!(
+        lines(&take(&log)).last().unwrap(),
+        "DELETE /v1/sprites/corra-p-abc123"
+    );
+}
+
+#[tokio::test]
+async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]);
+    let ours = format!("corra-hub-{}", hub_tag(&hub));
+    let tries = Arc::new(Mutex::new(0));
+    let t = tries.clone();
+    let label = ours.clone();
+    let (url, log) = fake(move |r| match r.path.as_str() {
+        "/v1/sprites/s1" => {
+            let mut n = t.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                status(
+                    503,
+                    json!({ "error": "sprite_starting", "sprite_id": "s1", "message": "starting", "retry_after_seconds": 1 }),
+                )
+            } else {
+                ok(json!({ "name": "s1", "status": "running" }))
+            }
+        }
+        "/v1/sprites" if !r.query.contains_key("continuation_token") => ok(json!({
+            "sprites": [
+                { "name": "corra-a", "status": "running", "labels": [label] },
+                { "name": "corra-b", "status": "cold", "labels": ["corra-hub-someoneelse"] },
+                { "name": "corra-c", "status": "warm" }
+            ],
+            "has_more": true,
+            "next_continuation_token": "page2"
+        })),
+        "/v1/sprites" => ok(json!({
+            "sprites": [{ "name": "corra-d", "status": "cold", "labels": ["x", label] }],
+            "has_more": false,
+            "next_continuation_token": null
+        })),
+        _ => status(500, json!({})),
+    })
+    .await;
+    let p = Sprites::with_api(&url, Duration::from_millis(5));
+    assert_eq!(p.status(&hub, "s1").await.unwrap(), ProviderStatus::Running);
+    assert_eq!(*tries.lock().unwrap(), 2);
+    take(&log);
+    assert_eq!(p.running(&hub).await.unwrap(), ["corra-a", "corra-d"]);
+    let reqs = take(&log);
+    assert_eq!(reqs[0].query["prefix"], "corra-");
+    assert_eq!(reqs[1].query["continuation_token"], "page2");
+}
+
+fn daytona_cloud(
+    builds: Arc<Mutex<u32>>,
+    base: Arc<Mutex<String>>,
+    tag: String,
+) -> impl Fn(&Req) -> Response + Send + Sync + 'static {
+    let sandboxes: Arc<Mutex<HashMap<String, &'static str>>> = Arc::default();
+    let images: Arc<Mutex<u32>> = Arc::default();
+    move |r: &Req| {
+        let mut s = sandboxes.lock().unwrap();
+        let parts: Vec<&str> = r.path.trim_start_matches('/').split('/').collect();
+        match (r.method.as_str(), parts.as_slice()) {
+            ("POST", ["images"]) => {
+                *builds.lock().unwrap() += 1;
+                status(202, json!({ "id": "img_1", "status": "pending" }))
+            }
+            ("GET", ["images", "img_1"]) => {
+                let mut polls = images.lock().unwrap();
+                *polls += 1;
+                ok(
+                    json!({ "id": "img_1", "status": if *polls < 2 { "building" } else { "ready" } }),
+                )
+            }
+            ("POST", ["sandboxes"]) => {
+                s.insert("sb-1".into(), "pending");
+                status(
+                    202,
+                    json!({ "id": "sb-1", "name": r.json()["name"], "status": "pending",
+                        "toolbox_proxy_url": format!("{}/toolbox", base.lock().unwrap()),
+                        "access_token": null, "wait_cap_seconds": 3 }),
+                )
+            }
+            ("GET", ["sandboxes", "search"]) => status(
+                501,
+                json!({ "code": "SEARCH_NOT_CONFIGURED", "message": "Sandbox search is not enabled" }),
+            ),
+            ("GET", ["sandboxes"]) => ok(json!({
+                "next_cursor": null,
+                "sandboxes": [
+                    { "id": "sb-1", "status": "running", "labels": { "corra-hub": tag } },
+                    { "id": "sb-other", "status": "running", "labels": { "corra-hub": "another-hub" } },
+                ]
+            })),
+            ("GET", ["sandboxes", id]) => match s.get(*id).copied() {
+                None => status(
+                    404,
+                    json!({ "code": "NOT_FOUND", "message": "Sandbox not found", "source": "api" }),
+                ),
+                Some(st) => {
+                    let next = match (st, r.query.get("wait").map(String::as_str)) {
+                        ("pending", Some("running")) => "running",
+                        ("starting", Some("running")) => "running",
+                        ("stopping", Some("stopped")) => "stopped",
+                        (st, _) => st,
+                    };
+                    s.insert(id.to_string(), next);
+                    ok(json!({ "id": id, "status": next, "class": "linux",
+                        "toolbox_proxy_url": format!("{}/toolbox", base.lock().unwrap()) }))
+                }
+            },
+            ("POST", ["sandboxes", id, "stop"]) => {
+                s.insert(id.to_string(), "stopping");
+                status(202, json!({ "id": id, "status": "stopping" }))
+            }
+            ("POST", ["sandboxes", id, "start"]) => {
+                s.insert(id.to_string(), "starting");
+                status(202, json!({ "id": id, "status": "starting" }))
+            }
+            ("DELETE", ["sandboxes", id]) => match s.remove(*id) {
+                Some(_) => status(202, json!({ "id": id, "status": "deleting" })),
+                None => status(
+                    404,
+                    json!({ "code": "NOT_FOUND", "message": "Sandbox not found" }),
+                ),
+            },
+            ("POST", ["toolbox", id, "processes"]) => status(
+                201,
+                json!({ "id": "p1", "kind": "exec", "state": "running", "pid": 42, "tag": "corra-runner",
+                    "createdAt": "2026-12-01T00:00:00Z", "cwd": "/root", "keepLogs": "until_cleanup", "name": null, "sandbox": id }),
+            ),
+            _ => status(500, json!({ "code": "UNEXPECTED", "message": r.line() })),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]);
+    let builds = Arc::new(Mutex::new(0));
+    let base = Arc::new(Mutex::new(String::new()));
+    let (url, log) = fake(daytona_cloud(builds.clone(), base.clone(), hub_tag(&hub))).await;
+    *base.lock().unwrap() = url.clone();
+    hub.secrets.set("daytona.api_url", &url).unwrap();
+    let p = Daytona::with_api(
+        "http://127.0.0.1:1",
+        Duration::from_millis(5),
+        Duration::from_secs(10),
+    );
+
+    let r = req("corra-web-a1b2c3", "4x8");
+    let machine = r.machine;
+    let id = p.create(&hub, r).await.unwrap();
+    assert_eq!(id, "sb-1");
+    let reqs = take(&log);
+    assert_eq!(
+        lines(&reqs),
+        [
+            "POST /images",
+            "GET /images/img_1",
+            "GET /images/img_1",
+            "POST /sandboxes",
+            "GET /sandboxes/sb-1",
+            "POST /toolbox/sb-1/processes",
+        ]
+    );
+    assert!(
+        reqs.iter()
+            .all(|r| r.header("authorization") == "Bearer dtn_key")
+    );
+    let image = reqs[0].json();
+    assert_eq!(image["dockerfile"], corra_hub::providers::BASE_DOCKERFILE);
+    assert!(image["name"].as_str().unwrap().starts_with("corra-base-"));
+    assert_eq!(reqs[1].query["wait"], "ready");
+    let made = reqs[3].json();
+    assert_eq!(made["image"], "img_1");
+    assert_eq!(made["persistent"], true);
+    assert_eq!(made["cores_max"], 2.0);
+    assert_eq!(made["memory_max_mib"], 8192);
+    assert_eq!(
+        made["labels"],
+        json!({ "corra-hub": hub_tag(&hub), "corra-machine": machine.to_string() })
+    );
+    assert_eq!(
+        made["lifecycle_policy"],
+        json!({ "timeout_seconds": 86400, "on_timeout": "stop", "idle_expiry_seconds": -1 })
+    );
+    assert!(made.get("env").is_none());
+    assert_eq!(reqs[4].query["wait"], "running");
+    let process = reqs[5].json();
+    assert_eq!(process["kind"], "exec");
+    assert_eq!(process["argv"][0], "bash");
+    assert_eq!(process["env"]["CORRA_TOKEN"], "cm_secret");
+    assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Running);
+
+    p.create(&hub, req("corra-web-d4e5f6", "1x2"))
+        .await
+        .unwrap();
+    let reqs = take(&log);
+    assert_eq!(*builds.lock().unwrap(), 1, "{:?}", lines(&reqs));
+    assert_eq!(reqs[1].line(), "POST /sandboxes");
+    assert_eq!(reqs[1].json()["cores_max"], 0.5);
+    assert_eq!(reqs[1].json()["memory_max_mib"], 2048);
+
+    let slept = p.sleep(&hub, &id).await.unwrap();
+    assert_eq!(slept, id);
+    assert_eq!(
+        lines(&take(&log)),
+        ["POST /sandboxes/sb-1/stop", "GET /sandboxes/sb-1"]
+    );
+    assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Stopped);
+    take(&log);
+
+    assert_eq!(p.wake(&hub, &slept, req("x", "4x8")).await.unwrap(), id);
+    assert_eq!(
+        lines(&take(&log)),
+        [
+            "POST /sandboxes/sb-1/start",
+            "GET /sandboxes/sb-1",
+            "POST /toolbox/sb-1/processes"
+        ]
+    );
+
+    assert_eq!(p.running(&hub).await.unwrap(), ["sb-1"]);
+    assert_eq!(
+        lines(&take(&log)),
+        ["GET /sandboxes/search", "GET /sandboxes"]
+    );
+
+    p.forget(&hub, &id).await.unwrap();
+    assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Gone);
+    p.destroy(&hub, &id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_daytona_sandbox_that_fails_to_boot_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]);
+    let (url, log) = fake(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/images") => status(202, json!({ "id": "img_1", "status": "ready" })),
+        ("GET", "/images/img_1") => ok(json!({ "id": "img_1", "status": "ready" })),
+        ("POST", "/sandboxes") => status(202, json!({ "id": "sb-9", "status": "pending" })),
+        ("GET", "/sandboxes/sb-9") => {
+            ok(json!({ "id": "sb-9", "status": "failed", "error": "no capacity in us-east" }))
+        }
+        ("DELETE", "/sandboxes/sb-9") => status(202, json!({ "id": "sb-9", "status": "deleting" })),
+        _ => status(500, json!({})),
+    })
+    .await;
+    let p = Daytona::with_api(&url, Duration::from_millis(5), Duration::from_secs(10));
+    let err = p
+        .create(&hub, req("corra-p-abc123", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("failed: no capacity in us-east"), "{err}");
+    assert_eq!(lines(&take(&log)).last().unwrap(), "DELETE /sandboxes/sb-9");
+}
+
+#[tokio::test]
+async fn daytona_lists_this_hubs_sandboxes_through_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]);
+    let tag = hub_tag(&hub);
+    let t = tag.clone();
+    let (url, log) = fake(move |r| match r.query.get("cursor") {
+        None => ok(json!({
+            "next_cursor": "c2",
+            "sandboxes": [
+                { "id": "a", "status": "running", "labels": { "corra-hub": t } },
+                { "id": "b", "status": "deleted", "labels": { "corra-hub": t } },
+            ],
+            "total": 3, "total_relation": "eq"
+        })),
+        Some(_) => ok(json!({
+            "next_cursor": null,
+            "sandboxes": [{ "id": "c", "status": "stopped", "labels": { "corra-hub": t, "x": "y" } }],
+            "total": 3, "total_relation": "eq"
+        })),
+    })
+    .await;
+    let p = Daytona::with_api(&url, Duration::from_millis(5), Duration::from_secs(10));
+    assert_eq!(p.running(&hub).await.unwrap(), ["a", "c"]);
+    let reqs = take(&log);
+    assert_eq!(reqs[0].path, "/sandboxes/search");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reqs[0].query["labels"]).unwrap(),
+        json!({ "corra-hub": tag })
+    );
+    assert_eq!(reqs[1].query["cursor"], "c2");
+}
+
+fn connect_frames(frames: &[(u8, Value)]) -> Vec<u8> {
+    let mut out = vec![];
+    for (flags, v) in frames {
+        let body = serde_json::to_vec(v).unwrap();
+        out.push(*flags);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&body);
+    }
+    out
+}
+
+fn e2b_cloud(
+    start: Vec<u8>,
+    unresponsive_once: bool,
+) -> impl Fn(&Req) -> Response + Send + Sync + 'static {
+    let sandboxes: Arc<Mutex<HashMap<String, &'static str>>> = Arc::default();
+    let refused = Arc::new(Mutex::new(!unresponsive_once));
+    move |r: &Req| {
+        let mut s = sandboxes.lock().unwrap();
+        let parts: Vec<&str> = r.path.trim_start_matches('/').split('/').collect();
+        let sandbox = |id: &str, token: &str| {
+            json!({ "templateID": "rki5dems9wqfm4r03t7g", "sandboxID": id, "clientID": "6532622b",
+                "envdVersion": "0.2.0", "envdAccessToken": token, "domain": null })
+        };
+        match (r.method.as_str(), parts.as_slice()) {
+            ("POST", ["v2", "sandboxes"]) => {
+                s.insert("isb1".into(), "running");
+                status(201, sandbox("isb1", "tok-1"))
+            }
+            ("POST", ["process.Process", "Start"]) => (
+                StatusCode::OK,
+                [("content-type", "application/connect+json")],
+                start.clone(),
+            )
+                .into_response(),
+            ("POST", ["sandboxes", id, "pause"]) => match s.get(*id).copied() {
+                Some("paused") => status(
+                    409,
+                    json!({ "code": 409, "message": "Sandbox is already paused" }),
+                ),
+                Some(_) => {
+                    s.insert(id.to_string(), "paused");
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                None => status(404, json!({ "code": 404, "message": "not found" })),
+            },
+            ("POST", ["v2", "sandboxes", id, "connect"]) => {
+                let mut refused = refused.lock().unwrap();
+                if !*refused {
+                    *refused = true;
+                    return status(
+                        409,
+                        json!({ "code": 409, "message": "the guest agent didn't answer",
+                            "error_code": "sandbox_snapshot_guest_agent_unresponsive" }),
+                    );
+                }
+                s.insert(id.to_string(), "running");
+                status(201, sandbox(id, "tok-2"))
+            }
+            ("GET", ["sandboxes", id]) => match s.get(*id) {
+                Some(st) => ok(json!({ "sandboxID": id, "templateID": "base", "state": st,
+                    "startedAt": "2026-12-01T00:00:00Z", "endAt": "2026-12-02T00:00:00Z",
+                    "cpuCount": 2, "memoryMB": 512, "diskSizeMB": 10240, "envdVersion": "0.2.0" })),
+                None => status(404, json!({ "code": 404, "message": "sandbox not found" })),
+            },
+            ("DELETE", ["sandboxes", id]) => match s.remove(*id) {
+                Some(_) => StatusCode::NO_CONTENT.into_response(),
+                None => status(404, json!({ "code": 404, "message": "sandbox not found" })),
+            },
+            _ => status(500, json!({ "code": 500, "message": r.line() })),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_e2b_sandbox_starts_the_runner_through_envd_pauses_and_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let started = connect_frames(&[
+        (0, json!({ "event": { "keepalive": {} } })),
+        (0, json!({ "event": { "start": { "pid": 7 } } })),
+    ]);
+    let (url, log) = fake(e2b_cloud(started, true)).await;
+    let p = E2b::with_api(&url, &url);
+
+    let r = req("corra-web-a1b2c3", "4x8");
+    let machine = r.machine;
+    let id = p.create(&hub, r).await.unwrap();
+    assert_eq!(id, "isb1");
+    let reqs = take(&log);
+    assert_eq!(
+        lines(&reqs),
+        ["POST /v2/sandboxes", "POST /process.Process/Start"]
+    );
+    assert_eq!(reqs[0].header("x-api-key"), "e2b_key");
+    let made = reqs[0].json();
+    assert_eq!(made["templateID"], "base");
+    assert_eq!(made["timeout"], 86400);
+    assert_eq!(made["autoPause"], true);
+    assert_eq!(
+        made["metadata"],
+        json!({ "corra-hub": hub_tag(&hub), "corra-machine": machine.to_string() })
+    );
+    assert_eq!(made["envVars"]["CORRA_TOKEN"], "cm_secret");
+    assert_eq!(made["envVars"]["IS_SANDBOX"], "1");
+    assert!(made.get("cpuCount").is_none());
+
+    let start = &reqs[1];
+    assert_eq!(start.header("content-type"), "application/connect+json");
+    assert_eq!(start.header("connect-protocol-version"), "1");
+    assert_eq!(start.header("x-access-token"), "tok-1");
+    assert_eq!(start.header("e2b-sandbox-id"), "isb1");
+    assert_eq!(start.header("e2b-sandbox-port"), "49983");
+    assert_eq!(start.header("authorization"), "Basic cm9vdDo=");
+    assert!(start.header("connect-timeout-ms").is_empty());
+    assert_eq!(start.body[0], 0);
+    let len = u32::from_be_bytes(start.body[1..5].try_into().unwrap()) as usize;
+    assert_eq!(start.body.len(), 5 + len);
+    let msg: Value = serde_json::from_slice(&start.body[5..]).unwrap();
+    assert_eq!(msg["process"]["cmd"], "/bin/bash");
+    assert_eq!(msg["process"]["args"][0], "-c");
+    assert_eq!(msg["tag"], "corra-runner");
+    assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Running);
+
+    assert_eq!(p.sleep(&hub, &id).await.unwrap(), id);
+    assert_eq!(p.sleep(&hub, &id).await.unwrap(), id);
+    assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Stopped);
+    take(&log);
+
+    assert_eq!(p.wake(&hub, &id, req("x", "4x8")).await.unwrap(), id);
+    let reqs = take(&log);
+    assert_eq!(
+        lines(&reqs),
+        [
+            "POST /v2/sandboxes/isb1/connect",
+            "POST /v2/sandboxes/isb1/connect",
+            "POST /process.Process/Start"
+        ]
+    );
+    assert_eq!(reqs[0].json(), json!({ "timeout": 86400 }));
+    assert_eq!(reqs[1].json(), json!({ "timeout": 86400, "memory": false }));
+    assert_eq!(reqs[2].header("x-access-token"), "tok-2");
+
+    p.forget(&hub, &id).await.unwrap();
+    assert_eq!(p.status(&hub, &id).await.unwrap(), ProviderStatus::Gone);
+    p.destroy(&hub, &id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_e2b_runner_that_fails_to_start_takes_its_sandbox_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(
+        dir.path(),
+        &[
+            ("e2b.api_key", "e2b_key"),
+            ("e2b.template", "my-big-template"),
+        ],
+    );
+    let failed = connect_frames(&[(
+        2,
+        json!({ "error": { "code": "permission_denied", "message": "user root not allowed" } }),
+    )]);
+    let (url, log) = fake(e2b_cloud(failed, false)).await;
+    let p = E2b::with_api(&url, &url);
+    let err = p
+        .create(&hub, req("corra-p-abc123", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("user root not allowed (permission_denied)"),
+        "{err}"
+    );
+    let reqs = take(&log);
+    assert_eq!(reqs[0].json()["templateID"], "my-big-template");
+    assert_eq!(reqs.last().unwrap().line(), "DELETE /sandboxes/isb1");
+}
+
+#[tokio::test]
+async fn e2b_lists_this_hubs_sandboxes_page_by_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let (url, log) = fake(|r| match r.query.get("nextToken") {
+        None => (
+            StatusCode::OK,
+            [("X-Next-Token", "n2")],
+            axum::Json(json!([{ "sandboxID": "a", "state": "running" }, { "sandboxID": "b", "state": "paused" }])),
+        )
+            .into_response(),
+        Some(_) => ok(json!([{ "sandboxID": "c", "state": "running" }])),
+    })
+    .await;
+    let p = E2b::with_api(&url, &url);
+    assert_eq!(p.running(&hub).await.unwrap(), ["a", "b", "c"]);
+    let reqs = take(&log);
+    assert_eq!(reqs[0].path, "/v2/sandboxes");
+    assert_eq!(
+        reqs[0].query["metadata"],
+        format!("corra-hub={}", hub_tag(&hub))
+    );
+    assert_eq!(reqs[1].query["nextToken"], "n2");
+}
+
+#[tokio::test]
+async fn the_boot_script_fetches_the_runner_with_the_machine_token_and_runs_it() {
+    let home = tempfile::tempdir().unwrap();
+    let (url, log) = fake(|r| {
+        if r.path == "/dist/runner" && r.header("authorization") == "Bearer cm_secret" {
+            (
+                StatusCode::OK,
+                "#!/bin/sh\necho \"$CORRA_TOKEN $0\" > \"$HOME/ran\"\n",
+            )
+                .into_response()
+        } else {
+            StatusCode::UNAUTHORIZED.into_response()
+        }
+    })
+    .await;
+    let script = corra_hub::providers::RUNNER_ONCE_SCRIPT;
+    let out = tokio::process::Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", home.path())
+        .env("CORRA_HUB", &url)
+        .env("CORRA_TOKEN", "cm_secret")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ran = std::fs::read_to_string(home.path().join("ran")).unwrap();
+    assert_eq!(
+        ran.trim(),
+        format!(
+            "cm_secret {}",
+            home.path().join(".local/bin/corra-runner").display()
+        )
+    );
+    assert_eq!(lines(&take(&log)), ["GET /dist/runner"]);
+}
+
+#[tokio::test]
+async fn provider_keys_are_checked_before_they_are_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[]);
+    let check = |n: &str, v: &str| hub.providers.check_credential(n, v);
+    assert!(check("e2b.api_key", "e2b_53ae1fed82754c17ad8077fbc8bcdd90").is_ok());
+    let err = check("e2b.api_key", "53ae1fed-8275-4c17-ad80-77fbc8bcdd90")
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("e2b.api_key: "), "{err}");
+    assert!(check("sprites.token", "fm2_lJPECAAAAAAAAMN").is_ok());
+    assert!(check("sprites.token", "my-org/1234/tok-id/secret").is_ok());
+    assert!(check("sprites.token", "just-a-word").is_err());
+    assert!(check("daytona.api_url", "https://daytona.internal:3000/api").is_ok());
+    assert!(check("daytona.api_url", "api.daytona.com").is_err());
+    assert!(check("daytona.api_key", "anything").is_ok());
+    assert!(check("modal.token_id", "ak-anything").is_ok());
+}
+
+#[tokio::test]
+async fn optional_keys_dont_hold_a_provider_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[]);
+    let connected = |name: &str| {
+        hub.providers
+            .info(&hub)
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .connected
+    };
+    assert!(!connected("daytona"));
+    assert_eq!(hub.default_provider(), "existing");
+    hub.secrets.set("daytona.api_key", "k").unwrap();
+    assert!(connected("daytona"));
+    assert_eq!(hub.default_provider(), "daytona");
+    let info = hub.providers.info(&hub);
+    let daytona = info.iter().find(|p| p.name == "daytona").unwrap();
+    let url = daytona
+        .credentials
+        .iter()
+        .find(|c| c.name == "daytona.api_url")
+        .unwrap();
+    assert!(url.optional && !url.set);
+    assert_eq!(
+        daytona.keys_url.as_deref(),
+        Some("https://app.daytona.com/dashboard/keys")
+    );
+}

@@ -48,7 +48,8 @@ Open the address, sign in with the key, and in Settings add:
   `workflow` scopes, and the hub refreshes the sign-in on its own. Or add `github.token` instead: fine-grained, for your
   repos, with Contents, Pull requests and Issues read and write, Actions and Checks read. While you're signed in, the
   sign-in is used instead of the token.
-- `modal.token_id` and `modal.token_secret` for Modal machines.
+- `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
+  optionally `daytona.api_url`) for Daytona, and `e2b.api_key` (and optionally `e2b.template`) for E2B.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 - Your setup repo (see below).
 

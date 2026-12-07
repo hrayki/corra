@@ -28,6 +28,7 @@ impl Provider for FakeCloud {
         Description {
             label: "FakeCloud",
             about: "test provider",
+            keys_url: None,
             credentials: &[],
             kinds: vec![],
             listed: true,

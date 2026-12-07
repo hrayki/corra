@@ -8,6 +8,8 @@ pub mod local;
 #[cfg(target_os = "linux")]
 pub mod reaper;
 pub mod secrets;
+#[cfg(unix)]
+pub mod sprite;
 pub mod sync;
 pub mod term;
 pub mod tls;
@@ -197,6 +199,10 @@ pub async fn run(cli: Options) -> Result<()> {
         && let Err(e) = store.settle_interrupted()
     {
         tracing::warn!("couldn't settle threads interrupted by the last shutdown: {e:#}");
+    }
+    #[cfg(unix)]
+    if has_hub {
+        sprite::keep_awake();
     }
     #[cfg(unix)]
     let _local_server = if let Some(sock_path) = &cli.local_socket {
