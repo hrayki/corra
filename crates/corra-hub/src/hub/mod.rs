@@ -28,6 +28,7 @@ const RETENTION_DAYS: i64 = 30;
 
 pub enum Outbound {
     All(HubToApp),
+    Notice(HubToApp),
     Thread(ThreadId, HubToApp),
     Session(String, HubToApp),
     SignedOut(String),
@@ -111,6 +112,7 @@ pub struct Hub {
     pub quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
     pub delivering: Mutex<HashMap<ThreadId, usize>>,
     pub presence: Mutex<HashMap<u64, Instant>>,
+    pub devices: Mutex<HashMap<u64, crate::notify::Device>>,
     pub github_api: Mutex<String>,
     pub exa_url: Mutex<String>,
     pub exa: crate::exa::ExaCache,
@@ -173,6 +175,7 @@ impl Hub {
             quiet_stops: Mutex::new(HashMap::new()),
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
+            devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
             exa_url: Mutex::new(
                 std::env::var("CORRA_EXA_MCP_URL")

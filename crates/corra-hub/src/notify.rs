@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::*;
 use p256::SecretKey;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, Outbound};
@@ -31,6 +33,72 @@ impl Notice {
             "resets_at": self.resets_at,
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    #[default]
+    Browser,
+    Desktop,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    #[serde(default)]
+    pub client: ClientKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<String>,
+}
+
+impl Device {
+    pub fn new(client: Option<&str>, mobile: Option<&str>, user_agent: Option<&str>) -> Device {
+        let ua = user_agent.map(crate::auth::parse_ua).unwrap_or_default();
+        let form = match (ua.form, mobile) {
+            (Some("desktop"), Some("1")) => Some("tablet"),
+            (form, _) => form,
+        };
+        Device {
+            client: match client {
+                Some("desktop") => ClientKind::Desktop,
+                _ => ClientKind::Browser,
+            },
+            os: ua.os.map(String::from),
+            form: form.map(String::from),
+        }
+    }
+}
+
+pub fn covered(device: &Device, desktop_os: &HashSet<String>) -> bool {
+    device.client == ClientKind::Browser
+        && device.form.as_deref() == Some("desktop")
+        && device.os.as_ref().is_some_and(|os| desktop_os.contains(os))
+}
+
+pub fn connected(hub: &Hub, conn: u64, device: Device) {
+    hub.devices.lock().unwrap().insert(conn, device);
+}
+
+pub fn disconnected(hub: &Hub, conn: u64) {
+    hub.devices.lock().unwrap().remove(&conn);
+}
+
+pub fn desktop_os<'a>(devices: impl IntoIterator<Item = &'a Device>) -> HashSet<String> {
+    devices
+        .into_iter()
+        .filter(|d| d.client == ClientKind::Desktop)
+        .filter_map(|d| d.os.clone())
+        .collect()
+}
+
+fn open_desktops(hub: &Hub) -> HashSet<String> {
+    desktop_os(hub.devices.lock().unwrap().values())
+}
+
+pub fn reaches(hub: &Hub, device: &Device) -> bool {
+    !covered(device, &open_desktops(hub))
 }
 
 pub struct Facts<'a> {
@@ -204,7 +272,7 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
     };
     hub.publish(match session {
         Some(s) => Outbound::Session(s.to_string(), msg),
-        None => Outbound::All(msg),
+        None => Outbound::Notice(msg),
     });
     let Some(hub) = hub.me() else {
         return;
@@ -216,9 +284,15 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
     let urgent = n.kind == "needs";
     let topic = n.thread.simple().to_string();
     let only = session.map(String::from);
+    let desktops = open_desktops(&hub);
     rt.spawn(async move {
         for (s, sub) in subscriptions(&hub) {
             if only.as_ref().is_some_and(|o| *o != s) {
+                continue;
+            }
+            let device =
+                serde_json::from_value::<Device>(sub["device"].clone()).unwrap_or_default();
+            if only.is_none() && covered(&device, &desktops) {
                 continue;
             }
             if let Err(e) = send(&hub, &s, &sub, &payload, urgent, &topic).await {
@@ -249,7 +323,14 @@ fn sub_key(session: &str) -> String {
     format!("push:{session}")
 }
 
-pub fn subscribe(hub: &Hub, session: &str, endpoint: &str, p256dh: &str, auth: &str) -> Result<()> {
+pub fn subscribe(
+    hub: &Hub,
+    session: &str,
+    device: &Device,
+    endpoint: &str,
+    p256dh: &str,
+    auth: &str,
+) -> Result<()> {
     let url = reqwest::Url::parse(endpoint).context("the push endpoint isn't a URL")?;
     if url.scheme() != "https" {
         bail!("the push endpoint must be https");
@@ -259,7 +340,7 @@ pub fn subscribe(hub: &Hub, session: &str, endpoint: &str, p256dh: &str, auth: &
     }
     hub.db.kv_set(
         &sub_key(session),
-        &json!({ "endpoint": endpoint, "p256dh": p256dh, "auth": auth, "at": now_ms() })
+        &json!({ "endpoint": endpoint, "p256dh": p256dh, "auth": auth, "device": device, "at": now_ms() })
             .to_string(),
     )
 }
@@ -465,6 +546,93 @@ mod tests {
             (n.kind, n.body.as_str(), n.resets_at),
             ("failed", "Hit the usage limit", Some(1_795_526_865_000))
         );
+    }
+
+    #[test]
+    fn a_desktop_app_silences_only_desktop_browsers_on_its_own_system() {
+        const MAC_APP: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) corra-desktop/0.1.0 Chrome/140.0.7339.249 Electron/45.6.1 Safari/537.36";
+        const LINUX_APP: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) corra-desktop/0.1.0 Chrome/140.0.7339.249 Electron/45.6.1 Safari/537.36";
+        const MAC_CHROME: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        const MAC_SAFARI: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+        const LINUX_FIREFOX: &str =
+            "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+        const WINDOWS_EDGE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+        const IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+        const ANDROID: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+        let app = |ua| Device::new(Some("desktop"), None, Some(ua));
+        let browser = |ua| Device::new(None, Some("0"), Some(ua));
+        let mac = desktop_os(&[app(MAC_APP), browser(LINUX_FIREFOX)]);
+        let linux = desktop_os(&[app(LINUX_APP), browser(MAC_CHROME)]);
+        let none = desktop_os(&[browser(MAC_CHROME), browser(IPHONE)]);
+
+        let cases: [(&str, Device, &HashSet<String>, bool); 12] = [
+            (
+                "mac chrome beside the mac app",
+                browser(MAC_CHROME),
+                &mac,
+                true,
+            ),
+            (
+                "mac safari beside the mac app",
+                browser(MAC_SAFARI),
+                &mac,
+                true,
+            ),
+            (
+                "mac chrome with no app open",
+                browser(MAC_CHROME),
+                &none,
+                false,
+            ),
+            (
+                "mac chrome beside a linux app",
+                browser(MAC_CHROME),
+                &linux,
+                false,
+            ),
+            (
+                "linux firefox beside the linux app",
+                browser(LINUX_FIREFOX),
+                &linux,
+                true,
+            ),
+            (
+                "windows edge beside the mac app",
+                browser(WINDOWS_EDGE),
+                &mac,
+                false,
+            ),
+            ("an iphone beside the mac app", browser(IPHONE), &mac, false),
+            (
+                "an android phone beside the linux app",
+                browser(ANDROID),
+                &linux,
+                false,
+            ),
+            (
+                "an ipad asking for the desktop site beside the mac app",
+                Device::new(None, Some("1"), Some(MAC_SAFARI)),
+                &mac,
+                false,
+            ),
+            ("the mac app itself", app(MAC_APP), &mac, false),
+            (
+                "a browser with no user agent",
+                Device::new(None, None, None),
+                &mac,
+                false,
+            ),
+            (
+                "a subscription saved before devices were recorded",
+                serde_json::from_value::<Device>(Value::Null).unwrap_or_default(),
+                &mac,
+                false,
+            ),
+        ];
+        for (name, device, desktops, silenced) in cases {
+            assert_eq!(covered(&device, desktops), silenced, "{name}: {device:?}");
+        }
     }
 
     #[test]

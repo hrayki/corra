@@ -31,7 +31,7 @@ class FakeSocket {
 
 const fakeDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' })
 Object.assign(globalThis, { WebSocket: FakeSocket, location: { href: 'http://hub/' }, window: new EventTarget(), document: fakeDocument })
-const { Conn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS } = await import('../src/lib/conn.ts')
+const { Conn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS, deviceQuery } = await import('../src/lib/conn.ts')
 
 const latest = () => FakeSocket.all[FakeSocket.all.length - 1]
 const bodies = (s: FakeSocket) => s.sent.map((m) => JSON.parse(m) as { id: number; op: string; client_id?: string })
@@ -251,4 +251,70 @@ test('coming back online reconnects at once instead of waiting out the backoff',
   assert.equal(bodies(latest()).filter((b) => b.op === 'ping').length, 1)
   conn.close()
   mock.timers.reset()
+})
+
+test('the app tells the hub whether it is the desktop app and whether this is a phone or tablet', () => {
+  const cases: [string, boolean, { userAgent: string; maxTouchPoints: number; userAgentData?: { mobile: boolean } }, string][] = [
+    [
+      'desktop app on a Mac',
+      true,
+      {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) corra-desktop/0.1.0 Chrome/140.0.7339.249 Electron/45.6.1 Safari/537.36',
+        maxTouchPoints: 0,
+        userAgentData: { mobile: false },
+      },
+      'client=desktop&mobile=0',
+    ],
+    [
+      'Safari on a Mac',
+      false,
+      {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+        maxTouchPoints: 0,
+      },
+      'client=web&mobile=0',
+    ],
+    [
+      'Safari on an iPad, which says it is a Mac',
+      false,
+      {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+        maxTouchPoints: 5,
+      },
+      'client=web&mobile=1',
+    ],
+    [
+      'Safari on an iPhone',
+      false,
+      {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+        maxTouchPoints: 5,
+      },
+      'client=web&mobile=1',
+    ],
+    [
+      'Chrome on Android',
+      false,
+      {
+        userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+        maxTouchPoints: 5,
+        userAgentData: { mobile: true },
+      },
+      'client=web&mobile=1',
+    ],
+    [
+      'Edge on a Windows touch laptop',
+      false,
+      {
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+        maxTouchPoints: 10,
+        userAgentData: { mobile: false },
+      },
+      'client=web&mobile=0',
+    ],
+  ]
+  for (const [name, isDesktop, nav, want] of cases) assert.equal(deviceQuery(isDesktop, nav), want, name)
 })

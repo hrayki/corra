@@ -398,6 +398,8 @@ async fn handle_runner_msg(
 #[derive(serde::Deserialize)]
 pub struct AppQuery {
     token: Option<String>,
+    client: Option<String>,
+    mobile: Option<String>,
 }
 
 pub async fn app_ws(
@@ -421,10 +423,15 @@ pub async fn app_ws(
     let Some(session) = crate::auth::request_session(&hub, &auth, &jar, &headers, token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let device = crate::notify::Device::new(
+        q.client.as_deref(),
+        q.mobile.as_deref(),
+        headers.get("user-agent").and_then(|v| v.to_str().ok()),
+    );
     ws.protocols(["corra.v1"])
         .max_message_size(64 << 20)
         .on_upgrade(move |socket| async move {
-            if let Err(e) = app_loop(hub, socket, session).await {
+            if let Err(e) = app_loop(hub, socket, session, device).await {
                 tracing::debug!("app connection ended: {e:#}");
             }
         })
@@ -435,13 +442,30 @@ pub const SIGNED_OUT: u16 = 4401;
 pub struct Client {
     pub id: u64,
     pub session: String,
+    pub device: crate::notify::Device,
 }
 
-async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()> {
+struct Connected(HubRef, u64);
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        crate::notify::disconnected(&self.0, self.1);
+    }
+}
+
+async fn app_loop(
+    hub: HubRef,
+    socket: WebSocket,
+    session: String,
+    device: crate::notify::Device,
+) -> Result<()> {
     let client = Arc::new(Client {
         id: hub.next_id(),
         session,
+        device,
     });
+    crate::notify::connected(&hub, client.id, client.device.clone());
+    let _connected = Connected(hub.clone(), client.id);
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<()>();
@@ -476,6 +500,7 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
     let fwd_tx = tx.clone();
     let fwd_subs = subs.clone();
     let fwd_client = client.clone();
+    let fwd_hub = hub.clone();
     let mut forwarder = tokio::spawn(async move {
         loop {
             match sub.recv().await {
@@ -484,6 +509,12 @@ async fn app_loop(hub: HubRef, socket: WebSocket, session: String) -> Result<()>
                         Outbound::SignedOut(s) if *s == fwd_client.session => return true,
                         Outbound::SignedOut(_) => continue,
                         Outbound::All(m) => m,
+                        Outbound::Notice(m) => {
+                            if !crate::notify::reaches(&fwd_hub, &fwd_client.device) {
+                                continue;
+                            }
+                            m
+                        }
                         Outbound::Session(s, m) => {
                             if *s != fwd_client.session {
                                 continue;
@@ -650,7 +681,14 @@ async fn handle_app_call(
             p256dh,
             auth,
         } => {
-            crate::notify::subscribe(hub, &client.session, &endpoint, &p256dh, &auth)?;
+            crate::notify::subscribe(
+                hub,
+                &client.session,
+                &client.device,
+                &endpoint,
+                &p256dh,
+                &auth,
+            )?;
             Value::Null
         }
         AppCall::PushUnsubscribe => {

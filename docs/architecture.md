@@ -169,7 +169,10 @@ wake a sleeping machine when due.
 
 When a thread waits on me, finishes or fails, the hub notifies me unless an app is open and focused: Web Push, signed
 with the hub's VAPID key and encrypted so the push service can't read it, or a notice in an open tab where push isn't
-available.
+available. While Desktop is connected, desktop browsers on the same system (macOS, Windows, Linux) get neither, so
+Desktop shows each notice once; phones, tablets and browsers the hub can't place still get theirs. The hub tells them
+apart by User-Agent, and the app adds whether it's Desktop and whether it runs on a touch device, since an iPad's
+Safari says it's a Mac.
 
 A thread shows Done in the sidebar once a turn finishes with a reply I haven't seen. The hub keeps what I've seen, so
 looking at the thread in any app clears it everywhere. Compaction the hub starts, checkpoints and stopped or failed

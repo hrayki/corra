@@ -9,6 +9,14 @@ export const CALL_PROBE_MS = 3_000
 export const CONNECT_TIMEOUT_MS = 10_000
 const STALE_CONNECT_MS = 3_000
 
+type Nav = { userAgent: string; maxTouchPoints: number; userAgentData?: { mobile: boolean } }
+
+export function deviceQuery(isDesktop: boolean, nav: Nav): string {
+  const ua = nav.userAgent
+  const mobile = nav.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/.test(ua) || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1)
+  return `client=${isDesktop ? 'desktop' : 'web'}&mobile=${mobile ? 1 : 0}`
+}
+
 type Pending = {
   resolve: (v: unknown) => void
   reject: (e: Error) => void
