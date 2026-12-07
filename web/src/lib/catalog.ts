@@ -20,10 +20,8 @@ export function kindOf(provider: string | undefined, kind: string | undefined): 
   return kinds.find((k) => k.name === kind) ?? kinds[0]
 }
 
-export const FREE_SIZES = ['2x4', '4x8', '8x16', '8x32', '16x64']
-
 export function sizesFor(kind: KindInfo | undefined) {
-  return kind?.sizes.length ? kind.sizes.map((s) => `${s.cpu}x${s.memory_gb}`) : FREE_SIZES
+  return (kind?.sizes ?? []).map((s) => `${s.cpu}x${s.memory_gb}`)
 }
 
 export function sizeLabel(size: string) {

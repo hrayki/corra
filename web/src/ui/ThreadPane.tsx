@@ -1,9 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
-import Cloud from 'lucide-solid/icons/cloud'
 import Search from 'lucide-solid/icons/search'
 import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
@@ -19,7 +17,7 @@ import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
 import { isCompactCommand, type TurnView } from '../lib/timeline'
-import { IconBtn, Menu, ModalMono, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
+import { IconBtn, Menu, ProviderIcon, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
 import { SidePanel } from './Panel'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
@@ -235,7 +233,7 @@ export function ThreadPane(props: { id: string }) {
                   when={machine()}
                   fallback={
                     <span class="inline-flex items-center gap-1">
-                      <Dynamic component={project()?.provider === 'modal' ? ModalMono : Cloud} size={12} />
+                      <ProviderIcon provider={project()?.provider ?? ''} mono size={12} />
                       No machine yet
                     </span>
                   }
@@ -245,7 +243,7 @@ export function ThreadPane(props: { id: string }) {
                       class={`inline-flex items-center gap-1 ${machineLook(m()).tone}`}
                       title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
                     >
-                      <Dynamic component={machineLook(m()).icon} size={12} />
+                      <ProviderIcon provider={m().provider} mono size={12} />
                       {paired(m().provider) ? m().name : machineLook(m()).word}
                       <Show when={m().ephemeral}>
                         <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>

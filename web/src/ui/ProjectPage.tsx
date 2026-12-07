@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
@@ -8,8 +7,6 @@ import Moon from 'lucide-solid/icons/moon'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import Plus from 'lucide-solid/icons/plus'
 import KeyRound from 'lucide-solid/icons/key-round'
-import Cloud from 'lucide-solid/icons/cloud'
-import Laptop from 'lucide-solid/icons/laptop'
 import X from 'lucide-solid/icons/x'
 import { backgroundOn, call, state } from '../lib/store'
 import type { Project } from '../proto/Project'
@@ -17,7 +14,7 @@ import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
 import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
-import { Btn, Menu, ModalIcon, ProviderIcon } from './bits'
+import { Btn, Menu, ProviderIcon } from './bits'
 import { InlineConfirm } from './settings/shared'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { machineLook, projectMachine, seenAgo } from '../lib/machines'
@@ -156,12 +153,7 @@ export function ProjectPage(props: { id: string }) {
                   'bg-ink/[0.05] text-mute': machine()?.status !== 'connected' || !!machine()?.sleeping,
                 }}
               >
-                <Show
-                  when={(machine()?.provider ?? p()?.provider) === 'modal'}
-                  fallback={<Dynamic component={look()?.icon ?? (makes() ? Cloud : Laptop)} size={18} />}
-                >
-                  <ModalIcon size={18} />
-                </Show>
+                <ProviderIcon provider={machine()?.provider ?? p()?.provider ?? ''} size={18} />
               </span>
               <div class="grid min-w-0 flex-1 grid-cols-1 gap-x-3 sm:grid-cols-[1fr_auto]">
                 <div class="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -199,7 +191,7 @@ export function ProjectPage(props: { id: string }) {
                       <ChevronDown size={13} class="text-faint" />
                     </Menu>
                   </Show>
-                  <Show when={makes() && !kind()?.limits}>
+                  <Show when={makes() && !kind()?.limits && sizesFor(kind()).length}>
                     <Menu
                       label="Size"
                       class={smallBtn}
@@ -310,7 +302,11 @@ export function ProjectPage(props: { id: string }) {
                 <Show when={makes() && (kind()?.about || kinds().length > 1 || kind()?.limits)}>
                   <p class="mt-0.5 text-[12px] text-faint sm:col-span-2">
                     {kind()?.about}
-                    {kinds().length > 1 || kind()?.limits ? ' A change to its kind or limit applies at its next wake.' : ''}
+                    {!(kinds().length > 1 || kind()?.limits)
+                      ? ''
+                      : providerOf(p()?.provider)?.sleep_keeps_machine
+                        ? ' A change to its kind or limit applies once its machine is deleted and made again.'
+                        : ' A change to its kind or limit applies at its next wake.'}
                   </p>
                 </Show>
               </div>

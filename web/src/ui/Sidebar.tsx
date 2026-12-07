@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import PanelLeftClose from 'lucide-solid/icons/panel-left-close'
@@ -17,7 +16,7 @@ import { hubConfigured, localConnected } from '../lib/desktop'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentIcon, StatusMark, openContextMenu, statusTone, statusWord } from './bits'
+import { AgentIcon, ProviderIcon, StatusMark, openContextMenu, statusTone, statusWord } from './bits'
 import { UsageMeter } from './UsagePopover'
 import { UpdateButton } from './UpdateButton'
 import { threadActions } from './actions'
@@ -364,7 +363,7 @@ function MachineTag(props: { m: Machine; showStatus?: boolean }) {
   const tip = () => `${laptop() ? props.m.name : `${providerLabel(props.m.provider)} machine`}: ${look().word}`
   return (
     <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${look().tone}`} title={tip()}>
-      <Dynamic component={look().icon} size={13} class="shrink-0" />
+      <ProviderIcon provider={props.m.provider} mono size={13} class="shrink-0" />
       <span class="truncate">{laptop() && !props.showStatus ? props.m.name : look().word}</span>
     </span>
   )

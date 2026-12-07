@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, type JSX } from 'solid-js'
-import { Portal } from 'solid-js/web'
+import { Dynamic, Portal } from 'solid-js/web'
 import type { Shown } from '../lib/status'
 import type { InputPart } from '../proto/InputPart'
 import type { AgentKind } from '../proto/AgentKind'
@@ -135,8 +135,6 @@ export function ModalIcon(props: { size?: number; mono?: boolean; class?: string
   )
 }
 
-export const ModalMono = (props: { size?: number; class?: string }) => <ModalIcon {...props} mono />
-
 export function GitHubIcon(props: { size?: number; class?: string }) {
   const s = () => props.size ?? 16
   return (
@@ -165,17 +163,23 @@ export function ExaIcon(props: { size?: number; class?: string }) {
   )
 }
 
+const BRAND_ICONS: Record<string, (props: { size?: number; mono?: boolean; class?: string }) => JSX.Element> = {
+  modal: ModalIcon,
+}
+
+export const hasBrandIcon = (provider: string) => provider in BRAND_ICONS
+
 export function ProviderIcon(props: { provider: string; size?: number; mono?: boolean; class?: string }) {
   return (
     <Show
-      when={props.provider === 'modal'}
+      when={BRAND_ICONS[props.provider]}
       fallback={
         <Show when={paired(props.provider)} fallback={<Cloud size={props.size ?? 15} class={props.class} />}>
           <Laptop size={props.size ?? 15} class={props.class} />
         </Show>
       }
     >
-      <ModalIcon size={props.size} mono={props.mono} class={props.class} />
+      {(Icon) => <Dynamic component={Icon()} size={props.size} mono={props.mono} class={props.class} />}
     </Show>
   )
 }
