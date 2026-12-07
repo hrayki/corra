@@ -3,7 +3,7 @@
 ## Running the hub
 
 The hub is one container, built from the `Dockerfile`. The image holds a small launcher and Litestream. The launcher is
-bare bones: its job is to fetch the hub and update it when you press Update in Settings › Version or the sidebar. A
+bare bones: its job is to fetch the hub and update it when you press Update in Settings › Hub or the sidebar. A
 version that doesn't come up is rolled back on its own, and Settings says why. The launcher itself, if changed (rare),
 still needs a redeploy.
 

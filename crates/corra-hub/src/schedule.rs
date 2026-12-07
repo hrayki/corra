@@ -393,4 +393,76 @@ mod tests {
             .unwrap();
         assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn personal_machine_gates_all_agent_keys_while_keeping_auto_compact() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = crate::build(crate::Options {
+            data: dir.path().to_path_buf(),
+            public_url: "http://127.0.0.1:1".into(),
+            dev_no_auth: true,
+        })
+        .unwrap();
+        let hub = built.state.hub;
+
+        hub.secrets.set("claude.token", "hub-claude").unwrap();
+        hub.secrets.set("gemini.api_key", "hub-gemini").unwrap();
+        hub.db
+            .kv_set("settings", r#"{"auto_compact_window":500000}"#)
+            .unwrap();
+
+        let machine = hub
+            .db
+            .insert_machine(crate::db::NewMachine {
+                name: "laptop".into(),
+                provider: "existing".into(),
+                project: None,
+                size: String::new(),
+                token_hash: "tok".into(),
+                provider_ref: None,
+                status: corra_proto::MachineStatus::Connected,
+                kind: None,
+            })
+            .unwrap();
+
+        let claude_off = hub
+            .agent_env_for_machine(AgentKind::Claude, machine.id)
+            .unwrap();
+        assert_eq!(
+            claude_off,
+            vec![(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                "500000".to_string()
+            )]
+        );
+        let agy_off = hub
+            .agent_env_for_machine(AgentKind::Antigravity, machine.id)
+            .unwrap();
+        assert!(agy_off.is_empty());
+
+        let mut prefs = hub.machine_prefs(machine.id);
+        prefs.use_hub_claude = true;
+        hub.set_machine_prefs(machine.id, prefs).unwrap();
+
+        let claude_on = hub
+            .agent_env_for_machine(AgentKind::Claude, machine.id)
+            .unwrap();
+        assert!(
+            claude_on
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CODE_OAUTH_TOKEN" && v == "hub-claude")
+        );
+        assert!(
+            claude_on
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW" && v == "500000")
+        );
+        let agy_on = hub
+            .agent_env_for_machine(AgentKind::Antigravity, machine.id)
+            .unwrap();
+        assert_eq!(
+            agy_on,
+            vec![("GEMINI_API_KEY".to_string(), "hub-gemini".to_string())]
+        );
+    }
 }

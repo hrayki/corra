@@ -8,8 +8,6 @@ import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
 import { createPairingCode, machineWord, seenAgo, type PairingCode } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
-import type { KindInfo } from '../../proto/KindInfo'
-import type { ProviderInfo } from '../../proto/ProviderInfo'
 import { Btn, ProviderIcon } from '../bits'
 import { RepoPicker } from '../RepoPicker'
 import { Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
@@ -21,6 +19,12 @@ export function MachinesPage() {
   const [pairing, setPairing] = createSignal<PairingCode | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal('')
+  const list = createMemo(() =>
+    Object.values(state.machines)
+      .filter((m) => m.status !== 'destroyed')
+      .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at),
+  )
+  const awake = () => list().filter((m) => m.status === 'connected' && !m.sleeping).length
   const startPair = async () => {
     setError('')
     setBusy(true)
@@ -35,6 +39,7 @@ export function MachinesPage() {
   return (
     <Page
       title="Machines"
+      subtitle={list().length ? `${awake()} awake · ${list().length} in all` : undefined}
       action={
         <Show when={hubUp()}>
           <Btn kind="primary" disabled={busy()} onClick={() => void startPair()}>
@@ -50,9 +55,8 @@ export function MachinesPage() {
       <Show when={error()}>
         <Problem text={error()} />
       </Show>
-      <Machines />
+      <Machines list={list()} />
       <Show when={hubUp()}>
-        <Providers />
         <Setup />
       </Show>
     </Page>
@@ -115,27 +119,18 @@ function machineTone(m: Machine): Tone {
   }
 }
 
-function Machines() {
+function Machines(props: { list: Machine[] }) {
   const [error, setError] = createSignal('')
-  const list = createMemo(() =>
-    Object.values(state.machines)
-      .filter((m) => m.status !== 'destroyed')
-      .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at),
-  )
-  const awake = () => list().filter((m) => m.status === 'connected' && !m.sleeping).length
   return (
-    <Section
-      title="Machines"
-      hint={list().length ? `${awake()} awake · ${list().length} in all` : undefined}
-      note="Cloud machines sleep after 15 idle minutes and keep their disk."
-    >
+    <section>
       <Card>
-        <For each={list()} fallback={<p class="px-4 py-3 text-[13px] text-mute">No machines yet.</p>}>
+        <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No machines yet.</p>}>
           {(m) => <MachineRow m={m} onError={setError} />}
         </For>
       </Card>
+      <p class="mt-2 px-1 text-[12.5px] text-mute">Cloud machines sleep after 15 idle minutes and keep their disk.</p>
       <Problem text={error()} />
-    </Section>
+    </section>
   )
 }
 
@@ -283,9 +278,9 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         </Show>
       </Row>
       <Show when={options() && personal() && !gone() && state.conn === 'open'}>
-        <Row inset indent title="Use the hub's Claude token" detail="Off uses this computer's own Claude login.">
+        <Row inset indent title="Use the hub's agent keys" detail="Off uses this computer's own logins.">
           <Toggle
-            label="Use the hub's Claude token"
+            label="Use the hub's agent keys"
             on={m().use_hub_claude}
             disabled={saving()}
             onChange={(v) => void setPref({ use_hub_claude: v })}
@@ -294,97 +289,6 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Row inset indent title="Apply hub setup and kit" detail="Off leaves ~/.claude, git remotes and local setup untouched.">
           <Toggle label="Apply hub setup and kit" on={m().apply_kit} disabled={saving()} onChange={(v) => void setPref({ apply_kit: v })} />
         </Row>
-      </Show>
-    </>
-  )
-}
-
-const range = (xs: number[]) => {
-  const lo = Math.min(...xs)
-  const hi = Math.max(...xs)
-  return lo === hi ? `${lo}` : `${lo}–${hi}`
-}
-
-function kindLine(k: KindInfo) {
-  const parts = [
-    k.limits
-      ? `Up to ${Math.max(...k.limits.cpus)} CPUs, ${Math.max(...k.limits.memory_gb)} GB`
-      : k.sizes.length
-        ? `${range(k.sizes.map((s) => s.cpu))} cores, ${range(k.sizes.map((s) => s.memory_gb))} GB`
-        : 'Any size',
-  ]
-  parts.push(k.kvm ? 'Has KVM' : 'No KVM')
-  if (k.max_hours) parts.push(`${k.max_hours} hours at most`)
-  return parts.join(' · ')
-}
-
-function Providers() {
-  const list = () => providers().filter((p) => p.creates_machines)
-  return (
-    <Show when={list().length}>
-      <Section title="Cloud providers">
-        <Card>
-          <For each={list()}>{(p) => <ProviderRow p={p} />}</For>
-        </Card>
-      </Section>
-    </Show>
-  )
-}
-
-function ProviderRow(props: { p: ProviderInfo }) {
-  const [open, setOpen] = createSignal(false)
-  return (
-    <>
-      <Row
-        icon={
-          <IconBox>
-            <ProviderIcon provider={props.p.name} size={props.p.name === 'modal' ? 13 : 16} />
-          </IconBox>
-        }
-        title={
-          <>
-            {props.p.label}
-            <Dot tone={props.p.connected ? 'ok' : 'off'} text={props.p.connected ? 'Connected' : 'Not connected'} />
-          </>
-        }
-        detail={props.p.about}
-      >
-        <Show when={!props.p.connected && props.p.credentials.length > 0}>
-          <a
-            href="#/settings/keys"
-            class="inline-flex h-7 shrink-0 items-center justify-center rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint"
-          >
-            Add keys
-          </a>
-        </Show>
-        <Show when={props.p.kinds.length > 0}>
-          <Btn small kind="ghost" class={open() ? 'bg-ink/5 text-ink' : ''} onClick={() => setOpen(!open())}>
-            Machine kinds
-            <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
-          </Btn>
-        </Show>
-      </Row>
-      <Show when={open()}>
-        <For each={props.p.kinds}>
-          {(k) => (
-            <Row
-              inset
-              indent
-              title={
-                <>
-                  {k.label}
-                  <span class="text-[12px] font-normal text-faint">{kindLine(k)}</span>
-                </>
-              }
-              detail={
-                <>
-                  <div>{k.about}</div>
-                  <div>Asleep: {k.sleeps}</div>
-                </>
-              }
-            />
-          )}
-        </For>
       </Show>
     </>
   )

@@ -59,7 +59,6 @@ export function KeysPage() {
           <KeyRow
             name="github.token"
             label="GitHub"
-            savedText="Connected"
             icon={
               <IconBox>
                 <GitHubIcon size={16} class="text-ink" />
@@ -76,8 +75,6 @@ export function KeysPage() {
           <KeyRow
             name="exa.api_key"
             label="Exa"
-            savedText="Connected"
-            unsetText="Optional"
             icon={
               <IconBox>
                 <ExaIcon size={15} />
@@ -188,7 +185,7 @@ function ProviderKeys(props: { p: ProviderInfo }) {
         title={
           <>
             {props.p.label}
-            <Dot tone={props.p.connected ? 'ok' : 'off'} text={props.p.connected ? 'Connected' : 'Not set'} />
+            <Dot tone={props.p.connected ? 'ok' : 'off'} text={props.p.connected ? 'Saved' : 'Not set'} />
           </>
         }
         detail={detail()}
@@ -279,7 +276,7 @@ function EnvVars() {
     }
   }
   return (
-    <Section title="Env vars" hint="Saved here, attached on each project's page">
+    <Section title="Env vars" hint="Attached on each project's page">
       <Card>
         <For each={envSecrets() ?? []}>{(e) => <EnvRow e={e} />}</For>
         <Show when={adding()} fallback={<AddRow label="Add a variable" onClick={() => setAdding(true)} />}>

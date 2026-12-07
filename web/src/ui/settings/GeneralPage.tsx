@@ -228,7 +228,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   ]
   return (
     <>
-      <Row title="Auto-compact" detail="Compacts an active thread on its own. Applies to idle and new threads.">
+      <Row title="Auto-compact" detail="Compacts a long thread on its own.">
         <Segmented label="Auto-compact" value={mode()} options={options} onChange={setMode} />
       </Row>
       <Show when={mode() === 'custom'}>
@@ -424,12 +424,8 @@ function DesktopApp() {
   }
 
   const updateState = () => desktopUpdate()
-  const version = () => {
-    const v = info()?.version ?? updateState()?.currentVersion
-    if (!v) return '…'
-    const n = versionName(v)
-    return n.when ? `${n.when} · ${n.id}` : v
-  }
+  const versionRaw = () => info()?.version ?? updateState()?.currentVersion ?? ''
+  const versionParts = () => versionName(versionRaw())
   const updateStatus = (): { tone: Tone; text: string } => {
     const u = updateState()
     switch (u?.status) {
@@ -530,7 +526,17 @@ function DesktopApp() {
           title={
             <>
               App version
-              <span class="font-mono text-[12px] font-normal text-mute">{version()}</span>
+              <Show
+                when={versionParts().when}
+                fallback={<span class="font-mono text-[12px] font-normal text-mute">{versionRaw() || '…'}</span>}
+              >
+                {(w) => (
+                  <span class="inline-flex min-w-0 items-baseline gap-1.5 font-normal" title={versionRaw()}>
+                    <span class="truncate text-[13px] text-mute">{w()}</span>
+                    <span class="shrink-0 font-mono text-[11.5px] text-faint">{versionParts().id}</span>
+                  </span>
+                )}
+              </Show>
             </>
           }
           detail={<Dot {...updateStatus()} />}

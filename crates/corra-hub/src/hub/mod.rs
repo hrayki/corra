@@ -736,20 +736,32 @@ impl Hub {
         status.map(Value::Object)
     }
 
+    #[cfg(test)]
     pub(crate) fn agent_env(&self, agent: AgentKind) -> Result<Vec<(String, String)>> {
+        self.agent_env_with_keys(agent, true)
+    }
+
+    fn agent_env_with_keys(
+        &self,
+        agent: AgentKind,
+        include_keys: bool,
+    ) -> Result<Vec<(String, String)>> {
         let mut env = vec![];
-        if agent == AgentKind::Antigravity
+        if include_keys
+            && agent == AgentKind::Antigravity
             && let Some(k) = self.secrets.get("gemini.api_key")?
             && !k.trim().is_empty()
         {
             env.push(("GEMINI_API_KEY".to_string(), k.trim().to_string()));
         }
         if agent == AgentKind::Claude {
-            let clean = |s: String| s.split_whitespace().collect::<String>();
-            if let Some(t) = self.secrets.get("claude.token")? {
-                env.push(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), clean(t)));
-            } else if let Some(k) = self.secrets.get("anthropic.api_key")? {
-                env.push(("ANTHROPIC_API_KEY".to_string(), clean(k)));
+            if include_keys {
+                let clean = |s: String| s.split_whitespace().collect::<String>();
+                if let Some(t) = self.secrets.get("claude.token")? {
+                    env.push(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), clean(t)));
+                } else if let Some(k) = self.secrets.get("anthropic.api_key")? {
+                    env.push(("ANTHROPIC_API_KEY".to_string(), clean(k)));
+                }
             }
             match crate::schedule::auto_compact_window(self) {
                 crate::schedule::AutoCompactWindow::Auto => {}
@@ -769,10 +781,7 @@ impl Hub {
         agent: AgentKind,
         machine: MachineId,
     ) -> Result<Vec<(String, String)>> {
-        if agent == AgentKind::Claude && !self.machine_prefs(machine).use_hub_claude {
-            return Ok(vec![]);
-        }
-        self.agent_env(agent)
+        self.agent_env_with_keys(agent, self.machine_prefs(machine).use_hub_claude)
     }
 
     pub fn thread_kv(&self, thread: ThreadId, key: &str) -> Option<String> {
