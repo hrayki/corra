@@ -186,6 +186,17 @@ follower gets a short message. Cross-project follow notes carry status only, wit
 `threads.start` is followed by the one that started it. Each thread has one follower, and following can't go in a
 circle.
 
+A thread can coordinate a swarm with the `swarm.*` tools: it starts workers, each with a role, a prompt and any agent,
+model and effort, and they nest under it in the sidebar. By default a worker gets a git worktree of each repo in the
+coordinator's folder under `~/.corra/worktrees/<swarm>/<role>`, on the branch `swarm/<swarm>/<role>`, made from the
+last commit, so the coordinator's working copy stays as it was. A worker can instead run on a fresh temporary machine,
+or share the coordinator's folder for read-only work. The hub keeps each swarm, its workers, their batches and how each
+worker's last turn ended in its database, and wakes the coordinator once when a whole batch has ended, early when a
+worker in it fails, or after every worker with `wake: each`. A worker that starts a new turn after its batch has
+reported is a batch of its own. `swarm.finish` stops the workers, settles their threads, which deletes fresh machines,
+and removes the worktrees. Branches stay unless it's asked to delete them, and a worktree with uncommitted changes
+keeps the swarm open unless it's forced. A worker can't start a swarm of its own.
+
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.
 

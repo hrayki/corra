@@ -21,6 +21,7 @@ pub mod reminders;
 pub mod schedule;
 pub mod secrets;
 pub mod storage;
+pub mod swarm;
 pub mod tools;
 pub mod update;
 pub mod uploads;

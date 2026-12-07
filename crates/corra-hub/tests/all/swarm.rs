@@ -1,0 +1,528 @@
+use std::time::Duration;
+
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{HubRef, NewProject, RunnerConn, hash_token, new_token};
+use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::*;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+struct Setup {
+    hub: HubRef,
+    machine: MachineId,
+    coordinator: Thread,
+    rx: mpsc::UnboundedReceiver<HubMsg>,
+    _dir: tempfile::TempDir,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let m = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "box".into(),
+            provider: "existing".into(),
+            project: None,
+            size: "existing".into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.runners.lock().unwrap().insert(
+        m.id,
+        RunnerConn {
+            tx,
+            live: Default::default(),
+            prepared: Default::default(),
+            conn_id: 1,
+            takes: true,
+            prompt: true,
+        },
+    );
+    let p = hub
+        .create_project(NewProject {
+            name: "app".into(),
+            provider: Some("existing".into()),
+            machine: Some(m.id),
+            ..Default::default()
+        })
+        .unwrap();
+    hub.runners
+        .lock()
+        .unwrap()
+        .get_mut(&m.id)
+        .unwrap()
+        .prepared
+        .insert(p.id);
+    let coordinator = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "lead".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m.id),
+        session_id: None,
+        cwd: "~/projects/app".into(),
+        settings: AgentSettings {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            permission_mode: None,
+        },
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        worker: None,
+    };
+    hub.db.insert_thread(&coordinator).unwrap();
+    Setup {
+        hub,
+        machine: m.id,
+        coordinator,
+        rx,
+        _dir: dir,
+    }
+}
+
+async fn tool(s: &Setup, action: &str, input: Value) -> anyhow::Result<Value> {
+    corra_hub::tools::call(&s.hub, s.machine, s.coordinator.id, "", action, input).await
+}
+
+fn text_of(input: Vec<InputPart>) -> Option<String> {
+    input.into_iter().find_map(|p| match p {
+        InputPart::Text { text } => Some(text),
+        _ => None,
+    })
+}
+
+async fn next_for(
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+    thread: ThreadId,
+    wait: Duration,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(left, rx.recv()).await.ok()??;
+        match msg {
+            HubMsg::Prompt { spec, input, .. } if spec.thread == thread => return text_of(input),
+            HubMsg::Send {
+                thread: t, input, ..
+            } if t == thread => return text_of(input),
+            _ => {}
+        }
+    }
+}
+
+fn finish_turn(hub: &HubRef, thread: ThreadId, turn: &str, reply: &str, outcome: TurnOutcome) {
+    hub.append(
+        thread,
+        None,
+        now_ms(),
+        Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    )
+    .unwrap();
+    hub.append(
+        thread,
+        None,
+        now_ms(),
+        Event::ItemCompleted {
+            turn: turn.into(),
+            item: Item {
+                id: format!("{turn}-msg"),
+                parent: None,
+                body: ItemBody::AgentMessage { text: reply.into() },
+            },
+        },
+    )
+    .unwrap();
+    hub.append(
+        thread,
+        None,
+        now_ms(),
+        Event::TurnCompleted {
+            turn: turn.into(),
+            outcome,
+            error: (outcome == TurnOutcome::Failed).then(|| "API Error: overloaded".into()),
+            usage: None,
+            anchor: None,
+            resets_at: None,
+        },
+    )
+    .unwrap();
+}
+
+fn thread_of(v: &Value, role: &str) -> ThreadId {
+    v["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["role"] == role)
+        .and_then(|w| w["thread"].as_str())
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
+    let mut s = setup();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [
+            { "role": "review", "prompt": "Review the parser", "workspace": "inherit" },
+            { "role": "docs", "prompt": "Check the docs", "workspace": "inherit", "agent": "antigravity", "effort": "low" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["wake"], "batch");
+    let review = thread_of(&out, "review");
+    let docs = thread_of(&out, "docs");
+
+    let r = s.hub.db.thread(review).unwrap().unwrap();
+    assert_eq!(r.started_by, Some(s.coordinator.id));
+    assert_eq!(r.cwd, "~/projects/app");
+    assert_eq!(r.settings.model.as_deref(), Some("opus"));
+    let w = r.worker.unwrap();
+    assert_eq!(
+        (w.role.as_str(), w.workspace, w.finished),
+        ("review", Workspace::Inherit, false)
+    );
+    let d = s.hub.db.thread(docs).unwrap().unwrap();
+    assert_eq!(d.agent, AgentKind::Antigravity);
+    assert_eq!(d.settings.model, None);
+    assert_eq!(d.settings.effort.as_deref(), Some("low"));
+    assert_eq!(
+        next_for(&mut s.rx, review, Duration::from_secs(3))
+            .await
+            .as_deref(),
+        Some("Review the parser")
+    );
+
+    finish_turn(
+        &s.hub,
+        review,
+        "t1",
+        "The parser looks right.",
+        TurnOutcome::Completed,
+    );
+    assert_eq!(
+        next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(300)).await,
+        None
+    );
+    finish_turn(
+        &s.hub,
+        docs,
+        "t1",
+        "Two docs pages are stale.",
+        TurnOutcome::Completed,
+    );
+    let woke = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        woke.starts_with("[corra] All 2 workers in the batch have ended:"),
+        "{woke}"
+    );
+    assert!(woke.contains("\"review\""), "{woke}");
+    assert!(woke.contains("The parser looks right."), "{woke}");
+    assert!(woke.contains("Two docs pages are stale."), "{woke}");
+    assert_eq!(
+        next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(300)).await,
+        None
+    );
+
+    let status = tool(&s, "swarm.status", json!({})).await.unwrap();
+    assert_eq!(status["workers"][0]["outcome"], "done");
+    assert_eq!(status["workers"][1]["summary"], "Two docs pages are stale.");
+
+    tool(
+        &s,
+        "swarm.send",
+        json!({ "worker": "docs", "message": "Fix them" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next_for(&mut s.rx, docs, Duration::from_secs(3))
+            .await
+            .as_deref(),
+        Some("Fix them")
+    );
+    finish_turn(
+        &s.hub,
+        docs,
+        "t2",
+        "Fixed both pages.",
+        TurnOutcome::Completed,
+    );
+    let again = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        again.starts_with(&format!(
+            "[corra] Swarm worker \"docs\" ({docs}) finished its turn."
+        )),
+        "{again}"
+    );
+    assert!(again.contains("Fixed both pages."));
+
+    let done = tool(&s, "swarm.finish", json!({})).await.unwrap();
+    assert_eq!(done["finished"], true);
+    let d = s.hub.db.thread(docs).unwrap().unwrap();
+    assert!(d.settled_at.is_some());
+    assert!(d.worker.unwrap().finished);
+    finish_turn(&s.hub, review, "t2", "late", TurnOutcome::Completed);
+    assert_eq!(
+        next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(300)).await,
+        None
+    );
+    assert!(
+        tool(&s, "swarm.status", json!({}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no open swarm")
+    );
+}
+
+#[tokio::test]
+async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
+    let mut s = setup();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [
+            { "role": "a", "prompt": "one", "workspace": "inherit" },
+            { "role": "b", "prompt": "two", "workspace": "inherit" },
+            { "role": "c", "prompt": "three", "workspace": "inherit" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    let (a, b, c) = (
+        thread_of(&out, "a"),
+        thread_of(&out, "b"),
+        thread_of(&out, "c"),
+    );
+    finish_turn(&s.hub, b, "t1", "", TurnOutcome::Failed);
+    let early = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        early.contains("\"b\"") && early.contains("API Error: overloaded"),
+        "{early}"
+    );
+    assert!(early.contains("still working"), "{early}");
+    s.hub
+        .tell_follower_text(a, "couldn't start: the machine is offline");
+    let second = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(second.contains("couldn't start"), "{second}");
+    finish_turn(&s.hub, c, "t1", "done", TurnOutcome::Completed);
+    let all = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(all.starts_with("[corra] All 3 workers"), "{all}");
+
+    let each = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "wake": "each", "workers": [
+            { "role": "d", "prompt": "four", "workspace": "inherit" },
+            { "role": "e", "prompt": "five", "workspace": "inherit" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(each["swarm"], out["swarm"]);
+    finish_turn(
+        &s.hub,
+        thread_of(&each, "d"),
+        "t1",
+        "d done",
+        TurnOutcome::Completed,
+    );
+    let first = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        first.contains("\"d\"") && first.contains("d done"),
+        "{first}"
+    );
+    finish_turn(
+        &s.hub,
+        thread_of(&each, "e"),
+        "t1",
+        "e done",
+        TurnOutcome::Completed,
+    );
+    let second = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        second.contains("\"e\"") && second.contains("e done"),
+        "{second}"
+    );
+
+    let taken = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "a", "prompt": "again", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(taken.to_string().contains("already has a worker called a"));
+}
+
+#[tokio::test]
+async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_work() {
+    let mut s = setup();
+    let hub = s.hub.clone();
+    let machine = s.machine;
+    let (seen_tx, mut seen) = mpsc::unbounded_channel::<RunnerRequest>();
+    let (other_tx, mut other) = mpsc::unbounded_channel::<HubMsg>();
+    let kept_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let HubMsg::Request { id, body } = msg else {
+                let _ = other_tx.send(msg);
+                continue;
+            };
+            let reply = match &body {
+                RunnerRequest::WorktreeAdd { dest, .. } => json!({ "path": dest, "repos": [] }),
+                RunnerRequest::WorktreeRemove { .. }
+                    if !kept_once.swap(true, std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    json!({ "removed": [], "kept": [{ "repo": "app", "reason": "contains modified or untracked files" }], "branches_deleted": [] })
+                }
+                RunnerRequest::WorktreeRemove { .. } => {
+                    json!({ "removed": ["app"], "kept": [], "branches_deleted": [] })
+                }
+                _ => json!(null),
+            };
+            if matches!(
+                body,
+                RunnerRequest::WorktreeAdd { .. } | RunnerRequest::WorktreeRemove { .. }
+            ) {
+                let _ = seen_tx.send(body);
+            }
+            hub.resolve_pending(machine, id, Ok(reply));
+        }
+    });
+
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "api", "prompt": "Add the endpoint" }] }),
+    )
+    .await
+    .unwrap();
+    let swarm = out["swarm"].as_str().unwrap().to_string();
+    let api = thread_of(&out, "api");
+    let Some(RunnerRequest::WorktreeAdd { cwd, dest, branch }) = seen.recv().await else {
+        panic!("no worktree was made")
+    };
+    assert_eq!(cwd, "~/projects/app");
+    assert_eq!(dest, format!("~/.corra/worktrees/{swarm}/api"));
+    assert_eq!(branch, format!("swarm/{swarm}/api"));
+    let t = s.hub.db.thread(api).unwrap().unwrap();
+    assert_eq!(t.cwd, dest);
+    assert_eq!(
+        t.worker.as_ref().unwrap().branch.as_deref(),
+        Some(branch.as_str())
+    );
+    let started = loop {
+        match other.recv().await.unwrap() {
+            HubMsg::Prompt { spec, .. } if spec.thread == api => break spec,
+            _ => {}
+        }
+    };
+    assert_eq!(started.cwd, dest);
+
+    let first = tool(&s, "swarm.finish", json!({})).await.unwrap();
+    assert_eq!(first["finished"], false);
+    assert_eq!(first["kept"][0]["role"], "api");
+    assert!(
+        s.hub
+            .db
+            .thread(api)
+            .unwrap()
+            .unwrap()
+            .worker
+            .unwrap()
+            .worktree
+            .is_some()
+    );
+    let Some(RunnerRequest::WorktreeRemove {
+        delete_branch,
+        force,
+        ..
+    }) = seen.recv().await
+    else {
+        panic!("no removal was asked for")
+    };
+    assert!(!delete_branch && !force);
+
+    let second = tool(&s, "swarm.finish", json!({ "force": true }))
+        .await
+        .unwrap();
+    assert_eq!(second["finished"], true);
+    assert_eq!(second["removed"][0]["branch"], branch);
+    let Some(RunnerRequest::WorktreeRemove { force, .. }) = seen.recv().await else {
+        panic!("no removal was asked for")
+    };
+    assert!(force);
+    let w = s.hub.db.thread(api).unwrap().unwrap().worker.unwrap();
+    assert_eq!(w.worktree, None);
+    assert_eq!(w.branch.as_deref(), Some(branch.as_str()));
+    assert!(w.finished);
+}
+
+#[tokio::test]
+async fn a_worker_cant_start_a_swarm_of_its_own() {
+    let s = setup();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "a", "prompt": "x", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap();
+    let a = thread_of(&out, "a");
+    let err = corra_hub::tools::call(
+        &s.hub,
+        s.machine,
+        a,
+        "",
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "b", "prompt": "y", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("can't start a swarm"));
+}

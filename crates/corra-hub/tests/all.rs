@@ -79,6 +79,7 @@ mod all {
     mod signin;
     mod status;
     mod strays;
+    mod swarm;
     mod titles;
     mod tools_scope;
     mod update;

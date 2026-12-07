@@ -264,6 +264,21 @@ pub enum RunnerRequest {
     Changes {
         cwd: String,
     },
+    WorktreeAdd {
+        cwd: String,
+        dest: String,
+        branch: String,
+    },
+    WorktreeRemove {
+        cwd: String,
+        dest: String,
+        branch: String,
+        delete_branch: bool,
+        force: bool,
+    },
+    WorkSummary {
+        cwd: String,
+    },
     Folders {
         path: String,
     },

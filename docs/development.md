@@ -26,13 +26,14 @@ For a local hub:
 ## Trying a change
 
     scripts/dev-hub up            # a throwaway hub, the app in front of it, and a runner with a scripted Claude
-    scripts/dev-hub seed          # sample projects in every machine state, threads in every status, six weeks of usage
+    scripts/dev-hub seed          # sample projects in every machine state, threads in every status, six weeks of usage, a swarm
     scripts/shots '#/' settings   # screenshots of app routes at 1440 and 390 wide, light and dark
     scripts/dev-hub down          # stops what up started
 
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
 whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.mjs`, which answers by keyword: `quick`, `question`,
-`approve`, `agent`, `wait`, `echo TEXT`, and anything else gets eight tool steps. `up --no-runner` leaves the runner
+`approve`, `agent`, `wait`, `echo TEXT`, `mcp TOOL JSON` to call a corra tool like `mcp swarm_status {}`, and anything
+else gets eight tool steps. `up --no-runner` leaves the runner
 out.
 
 `scripts/shots` saves into a new folder, prints it, and flags page errors and anything wider than the screen. It takes

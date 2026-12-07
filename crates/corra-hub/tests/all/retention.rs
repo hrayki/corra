@@ -45,6 +45,7 @@ fn thread(hub: &HubRef, project: ProjectId, hidden_days_ago: Option<i64>, now: i
         settled_at: None,
         hidden_at: hidden_days_ago.map(|d| now - d * DAY),
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     hub.db.update_thread(&t).unwrap();

@@ -65,6 +65,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&thread).unwrap();
 
@@ -202,6 +203,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&thread).unwrap();
 

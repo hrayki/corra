@@ -76,6 +76,7 @@ impl Hub {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            worker: None,
         };
         self.db.insert_thread(&t)?;
         self.publish_thread(&t);

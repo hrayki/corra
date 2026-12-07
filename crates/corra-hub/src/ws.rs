@@ -939,7 +939,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 project,
                 agent,
                 machine,
-                cwd,
+                cwd.map_or(crate::hub::Cwd::Project, crate::hub::Cwd::Picked),
                 settings,
                 input,
                 fresh.unwrap_or(false),

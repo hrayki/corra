@@ -169,6 +169,26 @@ function ask(tool, input, toolUseId, suggestions) {
   return new Promise((resolve) => asks.set(id, resolve))
 }
 
+function callCorra(name, args) {
+  const id = randomUUID()
+  out({
+    type: 'control_request',
+    request_id: id,
+    request: {
+      subtype: 'mcp_message',
+      server_name: 'corra',
+      message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    },
+  })
+  return new Promise((resolve) =>
+    asks.set(id, (r) => {
+      const result = r?.mcp_response?.result
+      const text = (result?.content || []).map((c) => c.text).join('\n') || r?.message || 'No answer.'
+      resolve({ ok: !!result && !result.isError, text })
+    }),
+  )
+}
+
 async function pause(ms) {
   if (interrupted) return
   await new Promise((resolve) => {
@@ -349,10 +369,10 @@ async function toolStep(step, uuids) {
   let r
   if (interrupted) r = { ok: false, text: '[Request interrupted by user for tool use]' }
   else if (denied) r = { ok: false, text: denied.message || "The user doesn't want to proceed with this tool use." }
-  else r = step.exec(input)
+  else r = await step.exec(input)
   toolResult(tid, step.name, r, interrupted)
   await pause(Math.floor(STEP_MS / 3))
-  return { ok: !interrupted && !denied, input }
+  return { ok: !interrupted && !denied && r.ok, input, text: r.text }
 }
 
 const agents = new Map()
@@ -705,6 +725,17 @@ async function steps(turn, list) {
 async function script(text, turn) {
   const echo = /^\s*echo\s([\s\S]*)$/i.exec(text)
   if (echo) return echo[1]
+  const mcp = /^\s*mcp\s+(\S+)\s*([\s\S]*)$/i.exec(text)
+  if (mcp) {
+    let args
+    try {
+      args = JSON.parse(mcp[2] || '{}')
+    } catch (e) {
+      return `Couldn't read the tool's arguments as JSON: ${e.message}`
+    }
+    const r = await steps(turn, [{ name: `mcp__corra__${mcp[1]}`, input: args, exec: () => callCorra(mcp[1], args) }])
+    return r ? `${r.ok ? 'The tool answered' : 'The tool failed'}:\n\n\`\`\`json\n${r.text}\n\`\`\`` : 'Stopped before the tool answered.'
+  }
   if (/\bquick\b/i.test(text)) {
     return `Quick reply from the scripted Claude in ${cwd}. Words that change what it does: question, approve, agent, or echo first to get the rest back; anything else gets an 8-step turn.`
   }

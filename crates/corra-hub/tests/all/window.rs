@@ -32,6 +32,7 @@ fn thread(hub: &HubRef, turns: usize) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     let add = |e: Value| hub.append(t.id, None, 1, ev(e)).unwrap();

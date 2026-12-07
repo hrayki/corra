@@ -34,6 +34,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     (hub, t.id, machine)

@@ -6,6 +6,7 @@ import Settings from 'lucide-solid/icons/settings'
 import Search from 'lucide-solid/icons/search'
 import KeyRound from 'lucide-solid/icons/key-round'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Pin from 'lucide-solid/icons/pin'
 import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
@@ -32,8 +33,10 @@ import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { lastSentBy } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { isPersonalMachine, machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
+import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
 
 const FOLDED = 'corra:sidebar-folded'
+const SWARMS = 'corra:sidebar-swarms'
 const SHOWN = 6
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/[0.06] hover:text-ink'
@@ -47,6 +50,13 @@ export function Sidebar() {
     const next = f(folded())
     setFoldedRaw(next)
     localStorage.setItem(FOLDED, JSON.stringify(next))
+  }
+  const [swarmsOpen, setSwarmsOpenRaw] = createSignal<Record<string, boolean>>(JSON.parse(localStorage.getItem(SWARMS) ?? '{}'))
+  const toggleSwarm = (id: string) => {
+    const next = { ...swarmsOpen(), [id]: !swarmsOpen()[id] }
+    if (!next[id]) delete next[id]
+    setSwarmsOpenRaw(next)
+    localStorage.setItem(SWARMS, JSON.stringify(next))
   }
   const current = () => {
     const r = route()
@@ -80,11 +90,14 @@ export function Sidebar() {
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
   const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, groupKeyOf))
+  const nest = createMemo(() => nestWorkers(threads().filter((t) => !t.pinned_at && !t.settled_at)))
+  const workersOf = (t: Thread) => nest().workers.get(t.id) ?? []
+  const swarmShown = (t: Thread) => !!swarmsOpen()[t.id] || workersOf(t).some((w) => w.id === current())
   const groups = createMemo(() => {
     const byProject = new Map<string, Thread[]>()
     const byMachine = new Map<string, Thread[]>()
     for (const t of threads()) {
-      if (t.pinned_at || t.settled_at) continue
+      if (t.pinned_at || t.settled_at || nest().nested.has(t.id)) continue
       const pm = personalMachineOf(t)
       if (pm) {
         const list = byMachine.get(pm.id)
@@ -104,7 +117,9 @@ export function Sidebar() {
         }
       }
     }
-    const keep = (t: Thread) => needsYou(shown(t)) || t.id === current()
+    const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
+    const keep = (t: Thread) => own(t) || workersOf(t).some(own)
+    const flagOf = (open: Thread[]) => mostUrgent(open.flatMap((t) => [t, ...workersOf(t)]).map(shown))
     const projectGroups = [...byProject.entries()].map(([name, open]) => {
       open.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
       return {
@@ -114,9 +129,9 @@ export function Sidebar() {
         name,
         machineId: undefined as string | undefined,
         keep,
-        flag: mostUrgent(open.map(shown)),
+        flag: flagOf(open),
         open,
-        hasCurrent: open.some((t) => t.id === current()),
+        hasCurrent: open.some((t) => t.id === current() || workersOf(t).some((w) => w.id === current())),
       }
     })
     const machineGroups = [...byMachine.entries()]
@@ -131,9 +146,9 @@ export function Sidebar() {
           name: m.name,
           machineId: id,
           keep,
-          flag: open.length ? mostUrgent(open.map(shown)) : undefined,
+          flag: open.length ? flagOf(open) : undefined,
           open,
-          hasCurrent: open.some((t) => t.id === current()),
+          hasCurrent: open.some((t) => t.id === current() || workersOf(t).some((w) => w.id === current())),
         }
       })
       .filter((x): x is NonNullable<typeof x> => !!x)
@@ -249,12 +264,31 @@ export function Sidebar() {
                     }
                   >
                     {(t) => (
-                      <Row
-                        t={t}
-                        active={current() === t.id}
-                        project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
-                        num={num(t)}
-                      />
+                      <Show
+                        when={workersOf(t).length > 0}
+                        fallback={
+                          <Row
+                            t={t}
+                            active={current() === t.id}
+                            project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
+                            num={num(t)}
+                          />
+                        }
+                      >
+                        <div class="relative border-t border-line/60 first:border-t-0">
+                          <Row
+                            t={t}
+                            active={current() === t.id}
+                            project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
+                            num={num(t)}
+                            aside
+                          />
+                          <SwarmToggle workers={workersOf(t)} shown={shown} open={swarmShown(t)} onToggle={() => toggleSwarm(t.id)} />
+                        </div>
+                        <Show when={swarmShown(t)}>
+                          <For each={workersOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worker!.role} nested />}</For>
+                        </Show>
+                      </Show>
                     )}
                   </For>
                   <Show when={hidden() > 0 || more()[g.foldKey]}>
@@ -466,7 +500,27 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function Row(props: { t: Thread; active: boolean; project?: string; num?: number }) {
+function SwarmToggle(props: { workers: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
+  const states = () => props.workers.map(props.shown)
+  const n = () => props.workers.length
+  const what = () => `${n()} ${n() === 1 ? 'worker' : 'workers'}`
+  return (
+    <button
+      type="button"
+      class="absolute top-1.5 right-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink max-md:top-0.5 max-md:h-10 max-md:px-2.5"
+      aria-expanded={props.open}
+      aria-label={`${props.open ? 'Hide' : 'Show'} ${what()}`}
+      title={`${what()}: ${swarmTally(states())}`}
+      onClick={props.onToggle}
+    >
+      <StatusMark status={swarmMark(states())} class="-mx-[2px]" />
+      <span class="num">{n()}</span>
+      <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
+    </button>
+  )
+}
+
+function Row(props: { t: Thread; active: boolean; project?: string; num?: number; aside?: boolean; nested?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () =>
     shown() === 'error' && limitedNow(state.usage[props.t.agent])
@@ -485,13 +539,19 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         )
       }
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 flex-col gap-0.5 border-t border-line/60 px-3 py-2 transition-colors duration-100 first:border-t-0 max-md:py-3"
-      classList={{ 'bg-ink/[0.045]': props.active, 'hover:bg-ink/[0.03]': !props.active }}
+      class="group/card flex min-w-0 flex-col gap-0.5 border-t border-line/60 py-2 pr-3 transition-colors duration-100 first:border-t-0 max-md:py-3"
+      classList={{
+        'bg-ink/[0.045]': props.active,
+        'hover:bg-ink/[0.03]': !props.active,
+        'pl-3': !props.nested,
+        'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-line': !!props.nested,
+      }}
       title={props.project ? `${props.t.title} · ${props.project}` : undefined}
     >
       <span
         class="truncate text-[14px] leading-5 transition-colors duration-100"
         classList={{
+          'pr-12': !!props.aside,
           'text-faint group-hover/card:text-mute': !!props.t.settled_at && !props.active,
           'font-medium text-ink': strong() || props.active,
           'text-ink/80 group-hover/card:text-ink': !props.t.settled_at && !strong() && !props.active,
