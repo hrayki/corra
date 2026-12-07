@@ -1,50 +1,95 @@
 import { For, Show, createSignal } from 'solid-js'
+import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { providers } from '../../lib/catalog'
 import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
-import { Btn, inputClass } from '../bits'
-import { AddRow, Card, InlineConfirm, KeyRow, Page, Problem, Row, Section, secretNames } from './shared'
+import type { ProviderInfo } from '../../proto/ProviderInfo'
+import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, inputClass } from '../bits'
+import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames } from './shared'
 
 const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token', 'exa.api_key'])
 
 const code = 'font-mono text-[12px]'
 
+function ExtLink(props: { href: string; label: string }) {
+  return (
+    <a
+      href={props.href}
+      target="_blank"
+      rel="noreferrer"
+      class="inline-flex items-center gap-0.5 text-ink underline decoration-line underline-offset-2 hover:decoration-ink"
+    >
+      {props.label}
+      <ArrowUpRight size={12} />
+    </a>
+  )
+}
+
 export function KeysPage() {
+  const cloudProviders = () => providers().filter((p) => p.creates_machines && p.credentials.length > 0)
   const others = () =>
     (secretNames() ?? []).filter((n) => !KNOWN.has(n) && !providers().some((p) => p.credentials.some((c) => c.name === n)))
   return (
-    <Page title="Keys" subtitle="Tokens the hub keeps, and env vars for your projects.">
-      <Section title="GitHub">
-        <Card>
-          <KeyRow
-            name="github.token"
-            label="GitHub token"
-            hint="Fine-grained. Contents, Pull requests and Issues read and write; Actions and Checks read."
-          />
-        </Card>
-      </Section>
+    <Page title="Keys">
       <Section title="Agents">
         <Card>
+          <ClaudeAgent />
           <KeyRow
-            name="claude.token"
-            label="Claude token"
+            name="gemini.api_key"
+            label="Antigravity"
+            savedText="API key"
+            unsetText="Google sign-in"
+            icon={
+              <IconBox>
+                <AgentIcon agent="antigravity" size={16} />
+              </IconBox>
+            }
             hint={
               <>
-                Your subscription, from <code class={code}>claude setup-token</code>.
+                Optional Gemini API key from <ExtLink href="https://aistudio.google.com/apikey" label="Google AI Studio" />. Without it,
+                each machine signs in with Google.
               </>
             }
           />
-          <KeyRow name="anthropic.api_key" label="Anthropic API key" hint="Billed per use, from the Anthropic Console." />
-          <KeyRow
-            name="gemini.api_key"
-            label="Gemini API key"
-            hint="Optional, for Antigravity. Without it, each machine signs in with Google."
-          />
         </Card>
       </Section>
-      <Section title="Tools">
+      <Section title="Services">
         <Card>
-          <KeyRow name="exa.api_key" label="Exa API key" hint="Optional. Gives every agent Exa's web search, fetch and research tools." />
+          <KeyRow
+            name="github.token"
+            label="GitHub"
+            savedText="Connected"
+            icon={
+              <IconBox>
+                <GitHubIcon size={16} class="text-ink" />
+              </IconBox>
+            }
+            hint={
+              <>
+                Repos, PRs, issues and setup repo. Fine-grained token (Contents, Pull requests and Issues write; Actions and Checks read)
+                from <ExtLink href="https://github.com/settings/personal-access-tokens/new" label="GitHub" />.
+              </>
+            }
+          />
+          <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
+          <KeyRow
+            name="exa.api_key"
+            label="Exa"
+            savedText="Connected"
+            unsetText="Optional"
+            icon={
+              <IconBox>
+                <ExaIcon size={15} />
+              </IconBox>
+            }
+            hint={
+              <>
+                Optional. Gives every agent web search, page fetch and research tools. Key from{' '}
+                <ExtLink href="https://dashboard.exa.ai/api-keys" label="Exa" />.
+              </>
+            }
+          />
         </Card>
       </Section>
       <EnvVars />
@@ -56,6 +101,112 @@ export function KeysPage() {
         </Section>
       </Show>
     </Page>
+  )
+}
+
+function ClaudeAgent() {
+  const [open, setOpen] = createSignal(false)
+  const hasSub = () => hasSecret('claude.token')
+  const hasApi = () => hasSecret('anthropic.api_key')
+  const connected = () => hasSub() || hasApi()
+  const status = () => (hasSub() ? 'Subscription' : hasApi() ? 'API key' : 'Not set')
+  return (
+    <>
+      <Row
+        wide
+        icon={
+          <IconBox>
+            <AgentIcon agent="claude" size={16} />
+          </IconBox>
+        }
+        title={
+          <>
+            Claude Code
+            <Dot tone={connected() ? 'ok' : 'off'} text={status()} />
+          </>
+        }
+        detail="Runs Claude threads on cloud machines. Use either a subscription token or an API key."
+      >
+        <Btn
+          small
+          kind={open() ? 'ghost' : 'plain'}
+          class={`min-w-[4.5rem] ${open() ? 'bg-ink/5 text-ink' : ''}`}
+          onClick={() => setOpen(!open())}
+        >
+          Keys
+          <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
+        </Btn>
+      </Row>
+      <Show when={open()}>
+        <KeyRow
+          inset
+          indent
+          name="claude.token"
+          label="Subscription token"
+          hint={
+            <>
+              Run <code class={code}>claude setup-token</code> on your computer and paste the token. Used before an API key.
+            </>
+          }
+        />
+        <KeyRow
+          inset
+          indent
+          name="anthropic.api_key"
+          label="Anthropic API key"
+          hint={
+            <>
+              Pay-as-you-go alternative from <ExtLink href="https://console.anthropic.com/settings/keys" label="Anthropic Console" />.
+            </>
+          }
+        />
+      </Show>
+    </>
+  )
+}
+
+function ProviderKeys(props: { p: ProviderInfo }) {
+  const [open, setOpen] = createSignal(false)
+  const detail = () =>
+    props.p.name === 'modal' ? (
+      <>
+        Creates cloud VMs and containers. Token ID and secret from{' '}
+        <ExtLink href="https://modal.com/settings/tokens" label="Modal API Tokens" />.
+      </>
+    ) : (
+      props.p.about
+    )
+  return (
+    <>
+      <Row
+        wide
+        icon={
+          <IconBox>
+            <ProviderIcon provider={props.p.name} size={13} />
+          </IconBox>
+        }
+        title={
+          <>
+            {props.p.label}
+            <Dot tone={props.p.connected ? 'ok' : 'off'} text={props.p.connected ? 'Connected' : 'Not set'} />
+          </>
+        }
+        detail={detail()}
+      >
+        <Btn
+          small
+          kind={open() ? 'ghost' : 'plain'}
+          class={`min-w-[4.5rem] ${open() ? 'bg-ink/5 text-ink' : ''}`}
+          onClick={() => setOpen(!open())}
+        >
+          Keys
+          <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
+        </Btn>
+      </Row>
+      <Show when={open()}>
+        <For each={props.p.credentials}>{(c) => <KeyRow inset indent name={c.name} label={c.label} hint={c.hint} />}</For>
+      </Show>
+    </>
   )
 }
 

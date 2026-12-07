@@ -2,8 +2,6 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
-import Cloud from 'lucide-solid/icons/cloud'
-import Laptop from 'lucide-solid/icons/laptop'
 import Plus from 'lucide-solid/icons/plus'
 import { backgroundOn, call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
@@ -12,9 +10,9 @@ import { createPairingCode, machineWord, seenAgo, type PairingCode } from '../..
 import type { Machine } from '../../proto/Machine'
 import type { KindInfo } from '../../proto/KindInfo'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
-import { Btn } from '../bits'
+import { Btn, ProviderIcon } from '../bits'
 import { RepoPicker } from '../RepoPicker'
-import { Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
+import { Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
 
 const code = 'font-mono text-[12px]'
 
@@ -37,7 +35,6 @@ export function MachinesPage() {
   return (
     <Page
       title="Machines"
-      subtitle="Cloud machines sleep after 15 idle minutes and keep their disk."
       action={
         <Show when={hubUp()}>
           <Btn kind="primary" disabled={busy()} onClick={() => void startPair()}>
@@ -127,7 +124,11 @@ function Machines() {
   )
   const awake = () => list().filter((m) => m.status === 'connected' && !m.sleeping).length
   return (
-    <Section title="Machines" hint={list().length ? `${awake()} awake · ${list().length} in all` : undefined}>
+    <Section
+      title="Machines"
+      hint={list().length ? `${awake()} awake · ${list().length} in all` : undefined}
+      note="Cloud machines sleep after 15 idle minutes and keep their disk."
+    >
       <Card>
         <For each={list()} fallback={<p class="px-4 py-3 text-[13px] text-mute">No machines yet.</p>}>
           {(m) => <MachineRow m={m} onError={setError} />}
@@ -185,7 +186,11 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
   return (
     <>
       <Row
-        icon={<IconBox>{personal() ? <Laptop size={16} /> : <Cloud size={16} />}</IconBox>}
+        icon={
+          <IconBox>
+            <ProviderIcon provider={m().provider} size={m().provider === 'modal' ? 13 : 16} />
+          </IconBox>
+        }
         title={
           <>
             <span class="min-w-0 truncate">{m().name}</span>
@@ -327,13 +332,13 @@ function Providers() {
 }
 
 function ProviderRow(props: { p: ProviderInfo }) {
-  const [open, setOpen] = createSignal<boolean>(!props.p.connected)
+  const [open, setOpen] = createSignal(false)
   return (
     <>
       <Row
         icon={
           <IconBox>
-            <Cloud size={16} />
+            <ProviderIcon provider={props.p.name} size={props.p.name === 'modal' ? 13 : 16} />
           </IconBox>
         }
         title={
@@ -344,13 +349,22 @@ function ProviderRow(props: { p: ProviderInfo }) {
         }
         detail={props.p.about}
       >
-        <Btn small kind="ghost" class={open() ? 'bg-ink/5 text-ink' : ''} onClick={() => setOpen(!open())}>
-          Keys and machine kinds
-          <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
-        </Btn>
+        <Show when={!props.p.connected && props.p.credentials.length > 0}>
+          <a
+            href="#/settings/keys"
+            class="inline-flex h-7 shrink-0 items-center justify-center rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint"
+          >
+            Add keys
+          </a>
+        </Show>
+        <Show when={props.p.kinds.length > 0}>
+          <Btn small kind="ghost" class={open() ? 'bg-ink/5 text-ink' : ''} onClick={() => setOpen(!open())}>
+            Machine kinds
+            <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
+          </Btn>
+        </Show>
       </Row>
       <Show when={open()}>
-        <For each={props.p.credentials}>{(c) => <KeyRow inset indent name={c.name} label={c.label} hint={c.hint} />}</For>
         <For each={props.p.kinds}>
           {(k) => (
             <Row

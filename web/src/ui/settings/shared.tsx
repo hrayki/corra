@@ -4,17 +4,19 @@ import { call, state } from '../../lib/store'
 import { refreshCatalog } from '../../lib/catalog'
 import { Btn, IconBtn, inputClass, type BtnKind } from '../bits'
 
-export function Page(props: { title: string; subtitle: string; action?: JSX.Element; children: JSX.Element }) {
+export function Page(props: { title: string; subtitle?: string; action?: JSX.Element; children: JSX.Element }) {
   return (
     <div>
-      <header class="mb-8 flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+      <header class="mb-7 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div class="min-w-0 flex-1 basis-56">
           <h1 class="text-[20px] font-semibold tracking-tight">{props.title}</h1>
-          <p class="mt-1 text-[13.5px] text-mute">{props.subtitle}</p>
+          <Show when={props.subtitle}>
+            <p class="mt-1 text-[13.5px] text-mute">{props.subtitle}</p>
+          </Show>
         </div>
         {props.action}
       </header>
-      <div class="space-y-9">{props.children}</div>
+      <div class="space-y-8">{props.children}</div>
     </div>
   )
 }
@@ -253,11 +255,21 @@ export const refreshKeys = () => {
   refreshCatalog()
 }
 
-export function KeyRow(props: { name: string; label: string; hint?: JSX.Element; indent?: boolean; inset?: boolean }) {
+export function KeyRow(props: {
+  name: string
+  label: string
+  hint?: JSX.Element
+  icon?: JSX.Element
+  savedText?: string
+  unsetText?: string
+  indent?: boolean
+  inset?: boolean
+}) {
   const [open, setOpen] = createSignal(false)
   const [value, setValue] = createSignal('')
   const [error, setError] = createSignal('')
   const saved = () => hasSecret(props.name)
+  const status = () => (saved() ? (props.savedText ?? 'Saved') : (props.unsetText ?? 'Not set'))
   const toggle = () => {
     setOpen(!open())
     setValue('')
@@ -286,14 +298,32 @@ export function KeyRow(props: { name: string; label: string; hint?: JSX.Element;
   }
   return (
     <>
-      <Row title={props.label} detail={props.hint} indent={props.indent} inset={props.inset}>
-        <Dot tone={saved() ? 'ok' : 'off'} text={saved() ? 'Saved' : 'Not set'} />
-        <Btn small kind={open() ? 'ghost' : 'plain'} class="ml-2 min-w-[4.5rem]" onClick={toggle}>
+      <Row
+        icon={props.icon}
+        wide={!!props.icon}
+        title={
+          props.icon ? (
+            <>
+              {props.label}
+              <Dot tone={saved() ? 'ok' : 'off'} text={status()} />
+            </>
+          ) : (
+            props.label
+          )
+        }
+        detail={props.hint}
+        indent={props.indent}
+        inset={props.inset}
+      >
+        <Show when={!props.icon}>
+          <Dot tone={saved() ? 'ok' : 'off'} text={status()} />
+        </Show>
+        <Btn small kind={open() ? 'ghost' : 'plain'} class={props.icon ? 'min-w-[4.5rem]' : 'ml-2 min-w-[4.5rem]'} onClick={toggle}>
           {open() ? 'Cancel' : saved() ? 'Replace' : 'Add'}
         </Btn>
       </Row>
       <Show when={open()}>
-        <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3" classList={{ 'sm:pl-[60px]': props.indent }}>
+        <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3" classList={{ 'sm:pl-[60px]': props.indent || !!props.icon }}>
           <input
             class={`${inputClass} min-w-48 flex-1`}
             type="password"

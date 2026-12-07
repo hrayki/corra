@@ -22,7 +22,7 @@ import { AddRow, Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Ro
 
 export function HubPage() {
   return (
-    <Page title="Hub" subtitle="Its version, the devices signed in to it and what it stores.">
+    <Page title="Hub">
       <Version />
       <Devices />
       <Data />
@@ -101,7 +101,10 @@ function Version() {
     return <Dot tone={line.bad ? 'bad' : 'ok'} text={line.text} />
   }
   return (
-    <Section title="Version" note="From corra's releases on GitHub. A version that doesn't start is rolled back automatically.">
+    <Section
+      title="Version"
+      note={managed() ? "From corra's releases on GitHub. A version that doesn't start is rolled back automatically." : undefined}
+    >
       <Card>
         <Row
           icon={

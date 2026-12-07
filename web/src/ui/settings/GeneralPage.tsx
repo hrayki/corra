@@ -15,10 +15,7 @@ import { Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Secti
 export function GeneralPage() {
   const hubUp = () => state.conn === 'open'
   return (
-    <Page
-      title="General"
-      subtitle={hubUp() ? 'How corra looks, when it notifies you and how it looks after long threads.' : 'How corra looks on this device.'}
-    >
+    <Page title="General">
       <Section title="Appearance">
         <Card>
           <Theme />
@@ -42,16 +39,16 @@ function Theme() {
     { value: 'dark', label: 'Dark' },
   ]
   return (
-    <Row title="Theme" detail="Auto follows this device.">
+    <Row title="Theme">
       <Segmented label="Theme" value={choice()} options={options} onChange={setChoice} />
     </Row>
   )
 }
 
 const KINDS = [
-  { key: 'needs', label: 'needs you' },
-  { key: 'done', label: 'finishes' },
-  { key: 'failed', label: 'fails' },
+  { key: 'needs', label: 'Needs you' },
+  { key: 'done', label: 'Finishes' },
+  { key: 'failed', label: 'Fails' },
 ]
 
 function Notifications() {
@@ -81,37 +78,22 @@ function Notifications() {
   }
   const on = () => push() === 'on' || push() === 'open'
   const stuck = () => push() === 'blocked' || push() === 'unsupported'
-  const detail = () => {
+  const reason = () => {
     switch (push()) {
       case 'open':
         return openOnlyReason()
       case 'blocked':
         return "Blocked in this browser's site settings."
       case 'unsupported':
-        return "This browser can't show them."
+        return "This browser can't show notifications."
       default:
-        return "When corra isn't in front of you."
+        return ''
     }
   }
   return (
-    <Section title="Notifications">
+    <Section title="Notifications" note={reason() || undefined}>
       <Card>
-        <Row title={push() === 'desktop' ? 'This desktop app' : 'This browser'} detail={detail()}>
-          <Show when={push() === 'desktop' || on()}>
-            <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
-              Send a test
-            </Btn>
-          </Show>
-          <Show when={push() !== 'desktop'}>
-            <Toggle
-              label="Notifications in this browser"
-              on={on()}
-              disabled={busy() || !push() || stuck()}
-              onChange={(v) => void act(v ? turnOn : turnOff)}
-            />
-          </Show>
-        </Row>
-        <Row title="Notify when a thread">
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-[13px]">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
             <For each={KINDS}>
               {(k) => (
@@ -127,7 +109,22 @@ function Notifications() {
               )}
             </For>
           </div>
-        </Row>
+          <div class="flex shrink-0 items-center gap-2 max-sm:ml-auto">
+            <Show when={push() === 'desktop' || on()}>
+              <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
+                Send a test
+              </Btn>
+            </Show>
+            <Show when={push() !== 'desktop'}>
+              <Toggle
+                label="Notifications in this browser"
+                on={on()}
+                disabled={busy() || !push() || stuck()}
+                onChange={(v) => void act(v ? turnOn : turnOff)}
+              />
+            </Show>
+          </div>
+        </div>
       </Card>
       <Problem text={note()} />
     </Section>
@@ -231,8 +228,8 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   ]
   return (
     <>
-      <Row title="Claude auto-compact" detail="When Claude Code compacts an active thread on its own. Applies to idle and new threads.">
-        <Segmented label="Claude auto-compact" value={mode()} options={options} onChange={setMode} />
+      <Row title="Auto-compact" detail="Compacts an active thread on its own. Applies to idle and new threads.">
+        <Segmented label="Auto-compact" value={mode()} options={options} onChange={setMode} />
       </Row>
       <Show when={mode() === 'custom'}>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2 bg-panel px-4 py-3 text-[13px]">
@@ -257,7 +254,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
           </div>
           <div class="ml-auto flex items-center gap-2">
             <input
-              aria-label="Claude auto-compact window in tokens"
+              aria-label="Auto-compact window in tokens"
               class={`${inputClass} w-32 text-right tabular-nums`}
               inputmode="numeric"
               value={shown()}
@@ -460,7 +457,7 @@ function DesktopApp() {
   }
 
   return (
-    <Section title="Desktop app" hint="Only shown in the desktop app">
+    <Section title="Desktop app">
       <Card>
         <Row
           icon={
