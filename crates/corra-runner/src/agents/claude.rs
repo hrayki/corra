@@ -1004,6 +1004,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 }
             } else if msg["compact_result"] == "failed"
                 && let Some(c) = st.compaction.take_if(|c| !c.done)
+                && !st.interrupting
             {
                 let error = msg["compact_error"]
                     .as_str()

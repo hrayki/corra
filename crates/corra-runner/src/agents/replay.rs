@@ -1564,3 +1564,36 @@ async fn a_failed_compaction_says_why_in_its_turn() {
         "{item:#?}"
     );
 }
+
+#[tokio::test]
+async fn a_compaction_stopped_by_the_user_ends_its_turn_without_an_error() {
+    let session = "01a20d5a-e38c-71c9-80f4-a91805e4f14f";
+    let compact = "01a20d5a-e9b6-76d3-8845-f83b93e8d2dd";
+    let mut entries = load("compact");
+    entries.truncate(25);
+    entries.extend([
+        json!({ "from": "app", "cmd": "interrupt" }),
+        json!({ "from": "runner", "msg": { "type": "control_request", "request_id": "corra-2", "request": { "subtype": "interrupt", "cancel_queued": true } } }),
+        json!({ "from": "claude", "msg": { "type": "control_response", "response": { "subtype": "success", "request_id": "corra-2", "response": { "cancelled": [], "still_queued": [] } } } }),
+        json!({ "from": "claude", "msg": { "type": "system", "subtype": "status", "status": null, "compact_result": "failed", "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": "5d0c1f7e-2b8a-4c3d-9e61-0a7b3c2d4e5f" } }),
+        json!({ "from": "claude", "msg": { "type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["API Error: Request was aborted."], "terminal_reason": "aborted_streaming", "duration_ms": 1890, "duration_api_ms": 0, "num_turns": 0, "session_id": session, "user_message_uuid": compact, "user_message_uuids": [compact], "uuid": "8a4e2f61-7c3b-4d95-a0e8-1b6c9d2f3a47" } }),
+        json!({ "from": "claude", "msg": { "type": "command_lifecycle", "command_uuid": compact, "state": "cancelled", "session_id": session, "uuid": "c2f9a8d1-4e6b-4f30-8b7a-5d1e3c9f0a26" } }),
+    ]);
+    let out = replay_entries("compact", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    assert_eq!(turns.len(), 2, "{turns:#?}");
+    assert_eq!(turns[1].input, "/compact");
+    assert_eq!(turns[1].outcome, Some(TurnOutcome::Interrupted));
+    assert_eq!(turns[1].error, None);
+    let item = turns[1]
+        .items
+        .iter()
+        .find(|i| matches!(i.body, ItemBody::Compaction { .. }))
+        .expect("no compaction in the /compact turn");
+    assert!(
+        !out.iter().any(
+            |o| matches!(o, AgentOut::Event(Event::ItemCompleted { item: i, .. }) if i.id == item.id)
+        ),
+        "the stopped compaction showed as finished: {item:#?}"
+    );
+}
