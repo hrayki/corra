@@ -137,6 +137,34 @@ export function ModalIcon(props: { size?: number; mono?: boolean; class?: string
 
 export const ModalMono = (props: { size?: number; class?: string }) => <ModalIcon {...props} mono />
 
+export function GitHubIcon(props: { size?: number; class?: string }) {
+  const s = () => props.size ?? 16
+  return (
+    <svg width={s()} height={s()} viewBox="0 0 16 16" fill="currentColor" class={`shrink-0 ${props.class ?? ''}`} aria-hidden="true">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+    </svg>
+  )
+}
+
+export function ExaIcon(props: { size?: number; class?: string }) {
+  const s = () => props.size ?? 16
+  return (
+    <svg
+      width={s()}
+      height={s()}
+      viewBox="0 0 554 528"
+      fill="currentColor"
+      class={`shrink-0 text-[#1840ED] [[data-theme='dark']_&]:text-[#5c82ff] ${props.class ?? ''}`}
+      aria-hidden="true"
+    >
+      <path
+        fill-rule="evenodd"
+        d="M4,378 L26,440 L262,523 L291,523 L527,440 L549,379 L313,4 L240,4Z M108,404 L119,399 L271,346 L282,346 L442,402 L446,405 L446,416 L444,418 L283,474 L270,474 L112,419 L108,416Z M303,98 L310,96 L314,97 L471,346 L471,349 L463,358 L301,301 L301,100Z M250,98 L252,100 L252,301 L90,358 L82,349 L82,346 L239,97 L243,96Z"
+      />
+    </svg>
+  )
+}
+
 export function ProviderIcon(props: { provider: string; size?: number; mono?: boolean; class?: string }) {
   return (
     <Show
@@ -197,8 +225,10 @@ export const statusWord: Record<Shown, string> = {
   error: 'Failed',
 }
 
+export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
+
 type BtnProps = {
-  kind?: 'primary' | 'plain' | 'ghost' | 'danger'
+  kind?: BtnKind
   type?: 'button' | 'submit'
   small?: boolean
   disabled?: boolean
@@ -224,6 +254,7 @@ export function Btn(props: BtnProps) {
         'border border-line bg-raised hover:border-faint': kind() === 'plain',
         'text-mute hover:bg-ink/5 hover:text-ink': kind() === 'ghost',
         'border border-bad/40 text-bad hover:bg-bad/10': kind() === 'danger',
+        'text-bad hover:bg-bad/10': kind() === 'danger-ghost',
       }}
     >
       {props.children}

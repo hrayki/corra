@@ -1,0 +1,389 @@
+import { For, Show, createSignal } from 'solid-js'
+import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
+import { providers } from '../../lib/catalog'
+import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
+import type { EnvSecret } from '../../proto/EnvSecret'
+import type { ProviderInfo } from '../../proto/ProviderInfo'
+import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, inputClass } from '../bits'
+import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames } from './shared'
+
+const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token', 'exa.api_key'])
+
+const code = 'font-mono text-[12px]'
+
+function ExtLink(props: { href: string; label: string }) {
+  return (
+    <a
+      href={props.href}
+      target="_blank"
+      rel="noreferrer"
+      class="inline-flex items-center gap-0.5 text-ink underline decoration-line underline-offset-2 hover:decoration-ink"
+    >
+      {props.label}
+      <ArrowUpRight size={12} />
+    </a>
+  )
+}
+
+export function KeysPage() {
+  const cloudProviders = () => providers().filter((p) => p.creates_machines && p.credentials.length > 0)
+  const others = () =>
+    (secretNames() ?? []).filter((n) => !KNOWN.has(n) && !providers().some((p) => p.credentials.some((c) => c.name === n)))
+  return (
+    <Page title="Keys">
+      <Section title="Agents">
+        <Card>
+          <ClaudeAgent />
+          <KeyRow
+            name="gemini.api_key"
+            label="Antigravity"
+            savedText="API key"
+            unsetText="Google sign-in"
+            icon={
+              <IconBox>
+                <AgentIcon agent="antigravity" size={16} />
+              </IconBox>
+            }
+            hint={
+              <>
+                Optional Gemini API key from <ExtLink href="https://aistudio.google.com/apikey" label="Google AI Studio" />. Without it,
+                each machine signs in with Google.
+              </>
+            }
+          />
+        </Card>
+      </Section>
+      <Section title="Services">
+        <Card>
+          <KeyRow
+            name="github.token"
+            label="GitHub"
+            icon={
+              <IconBox>
+                <GitHubIcon size={16} class="text-ink" />
+              </IconBox>
+            }
+            hint={
+              <>
+                Repos, PRs, issues and setup repo. Fine-grained token (Contents, Pull requests and Issues write; Actions and Checks read)
+                from <ExtLink href="https://github.com/settings/personal-access-tokens/new" label="GitHub" />.
+              </>
+            }
+          />
+          <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
+          <KeyRow
+            name="exa.api_key"
+            label="Exa"
+            icon={
+              <IconBox>
+                <ExaIcon size={15} />
+              </IconBox>
+            }
+            hint={
+              <>
+                Optional. Gives every agent web search, page fetch and research tools. Key from{' '}
+                <ExtLink href="https://dashboard.exa.ai/api-keys" label="Exa" />.
+              </>
+            }
+          />
+        </Card>
+      </Section>
+      <EnvVars />
+      <Show when={others().length}>
+        <Section title="Other keys" hint="Saved earlier; nothing in corra reads them">
+          <Card>
+            <For each={others()}>{(n) => <KeyRow name={n} label={n} />}</For>
+          </Card>
+        </Section>
+      </Show>
+    </Page>
+  )
+}
+
+function ClaudeAgent() {
+  const [open, setOpen] = createSignal(false)
+  const hasSub = () => hasSecret('claude.token')
+  const hasApi = () => hasSecret('anthropic.api_key')
+  const connected = () => hasSub() || hasApi()
+  const status = () => (hasSub() ? 'Subscription' : hasApi() ? 'API key' : 'Not set')
+  return (
+    <>
+      <Row
+        wide
+        icon={
+          <IconBox>
+            <AgentIcon agent="claude" size={16} />
+          </IconBox>
+        }
+        title={
+          <>
+            Claude Code
+            <Dot tone={connected() ? 'ok' : 'off'} text={status()} />
+          </>
+        }
+        detail="Runs Claude threads on cloud machines. Use either a subscription token or an API key."
+      >
+        <Btn
+          small
+          kind={open() ? 'ghost' : 'plain'}
+          class={`min-w-[4.5rem] ${open() ? 'bg-ink/5 text-ink' : ''}`}
+          onClick={() => setOpen(!open())}
+        >
+          Keys
+          <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
+        </Btn>
+      </Row>
+      <Show when={open()}>
+        <KeyRow
+          inset
+          indent
+          name="claude.token"
+          label="Subscription token"
+          hint={
+            <>
+              Run <code class={code}>claude setup-token</code> on your computer and paste the token. Used before an API key.
+            </>
+          }
+        />
+        <KeyRow
+          inset
+          indent
+          name="anthropic.api_key"
+          label="Anthropic API key"
+          hint={
+            <>
+              Pay-as-you-go alternative from <ExtLink href="https://console.anthropic.com/settings/keys" label="Anthropic Console" />.
+            </>
+          }
+        />
+      </Show>
+    </>
+  )
+}
+
+function ProviderKeys(props: { p: ProviderInfo }) {
+  const [open, setOpen] = createSignal(false)
+  const detail = () =>
+    props.p.name === 'modal' ? (
+      <>
+        Creates cloud VMs and containers. Token ID and secret from{' '}
+        <ExtLink href="https://modal.com/settings/tokens" label="Modal API Tokens" />.
+      </>
+    ) : (
+      props.p.about
+    )
+  return (
+    <>
+      <Row
+        wide
+        icon={
+          <IconBox>
+            <ProviderIcon provider={props.p.name} size={13} />
+          </IconBox>
+        }
+        title={
+          <>
+            {props.p.label}
+            <Dot tone={props.p.connected ? 'ok' : 'off'} text={props.p.connected ? 'Saved' : 'Not set'} />
+          </>
+        }
+        detail={detail()}
+      >
+        <Btn
+          small
+          kind={open() ? 'ghost' : 'plain'}
+          class={`min-w-[4.5rem] ${open() ? 'bg-ink/5 text-ink' : ''}`}
+          onClick={() => setOpen(!open())}
+        >
+          Keys
+          <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
+        </Btn>
+      </Row>
+      <Show when={open()}>
+        <For each={props.p.credentials}>{(c) => <KeyRow inset indent name={c.name} label={c.label} hint={c.hint} />}</For>
+      </Show>
+    </>
+  )
+}
+
+function EnvFields(props: {
+  label: string
+  name: string
+  value: string
+  valuePlaceholder: string
+  setLabel: (v: string) => void
+  setName: (v: string) => void
+  setValue: (v: string) => void
+  onEnter: () => void
+}) {
+  return (
+    <>
+      <input
+        class={inputClass}
+        aria-label="Label"
+        placeholder="Label, like Railway — corra"
+        value={props.label}
+        onInput={(e) => props.setLabel(e.currentTarget.value)}
+      />
+      <input
+        class={`${inputClass} font-mono text-[12.5px]`}
+        aria-label="Variable name"
+        placeholder="NAME"
+        spellcheck={false}
+        autocapitalize="characters"
+        value={props.name}
+        onInput={(e) => props.setName(e.currentTarget.value)}
+      />
+      <input
+        class={inputClass}
+        type="password"
+        autocomplete="off"
+        aria-label="Value"
+        placeholder={props.valuePlaceholder}
+        value={props.value}
+        onInput={(e) => props.setValue(e.currentTarget.value)}
+        onKeyDown={(e) => e.key === 'Enter' && props.onEnter()}
+      />
+    </>
+  )
+}
+
+const envGrid = 'grid grid-cols-1 gap-2 bg-panel px-4 py-3 sm:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)_auto]'
+
+function EnvVars() {
+  const [adding, setAdding] = createSignal(false)
+  const [label, setLabel] = createSignal('')
+  const [name, setName] = createSignal('')
+  const [value, setValue] = createSignal('')
+  const [error, setError] = createSignal('')
+  const ready = () => !!label().trim() && !!name().trim() && !!value()
+  const close = () => {
+    setAdding(false)
+    setLabel('')
+    setName('')
+    setValue('')
+    setError('')
+  }
+  const add = async () => {
+    if (!ready()) return
+    setError('')
+    try {
+      await saveEnv({ label: label().trim(), var: name().trim(), value: value() })
+      close()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  return (
+    <Section title="Env vars" hint="Attached on each project's page">
+      <Card>
+        <For each={envSecrets() ?? []}>{(e) => <EnvRow e={e} />}</For>
+        <Show when={adding()} fallback={<AddRow label="Add a variable" onClick={() => setAdding(true)} />}>
+          <div class={envGrid}>
+            <EnvFields
+              label={label()}
+              name={name()}
+              value={value()}
+              valuePlaceholder="Value"
+              setLabel={setLabel}
+              setName={setName}
+              setValue={setValue}
+              onEnter={() => void add()}
+            />
+            <div class="flex items-center gap-1">
+              <Btn kind="primary" disabled={!ready()} onClick={() => void add()}>
+                Add
+              </Btn>
+              <Btn kind="ghost" onClick={close}>
+                Cancel
+              </Btn>
+            </div>
+          </div>
+        </Show>
+      </Card>
+      <Problem text={error()} />
+    </Section>
+  )
+}
+
+function EnvRow(props: { e: EnvSecret }) {
+  const [editing, setEditing] = createSignal(false)
+  const [label, setLabel] = createSignal('')
+  const [name, setName] = createSignal('')
+  const [value, setValue] = createSignal('')
+  const [error, setError] = createSignal('')
+  const users = () => usedBy(props.e.key)
+  const toggle = () => {
+    setLabel(props.e.label)
+    setName(props.e.var)
+    setValue('')
+    setError('')
+    setEditing(!editing())
+  }
+  const save = async () => {
+    setError('')
+    try {
+      await saveEnv({ key: props.e.key, label: label().trim(), var: name().trim(), value: value() || undefined })
+      setEditing(false)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  return (
+    <>
+      <Row
+        title={
+          <>
+            <span class="min-w-0 truncate">{props.e.label}</span>
+            <Show when={props.e.label !== props.e.var}>
+              <span class="font-mono text-[12px] font-normal text-mute">{props.e.var}</span>
+            </Show>
+          </>
+        }
+        detail={
+          <span class="block truncate">
+            {users().length
+              ? `Used by ${users()
+                  .map((p) => p.name)
+                  .join(', ')}`
+              : 'Not used by any project'}
+          </span>
+        }
+      >
+        <Btn small kind={editing() ? 'ghost' : 'plain'} class="min-w-[4.5rem]" onClick={toggle}>
+          {editing() ? 'Cancel' : 'Edit'}
+        </Btn>
+      </Row>
+      <Show when={editing()}>
+        <div class={envGrid}>
+          <EnvFields
+            label={label()}
+            name={name()}
+            value={value()}
+            valuePlaceholder="New value, or keep it"
+            setLabel={setLabel}
+            setName={setName}
+            setValue={setValue}
+            onEnter={() => void save()}
+          />
+          <div class="flex items-center gap-1">
+            <Btn kind="primary" disabled={!label().trim() || !name().trim()} onClick={() => void save()}>
+              Save
+            </Btn>
+            <InlineConfirm
+              label="Remove"
+              kind="danger-ghost"
+              confirmLabel={users().length ? `Remove from ${users().length === 1 ? '1 project' : `${users().length} projects`}` : 'Remove'}
+              danger
+              onConfirm={() => deleteEnv(props.e.key).catch((e) => setError((e as Error).message))}
+            />
+          </div>
+          <Show when={error()}>
+            <p class="text-[12.5px] text-bad sm:col-span-4">{error()}</p>
+          </Show>
+        </div>
+      </Show>
+    </>
+  )
+}
