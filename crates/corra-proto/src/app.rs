@@ -183,6 +183,12 @@ pub enum AppCall {
         #[ts(optional)]
         agent: Option<AgentKind>,
     },
+    UsageStats {
+        range: UsageRange,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<ThreadId>,
+    },
     CreateThread {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -403,6 +409,77 @@ pub enum AppCall {
         repo: Option<String>,
         args: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum UsageRange {
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+    All,
+}
+
+impl UsageRange {
+    pub fn span_ms(self) -> Option<i64> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        match self {
+            UsageRange::Day => Some(DAY),
+            UsageRange::Week => Some(7 * DAY),
+            UsageRange::Month => Some(30 * DAY),
+            UsageRange::All => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageTotals {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_hit: f64,
+    pub cost_usd: f64,
+    pub estimated_usd: f64,
+    pub unpriced_tokens: u64,
+    pub turns: u64,
+    pub duration_ms: u64,
+    pub compactions: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageGroup {
+    pub key: String,
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ThreadUsage {
+    pub thread: ThreadId,
+    pub project: ProjectId,
+    pub agent: AgentKind,
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageReport {
+    pub range: UsageRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub since: Option<i64>,
+    pub totals: UsageTotals,
+    pub agents: Vec<UsageGroup>,
+    pub models: Vec<UsageGroup>,
+    pub projects: Vec<UsageGroup>,
+    pub threads: Vec<ThreadUsage>,
+    pub more_threads: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

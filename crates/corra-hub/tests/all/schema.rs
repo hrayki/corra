@@ -92,7 +92,7 @@ async fn a_new_database_gets_the_whole_schema_and_opens_again() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 16);
+    assert_eq!(v, 17);
 }
 
 #[tokio::test]

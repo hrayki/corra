@@ -1925,20 +1925,7 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
     close_running_tools(ctx, st);
     st.streams.clear();
     st.message_blocks.clear();
-    let u = &msg["usage"];
-    let cost = msg["model_usage_since_last_result"].as_object().map(|m| {
-        m.values()
-            .filter_map(|v| v["costUSD"].as_f64())
-            .sum::<f64>()
-    });
-    let usage = Usage {
-        input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
-        output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
-        cache_read_tokens: u["cache_read_input_tokens"].as_u64().unwrap_or(0),
-        cache_write_tokens: u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-        cost_usd: cost,
-        duration_ms: msg["duration_ms"].as_u64(),
-    };
+    let usage = turn_usage(msg);
     let subtype = msg["subtype"].as_str().unwrap_or("");
     let is_error = msg["is_error"].as_bool().unwrap_or(false);
     let terminal = msg["terminal_reason"].as_str().unwrap_or("");
@@ -1976,6 +1963,37 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         },
     );
     next_or_idle(ctx, st, outcome);
+}
+
+fn turn_usage(msg: &Value) -> Usage {
+    let u = &msg["usage"];
+    let since = msg["model_usage_since_last_result"].as_object();
+    let cost = since.map(|m| {
+        m.values()
+            .filter_map(|v| v["costUSD"].as_f64())
+            .sum::<f64>()
+    });
+    let models = since
+        .into_iter()
+        .flatten()
+        .map(|(model, v)| ModelUsage {
+            model: model.clone(),
+            input_tokens: v["inputTokens"].as_u64().unwrap_or(0),
+            output_tokens: v["outputTokens"].as_u64().unwrap_or(0),
+            cache_read_tokens: v["cacheReadInputTokens"].as_u64().unwrap_or(0),
+            cache_write_tokens: v["cacheCreationInputTokens"].as_u64().unwrap_or(0),
+            cost_usd: v["costUSD"].as_f64(),
+        })
+        .collect();
+    Usage {
+        input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
+        output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
+        cache_read_tokens: u["cache_read_input_tokens"].as_u64().unwrap_or(0),
+        cache_write_tokens: u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+        cost_usd: cost,
+        duration_ms: msg["duration_ms"].as_u64(),
+        models,
+    }
 }
 
 fn next_or_idle(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome) {

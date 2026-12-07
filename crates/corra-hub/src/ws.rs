@@ -1170,6 +1170,13 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             serde_json::to_value(hub.set_pick(agent, &settings)?)?
         }
         AppCall::RefreshUsage { agent } => crate::usage::refresh_for(hub, agent).await?,
+        AppCall::UsageStats { range, thread } => {
+            let hub = hub.clone();
+            serde_json::to_value(
+                tokio::task::spawn_blocking(move || hub.db.usage_report(range, thread, now_ms()))
+                    .await??,
+            )?
+        }
         AppCall::SetSecret { name, value } => {
             let name = name.trim();
             if name.is_empty()

@@ -609,6 +609,7 @@ struct State {
     saw_usage: bool,
     reply_open: bool,
     turn_usage: Option<Usage>,
+    turn_began: Option<tokio::time::Instant>,
 }
 
 pub fn store_dir() -> PathBuf {
@@ -843,6 +844,7 @@ async fn talk(
         saw_usage: false,
         reply_open: false,
         turn_usage: None,
+        turn_began: None,
     };
     let initial = ctx.initial.take();
     if let Some(input) = &initial {
@@ -1436,6 +1438,7 @@ fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPa
     );
     st.last_turn = Some(turn.clone());
     st.turn = Some(turn);
+    st.turn_began = Some(tokio::time::Instant::now());
     st.stop = None;
     st.failed = None;
     let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));
@@ -1455,6 +1458,7 @@ fn start_wake(ctx: &SessionCtx, st: &mut State, cause: Option<String>) {
     );
     st.last_turn = Some(turn.clone());
     st.turn = Some(turn);
+    st.turn_began = Some(tokio::time::Instant::now());
     st.stop = None;
     st.failed = None;
     let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));
@@ -1544,7 +1548,7 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
         Some((text, resets_at)) => (TurnOutcome::Failed, Some(text), resets_at),
         None => (outcome, error, None),
     };
-    let usage = st.turn_usage.take();
+    let usage = turn_usage(st);
     st.reply_open = false;
     for (id, t) in st.tools.drain() {
         emit(
@@ -1578,13 +1582,39 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
         Event::TurnCompleted {
             turn,
             outcome,
-            usage,
+            usage: Some(usage),
             error,
             anchor: None,
             resets_at,
         },
     );
     st.wake_until = None;
+}
+
+fn turn_usage(st: &mut State) -> Usage {
+    let mut usage = st.turn_usage.take().unwrap_or_default();
+    usage.duration_ms = st
+        .turn_began
+        .take()
+        .map(|at| at.elapsed().as_millis() as u64);
+    let model = st
+        .choices
+        .model
+        .as_ref()
+        .map(|(_, _, now)| now.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| st.settings.model.clone());
+    if let Some(model) = model {
+        usage.models = vec![ModelUsage {
+            model,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cost_usd: None,
+        }];
+    }
+    usage
 }
 
 fn quota_reached(line: &str, now: i64) -> Option<(String, Option<i64>)> {
@@ -3502,6 +3532,15 @@ mod tests {
                 usage.cache_read_tokens
             ),
             (600, 60, 100)
+        );
+        assert!(usage.duration_ms.is_some(), "the turn has no duration");
+        assert_eq!(
+            usage
+                .models
+                .iter()
+                .map(|m| (m.model.as_str(), m.input_tokens, m.output_tokens))
+                .collect::<Vec<_>>(),
+            [("gemini-4-neon", 600, 60)]
         );
     }
 

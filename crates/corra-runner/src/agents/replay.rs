@@ -1544,6 +1544,28 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
             error: None,
         }
     );
+    let usage = out
+        .iter()
+        .find_map(|o| match o {
+            AgentOut::Event(Event::TurnCompleted { turn, usage, .. }) if *turn == turns[1].id => {
+                usage.clone()
+            }
+            _ => None,
+        })
+        .expect("the /compact turn has no usage");
+    assert_eq!(usage.input_tokens + usage.output_tokens, 0);
+    assert_eq!(
+        usage.models,
+        [ModelUsage {
+            model: "claude-haiku-5-5".into(),
+            input_tokens: 1998,
+            output_tokens: 794,
+            cache_read_tokens: 16267,
+            cache_write_tokens: 3626,
+            cost_usd: Some(0.00121272),
+        }],
+        "the summary's tokens are only in the per-model breakdown"
+    );
 }
 
 #[tokio::test]
