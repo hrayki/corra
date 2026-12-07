@@ -338,7 +338,7 @@ function AutoResume(props: { onError: (e: string) => void }) {
     }
   }
   return (
-    <Row title="Auto-resume after usage limit" detail="Continues a thread that hit a usage limit a minute after the limit resets.">
+    <Row title="Auto-resume after usage limit" detail="Continues a thread a minute after its usage limit resets.">
       <Toggle label="Auto-resume after usage limit" on={on()} onChange={(v) => void set(v)} />
     </Row>
   )
