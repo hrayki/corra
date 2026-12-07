@@ -283,6 +283,7 @@ pub enum AppCall {
     },
     PushUnsubscribe,
     PushTest,
+    Ping,
     DestroyMachine {
         machine: MachineId,
     },

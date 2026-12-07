@@ -11,7 +11,7 @@ import Pin from 'lucide-solid/icons/pin'
 import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
-import { liveStatus, state } from '../lib/store'
+import { hubDown, liveStatus, loaded, state } from '../lib/store'
 import { hubConfigured, localConnected } from '../lib/desktop'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
@@ -158,7 +158,7 @@ export function Sidebar() {
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
   onCleanup(jumpKeys(order, (id) => (location.hash = `#/t/${id}`)))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
-  const empty = () => state.loaded && pinned().length === 0 && groups().length === 0
+  const empty = () => loaded() && pinned().length === 0 && groups().length === 0
   return (
     <aside class="flex h-full w-full flex-col bg-panel">
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
@@ -322,9 +322,8 @@ export function Sidebar() {
 }
 
 function HubBadge() {
-  const up = () => state.conn === 'open'
   return (
-    <Show when={!up()}>
+    <Show when={hubDown()}>
       <Show
         when={localConnected()}
         fallback={

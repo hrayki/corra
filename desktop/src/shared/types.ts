@@ -21,6 +21,7 @@ export type DesktopConfig = {
   closeToTray: boolean;
   notifications: boolean;
   autoLaunch: boolean;
+  zoomLevel: number;
 };
 
 export type DesktopUpdateStatus =

@@ -1,17 +1,43 @@
 import type { CliAction } from "../shared/types.ts";
 
-export const WAYLAND_SWITCHES: [string, string][] = [
-  ["ozone-platform-hint", "auto"],
-  ["enable-features", "WaylandWindowDecorations,UseOzonePlatform"],
-];
+export type CommandLineLike = {
+  appendSwitch(name: string, value?: string): void;
+  getSwitchValue(name: string): string;
+};
 
-export function applyWaylandFlags(
-  appendSwitch: (name: string, value?: string) => void,
+const LIST_SWITCHES = new Set(["enable-features", "enable-blink-features"]);
+
+export function chromiumSwitches(
+  platform: NodeJS.Platform = process.platform,
+): [string, string][] {
+  const out: [string, string][] = [
+    ["enable-blink-features", "MiddleClickAutoscroll"],
+  ];
+  if (platform === "linux") {
+    out.push(
+      ["ozone-platform-hint", "auto"],
+      ["enable-features", "WaylandWindowDecorations,UseOzonePlatform"],
+    );
+  }
+  return out;
+}
+
+export function applyChromiumFlags(
+  commandLine: CommandLineLike,
   platform: NodeJS.Platform = process.platform,
 ): void {
-  if (platform !== "linux") return;
-  for (const [key, value] of WAYLAND_SWITCHES) {
-    appendSwitch(key, value);
+  for (const [key, value] of chromiumSwitches(platform)) {
+    const had = commandLine.getSwitchValue(key);
+    if (!had) {
+      commandLine.appendSwitch(key, value);
+      continue;
+    }
+    if (!LIST_SWITCHES.has(key)) continue;
+    const items = had.split(",").filter(Boolean);
+    for (const item of value.split(",")) {
+      if (!items.includes(item)) items.push(item);
+    }
+    commandLine.appendSwitch(key, items.join(","));
   }
 }
 

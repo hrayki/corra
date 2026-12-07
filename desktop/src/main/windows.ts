@@ -16,6 +16,7 @@ import {
   isAllowedExternalUrl,
   resolveStartTarget,
 } from "./protocol.ts";
+import { zoomAfter, zoomFactor } from "./zoom.ts";
 
 export function registerCorraAppScheme(): void {
   protocol.registerSchemesAsPrivileged([
@@ -119,6 +120,30 @@ export class WindowManager {
     });
   }
 
+  private windows(): BrowserWindow[] {
+    return [this.mainWindow, ...this.popouts.values()].filter(
+      (w): w is BrowserWindow => !!w && !w.isDestroyed(),
+    );
+  }
+
+  private setZoom(level: number): void {
+    if (level === this.config.get().zoomLevel) return;
+    this.config.update({ zoomLevel: level });
+    for (const w of this.windows()) w.webContents.setZoomLevel(level);
+  }
+
+  private configureZoom(win: BrowserWindow): void {
+    win.webContents.on("before-input-event", (event, input) => {
+      const next = zoomAfter(input, this.config.get().zoomLevel);
+      if (next === null) return;
+      event.preventDefault();
+      this.setZoom(next);
+    });
+    win.webContents.on("did-finish-load", () => {
+      win.webContents.setZoomLevel(this.config.get().zoomLevel);
+    });
+  }
+
   private loadTarget(win: BrowserWindow, hash?: string): void {
     const target = resolveStartTarget({
       devUrl: process.env.CORRA_DESKTOP_URL,
@@ -153,12 +178,14 @@ export class WindowManager {
         sandbox: true,
         nodeIntegration: false,
         webSecurity: true,
+        zoomFactor: zoomFactor(this.config.get().zoomLevel),
       },
     });
     if (process.platform !== "darwin") {
       win.removeMenu();
     }
     this.configureSecurity(win);
+    this.configureZoom(win);
     win.once("ready-to-show", () => win.show());
     win.on("close", (e) => {
       if (!this.quitting && this.config.get().closeToTray) {
@@ -251,12 +278,14 @@ export class WindowManager {
         sandbox: true,
         nodeIntegration: false,
         webSecurity: true,
+        zoomFactor: zoomFactor(this.config.get().zoomLevel),
       },
     });
     if (process.platform !== "darwin") {
       win.removeMenu();
     }
     this.configureSecurity(win);
+    this.configureZoom(win);
     win.on("closed", () => {
       if (this.popouts.get(threadId) === win) this.popouts.delete(threadId);
     });

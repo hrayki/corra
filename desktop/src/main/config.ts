@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { DesktopConfig, HubProfile } from "../shared/types.ts";
+import { clampZoom } from "./zoom.ts";
 
 export function defaultConfigDir(): string {
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
@@ -25,6 +26,7 @@ export function defaultConfig(): DesktopConfig {
     closeToTray: true,
     notifications: true,
     autoLaunch: false,
+    zoomLevel: 0,
   };
 }
 
@@ -66,6 +68,7 @@ export class ConfigStore {
         ...defaultConfig(),
         ...parsed,
         hubs: Array.isArray(parsed.hubs) ? parsed.hubs : [],
+        zoomLevel: clampZoom(Number(parsed.zoomLevel ?? 0)),
       };
     } catch {
       return defaultConfig();
