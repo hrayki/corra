@@ -5,6 +5,7 @@ import { ContextMenuHost, Menu, openContextMenu } from '../../src/ui/bits'
 function Fixture() {
   return (
     <main>
+      <a href="#/t/1">Thread 1</a>
       <Menu label="Thread actions" items={[{ label: 'Rename', onSelect: () => {} }]}>
         Actions
       </Menu>

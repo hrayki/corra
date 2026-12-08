@@ -54,7 +54,6 @@ async function withPage(run: (page: Page) => Promise<void>) {
 }
 
 const sent = (page: Page) => page.evaluate(() => (window as unknown as { calls: { response: unknown }[] }).calls.map((c) => c.response))
-const blur = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
 
 test('Enter with nothing focused allows once and Escape denies', async () => {
   await withPage(async (page) => {
@@ -74,11 +73,19 @@ test('Enter on the focused Deny button denies', () =>
     assert.deepEqual(await sent(page), [{ type: 'deny' }])
   }))
 
+test('Escape denies from a focused link while Enter leaves it to the link', () =>
+  withPage(async (page) => {
+    await page.getByRole('link', { name: 'Thread 1' }).focus()
+    await page.keyboard.press('Enter')
+    assert.deepEqual(await sent(page), [])
+    await page.keyboard.press('Escape')
+    assert.deepEqual(await sent(page), [{ type: 'deny' }])
+  }))
+
 test('Escape closes an open menu without denying, and the next Escape denies', () =>
   withPage(async (page) => {
     await page.getByRole('button', { name: 'Thread actions' }).click()
     await page.getByRole('menu').waitFor()
-    await blur(page)
     await page.keyboard.press('Escape')
     assert.equal(await page.getByRole('menu').count(), 0)
     assert.deepEqual(await sent(page), [])

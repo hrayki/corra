@@ -132,7 +132,9 @@ Each push to main that passes CI publishes a release named for its commit time a
 `2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper,
 `corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. Releases sign
 `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and desktop updater verify
-both the SHA-256 checksum and the signature against the built-in public key before switching.
+both the SHA-256 checksum and the signature against the built-in public key before switching. Desktop refuses a release
+without SHA256SUMS.sig, checks it before downloading, and installs a version only when the signed SHA256SUMS lists its
+VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not the signature.
 
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
 one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads and checks the new version while

@@ -12,25 +12,29 @@ import { Markdown } from './Markdown'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
-const OWNS_KEYS = [
-  'a[href]',
-  'button',
+const OWNS_ESCAPE = [
   'input',
   'textarea',
   'select',
-  'summary',
   '[contenteditable]:not([contenteditable="false"])',
-  '[role="button"]',
-  '[role="link"]',
   '[role="menuitem"]',
   '[role="option"]',
-  '[role="tab"]',
-  '[role="checkbox"]',
-  '[role="switch"]',
   '[role="textbox"]',
   '[role="menu"]',
   '[role="listbox"]',
   '[role="dialog"]',
+].join(', ')
+
+const OWNS_ENTER = [
+  OWNS_ESCAPE,
+  'a[href]',
+  'button',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
 ].join(', ')
 
 function hubFields(input: unknown): [string, unknown][] {
@@ -108,12 +112,12 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     if (!allowEscape()) return
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
-      if (e.target instanceof Element && e.target.closest(OWNS_KEYS)) return
       if (card !== document.querySelector('[data-approval]')) return
-      if (e.key === 'Enter' && allowEnter()) {
+      const target = e.target instanceof Element ? e.target : null
+      if (e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)) {
         e.preventDefault()
         respond({ type: 'allow', always: false })
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
         e.preventDefault()
         respond({ type: 'deny' })
       }
