@@ -29,7 +29,7 @@ import { toggleSidebar } from '../lib/layout'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
-import { lastSentBy } from '../lib/order'
+import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
 import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
@@ -105,7 +105,7 @@ export function Sidebar() {
     const keep = (t: Thread) => own(t) || workersOf(t).some(own)
     return [...byKey.entries()]
       .map(([key, open]) => {
-        open.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
+        open.sort(newestSentFirst(state.sent))
         const pm = personalMachineOf(open[0])
         return {
           key,
