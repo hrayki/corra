@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -11,23 +13,119 @@ import (
 	modal "github.com/modal-labs/modal-client/go"
 )
 
-type request struct {
-	Op        string            `json:"op"`
-	App       string            `json:"app"`
-	Registry  string            `json:"registry"`
-	Commands  []string          `json:"commands"`
-	ImageID   string            `json:"image_id"`
-	SandboxID string            `json:"sandbox_id"`
-	CPU       float64           `json:"cpu"`
-	CPULimit  float64           `json:"cpu_limit"`
-	MemoryMiB int               `json:"memory_mib"`
-	MemLimit  int               `json:"memory_limit_mib"`
-	Tags      map[string]string `json:"tags"`
-	TimeoutS  int               `json:"timeout_s"`
-	Env       map[string]string `json:"env"`
-	Command   []string          `json:"command"`
-	Runtime   string            `json:"runtime"`
-	Docker    bool              `json:"docker"`
+const appName = "corra"
+
+type header struct {
+	Op string `json:"op"`
+}
+
+type buildImageRequest struct {
+	header
+	Registry string   `json:"registry"`
+	Commands []string `json:"commands"`
+}
+
+type createRequest struct {
+	header
+	ImageID   string               `json:"image_id"`
+	Runtime   modal.SandboxRuntime `json:"runtime"`
+	Docker    bool                 `json:"docker"`
+	CPU       float64              `json:"cpu"`
+	CPULimit  float64              `json:"cpu_limit"`
+	MemoryMiB int                  `json:"memory_mib"`
+	MemLimit  int                  `json:"memory_limit_mib"`
+	TimeoutS  int                  `json:"timeout_s"`
+	Env       map[string]string    `json:"env"`
+	Command   []string             `json:"command"`
+	Tags      map[string]string    `json:"tags"`
+}
+
+type listRequest struct {
+	header
+	Tags map[string]string `json:"tags"`
+}
+
+type imageRequest struct {
+	header
+	ImageID string `json:"image_id"`
+}
+
+type sandboxRequest struct {
+	header
+	SandboxID string `json:"sandbox_id"`
+}
+
+type imageReply struct {
+	ImageID string `json:"image_id"`
+}
+
+type sandboxReply struct {
+	SandboxID string `json:"sandbox_id"`
+}
+
+type listReply struct {
+	SandboxIDs []string `json:"sandbox_ids"`
+}
+
+type okReply struct {
+	OK bool `json:"ok"`
+}
+
+type statusReply struct {
+	Status   string `json:"status"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+}
+
+type errorReply struct {
+	Error string `json:"error"`
+}
+
+type op struct {
+	request func() any
+	reply   func() any
+	run     func(context.Context, *modal.Client, any) (any, error)
+}
+
+func handle[Req, Reply any](f func(context.Context, *modal.Client, *Req) (*Reply, error)) op {
+	return op{
+		request: func() any { return new(Req) },
+		reply:   func() any { return new(Reply) },
+		run: func(ctx context.Context, c *modal.Client, req any) (any, error) {
+			return f(ctx, c, req.(*Req))
+		},
+	}
+}
+
+var ops = map[string]op{
+	"build_image":  handle(buildImage),
+	"create":       handle(create),
+	"list":         handle(list),
+	"delete_image": handle(deleteImage),
+	"status":       handle(status),
+	"terminate":    handle(terminate),
+	"snapshot":     handle(snapshot),
+}
+
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+func parse(data []byte) (op, any, error) {
+	var h header
+	if err := json.Unmarshal(data, &h); err != nil {
+		return op{}, nil, err
+	}
+	o, ok := ops[h.Op]
+	if !ok {
+		return op{}, nil, fmt.Errorf("unknown op %q", h.Op)
+	}
+	req := o.request()
+	if err := decodeStrict(data, req); err != nil {
+		return op{}, nil, err
+	}
+	return o, req, nil
 }
 
 func dnsReset(path string) string {
@@ -53,13 +151,13 @@ func resetDNS(ctx context.Context, sb *modal.Sandbox) error {
 	return nil
 }
 
-func createParams(req request, timeout time.Duration) *modal.SandboxCreateParams {
+func createParams(req *createRequest, timeout time.Duration) *modal.SandboxCreateParams {
 	p := &modal.SandboxCreateParams{
 		CPU:            req.CPU,
 		CPULimit:       req.CPULimit,
 		MemoryMiB:      req.MemoryMiB,
 		MemoryLimitMiB: req.MemLimit,
-		Runtime:        modal.SandboxRuntime(req.Runtime),
+		Runtime:        req.Runtime,
 		Timeout:        timeout,
 		Env:            req.Env,
 		Command:        req.Command,
@@ -71,14 +169,141 @@ func createParams(req request, timeout time.Duration) *modal.SandboxCreateParams
 	return p
 }
 
+func notFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "not found")
+}
+
+func app(ctx context.Context, c *modal.Client) (*modal.App, error) {
+	return c.Apps.FromName(ctx, appName, &modal.AppFromNameParams{CreateIfMissing: true})
+}
+
+func buildImage(ctx context.Context, c *modal.Client, req *buildImageRequest) (*imageReply, error) {
+	a, err := app(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	img := c.Images.FromRegistry(req.Registry, nil)
+	if len(req.Commands) > 0 {
+		img = img.DockerfileCommands(req.Commands, nil)
+	}
+	built, err := img.Build(ctx, a, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &imageReply{ImageID: built.ImageID}, nil
+}
+
+func create(ctx context.Context, c *modal.Client, req *createRequest) (*sandboxReply, error) {
+	a, err := app(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	img, err := c.Images.FromID(ctx, req.ImageID, nil)
+	if err != nil {
+		return nil, err
+	}
+	timeout := time.Duration(req.TimeoutS) * time.Second
+	if timeout == 0 {
+		timeout = 24 * time.Hour
+	}
+	sb, err := c.Sandboxes.Create(ctx, a, img, createParams(req, timeout))
+	if err != nil {
+		return nil, err
+	}
+	return &sandboxReply{SandboxID: sb.SandboxID}, nil
+}
+
+func list(ctx context.Context, c *modal.Client, req *listRequest) (*listReply, error) {
+	a, err := app(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	it, err := c.Sandboxes.List(ctx, &modal.SandboxListParams{AppID: a.AppID, Tags: req.Tags})
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for sb, err := range it {
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, sb.SandboxID)
+	}
+	return &listReply{SandboxIDs: ids}, nil
+}
+
+func deleteImage(ctx context.Context, c *modal.Client, req *imageRequest) (*okReply, error) {
+	if err := c.Images.Delete(ctx, req.ImageID, nil); err != nil && !notFound(err) {
+		return nil, err
+	}
+	return &okReply{OK: true}, nil
+}
+
+func status(ctx context.Context, c *modal.Client, req *sandboxRequest) (*statusReply, error) {
+	sb, err := c.Sandboxes.FromID(ctx, req.SandboxID, nil)
+	if notFound(err) {
+		return &statusReply{Status: "gone"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	code, err := sb.Poll(ctx, nil)
+	if notFound(err) {
+		return &statusReply{Status: "gone"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if code == nil {
+		return &statusReply{Status: "running"}, nil
+	}
+	return &statusReply{Status: "gone", ExitCode: code}, nil
+}
+
+func terminate(ctx context.Context, c *modal.Client, req *sandboxRequest) (*okReply, error) {
+	sb, err := c.Sandboxes.FromID(ctx, req.SandboxID, nil)
+	if notFound(err) {
+		return &okReply{OK: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := sb.Terminate(ctx, nil); err != nil && !notFound(err) {
+		return nil, err
+	}
+	return &okReply{OK: true}, nil
+}
+
+func snapshot(ctx context.Context, c *modal.Client, req *sandboxRequest) (*imageReply, error) {
+	sb, err := c.Sandboxes.FromID(ctx, req.SandboxID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := resetDNS(ctx, sb); err != nil {
+		fmt.Fprintf(os.Stderr, "couldn't check /etc/resolv.conf before the snapshot: %v\n", err)
+	}
+	img, err := sb.SnapshotFilesystem(ctx, &modal.SandboxSnapshotFilesystemParams{
+		Timeout: 10 * time.Minute,
+		TTL:     modal.NoExpiryTTL,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &imageReply{ImageID: img.ImageID}, nil
+}
+
 func fail(err error) {
-	json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
+	json.NewEncoder(os.Stdout).Encode(errorReply{Error: err.Error()})
 	os.Exit(1)
 }
 
 func main() {
-	var req request
-	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fail(fmt.Errorf("bad request: %w", err))
+	}
+	o, req, err := parse(data)
+	if err != nil {
 		fail(fmt.Errorf("bad request: %w", err))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
@@ -93,120 +318,9 @@ func main() {
 	}
 	defer client.Close()
 
-	appName := req.App
-	if appName == "" {
-		appName = "corra"
-	}
-	out := map[string]any{}
-	switch req.Op {
-	case "build_image":
-		app, err := client.Apps.FromName(ctx, appName, &modal.AppFromNameParams{CreateIfMissing: true})
-		if err != nil {
-			fail(err)
-		}
-		img := client.Images.FromRegistry(req.Registry, nil)
-		if len(req.Commands) > 0 {
-			img = img.DockerfileCommands(req.Commands, nil)
-		}
-		built, err := img.Build(ctx, app, nil)
-		if err != nil {
-			fail(err)
-		}
-		out["image_id"] = built.ImageID
-	case "create":
-		app, err := client.Apps.FromName(ctx, appName, &modal.AppFromNameParams{CreateIfMissing: true})
-		if err != nil {
-			fail(err)
-		}
-		img, err := client.Images.FromID(ctx, req.ImageID, nil)
-		if err != nil {
-			fail(err)
-		}
-		timeout := time.Duration(req.TimeoutS) * time.Second
-		if timeout == 0 {
-			timeout = 24 * time.Hour
-		}
-		sb, err := client.Sandboxes.Create(ctx, app, img, createParams(req, timeout))
-		if err != nil {
-			fail(err)
-		}
-		out["sandbox_id"] = sb.SandboxID
-	case "list":
-		app, err := client.Apps.FromName(ctx, appName, &modal.AppFromNameParams{CreateIfMissing: true})
-		if err != nil {
-			fail(err)
-		}
-		it, err := client.Sandboxes.List(ctx, &modal.SandboxListParams{AppID: app.AppID, Tags: req.Tags})
-		if err != nil {
-			fail(err)
-		}
-		ids := []string{}
-		for sb, err := range it {
-			if err != nil {
-				fail(err)
-			}
-			ids = append(ids, sb.SandboxID)
-		}
-		out["sandbox_ids"] = ids
-	case "delete_image":
-		if err := client.Images.Delete(ctx, req.ImageID, nil); err != nil && !strings.Contains(err.Error(), "not found") {
-			fail(err)
-		}
-		out["ok"] = true
-	case "status":
-		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID, nil)
-		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
-				out["status"] = "gone"
-				break
-			}
-			fail(err)
-		}
-		code, err := sb.Poll(ctx, nil)
-		if err != nil && strings.Contains(err.Error(), "not found") {
-			out["status"] = "gone"
-			break
-		}
-		if err != nil {
-			fail(err)
-		}
-		if code == nil {
-			out["status"] = "running"
-		} else {
-			out["status"] = "gone"
-			out["exit_code"] = *code
-		}
-	case "terminate":
-		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID, nil)
-		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
-				out["ok"] = true
-				break
-			}
-			fail(err)
-		}
-		if _, err := sb.Terminate(ctx, nil); err != nil && !strings.Contains(err.Error(), "not found") {
-			fail(err)
-		}
-		out["ok"] = true
-	case "snapshot":
-		sb, err := client.Sandboxes.FromID(ctx, req.SandboxID, nil)
-		if err != nil {
-			fail(err)
-		}
-		if err := resetDNS(ctx, sb); err != nil {
-			fmt.Fprintf(os.Stderr, "couldn't check /etc/resolv.conf before the snapshot: %v\n", err)
-		}
-		img, err := sb.SnapshotFilesystem(ctx, &modal.SandboxSnapshotFilesystemParams{
-			Timeout: 10 * time.Minute,
-			TTL:     modal.NoExpiryTTL,
-		})
-		if err != nil {
-			fail(err)
-		}
-		out["image_id"] = img.ImageID
-	default:
-		fail(fmt.Errorf("unknown op %q", req.Op))
+	out, err := o.run(ctx, client, req)
+	if err != nil {
+		fail(err)
 	}
 	json.NewEncoder(os.Stdout).Encode(out)
 }

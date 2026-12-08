@@ -236,7 +236,10 @@ async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
         size: Size::parse(&p.size),
         env: vec![],
     };
-    let v = corra_hub::providers::modal_create_request("im-1", &req, "hub");
+    let v = serde_json::to_value(corra_hub::providers::modal_create_request(
+        "im-1", &req, "hub",
+    ))
+    .unwrap();
     assert_eq!(v["cpu_limit"], 4.0);
     assert_eq!(v["memory_limit_mib"], 8192);
     assert_eq!(v["runtime"], "vm");
@@ -247,7 +250,10 @@ async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
         kind: "container".into(),
         ..req
     };
-    let v = corra_hub::providers::modal_create_request("im-1", &req, "hub");
+    let v = serde_json::to_value(corra_hub::providers::modal_create_request(
+        "im-1", &req, "hub",
+    ))
+    .unwrap();
     assert_eq!(v["runtime"], "gvisor");
 }
 

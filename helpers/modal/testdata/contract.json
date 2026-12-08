@@ -1,0 +1,91 @@
+[
+  {
+    "name": "build the base image",
+    "request": {
+      "op": "build_image",
+      "registry": "ubuntu:24.04",
+      "commands": ["RUN apt-get update \\\n && apt-get install -y git", "ENV LANG=C.UTF-8"]
+    },
+    "response": { "image_id": "im-base" }
+  },
+  {
+    "name": "create a VM",
+    "request": {
+      "op": "create",
+      "image_id": "im-base",
+      "runtime": "vm",
+      "docker": false,
+      "cpu": 0.25,
+      "cpu_limit": 4.0,
+      "memory_mib": 1024,
+      "memory_limit_mib": 8192,
+      "timeout_s": 86400,
+      "env": { "CORRA_HUB": "https://hub.example", "CORRA_TOKEN": "token-1" },
+      "command": ["bash", "-c", "exec /usr/local/bin/corra-runner"],
+      "tags": { "corra-hub": "hub-1", "corra-machine": "0193a5c0-0000-7000-8000-000000000001" }
+    },
+    "response": { "sandbox_id": "sb-1" }
+  },
+  {
+    "name": "create a container with Docker",
+    "request": {
+      "op": "create",
+      "image_id": "im-snap",
+      "runtime": "gvisor",
+      "docker": true,
+      "cpu": 0.25,
+      "cpu_limit": 1.0,
+      "memory_mib": 1024,
+      "memory_limit_mib": 2048,
+      "timeout_s": 86400,
+      "env": {},
+      "command": ["bash", "-c", "exec /usr/local/bin/corra-runner"],
+      "tags": { "corra-hub": "hub-1", "corra-machine": "0193a5c0-0000-7000-8000-000000000002" }
+    },
+    "response": { "sandbox_id": "sb-2" }
+  },
+  {
+    "name": "list the hub's sandboxes",
+    "request": { "op": "list", "tags": { "corra-hub": "hub-1" } },
+    "response": { "sandbox_ids": ["sb-1", "sb-2"] }
+  },
+  {
+    "name": "list when none run",
+    "request": { "op": "list", "tags": { "corra-hub": "hub-1" } },
+    "response": { "sandbox_ids": [] }
+  },
+  {
+    "name": "delete a sleep image",
+    "request": { "op": "delete_image", "image_id": "im-snap" },
+    "response": { "ok": true }
+  },
+  {
+    "name": "a running sandbox",
+    "request": { "op": "status", "sandbox_id": "sb-1" },
+    "response": { "status": "running" }
+  },
+  {
+    "name": "a sandbox Modal doesn't know",
+    "request": { "op": "status", "sandbox_id": "sb-9" },
+    "response": { "status": "gone" }
+  },
+  {
+    "name": "a sandbox that exited",
+    "request": { "op": "status", "sandbox_id": "sb-2" },
+    "response": { "status": "gone", "exit_code": 137 }
+  },
+  {
+    "name": "terminate a sandbox",
+    "request": { "op": "terminate", "sandbox_id": "sb-1" },
+    "response": { "ok": true }
+  },
+  {
+    "name": "snapshot a sandbox to sleep it",
+    "request": { "op": "snapshot", "sandbox_id": "sb-1" },
+    "response": { "image_id": "im-snap" }
+  },
+  {
+    "name": "any op that fails",
+    "response": { "error": "sandbox sb-9 not found" }
+  }
+]

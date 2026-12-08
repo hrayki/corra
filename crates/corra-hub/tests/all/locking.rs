@@ -51,6 +51,10 @@ fn hold_write_lock(dir: &std::path::Path, for_ms: u64) -> std::thread::JoinHandl
     let other = rusqlite::Connection::open(dir.join("corra.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     std::thread::spawn(move || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a plain thread stands in for the backup process holding SQLite's write lock"
+        )]
         std::thread::sleep(Duration::from_millis(for_ms));
         other.execute_batch("ROLLBACK").unwrap();
     })

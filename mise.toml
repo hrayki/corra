@@ -1,4 +1,6 @@
 [tools]
-rust = { version = "stable", targets = ["x86_64-unknown-linux-musl"] }
+rust = { version = "1.100.1", targets = ["x86_64-unknown-linux-musl"] }
 zig = "latest"
 "github:rust-cross/cargo-zigbuild" = "latest"
+cargo-nextest = "latest"
+"github:deterministic-machines/deslop-please" = "0.2.0"

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+failed=()
+
+run() {
+  printf '\n==> %s\n' "$*" >&2
+  "$@" || failed+=("$*")
+}
+
+in_modal() {
+  (cd helpers/modal && "$@")
+}
+
+gofmt_clean() {
+  local bad
+  bad=$(gofmt -l .)
+  [[ -z $bad ]] && return 0
+  echo "these Go files aren't formatted; run gofmt -w on them:" >&2
+  echo "$bad" >&2
+  return 1
+}
+
+proto_matches() {
+  git diff --exit-code -- web/src/proto && [[ -z $(git status --porcelain -- web/src/proto) ]] && return 0
+  echo "web/src/proto doesn't match the protocol: run rm -rf web/src/proto && cargo test -p corra-proto, and commit it" >&2
+  return 1
+}
+
+rust_lint() {
+  run cargo fmt --all --check
+  run scripts/guard
+}
+
+rust_test() {
+  if ! cargo nextest --version >/dev/null 2>&1; then
+    echo "cargo-nextest is missing: mise install puts it on your PATH" >&2
+    failed+=("cargo nextest")
+    return
+  fi
+  run cargo nextest run --workspace
+  run cargo test --workspace --doc
+  run proto_matches
+}
+
+modal() {
+  run in_modal gofmt_clean
+  run in_modal go vet ./...
+  run in_modal go build ./...
+  run in_modal go test ./...
+}
+
+case "${1:-all}" in
+  rust-lint) rust_lint ;;
+  rust-test) rust_test ;;
+  modal) modal ;;
+  all)
+    rust_lint
+    rust_test
+    modal
+    ;;
+  tighten) run scripts/guard --tighten ;;
+  *)
+    echo "usage: scripts/check [rust-lint|rust-test|modal|all|tighten]" >&2
+    exit 2
+    ;;
+esac
+
+if ((${#failed[@]})); then
+  printf '\nfailed:\n' >&2
+  printf '  %s\n' "${failed[@]}" >&2
+  exit 1
+fi
