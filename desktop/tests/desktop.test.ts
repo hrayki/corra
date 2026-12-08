@@ -56,6 +56,10 @@ function fakeCommandLine(given: Record<string, string> = {}) {
   };
 }
 
+function sha256(data: string | Buffer): string {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
 function makeTestReleaseKeys() {
   const ec = crypto.generateKeyPairSync("ec", { namedCurve: "secp384r1" });
   const ecSpki = ec.publicKey.export({ type: "spki", format: "der" });
@@ -712,7 +716,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
   const tarSha = crypto.createHash("sha256").update(tarBytes).digest("hex");
   const nextVersion = "2026.12.06-120000-2222222";
   const sumsBytes = Buffer.from(
-    `${tarSha}  corra-desktop-linux-x64.tar.gz\n`,
+    `${tarSha}  corra-desktop-linux-x64.tar.gz\n${sha256(`${nextVersion}\n`)}  VERSION\n`,
     "utf8",
   );
   verifySha256Sums(
@@ -764,7 +768,6 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
       installDir,
       releasesUrl,
       pubKeyJson,
-      requireSigned: true,
       platform: "linux",
       arch: "x64",
       onRelaunch: () => {
@@ -816,6 +819,215 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+type FakeRelease = {
+  version: string;
+  sums: Buffer;
+  sig: Buffer | null;
+  tar: Buffer;
+};
+
+async function serveRelease(release: FakeRelease) {
+  const server = http.createServer((req, res) => {
+    const base = `/download/${release.version}/`;
+    let body: Buffer | null = null;
+    if (req.url === "/latest/download/VERSION") {
+      body = Buffer.from(`${release.version}\n`);
+    } else if (req.url === `${base}SHA256SUMS`) {
+      body = release.sums;
+    } else if (req.url === `${base}SHA256SUMS.sig`) {
+      body = release.sig;
+    } else if (
+      req.url?.startsWith(`${base}corra-desktop-`) &&
+      req.url.endsWith(".tar.gz")
+    ) {
+      body = release.tar;
+    }
+    if (!body) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    res.writeHead(200, { "content-length": String(body.length) });
+    res.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function makeReleaseFixture(dir: string) {
+  const installDir = path.join(dir, "desktop");
+  const payloadDir = path.join(dir, "payload");
+  const tarPath = path.join(dir, "release.tar.gz");
+  fs.mkdirSync(installDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(installDir, "VERSION"),
+    "2026.12.05-100000-1111111\n",
+  );
+  fs.writeFileSync(path.join(installDir, "marker.txt"), "old-build");
+  fs.mkdirSync(payloadDir, { recursive: true });
+  fs.writeFileSync(path.join(payloadDir, "marker.txt"), "new-build");
+  execFileSync("tar", ["-czf", tarPath, "-C", payloadDir, "."]);
+  const tar = fs.readFileSync(tarPath);
+  const sumsFor = (asset: string, versionLine: string | null) =>
+    Buffer.from(
+      `${sha256(tar)}  ${asset}\n` +
+        (versionLine === null
+          ? ""
+          : `${sha256(`${versionLine}\n`)}  VERSION\n`),
+      "utf8",
+    );
+  return { installDir, tar, sumsFor };
+}
+
+test("desktop updater refuses unsigned releases and a VERSION the signed SHA256SUMS doesn't name", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sig-"));
+  const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
+  const asset = "corra-desktop-linux-x64.tar.gz";
+  const nextVersion = "2026.12.06-120000-2222222";
+  const { pubKeyJson, sign } = makeTestReleaseKeys();
+  const goodSums = sumsFor(asset, nextVersion);
+  const release: FakeRelease = {
+    version: nextVersion,
+    sums: goodSums,
+    sig: null,
+    tar,
+  };
+  const server = await serveRelease(release);
+  let relaunched = 0;
+  const updater = () =>
+    new DesktopUpdater({
+      installDir,
+      releasesUrl: server.url,
+      pubKeyJson,
+      platform: "linux",
+      arch: "x64",
+      onRelaunch: () => {
+        relaunched++;
+      },
+    });
+  const untouched = () => {
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+      "old-build",
+    );
+    assert.equal(relaunched, 0);
+  };
+
+  try {
+    const unsigned = await updater().install();
+    assert.equal(unsigned.status, "error");
+    assert.match(unsigned.error ?? "", /SHA256SUMS\.sig \(404\)/);
+    untouched();
+
+    release.sums = sumsFor(asset, "2026.12.04-090000-0000000");
+    release.sig = sign(release.sums);
+    const otherVersion = await updater().install();
+    assert.equal(otherVersion.status, "error");
+    assert.match(otherVersion.error ?? "", /SHA-256 mismatch for VERSION/);
+    untouched();
+
+    release.sums = sumsFor(asset, null);
+    release.sig = sign(release.sums);
+    const noVersion = await updater().install();
+    assert.equal(noVersion.status, "error");
+    assert.match(noVersion.error ?? "", /VERSION is not listed/);
+    untouched();
+
+    release.sums = goodSums;
+    release.sig = sign(goodSums);
+    const done = await updater().install();
+    assert.equal(done.status, "restarting");
+    assert.equal(relaunched, 1);
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+      "new-build",
+    );
+  } finally {
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and installs one it does", async () => {
+  const script = path.resolve(
+    import.meta.dirname,
+    "..",
+    "..",
+    "scripts",
+    "install-desktop.sh",
+  );
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-install-sh-"));
+  const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
+  const asset = assetName(process.platform, process.arch);
+  const nextVersion = "2026.12.06-120000-2222222";
+  const release: FakeRelease = {
+    version: nextVersion,
+    sums: sumsFor(asset, "2026.12.04-090000-0000000"),
+    sig: null,
+    tar,
+  };
+  const server = await serveRelease(release);
+  const run = () =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
+      const child = spawn("bash", [script], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          XDG_DATA_HOME: path.join(dir, "data"),
+          CORRA_DESKTOP_DIR: installDir,
+          CORRA_BIN_DIR: path.join(dir, "bin"),
+          CORRA_RELEASES_URL: server.url,
+          NO_COLOR: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      child.on("close", (code) => resolve({ code, out }));
+    });
+
+  try {
+    const mismatched = await run();
+    assert.notEqual(mismatched.code, 0, mismatched.out);
+    assert.match(mismatched.out, /Checksum mismatch for VERSION/);
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+      "old-build",
+    );
+
+    release.sums = sumsFor(asset, null);
+    const unlisted = await run();
+    assert.notEqual(unlisted.code, 0, unlisted.out);
+    assert.match(unlisted.out, /Missing checksum for VERSION/);
+
+    release.version = "..";
+    const odd = await run();
+    assert.notEqual(odd.code, 0, odd.out);
+    assert.match(odd.out, /Unexpected release version/);
+
+    release.version = nextVersion;
+    release.sums = sumsFor(asset, nextVersion);
+    const ok = await run();
+    assert.equal(ok.code, 0, ok.out);
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "marker.txt"), "utf8"),
+      "new-build",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(installDir, "VERSION"), "utf8"),
+      `${nextVersion}\n`,
+    );
+  } finally {
+    await server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
