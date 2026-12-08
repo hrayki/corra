@@ -28,10 +28,10 @@ import {
   readInstalledVersion,
   relaunchOptions,
 } from "./updater.ts";
-import { applyWaylandFlags, parseCliTrigger } from "./wayland.ts";
+import { applyChromiumFlags, parseCliTrigger } from "./wayland.ts";
 import { WindowManager, registerCorraAppScheme } from "./windows.ts";
 
-applyWaylandFlags((k, v) => app.commandLine.appendSwitch(k, v));
+applyChromiumFlags(app.commandLine);
 if (process.platform === "linux") {
   app.setDesktopName("corra-desktop.desktop");
 }

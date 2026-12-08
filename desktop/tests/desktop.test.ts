@@ -41,10 +41,20 @@ import {
   verifySha256Sums,
 } from "../src/main/updater.ts";
 import {
-  applyWaylandFlags,
+  applyChromiumFlags,
   parseCliTrigger,
   parseCorraUrl,
 } from "../src/main/wayland.ts";
+import { zoomAfter } from "../src/main/zoom.ts";
+
+function fakeCommandLine(given: Record<string, string> = {}) {
+  const switches = new Map(Object.entries(given));
+  return {
+    switches,
+    appendSwitch: (k: string, v?: string) => void switches.set(k, v ?? ""),
+    getSwitchValue: (k: string) => switches.get(k) ?? "",
+  };
+}
 
 function makeTestReleaseKeys() {
   const ec = crypto.generateKeyPairSync("ec", { namedCurve: "secp384r1" });
@@ -89,22 +99,28 @@ function makeTestReleaseKeys() {
   return { pubKeyJson, sign };
 }
 
-test("wayland flags apply on linux and cli triggers parse deep links and flags", () => {
-  const linuxFlags: [string, string | undefined][] = [];
-  applyWaylandFlags((k, v) => linuxFlags.push([k, v]), "linux");
-  assert.ok(
-    linuxFlags.some(([k, v]) => k === "ozone-platform-hint" && v === "auto"),
+test("chromium flags add wayland and autoscroll without dropping switches given on the command line, and cli triggers parse", () => {
+  const linux = fakeCommandLine({
+    "enable-blink-features": "CSSSomething",
+    "enable-features": "VaapiVideoDecoder",
+    "ozone-platform-hint": "x11",
+  });
+  applyChromiumFlags(linux, "linux");
+  assert.equal(
+    linux.switches.get("enable-blink-features"),
+    "CSSSomething,MiddleClickAutoscroll",
   );
-  assert.ok(
-    linuxFlags.some(
-      ([k, v]) =>
-        k === "enable-features" && v?.includes("WaylandWindowDecorations"),
-    ),
+  assert.equal(
+    linux.switches.get("enable-features"),
+    "VaapiVideoDecoder,WaylandWindowDecorations,UseOzonePlatform",
   );
+  assert.equal(linux.switches.get("ozone-platform-hint"), "x11");
 
-  const macFlags: [string, string | undefined][] = [];
-  applyWaylandFlags((k, v) => macFlags.push([k, v]), "darwin");
-  assert.equal(macFlags.length, 0);
+  const mac = fakeCommandLine();
+  applyChromiumFlags(mac, "darwin");
+  assert.deepEqual(Object.fromEntries(mac.switches), {
+    "enable-blink-features": "MiddleClickAutoscroll",
+  });
 
   assert.deepEqual(parseCliTrigger(["corra-desktop", "--toggle"]), {
     kind: "toggle",
@@ -151,9 +167,27 @@ test("config store manages multiple hubs with isolated partitions and secret box
     assert.ok(hubPartition(h1.id).startsWith("persist:hub-"));
 
     store.switchHub(h1.id);
+    store.update({ zoomLevel: 1.5 });
     const reloaded = new ConfigStore(dir);
     assert.equal(reloaded.activeHub()?.id, h1.id);
     assert.equal(reloaded.listHubs().length, 2);
+    assert.equal(reloaded.get().zoomLevel, 1.5);
+
+    const older = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-old-"));
+    try {
+      fs.writeFileSync(
+        path.join(older, "config.json"),
+        JSON.stringify({ hubs: [], activeHubId: null, closeToTray: true }),
+      );
+      assert.equal(new ConfigStore(older).get().zoomLevel, 0);
+      fs.writeFileSync(
+        path.join(older, "config.json"),
+        JSON.stringify({ hubs: [], zoomLevel: 40 }),
+      );
+      assert.equal(new ConfigStore(older).get().zoomLevel, 3);
+    } finally {
+      fs.rmSync(older, { recursive: true, force: true });
+    }
 
     assert.equal(
       normalizeHubUrl("my-hub.example.test/"),
@@ -780,4 +814,43 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("zoom keys step, clamp and reset with Ctrl, or Cmd on macOS, and leave other keys alone", () => {
+  const key = (
+    key: string,
+    code: string,
+    mods: { control?: boolean; meta?: boolean; alt?: boolean } = {
+      control: true,
+    },
+    type = "keyDown",
+  ) => ({
+    type,
+    key,
+    code,
+    control: !!mods.control,
+    meta: !!mods.meta,
+    alt: !!mods.alt,
+  });
+  assert.equal(zoomAfter(key("=", "Equal"), 0, "linux"), 0.5);
+  assert.equal(zoomAfter(key("+", "Equal"), 0, "linux"), 0.5);
+  assert.equal(zoomAfter(key("+", "NumpadAdd"), 2.5, "linux"), 3);
+  assert.equal(zoomAfter(key("=", "Equal"), 3, "linux"), 3);
+  assert.equal(zoomAfter(key("-", "Minus"), 0, "win32"), -0.5);
+  assert.equal(zoomAfter(key("-", "NumpadSubtract"), -3, "linux"), -3);
+  assert.equal(zoomAfter(key("0", "Digit0"), 2, "linux"), 0);
+  assert.equal(zoomAfter(key("0", "Numpad0"), -1, "linux"), 0);
+  assert.equal(zoomAfter(key("=", "Equal", { meta: true }), 0, "darwin"), 0.5);
+  assert.equal(zoomAfter(key("=", "Equal"), 0, "darwin"), null);
+  assert.equal(zoomAfter(key("=", "Equal", { meta: true }), 0, "linux"), null);
+  assert.equal(zoomAfter(key("-", "Minus", {}), 0, "linux"), null);
+  assert.equal(
+    zoomAfter(key("-", "Minus", { control: true, alt: true }), 0, "linux"),
+    null,
+  );
+  assert.equal(
+    zoomAfter(key("=", "Equal", { control: true }, "keyUp"), 0, "linux"),
+    null,
+  );
+  assert.equal(zoomAfter(key("1", "Digit1"), 0, "linux"), null);
 });

@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
-import { refreshUsage, state } from '../lib/store'
+import { loaded, refreshUsage, state } from '../lib/store'
 import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './bits'
@@ -58,7 +58,7 @@ export function UsageMeter() {
   }
 
   return (
-    <Show when={state.loaded}>
+    <Show when={loaded()}>
       <>
         <button
           ref={btn}

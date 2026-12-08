@@ -12,7 +12,7 @@ import { NewProject } from './ui/NewProject'
 import { ImportSession } from './ui/ImportSession'
 import { ProjectPage } from './ui/ProjectPage'
 import { hubOrigin } from './lib/auth'
-import { boot, canLeaveHubSetup, closeHubSetup, enterOfflineMode, openHubSetup, state } from './lib/store'
+import { boot, canLeaveHubSetup, closeHubSetup, enterOfflineMode, hubDown, openHubSetup, state } from './lib/store'
 import { desktop, hubConfigured, initDesktopBridge, localConnected, localUnsynced } from './lib/desktop'
 import { route } from './lib/route'
 import './lib/theme'
@@ -76,7 +76,7 @@ export default function App() {
 function Main() {
   const r = route
   const [dragging, setDragging] = createSignal(false)
-  const offline = () => state.loaded && hubConfigured() && state.conn !== 'open'
+  const offline = () => hubConfigured() && hubDown()
   return (
     <div class="flex h-full">
       <PictureViewer />

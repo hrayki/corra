@@ -636,6 +636,7 @@ async fn handle_app_call(
     call: AppCall,
 ) -> Result<Value> {
     Ok(match call {
+        AppCall::Ping => Value::Null,
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
             Value::Null
@@ -835,7 +836,8 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
         | AppCall::PushKey
         | AppCall::PushSubscribe { .. }
         | AppCall::PushUnsubscribe
-        | AppCall::PushTest => Value::Null,
+        | AppCall::PushTest
+        | AppCall::Ping => Value::Null,
         AppCall::CreateProject {
             name,
             repos,

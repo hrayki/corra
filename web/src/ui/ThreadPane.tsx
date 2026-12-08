@@ -9,7 +9,7 @@ import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
-import { closeThread, liveStatus, loadEarlier, openThread, state } from '../lib/store'
+import { closeThread, liveStatus, loadEarlier, loaded, openThread, state } from '../lib/store'
 import { desktop } from '../lib/desktop'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
@@ -489,7 +489,7 @@ export function ThreadPane(props: { id: string }) {
 function Missing(props: { id: string }) {
   return (
     <div class="flex flex-1 items-center justify-center p-8 text-[13px] text-mute">
-      <Show when={state.loaded} fallback="Loading">
+      <Show when={loaded()} fallback="Loading">
         <div class="text-center">
           <div>This thread isn't here.</div>
           <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href="#/">

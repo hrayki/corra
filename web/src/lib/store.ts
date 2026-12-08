@@ -52,7 +52,9 @@ export type DraftRestore = {
 type State = {
   boot: 'loading' | 'setup' | 'signin' | 'ready' | 'unreachable'
   conn: ConnState | 'none'
-  loaded: boolean
+  hubLoaded: boolean
+  hubFailed: boolean
+  localLoaded: boolean
   projects: Record<string, Project>
   projectStatus: Record<string, ProjectRuntimeStatus>
   machines: Record<string, Machine>
@@ -75,7 +77,9 @@ type State = {
 const [state, setState] = createStore<State>({
   boot: 'loading',
   conn: 'none',
-  loaded: false,
+  hubLoaded: false,
+  hubFailed: false,
+  localLoaded: false,
   projects: {},
   projectStatus: {},
   machines: {},
@@ -95,6 +99,10 @@ const [state, setState] = createStore<State>({
   restore: {},
 })
 export { state }
+
+export const loaded = () => state.hubLoaded || (state.hubFailed && (state.localLoaded || !localConnected()))
+
+export const hubDown = () => state.conn !== 'open' && (state.hubLoaded || state.hubFailed)
 
 export function liveStatus(t: Thread): Live {
   const w = state.working[t.id]
@@ -393,7 +401,7 @@ function putThread(t: Thread) {
   })
 }
 
-function recomputeMerged(extra?: { settings?: Record<string, unknown>; providers?: ProviderInfo[] }) {
+function recomputeMerged(source: 'hub' | 'local', extra?: { settings?: Record<string, unknown>; providers?: ProviderInfo[] }) {
   const merged = mergeSources(hubSnap, localSnap)
   localMachineId = merged.localMachineId
   localProjectId = merged.localProjectId
@@ -416,7 +424,8 @@ function recomputeMerged(extra?: { settings?: Record<string, unknown>; providers
         for (const x of merged.machines) s.machines[x.id] = x
         if (extra?.settings && typeof extra.settings === 'object') s.settings = extra.settings
         if (Array.isArray(extra?.providers)) s.providers = extra.providers
-        s.loaded = true
+        if (source === 'hub') s.hubLoaded = true
+        else s.localLoaded = true
       }),
     )
     for (const t of merged.threads) putThread(t)
@@ -438,14 +447,14 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
       if (source === 'hub') {
         checkBuild(m.build)
         hubSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
-        recomputeMerged({ settings: m.settings, providers: m.providers })
+        recomputeMerged('hub', { settings: m.settings, providers: m.providers })
       } else {
         localSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
         if (typeof m.settings?.local_unsynced_events === 'number') {
           setLocalUnsynced(m.settings.local_unsynced_events)
         }
         runnerHubUrl = typeof m.settings?.local_hub_url === 'string' ? m.settings.local_hub_url : ''
-        recomputeMerged()
+        recomputeMerged('local')
         if (!hubSnap && m.providers.length) setState('providers', m.providers)
         if (state.boot === 'loading' || state.boot === 'unreachable') {
           setState('boot', 'ready')
@@ -608,7 +617,9 @@ function startConn(url: () => string, onRefused?: () => void, onSignedOut?: () =
     },
     onRefused,
     (s) => {
-      if (gen === connGen) setState('conn', s)
+      if (gen !== connGen) return
+      setState('conn', s)
+      if (s === 'closed') setState('hubFailed', true)
     },
     onSignedOut,
   )
@@ -626,6 +637,7 @@ const [bootBeforeSetup, setBootBeforeSetup] = createSignal<State['boot'] | null>
 
 export function enterOfflineMode() {
   clearTimeout(hubRetryTimer)
+  setState('hubFailed', true)
   setBootBeforeSetup(null)
   setState('boot', 'ready')
 }
@@ -652,6 +664,7 @@ async function connectHub(httpOrigin: string, canRunLocalOnly: boolean): Promise
   try {
     auth = await authState()
   } catch {
+    setState('hubFailed', true)
     if (canRunLocalOnly && localConnected()) {
       setState('boot', 'ready')
       hubRetryTimer = window.setTimeout(() => void connectHub(httpOrigin, true), 5000)
@@ -716,6 +729,7 @@ export async function boot() {
     if (!hubOrigin) {
       setHubOrigin('')
       setHubConfigured(false)
+      setState('hubFailed', true)
       if (!up) setState('boot', 'setup')
       return
     }

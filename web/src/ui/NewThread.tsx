@@ -6,7 +6,7 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Folder from 'lucide-solid/icons/folder'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
-import { addPending, call, state } from '../lib/store'
+import { addPending, call, loaded, state } from '../lib/store'
 import { InputBox, SendButton, SettingsPickers, uploadThreadFiles, useInput } from './Composer'
 import { AgentIcon, Menu, ModalMono, type MenuItem } from './bits'
 import { ThreadLine } from './ThreadLine'
@@ -256,7 +256,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
     },
     onChange: (s) => setPicked({ ...picked(), ...s }),
   })
-  const ready = () => state.loaded
+  const ready = loaded
   const hasAnyTarget = () => names().length > 0 || personalMachines().length > 0
 
   const needsYou = createMemo(() =>
