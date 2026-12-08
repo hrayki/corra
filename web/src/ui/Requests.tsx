@@ -12,6 +12,27 @@ import { Markdown } from './Markdown'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
+const OWNS_KEYS = [
+  'a[href]',
+  'button',
+  'input',
+  'textarea',
+  'select',
+  'summary',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="textbox"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+].join(', ')
+
 function hubFields(input: unknown): [string, unknown][] {
   const rank = (k: string) => {
     const i = FIELD_ORDER.indexOf(k)
@@ -86,9 +107,8 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   createEffect(() => {
     if (!allowEscape()) return
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null
-      if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) return
-      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
+      if (e.target instanceof Element && e.target.closest(OWNS_KEYS)) return
       if (card !== document.querySelector('[data-approval]')) return
       if (e.key === 'Enter' && allowEnter()) {
         e.preventDefault()

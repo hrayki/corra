@@ -151,6 +151,7 @@ export function CommandPalette() {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault()
+      e.stopPropagation()
       setPaletteOpen(false)
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()

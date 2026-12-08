@@ -389,6 +389,15 @@ export type MenuItem =
   | 'col'
   | { heading: string }
 
+export function escapeCloses(close: () => void) {
+  return (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return
+    e.preventDefault()
+    e.stopPropagation()
+    close()
+  }
+}
+
 export function Menu(props: {
   items: MenuItem[]
   align?: 'start' | 'end'
@@ -400,7 +409,11 @@ export function Menu(props: {
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal<{ x: number; y: number; w: number; h: number }>({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
-  const close = () => setOpen(false)
+  const close = () => {
+    setOpen(false)
+    document.removeEventListener('keydown', onKey)
+  }
+  const onKey = escapeCloses(close)
   const columns = () => {
     const out: Exclude<MenuItem, 'col'>[][] = [[]]
     for (const it of props.items) {
@@ -409,7 +422,6 @@ export function Menu(props: {
     }
     return out
   }
-  const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
   const toggle = () => {
     if (open()) return close()
     const r = btn.getBoundingClientRect()
@@ -589,9 +601,9 @@ export function PictureViewer() {
   const close = () => setViewing(null)
   createEffect(() => {
     if (!viewing()) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
-    window.addEventListener('keydown', onKey)
-    onCleanup(() => window.removeEventListener('keydown', onKey))
+    const onKey = escapeCloses(close)
+    document.addEventListener('keydown', onKey)
+    onCleanup(() => document.removeEventListener('keydown', onKey))
   })
   return (
     <Show when={viewing()}>
@@ -627,12 +639,12 @@ export function ContextMenuHost() {
   const close = () => setCtx(null)
   createEffect(() => {
     if (!ctx()) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
-    window.addEventListener('keydown', onKey)
+    const onKey = escapeCloses(close)
+    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', close)
     window.addEventListener('scroll', close, true)
     onCleanup(() => {
-      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', close)
       window.removeEventListener('scroll', close, true)
     })
