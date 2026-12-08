@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use corra_proto::{AgentAvailability, AgentKind, AgentUpdate, ThreadStatus, now_ms};
+use corra_proto::{AgentAvailability, AgentKind, AgentUpdate, HarnessInfo, ThreadStatus, now_ms};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -253,6 +253,7 @@ fn set(
             kind,
             version,
             update,
+            harness: Some(HarnessInfo::of(kind)),
         }),
         None => {}
     }
@@ -288,10 +289,10 @@ pub async fn run(
 ) -> Record {
     tidy(places);
     let client = client();
-    for kind in AgentKind::ALL {
+    for kind in [AgentKind::Claude, AgentKind::Antigravity] {
         let (bin, owned) = match kind {
-            AgentKind::Claude => (found.claude.clone(), owns_claude(places, found)),
             AgentKind::Antigravity => (found.agy.clone(), owns_agy(places, found)),
+            _ => (found.claude.clone(), owns_claude(places, found)),
         };
         if bin.is_none() && !owned {
             continue;
@@ -304,8 +305,8 @@ pub async fn run(
             None => None,
         };
         let release = match kind {
-            AgentKind::Claude => claude_latest(&client, places).await.map(Release::Claude),
             AgentKind::Antigravity => agy_latest(&client, places).await.map(Release::Agy),
+            _ => claude_latest(&client, places).await.map(Release::Claude),
         };
         let release = match release {
             Ok(r) => r,
@@ -1070,6 +1071,7 @@ mod tests {
                 kind: AgentKind::Claude,
                 version: Some("2.1.1".into()),
                 update: None,
+                harness: None,
             }],
             &saved,
         );
@@ -1084,6 +1086,7 @@ mod tests {
                 kind: AgentKind::Claude,
                 version: Some("2.1.2".into()),
                 update: None,
+                harness: None,
             }],
             &saved,
         );

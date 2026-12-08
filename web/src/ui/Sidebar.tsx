@@ -12,7 +12,7 @@ import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import ChartColumn from 'lucide-solid/icons/chart-column'
-import { hubDown, liveStatus, loaded, state } from '../lib/store'
+import { harnessOf, hubDown, liveStatus, loaded, state } from '../lib/store'
 import { hubConfigured, localConnected } from '../lib/desktop'
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
@@ -26,7 +26,6 @@ import { route } from '../lib/route'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
-import { AGENT_NAMES } from '../lib/choices'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
@@ -560,7 +559,7 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         {props.t.title}
       </span>
       <span class="flex h-[18px] min-w-0 items-center gap-1.5 text-[12px] text-mute">
-        <AgentIcon agent={props.t.agent} size={13} title={AGENT_NAMES[props.t.agent]} />
+        <AgentIcon agent={props.t.agent} size={13} title={harnessOf(props.t.agent).name} />
         <Show when={word()}>
           <span class="inline-flex shrink-0 items-center gap-1">
             <StatusMark status={shown()} class="-mx-[2px]" />

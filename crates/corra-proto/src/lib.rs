@@ -30,30 +30,233 @@ pub fn new_id() -> uuid::Uuid {
 pub enum AgentKind {
     Claude,
     Antigravity,
+    Codex,
+    Opencode,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Antigravity];
+    pub const ALL: [AgentKind; 4] = [
+        AgentKind::Claude,
+        AgentKind::Antigravity,
+        AgentKind::Codex,
+        AgentKind::Opencode,
+    ];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentKind::Claude => "claude",
             AgentKind::Antigravity => "antigravity",
+            AgentKind::Codex => "codex",
+            AgentKind::Opencode => "opencode",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "claude" => Some(AgentKind::Claude),
-            "antigravity" => Some(AgentKind::Antigravity),
-            _ => None,
-        }
+        AgentKind::ALL.into_iter().find(|k| k.as_str() == s)
     }
     pub fn name(&self) -> &'static str {
         match self {
             AgentKind::Claude => "Claude Code",
             AgentKind::Antigravity => "Antigravity",
+            AgentKind::Codex => "Codex",
+            AgentKind::Opencode => "OpenCode",
         }
     }
+    pub fn harness(&self) -> HarnessInfo {
+        HarnessInfo::of(*self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HarnessProtocol {
+    ClaudeStream,
+    Acp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HarnessInfo {
+    pub kind: AgentKind,
+    pub name: String,
+    pub vendor: String,
+    pub protocol: HarnessProtocol,
+    #[serde(default)]
+    pub supports_fork: bool,
+    #[serde(default)]
+    pub supports_fork_at_turn: bool,
+    #[serde(default)]
+    pub supports_rewind: bool,
+    #[serde(default)]
+    pub supports_subagents: bool,
+    #[serde(default)]
+    pub supports_background_work: bool,
+    #[serde(default)]
+    pub supports_stop_task: bool,
+    #[serde(default)]
+    pub supports_usage: bool,
+    #[serde(default)]
+    pub supports_effort: bool,
+    #[serde(default)]
+    pub supports_permission_modes: bool,
+    #[serde(default)]
+    pub supports_images: bool,
+    #[serde(default)]
+    pub installs_itself: bool,
+    #[serde(default)]
+    pub auto_mode_per_model: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub models: Vec<Choice>,
+    #[serde(default)]
+    pub modes: Vec<Choice>,
+}
+
+fn mode(id: &str, name: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+impl HarnessInfo {
+    pub fn of(kind: AgentKind) -> Self {
+        let base = HarnessInfo {
+            kind,
+            name: kind.name().into(),
+            vendor: String::new(),
+            protocol: HarnessProtocol::Acp,
+            supports_fork: false,
+            supports_fork_at_turn: false,
+            supports_rewind: false,
+            supports_subagents: false,
+            supports_background_work: false,
+            supports_stop_task: false,
+            supports_usage: false,
+            supports_effort: false,
+            supports_permission_modes: true,
+            supports_images: true,
+            installs_itself: false,
+            auto_mode_per_model: false,
+            default_model: None,
+            models: vec![],
+            modes: vec![],
+        };
+        match kind {
+            AgentKind::Claude => HarnessInfo {
+                vendor: "Anthropic".into(),
+                protocol: HarnessProtocol::ClaudeStream,
+                supports_fork: true,
+                supports_fork_at_turn: true,
+                supports_rewind: true,
+                supports_subagents: true,
+                supports_background_work: true,
+                supports_stop_task: true,
+                supports_usage: true,
+                supports_effort: true,
+                auto_mode_per_model: true,
+                default_model: Some("default".into()),
+                modes: vec![
+                    mode("default", "Manual"),
+                    mode("acceptEdits", "Accept edits"),
+                    mode("plan", "Plan"),
+                    mode("auto", "Auto"),
+                    mode("bypassPermissions", "Bypass Permissions"),
+                ],
+                ..base
+            },
+            AgentKind::Antigravity => HarnessInfo {
+                vendor: "Google, Gemini".into(),
+                supports_fork: true,
+                supports_subagents: true,
+                supports_background_work: true,
+                supports_usage: true,
+                supports_effort: true,
+                installs_itself: true,
+                modes: vec![
+                    mode("default", "Default"),
+                    mode("acceptEdits", "Accept edits"),
+                    mode("plan", "Plan"),
+                    mode("bypassPermissions", "Bypass Permissions"),
+                ],
+                ..base
+            },
+            AgentKind::Codex => HarnessInfo {
+                vendor: "OpenAI".into(),
+                supports_effort: true,
+                modes: vec![
+                    mode("agent", "Auto Review"),
+                    mode("read-only", "Read Only"),
+                    mode("workspace-write", "Workspace Write"),
+                    mode("agent-full-access", "Full Access"),
+                    mode("bypassPermissions", "Bypass Permissions"),
+                ],
+                ..base
+            },
+            AgentKind::Opencode => HarnessInfo {
+                vendor: "Any provider".into(),
+                supports_subagents: true,
+                modes: vec![
+                    mode("build", "Build"),
+                    mode("plan", "Plan"),
+                    mode("bypassPermissions", "Bypass Permissions"),
+                ],
+                ..base
+            },
+        }
+    }
+
+    pub fn all() -> Vec<HarnessInfo> {
+        AgentKind::ALL.into_iter().map(HarnessInfo::of).collect()
+    }
+
+    pub fn with_acp_capabilities(mut self, init: &serde_json::Value) -> Self {
+        let caps = &init["agentCapabilities"];
+        let session = caps
+            .get("sessionCapabilities")
+            .or_else(|| caps.get("session_capabilities"));
+        if let Some(s) = session {
+            self.supports_fork = s.get("fork").is_some_and(|v| !v.is_null());
+        }
+        if let Some(img) = caps["promptCapabilities"]["image"].as_bool() {
+            self.supports_images = img;
+        }
+        self
+    }
+}
+
+pub fn canonical_tool_name(raw: &str) -> String {
+    let name = raw.trim();
+    let name = name
+        .strip_prefix("Run ")
+        .filter(|n| n.starts_with("mcp_"))
+        .unwrap_or(name);
+    if let Some(rest) = name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("{server}.{tool}");
+    }
+    if let Some(rest) = name.strip_prefix("mcp_")
+        && let Some((server, tool)) = rest.split_once('_')
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("{server}.{tool}");
+    }
+    name.to_string()
+}
+
+pub fn mcp_tool_name(server: &str, tool: &str) -> String {
+    let tool = tool
+        .strip_prefix(server)
+        .and_then(|t| t.strip_prefix(['_', '.', '/']))
+        .unwrap_or(tool);
+    format!("{server}.{tool}")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -361,6 +564,9 @@ pub struct AgentAvailability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub update: Option<AgentUpdate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness: Option<HarnessInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -715,4 +921,54 @@ pub struct HubFailure {
     pub at: i64,
     #[serde(default)]
     pub log: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_harness_names_corra_tools_the_same_way() {
+        for raw in [
+            "mcp__corra__threads_start",
+            "mcp_corra_threads_start",
+            "Run mcp_corra_threads_start",
+        ] {
+            assert_eq!(canonical_tool_name(raw), "corra.threads_start", "{raw}");
+        }
+        assert_eq!(
+            mcp_tool_name("corra", "threads_start"),
+            "corra.threads_start"
+        );
+        assert_eq!(
+            mcp_tool_name("corra", "corra_threads_start"),
+            "corra.threads_start"
+        );
+        assert_eq!(
+            canonical_tool_name("mcp__github__create_issue"),
+            "github.create_issue"
+        );
+        for kept in ["Bash", "Run update_steps", "Read", "mcp__broken", "Agent"] {
+            assert_eq!(canonical_tool_name(kept), kept);
+        }
+    }
+
+    #[test]
+    fn acp_capabilities_refine_a_harness() {
+        let agy: serde_json::Value = serde_json::from_str(r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}}}}"#).unwrap();
+        let without_fork: serde_json::Value = serde_json::from_str(r#"{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":false},"sessionCapabilities":{"resume":{}}}}"#).unwrap();
+        let h = HarnessInfo::of(AgentKind::Antigravity).with_acp_capabilities(&agy);
+        assert!(h.supports_fork && h.supports_images && !h.supports_fork_at_turn);
+        let h = HarnessInfo::of(AgentKind::Opencode).with_acp_capabilities(&without_fork);
+        assert!(!h.supports_fork && !h.supports_images);
+        let old = HarnessInfo::of(AgentKind::Codex).with_acp_capabilities(&serde_json::json!({}));
+        assert_eq!(old, HarnessInfo::of(AgentKind::Codex));
+        assert!(
+            AgentKind::ALL
+                .iter()
+                .all(|k| AgentKind::parse(k.as_str()) == Some(*k))
+        );
+        let stored: Thread = serde_json::from_str(r#"{"id":"01a223da-7d75-7006-b96f-623a0f665dee","project":"01a223da-7d75-7006-b96f-623a0f665dee","title":"t","agent":"opencode","cwd":"~","settings":{},"status":"idle","last_seq":0,"created_at":0,"updated_at":0}"#).unwrap();
+        assert_eq!(stored.agent, AgentKind::Opencode);
+    }
 }

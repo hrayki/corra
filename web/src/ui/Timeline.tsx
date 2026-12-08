@@ -13,12 +13,12 @@ import Folder from 'lucide-solid/icons/folder'
 import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
-import { call, loadItemDetail, restoreDraft, state } from '../lib/store'
+import { call, loadItemDetail, restoreDraft, state, threadHarness } from '../lib/store'
+import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
 import { folds, isCompactCommand, isCompaction, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
 import { bytes, clock, duration, epochMs, fullTimestamp, shortPath, timeOfDay, tokens } from '../lib/format'
-import { AGENT_NAMES } from '../lib/choices'
 import { setPanel } from '../lib/panel'
 import { Btn, Thumbs } from './bits'
 import { ToolDetail, toolSummary } from './tools'
@@ -197,7 +197,7 @@ export function TurnBlock(props: {
           <Show when={props.turn.resetsAt} fallback={props.turn.error}>
             {(at) => (
               <span title={props.turn.error}>
-                You've hit {AGENT_NAMES[state.threads[props.thread]?.agent ?? 'claude']}'s usage limit.{' '}
+                You've hit {threadHarness(props.thread).name}'s usage limit.{' '}
                 {epochMs(at()) > Date.now() ? `It resets at ${clock(epochMs(at()))}.` : `It reset at ${clock(epochMs(at()))}.`}
               </span>
             )}
@@ -465,6 +465,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
   }
   const [whole, setWhole] = createSignal(false)
   const [confirmRewind, setConfirmRewind] = createSignal(false)
+  const latest = () => state.views[props.thread]?.turns.at(-1)?.id === props.turn.id
   const [rewinding, setRewinding] = createSignal(false)
   const long = () => {
     const t = text()?.text ?? ''
@@ -537,7 +538,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
           <div class="flex flex-wrap items-center justify-end gap-1.5">
             <div class={`${actionRow} justify-end`}>
               <CopyButton text={() => text()?.text ?? ''} />
-              <Show when={state.threads[props.thread]?.agent !== 'antigravity' && !props.readonly}>
+              <Show when={!props.readonly && canFork(threadHarness(props.thread), latest())}>
                 <button
                   type="button"
                   class={actionBtn}
@@ -548,6 +549,8 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
                   <GitFork size={13} />
                   Fork
                 </button>
+              </Show>
+              <Show when={!props.readonly && threadHarness(props.thread).supports_rewind}>
                 <button
                   type="button"
                   class={actionBtn}

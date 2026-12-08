@@ -424,23 +424,31 @@ fn detect_agents(cached: Option<&[AgentAvailability]>) -> Vec<AgentAvailability>
                 kind,
                 version: Some(v),
                 update: None,
+                harness: None,
             }),
             None => known,
         }
     };
-    let claude = std::path::PathBuf::from(agents::claude::find_bin());
-    let mut agents: Vec<AgentAvailability> =
-        pick(AgentKind::Claude, Some(claude)).into_iter().collect();
-    agents.push(
-        pick(AgentKind::Antigravity, agents::antigravity::installed()).unwrap_or(
-            AgentAvailability {
-                kind: AgentKind::Antigravity,
-                version: None,
-                update: None,
-            },
-        ),
-    );
-    agents
+    AgentKind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let harness = HarnessInfo::of(kind);
+            let found = pick(kind, agents::installed(kind));
+            let found = match found {
+                None if harness.installs_itself => Some(AgentAvailability {
+                    kind,
+                    version: None,
+                    update: None,
+                    harness: None,
+                }),
+                other => other,
+            };
+            found.map(|a| AgentAvailability {
+                harness: Some(harness),
+                ..a
+            })
+        })
+        .collect()
 }
 
 const VERSION_WAIT: Duration = Duration::from_secs(5);
@@ -1410,6 +1418,7 @@ impl Runner {
             providers: vec![ProviderInfo::existing()],
             tools: vec![],
             picks: vec![],
+            harnesses: HarnessInfo::all(),
         })
     }
 

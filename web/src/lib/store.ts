@@ -24,6 +24,9 @@ import type { AgentUsage } from '../proto/AgentUsage'
 import type { ProviderInfo } from '../proto/ProviderInfo'
 import type { AgentPick } from '../proto/AgentPick'
 import type { AgentSettings } from '../proto/AgentSettings'
+import type { HarnessInfo } from '../proto/HarnessInfo'
+import type { BackgroundWork } from '../proto/BackgroundWork'
+import { pickHarness } from './harness'
 
 export type ProjectRuntimeStatus = {
   stage?: string
@@ -41,6 +44,7 @@ export type LiveStatus = {
   context?: { used_tokens: number; window_tokens?: number }
   background?: number
   agents?: string[]
+  work?: BackgroundWork[]
   continue_at?: number
   continue_off?: boolean
   reminders?: ReminderItem[]
@@ -75,6 +79,7 @@ type State = {
   settings: Record<string, unknown>
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
+  harnesses: HarnessInfo[]
   pending: Record<string, { id: number; parts: InputPart[]; queued: boolean; client?: string }[]>
   restore: Record<string, DraftRestore | undefined>
 }
@@ -102,6 +107,7 @@ const [state, setState] = createStore<State>({
   settings: {},
   picks: {},
   providers: [],
+  harnesses: [],
   pending: {},
   restore: {},
 })
@@ -110,6 +116,18 @@ export { state }
 export const loaded = () => state.hubLoaded || (state.hubFailed && (state.localLoaded || !localConnected()))
 
 export const hubDown = () => state.conn !== 'open' && (state.hubLoaded || state.hubFailed)
+
+export function harnessOf(agent: AgentKind, machine?: string) {
+  return pickHarness(agent, state.harnesses, { machine: machine ? state.machines[machine] : undefined })
+}
+
+export function threadHarness(thread: string) {
+  const t = state.threads[thread]
+  return pickHarness(t?.agent ?? 'claude', state.harnesses, {
+    session: state.views[thread]?.harness,
+    machine: t?.machine ? state.machines[t.machine] : undefined,
+  })
+}
 
 export function liveStatus(t: Thread): Live {
   const w = state.working[t.id]
@@ -413,7 +431,7 @@ function setPicks(picks: AgentPick[]) {
   setState('picks', reconcile(Object.fromEntries(picks.map((p) => [p.agent, p]))))
 }
 
-const DEVICE_MODE_KEYS: Record<AgentKind, string> = { claude: 'corra_last_settings', antigravity: 'corra_last_settings_antigravity' }
+const DEVICE_MODE_KEYS: Partial<Record<AgentKind, string>> = { claude: 'corra_last_settings', antigravity: 'corra_last_settings_antigravity' }
 
 function adoptDeviceModes() {
   for (const [agent, key] of Object.entries(DEVICE_MODE_KEYS) as [AgentKind, string][]) {
@@ -500,6 +518,7 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
         recomputeMerged('hub', { settings: m.settings, providers: m.providers })
         setPicks(m.picks)
         adoptDeviceModes()
+        if (m.harnesses?.length) setState('harnesses', m.harnesses)
       } else {
         localSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
         if (typeof m.settings?.local_unsynced_events === 'number') {
@@ -508,6 +527,7 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
         runnerHubUrl = typeof m.settings?.local_hub_url === 'string' ? m.settings.local_hub_url : ''
         recomputeMerged('local')
         if (!hubSnap && m.providers.length) setState('providers', m.providers)
+        if (!hubSnap && m.harnesses?.length) setState('harnesses', m.harnesses)
         if (state.boot === 'loading' || state.boot === 'unreachable') {
           setState('boot', 'ready')
         }

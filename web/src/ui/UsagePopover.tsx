@@ -6,10 +6,8 @@ import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } 
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './bits'
 
-const PROVIDERS: { agent: AgentKind; name: string }[] = [
-  { agent: 'claude', name: 'Claude Code' },
-  { agent: 'antigravity', name: 'Antigravity' },
-]
+const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
+  state.harnesses.filter((h) => h.supports_usage).map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
 
 export function UsageMeter() {
   const [open, setOpen] = createSignal(false)
@@ -17,7 +15,7 @@ export function UsageMeter() {
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
 
-  const anyBlocked = createMemo(() => PROVIDERS.some((p) => limitedNow(state.usage[p.agent], now())))
+  const anyBlocked = createMemo(() => providers().some((p) => limitedNow(state.usage[p.agent], now())))
 
   const close = () => {
     setOpen(false)
@@ -89,7 +87,7 @@ export function UsageMeter() {
               <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">Usage limits</div>
 
               <div class="mt-3 space-y-4">
-                <For each={PROVIDERS}>
+                <For each={providers()}>
                   {(p, i) => {
                     const usage = () => state.usage[p.agent]
                     const windows = createMemo(() => activeWindows(usage(), now()))
@@ -174,9 +172,9 @@ export function UsageMeter() {
 
                           <Show when={!windows().length}>
                             <p class="text-[12px] leading-relaxed text-mute">
-                              {p.agent === 'claude'
-                                ? 'Updates live during Claude turns.'
-                                : 'Updates every 5 minutes while Antigravity works, and when you open this.'}
+                              {p.live
+                                ? `Updates live during ${p.name} turns.`
+                                : `Updates every 5 minutes while ${p.name} works, and when you open this.`}
                             </p>
                           </Show>
                         </div>

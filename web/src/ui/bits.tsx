@@ -1,9 +1,11 @@
-import { For, Show, createEffect, createSignal, createUniqueId, onCleanup, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, createUniqueId, onCleanup, type JSX } from 'solid-js'
 import { Dynamic, Portal } from 'solid-js/web'
 import type { Shown } from '../lib/status'
 import type { InputPart } from '../proto/InputPart'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
+import CodeXml from 'lucide-solid/icons/code-xml'
+import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import FileIcon from 'lucide-solid/icons/file'
 import Laptop from 'lucide-solid/icons/laptop'
 import { paired } from '../lib/catalog'
@@ -24,8 +26,7 @@ export function AgentIcon(props: { agent: AgentKind; size?: number; class?: stri
       title={props.title}
       aria-hidden={props.title ? undefined : 'true'}
     >
-      <Show
-        when={props.agent === 'claude'}
+      <Switch
         fallback={
           <svg width={s()} height={s()} viewBox="12 12 88 88" aria-hidden="true">
             <defs>
@@ -47,10 +48,18 @@ export function AgentIcon(props: { agent: AgentKind; size?: number; class?: stri
           </svg>
         }
       >
-        <svg width={s()} height={s()} viewBox="0 0 24 24" aria-hidden="true">
-          <path d={CLAUDE_MARK} fill="#D97757" />
-        </svg>
-      </Show>
+        <Match when={props.agent === 'claude'}>
+          <svg width={s()} height={s()} viewBox="0 0 24 24" aria-hidden="true">
+            <path d={CLAUDE_MARK} fill="#D97757" />
+          </svg>
+        </Match>
+        <Match when={props.agent === 'codex'}>
+          <SquareTerminal size={s()} class="text-ink" />
+        </Match>
+        <Match when={props.agent === 'opencode'}>
+          <CodeXml size={s()} class="text-ink" />
+        </Match>
+      </Switch>
     </span>
   )
 }

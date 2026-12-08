@@ -564,7 +564,7 @@ async fn a_call_a_background_agent_is_making_as_the_turn_ends_finishes_with_its_
     let turns = turns(&out);
     let call = agent_call(&turns[0]);
     assert!(
-        matches!(&call.body, ItemBody::ToolCall { name, input, output: Some(o), status: ToolStatus::Completed }
+        matches!(&call.body, ItemBody::ToolCall { name, input, output: Some(o), status: ToolStatus::Completed, .. }
             if name == "Bash" && input["command"] == "sleep 15 && echo BG_DONE" && o.text == "BG_DONE"),
         "{call:#?}"
     );

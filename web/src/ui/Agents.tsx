@@ -1,13 +1,15 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
+import Hourglass from 'lucide-solid/icons/hourglass'
+import type { BackgroundWork } from '../proto/BackgroundWork'
 import Bot from 'lucide-solid/icons/bot'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import MessagesSquare from 'lucide-solid/icons/messages-square'
-import { call, liveStatus, state } from '../lib/store'
+import { call, liveStatus, state, threadHarness } from '../lib/store'
 import { setPanel } from '../lib/panel'
 import { ago, duration, tokens } from '../lib/format'
 import { EFFORTS, modelLabel } from '../lib/choices'
-import { agentInfo, findCall, isAgentCall, isAgentStep, kidsOf, startedThread, type AgentInfo } from '../lib/agents'
+import { agentInfo, findCall, isAgentCall, isAgentStep, kidsOf, runningWork, startedThread, type AgentInfo } from '../lib/agents'
 import type { Entry, ItemView, TurnView } from '../lib/timeline'
 import { toolSummary } from './tools'
 import { TurnBlock } from './Timeline'
@@ -196,7 +198,7 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
                 </span>
               </div>
             </div>
-            <Show when={info().state === 'running'}>
+            <Show when={info().state === 'running' && threadHarness(props.thread).supports_stop_task}>
               <Btn small kind="danger" disabled={stopping()} onClick={stop}>
                 {stopping() ? 'Stopping…' : 'Stop'}
               </Btn>
@@ -223,11 +225,13 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
 
 export function RunningTasks(props: { thread: string; cwd?: string }) {
   const rows = createMemo(() =>
-    (state.live[props.thread]?.agents ?? []).flatMap((id) => {
-      const f = findCall(state.views[props.thread], id)
-      return f && !f.item.parent ? [{ ...f, kids: kidsOf(f.turn) }] : []
+    (runningWork(state.live[props.thread]) ?? []).flatMap((w) => {
+      const f = findCall(state.views[props.thread], w.id)
+      if (f?.item.parent) return []
+      return [{ work: w, found: f, kids: f ? kidsOf(f.turn) : undefined }]
     }),
   )
+  const stoppable = () => threadHarness(props.thread).supports_stop_task
   return (
     <Show when={rows().length > 0}>
       <div class="space-y-3 pb-4">
@@ -236,22 +240,67 @@ export function RunningTasks(props: { thread: string; cwd?: string }) {
           {(r) => (
             <div class="flex items-center gap-2">
               <div class="min-w-0 flex-1">
-                <Show when={isAgentCall(r.item)} fallback={<CommandRow item={r.item} cwd={props.cwd} />}>
-                  <AgentRow thread={props.thread} item={r.item} kids={r.kids} cwd={props.cwd} />
-                </Show>
+                <Switch fallback={<WorkRow work={r.work} />}>
+                  <Match when={r.work.kind === 'wait'}>
+                    <WaitRow work={r.work} />
+                  </Match>
+                  <Match when={r.found && isAgentCall(r.found.item) && r.found}>
+                    {(f) => <AgentRow thread={props.thread} item={f().item} kids={r.kids} cwd={props.cwd} />}
+                  </Match>
+                  <Match when={r.found}>{(f) => <CommandRow item={f().item} cwd={props.cwd} />}</Match>
+                </Switch>
               </div>
-              <Btn
-                small
-                kind="ghost"
-                onClick={() => void call({ op: 'stop_agent', thread: props.thread, tool: r.item.id }).catch(() => {})}
-              >
-                Stop
-              </Btn>
+              <Show when={stoppable() && r.work.kind !== 'wait'}>
+                <Btn
+                  small
+                  kind="ghost"
+                  onClick={() => void call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch(() => {})}
+                >
+                  Stop
+                </Btn>
+              </Show>
             </div>
           )}
         </For>
       </div>
     </Show>
+  )
+}
+
+function WaitRow(props: { work: BackgroundWork }) {
+  const now = useLiveClock(() => true)
+  const left = () => (props.work.until ? Math.max(0, props.work.until - now()) : undefined)
+  return (
+    <div class="flex items-start gap-2.5">
+      <span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-ink/[0.05] text-mute">
+        <Hourglass size={13} />
+      </span>
+      <span class="min-w-0 flex-1 leading-[1.45]">
+        <span class="block truncate text-[13px] font-medium text-ink">{props.work.label || 'Waiting to continue'}</span>
+        <span class="flex items-center gap-1.5 text-[12.5px] text-mute">
+          <span class="size-1.5 shrink-0 rounded-full bg-faint pulse" />
+          <span class="num">{left() !== undefined ? `Waiting… continues in ${duration(left()!)}` : 'Waiting…'}</span>
+        </span>
+      </span>
+    </div>
+  )
+}
+
+function WorkRow(props: { work: BackgroundWork }) {
+  const now = useLiveClock(() => true)
+  return (
+    <div class="flex items-start gap-2.5">
+      <Face agent={props.work.kind === 'agent'} />
+      <span class="min-w-0 flex-1 leading-[1.45]">
+        <span class="block truncate text-[13px] font-medium text-ink">
+          {props.work.label || (props.work.kind === 'agent' ? 'Agent' : 'Command')}
+        </span>
+        <span class="flex items-center gap-1.5 text-[12.5px] text-mute">
+          <span class="size-1.5 shrink-0 rounded-full bg-accent pulse" />
+          <span class="num">{props.work.since ? `Running ${duration(now() - props.work.since)}` : 'Running'}</span>
+        </span>
+      </span>
+    </div>
   )
 }
 

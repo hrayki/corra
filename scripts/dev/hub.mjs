@@ -339,6 +339,49 @@ const THREADS = [
         text: 'Draft a changelog for the last ten merged pull requests.',
         items: [{ text: '## Changes\n\n- Pagination on every list endpoint\n- Faster token checks' }],
       },
+      {
+        text: 'Have a subagent count the endpoints, and check the open pull requests meanwhile.',
+        items: [
+          {
+            ...tool(
+              'Agent',
+              { description: 'Endpoint counter', prompt: 'Count the public endpoints in src/api and report the number.' },
+              '',
+            ),
+            subagent: {
+              description: 'Endpoint counter',
+              prompt: 'Count the public endpoints in src/api and report the number.',
+              kind: 'self',
+              background: true,
+            },
+            kids: [
+              tool('Bash', { command: "grep -c 'router\\.' src/api/*.ts", description: 'Count the routes' }, '42'),
+              tool('corra.threads_list', { project: 'api' }, '[]'),
+            ],
+            result: 'There are 42 public endpoints in src/api.',
+          },
+          tool('mcp_corra_github_pr_list', { state: 'open' }, '[{"number": 118, "title": "Add pagination"}]'),
+          { text: 'The subagent counted 42 endpoints, and one pull request is open: #118.' },
+        ],
+      },
+    ],
+  },
+  {
+    n: 17,
+    project: 2,
+    title: 'Port the CLI flags to the new parser',
+    agent: 'codex',
+    status: 'idle',
+    ago: 3 * HOUR,
+    turns: [
+      {
+        text: 'Port the CLI flags to the new parser.',
+        items: [
+          tool('Read', { file_path: '~/projects/api/api/src/cli.rs' }, '     1\tuse clap::Parser;'),
+          tool('corra.github_checks', { ref: 'cli-parser' }, '{"failing": 0, "pending": 0}'),
+          { text: 'Ported all 14 flags; checks are green.' },
+        ],
+      },
     ],
   },
   {
@@ -511,6 +554,7 @@ function machineRow(m, now, build) {
           agents: [
             { kind: 'claude', version: '2.1.330' },
             { kind: 'antigravity', version: '1.4.0' },
+            { kind: 'opencode', version: 'v2.4.5' },
           ],
           disk_used_mb: 1250 + m.n * 310,
           kvm: false,
@@ -561,7 +605,7 @@ function threadEvents(t, now) {
   let ts = now - t.ago - t.turns.length * 4 * MIN
   const push = (e) => events.push({ ts: (ts += 7000), e })
   const cwd = `/root/projects/${PROJECTS.find((p) => p.n === t.project).name}`
-  if (t.agent !== 'antigravity')
+  if (!t.agent || t.agent === 'claude')
     push({
       kind: 'session',
       session_id: id('d', t.n),
@@ -600,6 +644,7 @@ function threadEvents(t, now) {
         name: it.name,
         input: it.input,
         status: 'running',
+        ...(it.subagent ? { subagent: it.subagent } : {}),
       }
       push({ kind: 'item_started', turn, item })
       for (const k of it.kids ?? [])
@@ -617,6 +662,12 @@ function threadEvents(t, now) {
           },
         })
       if (it.info) push({ kind: 'item_completed', turn, item: { id: `agent:${item.id}`, parent: item.id, type: 'agent_info', ...it.info } })
+      if (it.result)
+        push({
+          kind: 'item_completed',
+          turn,
+          item: { id: `task:${item.id}`, parent: item.id, type: 'task_result', status: 'completed', text: it.result },
+        })
       if (it.status !== 'running')
         push({ kind: 'item_completed', turn, item: { ...item, status: it.status, output: { text: it.output ?? '', is_error: false } } })
       lastTool = item.id
@@ -735,9 +786,9 @@ function putThread(db, t, now) {
     t.title,
     t.agent ?? 'claude',
     p.machine && w?.workspace !== 'fresh' ? id('a', p.machine) : null,
-    t.agent === 'antigravity' ? null : id('d', t.n),
+    t.agent && t.agent !== 'claude' ? null : id('d', t.n),
     worktree ?? `~/projects/${p.name}`,
-    JSON.stringify(t.agent === 'antigravity' ? {} : (p.settings ?? {})),
+    JSON.stringify(t.agent && t.agent !== 'claude' ? {} : (p.settings ?? {})),
     t.status,
     events.length,
     w ? now - DAY + t.n * 1000 : now - t.ago - DAY,

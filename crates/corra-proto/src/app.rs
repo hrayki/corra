@@ -529,6 +529,8 @@ pub enum HubToApp {
         tools: Vec<ToolInfo>,
         #[serde(default)]
         picks: Vec<AgentPick>,
+        #[serde(default)]
+        harnesses: Vec<crate::HarnessInfo>,
     },
     Settings {
         #[ts(type = "Record<string, unknown>")]

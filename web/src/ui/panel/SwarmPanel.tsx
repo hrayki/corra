@@ -3,11 +3,11 @@ import GitBranch from 'lucide-solid/icons/git-branch'
 import Cloud from 'lucide-solid/icons/cloud'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import type { Thread } from '../../proto/Thread'
-import { liveStatus, state } from '../../lib/store'
+import { harnessOf, liveStatus, state } from '../../lib/store'
 import { unread } from '../../lib/seen'
 import { shownStatus, type Shown } from '../../lib/status'
 import { swarms, swarmTally } from '../../lib/swarm'
-import { AGENT_NAMES, EFFORTS } from '../../lib/choices'
+import { EFFORTS } from '../../lib/choices'
 import { AgentIcon, StatusMark, statusTone, statusWord } from '../bits'
 
 const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false)
@@ -41,7 +41,7 @@ function WorkerRow(props: { t: Thread }) {
   const w = () => props.t.worker!
   const shown = () => shownOf(props.t)
   const harness = () =>
-    [AGENT_NAMES[props.t.agent], props.t.settings.model, props.t.settings.effort && EFFORTS[props.t.settings.effort]]
+    [harnessOf(props.t.agent).name, props.t.settings.model, props.t.settings.effort && EFFORTS[props.t.settings.effort]]
       .filter(Boolean)
       .join(' · ')
   const machine = () => (props.t.machine ? state.machines[props.t.machine]?.name : undefined)
@@ -59,7 +59,7 @@ function WorkerRow(props: { t: Thread }) {
         </span>
       </span>
       <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-mute">
-        <AgentIcon agent={props.t.agent} size={13} title={AGENT_NAMES[props.t.agent]} />
+        <AgentIcon agent={props.t.agent} size={13} title={harnessOf(props.t.agent).name} />
         <span class="truncate">{harness()}</span>
       </span>
       <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-faint">

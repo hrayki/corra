@@ -1,0 +1,113 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { blankHarness, canFork, offers, pickHarness } from '../src/lib/harness.ts'
+import { canonicalToolName, mcpParts } from '../src/lib/toolnames.ts'
+import { approvalHeading } from '../src/lib/approval.ts'
+import { agentInfo, isAgentCall, runningWork, startedThread, subagentOf } from '../src/lib/agents.ts'
+import type { HarnessInfo } from '../src/proto/HarnessInfo.ts'
+import type { Machine } from '../src/proto/Machine.ts'
+import type { ItemView } from '../src/lib/timeline.ts'
+
+const claude: HarnessInfo = { ...blankHarness('claude'), name: 'Claude Code', supports_fork: true, supports_fork_at_turn: true }
+const agy: HarnessInfo = { ...blankHarness('antigravity'), name: 'Antigravity', supports_fork: true, installs_itself: true }
+const codex: HarnessInfo = { ...blankHarness('codex'), name: 'Codex' }
+const machine = (agents: object[]) => ({ info: { agents } }) as unknown as Machine
+
+test('corra tools read the same whichever harness called them', () => {
+  for (const raw of ['mcp__corra__threads_start', 'mcp_corra_threads_start', 'Run mcp_corra_threads_start', 'corra.threads_start'])
+    assert.equal(canonicalToolName(raw), 'corra.threads_start', raw)
+  assert.deepEqual(mcpParts('mcp__github__create_issue'), { server: 'github', tool: 'create_issue' })
+  assert.equal(mcpParts('Bash'), undefined)
+  assert.equal(canonicalToolName('acp:execute'), 'Bash')
+  assert.equal(approvalHeading('mcp_corra_files_download', {}), approvalHeading('mcp__corra__files_download', {}))
+  assert.equal(approvalHeading('corra.files_download', {}), 'Use files download from corra?')
+})
+
+test('a thread started through any harness links to the new thread', () => {
+  const started = (name: string) =>
+    ({
+      id: 'c',
+      body: { type: 'tool_call', name, input: {}, status: 'completed', output: { text: '{"thread":"t2"}', is_error: false } },
+    }) as unknown as ItemView
+  assert.equal(startedThread(started('corra.threads_start')), 't2')
+  assert.equal(startedThread(started('mcp__corra__threads_start')), 't2')
+  assert.equal(startedThread(started('corra.threads_list')), undefined)
+})
+
+test('an Antigravity subagent reads like a Claude Code background agent', () => {
+  const agyCall = {
+    id: 'call_sub',
+    body: {
+      type: 'tool_call',
+      name: 'Agent',
+      input: { description: 'File Counter', prompt: 'Count files.' },
+      status: 'completed',
+      subagent: { description: 'File Counter', prompt: 'Count files.', kind: 'self', background: true },
+    },
+    done: true,
+    at: 1000,
+  } as unknown as ItemView
+  const claudeCall = {
+    id: 'toolu_1',
+    body: {
+      type: 'tool_call',
+      name: 'Agent',
+      input: { description: 'File Counter', prompt: 'Count files.', subagent_type: 'self', run_in_background: true },
+      status: 'completed',
+    },
+    done: true,
+    at: 1000,
+  } as unknown as ItemView
+  assert.deepEqual(subagentOf(agyCall), { description: 'File Counter', prompt: 'Count files.', kind: 'self', background: true })
+  assert.ok(isAgentCall(agyCall) && isAgentCall(claudeCall))
+  const result = (parent: string) =>
+    ({
+      id: `task:${parent}`,
+      parent,
+      body: { type: 'task_result', status: 'completed', text: '0 files.' },
+      done: true,
+      at: 9000,
+    }) as unknown as ItemView
+  const a = agentInfo(agyCall, [result('call_sub')], [], 60_000)
+  const c = agentInfo(claudeCall, [result('toolu_1')], [], 60_000)
+  const shape = (x: typeof a) => [x.description, x.kind, x.prompt, x.background, x.state, x.result]
+  assert.deepEqual(shape(a), shape(c))
+  assert.deepEqual(shape(a), ['File Counter', 'self', 'Count files.', true, 'done', '0 files.'])
+  assert.equal(agentInfo(agyCall, [], ['call_sub'], 60_000).state, 'running')
+  const tool = { id: 'b', body: { type: 'tool_call', name: 'invoke_subagent', input: {}, status: 'completed' } } as unknown as ItemView
+  assert.equal(isAgentCall(tool), false)
+})
+
+test('background work falls back to the ids an older runner reports', () => {
+  assert.deepEqual(runningWork({ agents: ['a'] }), [{ id: 'a', kind: 'agent' }])
+  assert.deepEqual(runningWork({ agents: ['a'], work: [{ id: 'a', kind: 'command' }] }), [{ id: 'a', kind: 'command' }])
+  assert.equal(runningWork(undefined), undefined)
+})
+
+test('harnesses come from the session, then the machine, then the hub', () => {
+  const refined = { ...agy, supports_fork: false }
+  assert.equal(pickHarness('antigravity', [agy], { session: refined }).supports_fork, false)
+  assert.equal(pickHarness('antigravity', [agy], { machine: machine([{ kind: 'antigravity', harness: refined }]) }).supports_fork, false)
+  assert.equal(pickHarness('antigravity', [agy]).supports_fork, true)
+  assert.equal(pickHarness('opencode', []).supports_fork, false)
+})
+
+test('a machine offers the harnesses it has, and ones corra installs on first use', () => {
+  const list = offers([claude, agy, codex], machine([{ kind: 'claude', version: '2.1' }]))
+  assert.deepEqual(
+    list.map((o) => [o.harness.kind, o.ready]),
+    [
+      ['claude', true],
+      ['antigravity', true],
+      ['codex', false],
+    ],
+  )
+  assert.ok(offers([codex]).every((o) => o.ready))
+})
+
+test('fork shows on every turn only where the harness can fork at a turn', () => {
+  assert.equal(canFork(claude, false), true)
+  assert.equal(canFork(agy, false), false)
+  assert.equal(canFork(agy, true), true)
+  assert.equal(canFork(codex, true), false)
+})

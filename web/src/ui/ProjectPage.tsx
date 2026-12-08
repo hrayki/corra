@@ -88,7 +88,7 @@ export function ProjectPage(props: { id: string }) {
     return makes() ? `${l} machine` : l
   }
   const look = () => (machine() ? machineLook(machine()!) : undefined)
-  const versions = () => (machine() ? agentVersions(machine()!) : [])
+  const versions = () => (machine() ? agentVersions(machine()!, state.harnesses) : [])
   const details = () => {
     const m = machine()
     if (!m) return makes() ? 'No machine yet: Wake it or start a thread to make one.' : 'Its machine is gone: pick another.'

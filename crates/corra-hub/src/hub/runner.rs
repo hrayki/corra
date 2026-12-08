@@ -618,7 +618,10 @@ impl Hub {
                     || s.get("background").and_then(|b| b.as_i64()).unwrap_or(0) > 0
             });
         if running {
-            self.set_live_status(thread, serde_json::json!({ "agents": [], "background": 0 }));
+            self.set_live_status(
+                thread,
+                serde_json::json!({ "agents": [], "background": 0, "work": [] }),
+            );
         }
     }
 

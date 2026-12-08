@@ -1,7 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import { call, state } from '../lib/store'
-import { AGENT_NAMES } from '../lib/choices'
+import { call, harnessOf, state } from '../lib/store'
 import { duration, tokens } from '../lib/format'
 import { RANGES, allTokens, cacheHit, costNote, modelName, money } from '../lib/usageStats'
 import type { AgentKind } from '../proto/AgentKind'
@@ -95,7 +94,7 @@ function Report(props: { report: UsageReport }) {
       <Section title="By harness">
         <Breakdown
           groups={props.report.agents}
-          name={(k) => AGENT_NAMES[k as AgentKind] ?? k}
+          name={(k) => harnessOf(k as AgentKind).name}
           icon={(k) => <AgentIcon agent={k as AgentKind} />}
         />
       </Section>
@@ -223,7 +222,7 @@ function ThreadRow(props: { t: ThreadUsage }) {
   }
   const body = () => (
     <>
-      <AgentIcon agent={props.t.agent} size={14} title={AGENT_NAMES[props.t.agent]} />
+      <AgentIcon agent={props.t.agent} size={14} title={harnessOf(props.t.agent).name} />
       <div class="min-w-0 flex-1">
         <div class="truncate text-[13.5px]" classList={{ 'text-ink': !!thread(), 'text-faint italic': !thread() }}>
           {thread()?.title ?? 'Deleted thread'}
