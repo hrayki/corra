@@ -216,7 +216,7 @@ export function Sidebar() {
         </div>
       </div>
       <nav
-        class="min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
+        class="relative min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
         classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}
       >
         <Show when={pinned().length}>
