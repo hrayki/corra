@@ -15,16 +15,18 @@ use super::{
 };
 use crate::hub::Hub;
 
-const API: &str = "https://api.e2b.app";
 const DOMAIN: &str = "e2b.app";
+const SANDBOX_HOSTED: &[&str] = &["e2b.app", "e2b.dev", "e2b.pro"];
 const ENVD_PORT: &str = "49983";
 const NAME: &str = "E2B";
 const LIFETIME_SECS: u64 = 24 * 3600;
 const DEFAULT_TEMPLATE: &str = "base";
 
 pub struct E2b {
-    api: String,
+    api: Option<String>,
     envd: Option<String>,
+    scheme: &'static str,
+    client: Option<reqwest::Client>,
 }
 
 impl Default for E2b {
@@ -36,22 +38,48 @@ impl Default for E2b {
 impl E2b {
     pub fn new() -> Self {
         E2b {
-            api: API.into(),
+            api: None,
             envd: None,
+            scheme: "https",
+            client: None,
         }
     }
 
     pub fn with_api(api: &str, envd: &str) -> Self {
         E2b {
-            api: api.trim_end_matches('/').to_string(),
+            api: Some(api.trim_end_matches('/').to_string()),
             envd: Some(envd.trim_end_matches('/').to_string()),
+            ..Self::new()
+        }
+    }
+
+    pub fn with_client(client: reqwest::Client, scheme: &'static str) -> Self {
+        E2b {
+            scheme,
+            client: Some(client),
+            ..Self::new()
+        }
+    }
+
+    fn http<'a>(&'a self, hub: &'a Hub) -> &'a reqwest::Client {
+        self.client.as_ref().unwrap_or(&hub.http)
+    }
+
+    fn domain(&self, hub: &Hub) -> Result<String> {
+        match optional_secret(hub, "e2b.domain")? {
+            Some(d) => domain_of(&d).map_err(|e| anyhow!("e2b.domain: {e}")),
+            None => Ok(DOMAIN.into()),
         }
     }
 
     fn request(&self, hub: &Hub, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
-        Ok(hub
-            .http
-            .request(method, format!("{}{path}", self.api))
+        let api = match &self.api {
+            Some(a) => a.clone(),
+            None => format!("{}://api.{}", self.scheme, self.domain(hub)?),
+        };
+        Ok(self
+            .http(hub)
+            .request(method, format!("{api}{path}"))
             .header("X-API-Key", secret(hub, "e2b.api_key")?))
     }
 
@@ -90,26 +118,27 @@ impl E2b {
         }
     }
 
-    fn envd_url(&self, sandbox: &Value) -> String {
-        match &self.envd {
-            Some(u) => u.clone(),
-            None => format!(
-                "https://sandbox.{}",
-                sandbox["domain"]
-                    .as_str()
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or(DOMAIN)
-            ),
+    fn envd_url(&self, hub: &Hub, sandbox: &Value, id: &str) -> Result<String> {
+        if let Some(u) = &self.envd {
+            return Ok(u.clone());
         }
+        let domain = match sandbox["domain"].as_str().filter(|d| !d.is_empty()) {
+            Some(d) => d.to_string(),
+            None => self.domain(hub)?,
+        };
+        Ok(format!("{}://{}", self.scheme, envd_host(&domain, id)))
     }
 
     async fn start_runner(&self, hub: &Hub, sandbox: &Value) -> Result<()> {
         let id = sandbox["sandboxID"]
             .as_str()
             .ok_or_else(|| anyhow!("E2B sent a sandbox with no id"))?;
-        let mut rb = hub
-            .http
-            .post(format!("{}/process.Process/Start", self.envd_url(sandbox)))
+        let mut rb = self
+            .http(hub)
+            .post(format!(
+                "{}/process.Process/Start",
+                self.envd_url(hub, sandbox, id)?
+            ))
             .header("Content-Type", "application/connect+json")
             .header("Connect-Protocol-Version", "1")
             .header("E2b-Sandbox-Id", id)
@@ -160,6 +189,39 @@ impl E2b {
         self.start_runner(hub, sandbox).await?;
         Ok(id)
     }
+}
+
+pub fn envd_host(domain: &str, id: &str) -> String {
+    if SANDBOX_HOSTED.contains(&domain) {
+        format!("sandbox.{domain}")
+    } else {
+        format!("{ENVD_PORT}-{id}.{domain}")
+    }
+}
+
+pub fn domain_of(raw: &str) -> std::result::Result<String, &'static str> {
+    const WANT: &str = "give a domain like e2b.example.com, without http:// or a path";
+    let d = raw.trim();
+    let d = d
+        .strip_prefix("https://")
+        .unwrap_or(d)
+        .trim_end_matches('/');
+    let d = d.to_ascii_lowercase();
+    let labels: Vec<&str> = d.split('.').collect();
+    let label_ok = |l: &&str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    if d.len() > 253 || labels.len() < 2 || !labels.iter().all(label_ok) {
+        return Err(WANT);
+    }
+    Ok(d)
+}
+
+pub fn check_domain(d: &str) -> std::result::Result<(), &'static str> {
+    domain_of(d).map(|_| ())
 }
 
 pub fn plan_hours(e: &anyhow::Error) -> Option<u64> {
@@ -288,6 +350,13 @@ impl Provider for E2b {
                     hint: "Optional. A template of yours to start from instead of base.",
                     optional: true,
                     check: None,
+                },
+                Credential {
+                    name: "e2b.domain",
+                    label: "Domain",
+                    hint: "Optional. Leave unset for e2b.app, or give the domain of your own E2B.",
+                    optional: true,
+                    check: Some(check_domain),
                 },
             ],
             kinds: vec![

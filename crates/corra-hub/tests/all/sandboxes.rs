@@ -906,6 +906,116 @@ async fn an_e2b_runner_that_fails_to_start_takes_its_sandbox_with_it() {
 }
 
 #[tokio::test]
+async fn e2b_reaches_its_api_and_sandboxes_on_a_saved_domain() {
+    use corra_hub::providers::e2b::{domain_of, envd_host};
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let save = |value: &str| {
+        corra_hub::ws::exec_call(
+            &hub,
+            corra_proto::app::AppCall::SetSecret {
+                name: "e2b.domain".into(),
+                value: value.into(),
+            },
+        )
+    };
+    for bad in [
+        "http://e2b.corra.test",
+        "ftp://e2b.corra.test",
+        "e2b.corra.test/api",
+        "https://e2b.corra.test/api/",
+        "e2b.corra.test:8443",
+        "localhost",
+        "-e2b.corra.test",
+        "e2b corra.test",
+        "e2b..corra.test",
+    ] {
+        let err = save(bad).await.unwrap_err().to_string();
+        assert!(
+            err.starts_with("e2b.domain: give a domain like e2b.example.com"),
+            "{bad}: {err}"
+        );
+    }
+    assert!(hub.secrets.get("e2b.domain").unwrap().is_none());
+    assert_eq!(
+        domain_of(" https://E2B.Corra.test/ ").as_deref(),
+        Ok("e2b.corra.test")
+    );
+    assert_eq!(envd_host("e2b.app", "isb1"), "sandbox.e2b.app");
+    assert_eq!(
+        envd_host("e2b.corra.test", "isb1"),
+        "49983-isb1.e2b.corra.test"
+    );
+    save("https://E2B.Corra.test/").await.unwrap();
+
+    let started = connect_frames(&[(0, json!({ "event": { "start": { "pid": 7 } } }))]);
+    let (url, log) = fake(e2b_cloud(started.clone(), false)).await;
+    let addr: std::net::SocketAddr = url.trim_start_matches("http://").parse().unwrap();
+    let client = reqwest::Client::builder()
+        .resolve("api.e2b.corra.test", addr)
+        .resolve("49983-isb1.e2b.corra.test", addr)
+        .build()
+        .unwrap();
+    let p = E2b::with_client(client, "http");
+    assert_eq!(
+        p.create(&hub, req("corra-web-a1b2c3", "4x8"))
+            .await
+            .unwrap(),
+        "isb1"
+    );
+    assert_eq!(
+        p.status(&hub, "isb1").await.unwrap(),
+        ProviderStatus::Running
+    );
+    let hosts: Vec<(String, String)> = take(&log)
+        .iter()
+        .map(|r| (r.line(), r.header("host").to_string()))
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            ("POST /v2/sandboxes".into(), "api.e2b.corra.test".into()),
+            (
+                "POST /process.Process/Start".into(),
+                "49983-isb1.e2b.corra.test".into()
+            ),
+            ("GET /sandboxes/isb1".into(), "api.e2b.corra.test".into()),
+        ]
+    );
+
+    let (url, log) = fake(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/v2/sandboxes") => status(
+            201,
+            json!({ "sandboxID": "isb2", "envdAccessToken": "tok", "domain": "sbx.elsewhere.test" }),
+        ),
+        ("POST", "/process.Process/Start") => (
+            StatusCode::OK,
+            [("content-type", "application/connect+json")],
+            started.clone(),
+        )
+            .into_response(),
+        _ => status(500, json!({ "message": r.line() })),
+    })
+    .await;
+    let addr: std::net::SocketAddr = url.trim_start_matches("http://").parse().unwrap();
+    let client = reqwest::Client::builder()
+        .resolve("api.e2b.corra.test", addr)
+        .resolve("49983-isb2.sbx.elsewhere.test", addr)
+        .build()
+        .unwrap();
+    let p = E2b::with_client(client, "http");
+    assert_eq!(
+        p.create(&hub, req("corra-web-d4e5f6", "4x8"))
+            .await
+            .unwrap(),
+        "isb2"
+    );
+    let start = take(&log).pop().unwrap();
+    assert_eq!(start.line(), "POST /process.Process/Start");
+    assert_eq!(start.header("host"), "49983-isb2.sbx.elsewhere.test");
+}
+
+#[tokio::test]
 async fn e2b_lists_this_hubs_sandboxes_page_by_page() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
