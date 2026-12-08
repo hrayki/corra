@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 
 failed=()
 
 run() {
   printf '\n==> %s\n' "$*" >&2
-  "$@" || failed+=("$*")
+  "$@" && return 0
+  failed+=("$*")
+  return 1
 }
 
-in_modal() {
-  (cd helpers/modal && "$@")
+in_dir() {
+  local dir=$1
+  shift
+  (cd "$dir" && "$@")
 }
 
 gofmt_clean() {
@@ -28,9 +32,42 @@ proto_matches() {
   return 1
 }
 
+node_modules_ready() {
+  [[ -d $1/node_modules ]] && return 0
+  echo "$1/node_modules is missing: run pnpm install --frozen-lockfile in $1/" >&2
+  return 1
+}
+
+shell_scripts() {
+  local f
+  for f in scripts/* .githooks/*; do
+    [[ -f $f ]] || continue
+    case $(head -n1 "$f") in
+      '#!/usr/bin/env bash' | '#!/bin/bash' | '#!/usr/bin/env sh' | '#!/bin/sh') echo "$f" ;;
+    esac
+  done
+}
+
+bash_parses() {
+  local f bad=0
+  for f in "$@"; do
+    bash -n "$f" || bad=1
+  done
+  return "$bad"
+}
+
+pinned() {
+  local tool=$1 want have
+  want=$(sed -n "s/^$tool = \"\(.*\)\"$/\1/p" mise.toml)
+  have=$("$tool" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+  [[ -n $have && $have == "$want" ]] && return 0
+  echo "$tool is ${have:-missing}, but mise.toml pins $want: run mise install (CI installs the same pin with scripts/ci-tools)" >&2
+  return 1
+}
+
 rust_lint() {
   run cargo fmt --all --check
-  run scripts/guard
+  run scripts/guard rust
 }
 
 rust_test() {
@@ -45,27 +82,68 @@ rust_test() {
 }
 
 modal() {
-  run in_modal gofmt_clean
-  run in_modal go vet ./...
-  run in_modal go build ./...
-  run in_modal go test ./...
+  run in_dir helpers/modal gofmt_clean
+  run in_dir helpers/modal go vet ./...
+  run in_dir helpers/modal go build ./...
+  run in_dir helpers/modal go test ./...
 }
 
-case "${1:-all}" in
-  rust-lint) rust_lint ;;
-  rust-test) rust_test ;;
-  modal) modal ;;
-  all)
-    rust_lint
-    rust_test
-    modal
-    ;;
-  tighten) run scripts/guard --tighten ;;
-  *)
-    echo "usage: scripts/check [rust-lint|rust-test|modal|all|tighten]" >&2
-    exit 2
-    ;;
-esac
+web() {
+  run node_modules_ready web || return
+  run in_dir web pnpm run format:check
+  run scripts/guard web
+  run in_dir web pnpm build && run scripts/bundle-budget
+  run in_dir web pnpm test
+}
+
+desktop() {
+  run node_modules_ready desktop || return
+  run in_dir desktop pnpm run format:check
+  run scripts/guard desktop
+  run in_dir desktop pnpm build
+  run in_dir desktop pnpm test
+}
+
+scripts() {
+  local files
+  mapfile -t files < <(shell_scripts)
+  run bash_parses "${files[@]}"
+  run pinned shellcheck && run shellcheck "${files[@]}"
+  run pinned actionlint && run actionlint
+}
+
+usage() {
+  echo "usage: scripts/check [rust-lint|rust-test|modal|web|desktop|scripts|all|tighten]..." >&2
+  exit 2
+}
+
+(($#)) || set -- all
+for cmd in "$@"; do
+  case $cmd in
+    rust-lint | rust-test | modal | web | desktop | scripts | all | tighten) ;;
+    *) usage ;;
+  esac
+done
+
+for cmd in "$@"; do
+  case $cmd in
+    rust-lint) rust_lint ;;
+    rust-test) rust_test ;;
+    modal) modal ;;
+    web) web ;;
+    desktop) desktop ;;
+    scripts) scripts ;;
+    all)
+      rust_lint
+      rust_test
+      modal
+      web
+      desktop
+      scripts
+      ;;
+    tighten) run scripts/guard all --tighten ;;
+  esac
+done
 
 if ((${#failed[@]})); then
   printf '\nfailed:\n' >&2

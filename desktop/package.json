@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "build": "pnpm typecheck && pnpm build:main && pnpm build:preload",
     "test": "node --test tests/",
-    "format": "prettier --write src tests"
+    "format": "prettier --write src tests",
+    "format:check": "prettier --check src tests"
   },
   "devDependencies": {
     "@interfere/landmines": "^0.4.0",

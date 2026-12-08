@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+import gzip
+import re
+import sys
+from pathlib import Path
+
+DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+BUDGETS = {
+    "first-load JS": 185_000,
+    "first-load CSS": 16_500,
+    "all JS": 700_000,
+}
+FIX = {
+    "first-load JS": "load the heavy import on demand with a dynamic import(), the way src/lib/markdown.ts loads shiki and src/ui/Panel.tsx loads the terminal",
+    "first-load CSS": "drop unused styles, or load the stylesheet with the component that needs it",
+    "all JS": "check what the new dependency pulls in and import only the part you use",
+}
+STATIC_IMPORT = re.compile(r"""(?:^|[;}\s])import\s*(?:[\w$*{},\s]+?from\s*)?["']\./([^"']+\.js)["']""")
+
+
+def gzipped(path):
+    return len(gzip.compress(path.read_bytes(), 9, mtime=0))
+
+
+def first_load():
+    html = (DIST / "index.html").read_text()
+    refs = re.findall(r'(?:src|href)="/assets/([^"]+\.(?:js|css))"', html)
+    seen = set()
+    todo = list(refs)
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name.endswith(".js"):
+            todo.extend(STATIC_IMPORT.findall((DIST / "assets" / name).read_text()))
+    return sorted(seen)
+
+
+def main():
+    if not (DIST / "index.html").exists():
+        sys.exit("web/dist/index.html is missing: run pnpm build in web/ first")
+    eager = first_load()
+    sizes = {
+        "first-load JS": sum(gzipped(DIST / "assets" / n) for n in eager if n.endswith(".js")),
+        "first-load CSS": sum(gzipped(DIST / "assets" / n) for n in eager if n.endswith(".css")),
+        "all JS": sum(gzipped(p) for p in (DIST / "assets").glob("*.js")),
+    }
+    print(f"web/dist, gzip bytes; first load is {', '.join(eager)}")
+    over = []
+    for name, budget in BUDGETS.items():
+        print(f"  {name:15} {sizes[name]:>9,} of {budget:>9,}")
+        if sizes[name] > budget:
+            over.append(
+                f"{name} is {sizes[name]:,} bytes gzipped, over its budget of {budget:,} in scripts/bundle-budget.\n"
+                f"  Fix: {FIX[name]}; if the growth is worth it, raise the budget in the same commit."
+            )
+    for o in over:
+        print(o, file=sys.stderr)
+    sys.exit(1 if over else 0)
+
+
+if __name__ == "__main__":
+    main()
