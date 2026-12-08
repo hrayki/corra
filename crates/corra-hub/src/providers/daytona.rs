@@ -18,10 +18,26 @@ const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32];
 const MEMORY_GB: &[u32] = &[2, 4, 8, 16, 32, 64];
 const LIFETIME_SECS: u64 = 24 * 3600;
 
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    pub poll: Duration,
+    pub image: Duration,
+    pub sandbox: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Waits {
+            poll: Duration::from_secs(2),
+            image: Duration::from_secs(20 * 60),
+            sandbox: Duration::from_secs(3 * 60),
+        }
+    }
+}
+
 pub struct Daytona {
     api: String,
-    poll: Duration,
-    wait_up_to: Duration,
+    waits: Waits,
     building: tokio::sync::Mutex<()>,
 }
 
@@ -33,14 +49,13 @@ impl Default for Daytona {
 
 impl Daytona {
     pub fn new() -> Self {
-        Self::with_api(API, Duration::from_secs(2), Duration::from_secs(50 * 60))
+        Self::with_api(API, Waits::default())
     }
 
-    pub fn with_api(api: &str, poll: Duration, wait_up_to: Duration) -> Self {
+    pub fn with_api(api: &str, waits: Waits) -> Self {
         Daytona {
             api: api.trim_end_matches('/').to_string(),
-            poll,
-            wait_up_to,
+            waits,
             building: tokio::sync::Mutex::new(()),
         }
     }
@@ -80,14 +95,17 @@ impl Daytona {
     }
 
     async fn wait_for(&self, hub: &Hub, id: &str, want: &str) -> Result<Value> {
-        let deadline = tokio::time::Instant::now() + self.wait_up_to;
+        let deadline = tokio::time::Instant::now() + self.waits.sandbox;
         loop {
             let v = self
                 .api(
                     hub,
                     Method::GET,
                     &format!("/sandboxes/{id}"),
-                    &[("wait", want.into()), ("timeout_ms", "60000".into())],
+                    &[
+                        ("wait", want.into()),
+                        ("timeout_ms", long_poll_ms(deadline)),
+                    ],
                     None,
                 )
                 .await?;
@@ -107,7 +125,7 @@ impl Daytona {
             if tokio::time::Instant::now() >= deadline {
                 bail!("the Daytona sandbox didn't become {want} in time; it's {status}");
             }
-            tokio::time::sleep(self.poll).await;
+            tokio::time::sleep(self.waits.poll).await;
         }
     }
 
@@ -139,6 +157,14 @@ impl Daytona {
         let sandbox = self.wait_for(hub, id, "running").await?;
         self.start_runner(hub, &sandbox, env).await
     }
+}
+
+fn long_poll_ms(deadline: tokio::time::Instant) -> String {
+    deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .clamp(Duration::from_secs(1), Duration::from_secs(60))
+        .as_millis()
+        .to_string()
 }
 
 pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value {
@@ -290,14 +316,17 @@ impl Provider for Daytona {
             .as_str()
             .ok_or_else(|| anyhow!("Daytona sent no image id"))?
             .to_string();
-        let deadline = tokio::time::Instant::now() + self.wait_up_to;
+        let deadline = tokio::time::Instant::now() + self.waits.image;
         loop {
             let v = self
                 .api(
                     hub,
                     Method::GET,
                     &format!("/images/{id}"),
-                    &[("wait", "ready".into()), ("timeout_ms", "60000".into())],
+                    &[
+                        ("wait", "ready".into()),
+                        ("timeout_ms", long_poll_ms(deadline)),
+                    ],
                     None,
                 )
                 .await?;
@@ -312,7 +341,7 @@ impl Provider for Daytona {
             if tokio::time::Instant::now() >= deadline {
                 bail!("Daytona took too long to build corra's base image");
             }
-            tokio::time::sleep(self.poll).await;
+            tokio::time::sleep(self.waits.poll).await;
         }
         hub.db.kv_set(&key, &id)?;
         Ok(id)

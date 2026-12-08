@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use corra_hub::hub::HubRef;
-use corra_hub::providers::daytona::Daytona;
+use corra_hub::providers::daytona::{Daytona, Waits};
 use corra_hub::providers::e2b::E2b;
 use corra_hub::providers::sprites::Sprites;
 use corra_hub::providers::{CreateRequest, Provider, ProviderStatus, Size, hub_tag};
@@ -313,6 +313,14 @@ async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
     assert_eq!(reqs[1].query["continuation_token"], "page2");
 }
 
+fn quick_waits() -> Waits {
+    Waits {
+        poll: Duration::from_millis(5),
+        image: Duration::from_secs(10),
+        sandbox: Duration::from_secs(10),
+    }
+}
+
 fn daytona_cloud(
     builds: Arc<Mutex<u32>>,
     base: Arc<Mutex<String>>,
@@ -406,11 +414,7 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     let (url, log) = fake(daytona_cloud(builds.clone(), base.clone(), hub_tag(&hub))).await;
     *base.lock().unwrap() = url.clone();
     hub.secrets.set("daytona.api_url", &url).unwrap();
-    let p = Daytona::with_api(
-        "http://127.0.0.1:1",
-        Duration::from_millis(5),
-        Duration::from_secs(10),
-    );
+    let p = Daytona::with_api("http://127.0.0.1:1", quick_waits());
 
     let r = req("corra-web-a1b2c3", "4x8");
     let machine = r.machine;
@@ -511,7 +515,7 @@ async fn a_daytona_sandbox_that_fails_to_boot_is_deleted() {
         _ => status(500, json!({})),
     })
     .await;
-    let p = Daytona::with_api(&url, Duration::from_millis(5), Duration::from_secs(10));
+    let p = Daytona::with_api(&url, quick_waits());
     let err = p
         .create(&hub, req("corra-p-abc123", "4x8"))
         .await
@@ -519,6 +523,61 @@ async fn a_daytona_sandbox_that_fails_to_boot_is_deleted() {
         .to_string();
     assert!(err.contains("failed: no capacity in us-east"), "{err}");
     assert_eq!(lines(&take(&log)).last().unwrap(), "DELETE /sandboxes/sb-9");
+}
+
+#[tokio::test]
+async fn daytona_waits_long_for_an_image_build_and_briefly_for_a_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]);
+    let polls = Arc::new(Mutex::new(0u32));
+    let seen = polls.clone();
+    let (url, log) = fake(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/images") => status(202, json!({ "id": "img_1", "status": "pending" })),
+        ("GET", "/images/img_1") => {
+            let mut n = seen.lock().unwrap();
+            *n += 1;
+            ok(json!({ "id": "img_1", "status": if *n < 40 { "building" } else { "ready" } }))
+        }
+        ("POST", "/sandboxes/sb-1/start") => {
+            status(202, json!({ "id": "sb-1", "status": "starting" }))
+        }
+        ("GET", "/sandboxes/sb-1") => ok(json!({ "id": "sb-1", "status": "starting" })),
+        _ => status(500, json!({})),
+    })
+    .await;
+    let p = Daytona::with_api(
+        &url,
+        Waits {
+            poll: Duration::from_millis(10),
+            image: Duration::from_secs(30),
+            sandbox: Duration::from_millis(200),
+        },
+    );
+
+    let built = std::time::Instant::now();
+    assert_eq!(p.base_image(&hub).await.unwrap(), "img_1");
+    assert!(built.elapsed() > Duration::from_millis(200));
+    assert_eq!(*polls.lock().unwrap(), 40);
+
+    let started = std::time::Instant::now();
+    let err = p
+        .wake(&hub, "sb-1", req("corra-p-abc123", "4x8"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("didn't become running in time"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "waited {:?} for the sandbox",
+        started.elapsed()
+    );
+    let waits: Vec<String> = take(&log)
+        .iter()
+        .filter(|r| r.line() == "GET /sandboxes/sb-1")
+        .map(|r| r.query["timeout_ms"].clone())
+        .collect();
+    assert!(!waits.is_empty());
+    assert!(waits.iter().all(|t| t == "1000"), "{waits:?}");
 }
 
 #[tokio::test]
@@ -543,7 +602,7 @@ async fn daytona_lists_this_hubs_sandboxes_through_search() {
         })),
     })
     .await;
-    let p = Daytona::with_api(&url, Duration::from_millis(5), Duration::from_secs(10));
+    let p = Daytona::with_api(&url, quick_waits());
     assert_eq!(p.running(&hub).await.unwrap(), ["a", "c"]);
     let reqs = take(&log);
     assert_eq!(reqs[0].path, "/sandboxes/search");
