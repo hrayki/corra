@@ -768,7 +768,7 @@ pub fn info(hub: &Hub) -> Vec<ToolInfo> {
         tool(
             "threads",
             "Other threads",
-            "List, read, start, message, stop and follow threads in this project.",
+            "List, read, start, message, stop, follow and settle threads in this project.",
             &[],
             None,
         ),
