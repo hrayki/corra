@@ -277,19 +277,21 @@ export function Sidebar() {
           </div>
         </div>
       </Show>
-      <div class="flex h-[52px] shrink-0 items-center gap-1 border-t border-line px-2.5">
-        <button
-          class={`${headBtn} max-md:hidden`}
-          aria-label="Hide the sidebar"
-          title="Hide the sidebar (Ctrl+B)"
-          onClick={() => toggleSidebar(true)}
-        >
-          <PanelLeftClose size={17} />
-        </button>
-        <div class="flex flex-1 justify-center">
+      <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-line px-2.5">
+        <div class="flex">
+          <button
+            class={`${headBtn} max-md:hidden`}
+            aria-label="Hide the sidebar"
+            title="Hide the sidebar (Ctrl+B)"
+            onClick={() => toggleSidebar(true)}
+          >
+            <PanelLeftClose size={17} />
+          </button>
+        </div>
+        <div class="flex">
           <Show when={settled().length}>
             <button
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-mute hover:bg-ink/[0.06] hover:text-ink"
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-mute hover:bg-ink/[0.06] hover:text-ink"
               classList={{ 'bg-ink/[0.07] text-ink': settledOpen() }}
               aria-expanded={settledOpen()}
               onClick={() => setSettledOpen(!settledOpen())}
@@ -299,17 +301,19 @@ export function Sidebar() {
             </button>
           </Show>
         </div>
-        <UpdateButton />
-        <HubBadge />
-        <a
-          href="#/settings"
-          aria-label="Settings"
-          title="Settings"
-          class={headBtn}
-          classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'settings' }}
-        >
-          <Settings size={17} />
-        </a>
+        <div class="flex items-center justify-end gap-1">
+          <UpdateButton />
+          <HubBadge />
+          <a
+            href="#/settings"
+            aria-label="Settings"
+            title="Settings"
+            class={headBtn}
+            classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'settings' }}
+          >
+            <Settings size={17} />
+          </a>
+        </div>
       </div>
     </aside>
   )
