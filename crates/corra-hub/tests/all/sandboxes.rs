@@ -703,6 +703,79 @@ async fn an_e2b_sandbox_starts_the_runner_through_envd_pauses_and_resumes() {
 }
 
 #[tokio::test]
+async fn an_e2b_team_on_a_shorter_plan_gets_its_longest_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let started = connect_frames(&[(0, json!({ "event": { "start": { "pid": 7 } } }))]);
+    let cloud = e2b_cloud(started, false);
+    let (url, log) = fake(move |r: &Req| {
+        let asks =
+            r.method == Method::POST && (r.path == "/v2/sandboxes" || r.path.ends_with("/connect"));
+        if asks && r.json()["timeout"].as_u64() > Some(3600) {
+            return status(
+                400,
+                json!({ "code": 400, "message": "Timeout cannot be greater than 1 hours" }),
+            );
+        }
+        cloud(r)
+    })
+    .await;
+    let p = E2b::with_api(&url, &url);
+
+    let id = p
+        .create(&hub, req("corra-web-a1b2c3", "4x8"))
+        .await
+        .unwrap();
+    let reqs = take(&log);
+    assert_eq!(
+        lines(&reqs),
+        [
+            "POST /v2/sandboxes",
+            "POST /v2/sandboxes",
+            "POST /process.Process/Start"
+        ]
+    );
+    assert_eq!(reqs[1].json()["timeout"], 3600);
+    assert_eq!(reqs[1].json()["autoPause"], true);
+
+    p.sleep(&hub, &id).await.unwrap();
+    take(&log);
+    assert_eq!(p.wake(&hub, &id, req("x", "4x8")).await.unwrap(), id);
+    let reqs = take(&log);
+    assert_eq!(
+        lines(&reqs),
+        [
+            "POST /v2/sandboxes/isb1/connect",
+            "POST /v2/sandboxes/isb1/connect",
+            "POST /process.Process/Start"
+        ]
+    );
+    assert_eq!(reqs[1].json(), json!({ "timeout": 3600 }));
+}
+
+#[tokio::test]
+async fn an_e2b_sandbox_that_refuses_to_pause_is_not_taken_as_asleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let (url, log) = fake(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/sandboxes/isb1/pause") => status(
+            409,
+            json!({ "code": 409, "message": "Sandbox 'isb1' was resumed while it was being paused, please retry" }),
+        ),
+        ("GET", "/sandboxes/isb1") => ok(json!({ "sandboxID": "isb1", "state": "running" })),
+        _ => status(500, json!({ "code": 500, "message": r.line() })),
+    })
+    .await;
+    let p = E2b::with_api(&url, &url);
+    let err = p.sleep(&hub, "isb1").await.unwrap_err().to_string();
+    assert!(err.contains("resumed while it was being paused"), "{err}");
+    assert_eq!(
+        lines(&take(&log)),
+        ["POST /sandboxes/isb1/pause", "GET /sandboxes/isb1"]
+    );
+}
+
+#[tokio::test]
 async fn an_e2b_runner_that_fails_to_start_takes_its_sandbox_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(

@@ -179,14 +179,19 @@ pub fn report(
     now: i64,
 ) -> rusqlite::Result<UsageReport> {
     let since = range.span_ms().map(|span| now - span);
-    let mut st = c.prepare(
+    let only = if thread.is_some() {
+        "thread = ?2 AND"
+    } else {
+        "?2 IS NULL AND"
+    };
+    let mut st = c.prepare(&format!(
         "SELECT thread, project, agent, model, cost_usd IS NOT NULL,
                 SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
                 SUM(COALESCE(cost_usd, 0)), SUM(turns), SUM(duration_ms), SUM(compactions)
          FROM usage_turns
-         WHERE ts >= ?1 AND (?2 IS NULL OR thread = ?2)
-         GROUP BY thread, project, agent, model, cost_usd IS NOT NULL",
-    )?;
+         WHERE {only} ts >= ?1
+         GROUP BY thread, project, agent, model, cost_usd IS NOT NULL"
+    ))?;
     let rows = st.query_map(
         params![since.unwrap_or(i64::MIN), thread.map(|t| t.to_string())],
         |r| {

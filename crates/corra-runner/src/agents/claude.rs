@@ -332,6 +332,7 @@ struct State {
     interrupting: bool,
     tasks: Vec<(String, Todo)>,
     context_window: Option<u64>,
+    unclaimed_usage: Option<Usage>,
     deferred: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     anchor: Option<String>,
     moved_note: Option<String>,
@@ -380,6 +381,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         taken: Default::default(),
         interrupting: false,
         tasks: Vec::new(),
+        unclaimed_usage: None,
         context_window: None,
         deferred: None,
         anchor: None,
@@ -1978,6 +1980,7 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         && msg["origin"]["kind"] == "task-notification"
         && msg["num_turns"].as_u64() == Some(0)
     {
+        unclaimed(st, msg);
         return;
     }
     let stopped = st.interrupting
@@ -1993,16 +1996,21 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
     {
         st.streams.clear();
         st.message_blocks.clear();
+        unclaimed(st, msg);
         return;
     }
     st.interrupting = false;
     let Some(turn) = st.turn.take() else {
+        unclaimed(st, msg);
         return;
     };
     close_running_tools(ctx, st);
     st.streams.clear();
     st.message_blocks.clear();
-    let usage = turn_usage(msg);
+    let usage = match st.unclaimed_usage.take() {
+        Some(earlier) => add_usage(earlier, turn_usage(msg)),
+        None => turn_usage(msg),
+    };
     let subtype = msg["subtype"].as_str().unwrap_or("");
     let is_error = msg["is_error"].as_bool().unwrap_or(false);
     let terminal = msg["terminal_reason"].as_str().unwrap_or("");
@@ -2040,6 +2048,54 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         },
     );
     next_or_idle(ctx, st, outcome);
+}
+
+fn unclaimed(st: &mut State, msg: &Value) {
+    let usage = turn_usage(msg);
+    st.unclaimed_usage = Some(match st.unclaimed_usage.take() {
+        Some(earlier) => add_usage(earlier, usage),
+        None => usage,
+    });
+}
+
+fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    }
+}
+
+fn add_usage(a: Usage, b: Usage) -> Usage {
+    let mut models = a.models;
+    for m in b.models {
+        match models.iter_mut().find(|x| x.model == m.model) {
+            Some(x) => {
+                x.input_tokens += m.input_tokens;
+                x.output_tokens += m.output_tokens;
+                x.cache_read_tokens += m.cache_read_tokens;
+                x.cache_write_tokens += m.cache_write_tokens;
+                x.cost_usd = add_cost(x.cost_usd, m.cost_usd);
+            }
+            None => models.push(m),
+        }
+    }
+    models.sort_by(|x, y| x.model.cmp(&y.model));
+    Usage {
+        input_tokens: a.input_tokens + b.input_tokens,
+        output_tokens: a.output_tokens + b.output_tokens,
+        cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens,
+        cache_write_tokens: a.cache_write_tokens + b.cache_write_tokens,
+        cost_usd: add_cost(a.cost_usd, b.cost_usd),
+        duration_ms: match (a.duration_ms, b.duration_ms) {
+            (None, None) => None,
+            (x, y) => Some(x.unwrap_or(0) + y.unwrap_or(0)),
+        },
+        reasoning_tokens: match (a.reasoning_tokens, b.reasoning_tokens) {
+            (None, None) => None,
+            (x, y) => Some(x.unwrap_or(0) + y.unwrap_or(0)),
+        },
+        models,
+    }
 }
 
 fn turn_usage(msg: &Value) -> Usage {

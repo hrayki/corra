@@ -128,10 +128,24 @@ fn change_of(event: &Event) -> Option<Change> {
     }
 }
 
+fn hubs_own_turn(hub: &Hub, thread: ThreadId, event: &Event) -> bool {
+    match event {
+        Event::TurnStarted { input, .. } => {
+            matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
+                && crate::schedule::is_quiet_turn(hub, thread)
+        }
+        Event::TurnCompleted { .. } => crate::schedule::is_quiet_turn(hub, thread),
+        _ => false,
+    }
+}
+
 pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
     let Some(change) = change_of(event) else {
         return;
     };
+    if hubs_own_turn(hub, thread, event) {
+        return;
+    }
     let (error, summary) = match event {
         Event::TurnCompleted { turn, error, .. } => (
             error.clone(),
@@ -385,12 +399,19 @@ async fn spawn(
     }
     let batch = short_id();
     let mut out = vec![];
+    let mut ready = vec![];
     for spec in req.workers {
         let role = spec.role.clone();
         match spawn_one(hub, coordinator, project, &swarm, &batch, req.wake, spec).await {
-            Ok(w) => out.push(worker_json(hub, &w)),
+            Ok((w, t, input)) => {
+                out.push(worker_json(hub, &w));
+                ready.push((t, input));
+            }
             Err(e) => out.push(json!({ "role": role, "error": format!("{e:#}") })),
         }
+    }
+    for (t, input) in ready {
+        hub.start_thread(&t, input);
     }
     Ok(json!({ "swarm": swarm, "wake": req.wake.as_str(), "workers": out }))
 }
@@ -403,7 +424,7 @@ async fn spawn_one(
     batch: &str,
     wake: Wake,
     spec: args::WorkerSpec,
-) -> Result<Worker> {
+) -> Result<(Worker, Thread, Vec<InputPart>)> {
     let agent = spec.agent.unwrap_or(coordinator.agent);
     let (machine, cwd, branch, worktree) = match spec.workspace {
         Workspace::Worktree => {
@@ -485,8 +506,7 @@ async fn spawn_one(
     };
     hub.db.insert_worker(&w, now_ms())?;
     hub.mark_started_by(t.id, coordinator.id);
-    hub.start_thread(&t, input);
-    Ok(w)
+    Ok((w, t, input))
 }
 
 async fn read(hub: &HubRef, project: &Project, w: &Worker, last: usize) -> Result<Value> {

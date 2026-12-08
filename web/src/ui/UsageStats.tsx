@@ -72,7 +72,11 @@ export function UsageStats() {
             {(r) => (
               <Show
                 when={r().totals.turns > 0}
-                fallback={<p class="text-[13.5px] text-mute">No turns finished in the last {rangeLabel()}.</p>}
+                fallback={
+                  <p class="text-[13.5px] text-mute">
+                    {range() === 'all' ? 'No turns have finished yet.' : `No turns finished in the last ${rangeLabel()}.`}
+                  </p>
+                }
               >
                 <Report report={r()} />
               </Show>
@@ -218,7 +222,8 @@ function ThreadRow(props: { t: ThreadUsage }) {
   const project = () => state.projects[props.t.project]?.name ?? 'Deleted project'
   const detail = () => {
     const t = props.t.totals
-    return `${project()} · ${t.turns === 1 ? '1 turn' : `${t.turns.toLocaleString()} turns`} · ${duration(t.duration_ms || 1000)} active`
+    const turns = t.turns === 1 ? '1 turn' : `${t.turns.toLocaleString()} turns`
+    return t.duration_ms ? `${project()} · ${turns} · ${duration(t.duration_ms)} active` : `${project()} · ${turns}`
   }
   const body = () => (
     <>

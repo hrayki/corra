@@ -807,6 +807,31 @@ async fn a_message_sent_as_a_background_agent_finishes_keeps_its_answer() {
 }
 
 #[tokio::test]
+async fn a_wake_answered_inside_my_turn_still_counts_its_usage() {
+    let out = replay("message_at_wake").await;
+    let usages: Vec<&Usage> = out
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::TurnCompleted { usage: Some(u), .. }) => Some(u),
+            _ => None,
+        })
+        .collect();
+    let cost: f64 = usages.iter().filter_map(|u| u.cost_usd).sum();
+    assert!(
+        (cost - (0.00185865 + 0.001838 + 0.00022119)).abs() < 1e-9,
+        "{usages:#?}"
+    );
+    let model: f64 = usages
+        .iter()
+        .flat_map(|u| &u.models)
+        .filter_map(|m| m.cost_usd)
+        .sum();
+    assert!((model - cost).abs() < 1e-9, "{usages:#?}");
+    let output: u64 = usages.iter().map(|u| u.output_tokens).sum();
+    assert_eq!(output, 289 + 10 + 5);
+}
+
+#[tokio::test]
 async fn a_background_agent_shows_as_running_until_it_is_stopped() {
     let out = replay("stop_agent").await;
     let turns = turns(&out);

@@ -4,8 +4,6 @@ import type { Shown } from '../lib/status'
 import type { InputPart } from '../proto/InputPart'
 import type { AgentKind } from '../proto/AgentKind'
 import Cloud from 'lucide-solid/icons/cloud'
-import CodeXml from 'lucide-solid/icons/code-xml'
-import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import FileIcon from 'lucide-solid/icons/file'
 import Laptop from 'lucide-solid/icons/laptop'
 import { paired } from '../lib/catalog'
@@ -54,13 +52,91 @@ export function AgentIcon(props: { agent: AgentKind; size?: number; class?: stri
           </svg>
         </Match>
         <Match when={props.agent === 'codex'}>
-          <SquareTerminal size={s()} class="text-ink" />
+          <CodexIcon size={s()} />
         </Match>
         <Match when={props.agent === 'opencode'}>
-          <CodeXml size={s()} class="text-ink" />
+          <OpenCodeIcon size={s()} />
         </Match>
       </Switch>
     </span>
+  )
+}
+
+type MarkProps = { size?: number; mono?: boolean; class?: string }
+
+const INK = 'var(--ink)'
+
+function Mark(props: MarkProps & { viewBox: string; wide?: number; children: JSX.Element }) {
+  const s = () => props.size ?? 15
+  return (
+    <svg width={s() * (props.wide ?? 1)} height={s()} viewBox={props.viewBox} class={`shrink-0 ${props.class ?? ''}`} aria-hidden="true">
+      {props.children}
+    </svg>
+  )
+}
+
+const CODEX_PROMPT =
+  'M13.334 11.417a.666.666 0 0 1 0 1.33h-2.5a.665.665 0 0 1 0-1.33zM6.742 7.346a.665.665 0 0 1 .912.228l1.121 1.868c.206.343.206.771 0 1.114l-1.12 1.869a.666.666 0 0 1-1.141-.685L7.558 10 6.514 8.258a.665.665 0 0 1 .228-.912'
+const CODEX_CLOUD =
+  'M7.798 1.78a4.49 4.49 0 0 1 4.14.979 4.488 4.488 0 0 1 5.301 5.3 4.487 4.487 0 0 1-1.94 7.239 4.485 4.485 0 0 1-7.238 1.94 4.486 4.486 0 0 1-5.301-5.3A4.487 4.487 0 0 1 4.7 4.7 4.49 4.49 0 0 1 7.798 1.78m3.311 2.02a3.16 3.16 0 0 0-5.17 1.385c-.111.359-.393.642-.752.753A3.16 3.16 0 0 0 3.8 11.11c.255.277.358.662.275 1.029a3.16 3.16 0 0 0 3.785 3.785L8 15.9c.323-.032.649.075.89.298a3.16 3.16 0 0 0 5.17-1.385l.05-.13c.133-.297.389-.526.704-.623a3.16 3.16 0 0 0 1.385-5.17 1.15 1.15 0 0 1-.275-1.03 3.16 3.16 0 0 0-3.785-3.785 1.15 1.15 0 0 1-1.03-.275'
+
+export function CodexIcon(props: MarkProps) {
+  const fill = () => (props.mono ? 'currentColor' : INK)
+  return (
+    <Mark {...props} viewBox="1.4 1.4 17.2 17.2">
+      <path d={CODEX_PROMPT} fill={fill()} />
+      <path d={CODEX_CLOUD} fill={fill()} fill-rule="evenodd" />
+    </Mark>
+  )
+}
+
+export function OpenCodeIcon(props: MarkProps) {
+  const fill = () => (props.mono ? 'currentColor' : INK)
+  return (
+    <Mark {...props} viewBox="-45 -15 330 330">
+      <path d="M180 240H60V120H180V240Z" fill={fill()} fill-opacity="0.2" />
+      <path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" fill={fill()} />
+    </Mark>
+  )
+}
+
+const SPRITES_EYES = 'M205.594 197.898h322.661v108.263H205.594z'
+const SPRITES_SHAPE =
+  'M578.582 508.799h-72.323v72.686h72.323v-72.686zm-361.614 0h-72.323v72.686h72.323v-72.686zm361.614-290.742h72.323v145.371h-72.323v72.686h-74.229 1.906v72.685H216.968v-72.685h-72.323v-72.686H72.323V218.057h72.322v-73.163h72.323V72.686h72.323v72.685h144.645V72.686h72.323v72.685h72.323v72.686zM72.323 508.799V363.428H0v145.371h72.323zm650.904 0V363.428h-72.322v145.371h72.322zM289.423 290.742h-.132.132zm-72.455-72.685h72.323v72.685h-72.323v-72.685zm216.968 0h72.323v72.685h-72.323v-72.685zM578.582 0h-72.323v72.686h72.323V0zM216.968 0h-72.323v72.686h72.323V0z'
+const SPRITES_FACE =
+  'M144.645 363.428V218.057h72.323v-72.686h289.291v72.686h72.323v72.685l-.001.001v72.685h-72.322v72.686h-72.323V508.8H289.291v-72.686h-72.323v-72.686h-72.323zm144.646-72.686h-72.323v-72.685h72.323v72.685zm216.968 0h-72.323v-72.685h72.323v72.685z'
+
+export function SpritesIcon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="-18 -89 760 760">
+      <Show when={!props.mono} fallback={<path d={SPRITES_SHAPE} fill="currentColor" fill-rule="evenodd" />}>
+        <path d={SPRITES_EYES} fill="#000" />
+        <path d={SPRITES_SHAPE} fill="#ad47ff" fill-rule="evenodd" />
+        <path d={SPRITES_FACE} fill="#c27bff" fill-rule="evenodd" />
+      </Show>
+    </Mark>
+  )
+}
+
+const DAYTONA =
+  'M11.213 18.712H1.575v3.282h9.638v-3.282ZM25.53 7.223H14.516v3.283H25.53V7.223ZM16.911.111 8.733 8.235l2.337 2.321 8.177-8.124-2.336-2.32ZM2.503 10.202l6.28 6.239-2.336 2.321-6.28-6.239 2.336-2.32Zm7.922 17.407 6.62-6.576-2.337-2.321-6.62 6.576 2.337 2.321Zm13.969-7.432-7.4-7.35 2.337-2.321 7.4 7.35-2.337 2.32ZM8.733 12.694V4.762H5.43v7.932h3.304ZM20.3 26.097V16.25h-3.305v9.847h3.304Z'
+
+export function DaytonaIcon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="-0.95 -0.54 28.8 28.8">
+      <path d={DAYTONA} fill={props.mono ? 'currentColor' : INK} />
+    </Mark>
+  )
+}
+
+const E2B =
+  'M24.1279 7.75171V11.7029H12.3447C12.0571 11.703 11.8232 11.9367 11.8232 12.2244V12.5027C11.8232 12.7903 12.0571 13.024 12.3447 13.0242H24.1279V16.9753H12.3447C12.0571 16.9755 11.8232 17.2092 11.8232 17.4968V17.7751C11.8233 18.0627 12.0572 18.2955 12.3447 18.2957H24.1279V22.2478H10.4717C9.03605 22.2475 7.87209 21.0829 7.87207 19.6472V10.3513C7.87229 8.91577 9.03617 7.75206 10.4717 7.75171H24.1279Z'
+
+export function E2BIcon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="6.3 5.3 19.4 19.4">
+      <path d={E2B} fill={props.mono ? 'currentColor' : INK} />
+    </Mark>
   )
 }
 
@@ -115,11 +191,10 @@ const MODAL_GRADIENTS = [
   { x1: 232.804, y1: 214.569, x2: 158.724, y2: 85.4864, stops: DEEP },
 ]
 
-export function ModalIcon(props: { size?: number; mono?: boolean; class?: string }) {
-  const s = () => props.size ?? 15
+export function ModalIcon(props: MarkProps) {
   const id = createUniqueId()
   return (
-    <svg width={s() * 1.5} height={s()} viewBox="0 72 300 156" class={`shrink-0 ${props.class ?? ''}`} aria-hidden="true">
+    <Mark {...props} viewBox="0 72 300 156" wide={1.25}>
       <Show
         when={!props.mono}
         fallback={
@@ -140,7 +215,7 @@ export function ModalIcon(props: { size?: number; mono?: boolean; class?: string
         <path d={MODAL_SILHOUETTE} fill="#62DE61" />
         <For each={MODAL_FACES}>{(f) => <path d={f.d} fill={typeof f.fill === 'number' ? `url(#${id}-${f.fill})` : f.fill} />}</For>
       </Show>
-    </svg>
+    </Mark>
   )
 }
 
@@ -172,13 +247,14 @@ export function ExaIcon(props: { size?: number; class?: string }) {
   )
 }
 
-const BRAND_ICONS: Record<string, (props: { size?: number; mono?: boolean; class?: string }) => JSX.Element> = {
+const BRAND_ICONS: Record<string, (props: MarkProps) => JSX.Element> = {
   modal: ModalIcon,
+  sprites: SpritesIcon,
+  daytona: DaytonaIcon,
+  e2b: E2BIcon,
 }
 
-export const hasBrandIcon = (provider: string) => provider in BRAND_ICONS
-
-export function ProviderIcon(props: { provider: string; size?: number; mono?: boolean; class?: string }) {
+export function ProviderIcon(props: MarkProps & { provider: string }) {
   return (
     <Show
       when={BRAND_ICONS[props.provider]}

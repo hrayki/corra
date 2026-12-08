@@ -526,3 +526,175 @@ async fn a_worker_cant_start_a_swarm_of_its_own() {
     .unwrap_err();
     assert!(err.to_string().contains("can't start a swarm"));
 }
+
+#[tokio::test]
+async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
+    let mut s = setup();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [
+            { "role": "a", "prompt": "One", "workspace": "inherit" },
+            { "role": "b", "prompt": "Two", "workspace": "inherit" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    let a = thread_of(&out, "a");
+    let b = thread_of(&out, "b");
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    finish_turn(&s.hub, b, "t1", "B is done.", TurnOutcome::Completed);
+    let woke = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(woke.starts_with("[corra] All 2 workers"), "{woke}");
+
+    corra_hub::schedule::quiet_turn(&s.hub, a);
+    s.hub
+        .append(
+            a,
+            None,
+            now_ms(),
+            Event::TurnStarted {
+                turn: "c1".into(),
+                input: vec![InputPart::Text {
+                    text: corra_hub::schedule::COMPACT.into(),
+                }],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
+        .unwrap();
+    s.hub
+        .append(
+            a,
+            None,
+            now_ms(),
+            Event::ItemCompleted {
+                turn: "c1".into(),
+                item: Item {
+                    id: "c1-msg".into(),
+                    parent: None,
+                    body: ItemBody::AgentMessage {
+                        text: "Compacted summary".into(),
+                    },
+                },
+            },
+        )
+        .unwrap();
+    s.hub
+        .append(
+            a,
+            None,
+            now_ms(),
+            Event::TurnCompleted {
+                turn: "c1".into(),
+                outcome: TurnOutcome::Completed,
+                error: None,
+                usage: None,
+                anchor: None,
+                resets_at: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(400)).await,
+        None
+    );
+    let status = tool(&s, "swarm.status", json!({})).await.unwrap();
+    let a_now = status["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["role"] == "a")
+        .unwrap()
+        .clone();
+    assert_eq!(a_now["summary"], "A is done.", "{status}");
+}
+
+#[tokio::test]
+async fn a_worker_that_ends_while_its_batch_is_still_spawning_wakes_the_coordinator_once() {
+    let mut s = setup();
+    let hub = s.hub.clone();
+    let machine = s.machine;
+    let coordinator = s.coordinator.id;
+    let (lead_tx, mut lead) = mpsc::unbounded_channel::<String>();
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            match msg {
+                HubMsg::Request {
+                    id,
+                    body: RunnerRequest::WorktreeAdd { dest, .. },
+                } => {
+                    let hub = hub.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        hub.resolve_pending(machine, id, Ok(json!({ "path": dest, "repos": [] })));
+                    });
+                }
+                HubMsg::Request { id, .. } => hub.resolve_pending(machine, id, Ok(json!(null))),
+                HubMsg::Prompt { spec, input, .. } if spec.thread == coordinator => {
+                    let _ = lead_tx.send(text_of(input).unwrap_or_default());
+                }
+                HubMsg::Prompt { spec, .. } => {
+                    finish_turn(
+                        &hub,
+                        spec.thread,
+                        "t1",
+                        "Done fast.",
+                        TurnOutcome::Completed,
+                    );
+                }
+                _ => {}
+            }
+        }
+    });
+
+    tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [
+            { "role": "a", "prompt": "One" },
+            { "role": "b", "prompt": "Two" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    let mut said = vec![];
+    while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(1500), lead.recv()).await {
+        said.push(m);
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(said[0].starts_with("[corra] All 2 workers"), "{said:#?}");
+}
+
+#[tokio::test]
+async fn only_the_coordinator_tells_the_user_a_swarm_has_finished() {
+    let s = setup();
+    let mut apps = s.hub.apps.subscribe();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "a", "prompt": "One", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap();
+    let a = thread_of(&out, "a");
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    finish_turn(
+        &s.hub,
+        s.coordinator.id,
+        "t1",
+        "All done.",
+        TurnOutcome::Completed,
+    );
+    let mut done = vec![];
+    while let Ok(m) = apps.try_recv() {
+        if let corra_hub::hub::Outbound::Notice(corra_proto::app::HubToApp::Notify { notice }) = &*m
+        {
+            done.push(notice["thread"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    assert_eq!(done, [s.coordinator.id.to_string()]);
+}

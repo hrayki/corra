@@ -12,7 +12,7 @@ import { backgroundOn, call, state } from '../lib/store'
 import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
-import { kindOf, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
+import { kindOf, providerLabel, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn, Menu, ProviderIcon } from './bits'
 import { InlineConfirm } from './settings/shared'
@@ -84,7 +84,7 @@ export function ProjectPage(props: { id: string }) {
     })
 
   const placeLabel = () => {
-    const l = places().find((x) => x.key === placeKey())?.label ?? p()?.provider ?? ''
+    const l = places().find((x) => x.key === placeKey())?.label ?? providerLabel(p()?.provider)
     return makes() ? `${l} machine` : l
   }
   const look = () => (machine() ? machineLook(machine()!) : undefined)

@@ -52,7 +52,8 @@ the harness gave them.
   and memory (base has 2 CPUs and 512 MB), so corra offers no sizes. The runner runs as root, started through the
   sandbox's process API. Asleep, a sandbox is paused with its memory, so programs are still running when it wakes; one
   whose memory can't be restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows
-  on Pro; on Hobby a sandbox runs an hour at most and pauses then.
+  on Pro; when the team's plan allows less, as Hobby's hour does, it asks for that, and the sandbox pauses when it runs
+  out.
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Threads can pick any local folder, and Claude Code uses that
   computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its

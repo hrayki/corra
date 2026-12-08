@@ -364,19 +364,32 @@ async fn handle(
             query.map(|q| format!("?{q}")).unwrap_or_default()
         );
         let client = &s.hub.http;
-        let mut req = client
-            .request(method.clone(), &url)
-            .basic_auth("x-access-token", Some(gh));
-        if method != Method::GET {
-            req = req.body(reqwest::Body::wrap_stream(body.into_data_stream()));
-        }
-        for h in ["content-type", "accept", "git-protocol", "content-encoding"] {
-            if let Some(v) = headers.get(h) {
-                req = req.header(h, v.clone());
+        let build = |token: &str| {
+            let mut req = client
+                .request(method.clone(), &url)
+                .basic_auth("x-access-token", Some(token));
+            for h in ["content-type", "accept", "git-protocol", "content-encoding"] {
+                if let Some(v) = headers.get(h) {
+                    req = req.header(h, v.clone());
+                }
             }
-        }
-        req = req.header("user-agent", "git/2 corra");
-        let resp = req.send().await?;
+            req.header("user-agent", "git/2 corra")
+        };
+        let resp = if method == Method::GET {
+            let first = build(&gh).send().await?;
+            if first.status() == reqwest::StatusCode::UNAUTHORIZED
+                && let Some(fresh) = crate::github_auth::token_after_rejected(&s.hub, &gh).await
+            {
+                build(&fresh).send().await?
+            } else {
+                first
+            }
+        } else {
+            build(&gh)
+                .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+                .send()
+                .await?
+        };
         let status = StatusCode::from_u16(resp.status().as_u16())?;
         let mut out = Response::builder().status(status);
         for h in ["content-type", "cache-control", "expires", "pragma"] {
@@ -391,6 +404,7 @@ async fn handle(
         "https://github.com/{full}.git/{rest}{}",
         query.map(|q| format!("?{q}")).unwrap_or_default()
     );
+    let gh = crate::github_auth::token(&s.hub).await.unwrap_or(gh);
     let client = &s.hub.http;
     let file = tokio::fs::File::from_std(push.file);
     let mut req = client

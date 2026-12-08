@@ -255,7 +255,8 @@ pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
         last_message: last.as_deref(),
         queued: !hub.queued(thread).is_empty(),
         quiet: crate::schedule::is_quiet_turn(hub, thread),
-        followed: hub.follower(thread).is_some_and(|f| f != thread),
+        followed: hub.follower(thread).is_some_and(|f| f != thread)
+            || t.worker.as_ref().is_some_and(|w| !w.finished),
     };
     let Some(n) = notice(&t, event, &facts) else {
         return;

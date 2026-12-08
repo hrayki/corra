@@ -185,7 +185,12 @@ export function NewThread(props: { project?: string; machine?: string }) {
           ...(inline ? [] : sent.images.map((im, i) => imageBlob(im.media_type, im.data, i + 1))),
           ...pendingFiles.map((f) => ({ name: f.name, blob: f as Blob, image: false })),
         ]
-        const saved = await upload.run(thread.id, outgoing)
+        const saved = await upload.run(thread.id, outgoing).catch(async (e: unknown) => {
+          await call({ op: 'update_thread', thread: thread.id, hidden: true })
+            .then(() => call({ op: 'delete_thread', thread: thread.id }))
+            .catch(() => {})
+          throw e
+        })
         const parts = input.parts(saved, inline ? sent.images : [])
         const shown = inline
           ? parts
@@ -361,6 +366,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
                 class={`${pill} ml-auto shrink-0`}
                 items={agents().map((o) => ({
                   label: o.harness.name,
+                  icon: <AgentIcon agent={o.harness.kind} size={14} />,
                   hint: o.harness.vendor,
                   detail: o.note,
                   disabled: !o.ready,

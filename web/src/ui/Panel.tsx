@@ -133,32 +133,30 @@ export function SidePanel(props: { thread: string }) {
       <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">
         <div class="flex min-w-0 flex-1 items-center gap-1 no-scrollbar overflow-x-auto">
           <Show when={workers().length}>
-            <Tab active={tab() === 'swarm'} onClick={() => setPanel({ kind: 'swarm' })}>
-              <Network size={14} />
-              <span>Swarm</span>
-              <span class="num text-[11.5px] text-faint">{workers().length}</span>
-            </Tab>
+            <Tab
+              active={tab() === 'swarm'}
+              onClick={() => setPanel({ kind: 'swarm' })}
+              icon={<Network size={14} />}
+              label="Swarm"
+              count={workers().length}
+            />
           </Show>
-          <Tab active={tab() === 'diff'} onClick={() => setPanel({ kind: 'diff' })}>
-            <FileDiff size={14} />
-            <span>Changes</span>
-            <Show when={changed() > 0}>
-              <span class="num text-[11.5px] text-faint">{changed()}</span>
-            </Show>
-          </Tab>
-          <Tab active={tab() === 'files'} onClick={() => setPanel({ kind: 'files' })}>
-            <FolderTree size={14} />
-            <span>Files</span>
-          </Tab>
-          <Tab active={tab() === 'terminal'} onClick={() => setPanel({ kind: 'terminal' })}>
-            <SquareTerminal size={14} />
-            <span>Terminal</span>
-          </Tab>
+          <Tab
+            active={tab() === 'diff'}
+            onClick={() => setPanel({ kind: 'diff' })}
+            icon={<FileDiff size={14} />}
+            label="Changes"
+            count={changed()}
+          />
+          <Tab active={tab() === 'files'} onClick={() => setPanel({ kind: 'files' })} icon={<FolderTree size={14} />} label="Files" />
+          <Tab
+            active={tab() === 'terminal'}
+            onClick={() => setPanel({ kind: 'terminal' })}
+            icon={<SquareTerminal size={14} />}
+            label="Terminal"
+          />
           <Show when={tab() === 'agent'}>
-            <Tab active onClick={() => {}}>
-              <Bot size={14} />
-              <span>Agent</span>
-            </Tab>
+            <Tab active onClick={() => {}} icon={<Bot size={14} />} label="Agent" />
           </Show>
         </div>
         <Show when={tab() === 'diff' && !(panel() as { turn?: string }).turn}>
@@ -203,15 +201,20 @@ export function SidePanel(props: { thread: string }) {
   )
 }
 
-function Tab(props: { active: boolean; onClick: () => void; children: JSX.Element }) {
+function Tab(props: { active: boolean; onClick: () => void; icon: JSX.Element; label: string; count?: number }) {
   return (
     <button
       ref={(el) => props.active && queueMicrotask(() => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))}
+      aria-label={props.label}
       class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap"
       classList={{ 'bg-ink/[0.06] font-medium text-ink': props.active, 'text-mute hover:text-ink': !props.active }}
       onClick={props.onClick}
     >
-      {props.children}
+      {props.icon}
+      <span classList={{ 'max-md:hidden': !props.active }}>{props.label}</span>
+      <Show when={props.count}>
+        <span class="num text-[11.5px] text-faint">{props.count}</span>
+      </Show>
     </button>
   )
 }
