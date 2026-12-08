@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
 use super::{
@@ -14,6 +17,84 @@ use crate::hub::Hub;
 pub struct Modal {
     helper: std::path::PathBuf,
     base_image_lock: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    BuildImage {
+        registry: String,
+        commands: Vec<String>,
+    },
+    Create {
+        image_id: String,
+        runtime: Runtime,
+        docker: bool,
+        cpu: f64,
+        cpu_limit: f64,
+        memory_mib: u32,
+        memory_limit_mib: u32,
+        timeout_s: u64,
+        env: BTreeMap<String, String>,
+        command: Vec<String>,
+        tags: BTreeMap<String, String>,
+    },
+    List {
+        tags: BTreeMap<String, String>,
+    },
+    DeleteImage {
+        image_id: String,
+    },
+    Status {
+        sandbox_id: String,
+    },
+    Terminate {
+        sandbox_id: String,
+    },
+    Snapshot {
+        sandbox_id: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    Vm,
+    Gvisor,
+}
+
+#[derive(Deserialize)]
+struct ImageReply {
+    image_id: String,
+}
+
+#[derive(Deserialize)]
+struct SandboxReply {
+    sandbox_id: String,
+}
+
+#[derive(Deserialize)]
+struct ListReply {
+    sandbox_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct StatusReply {
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct ErrorReply {
+    error: String,
+}
+
+fn reply<T: DeserializeOwned>(v: Value) -> Result<T> {
+    if v.get("error").is_some() {
+        let failed: ErrorReply =
+            serde_json::from_value(v).context("reading the Modal helper's error")?;
+        bail!("Modal: {}", failed.error);
+    }
+    serde_json::from_value(v).context("reading the Modal helper's reply")
 }
 
 impl Modal {
@@ -32,7 +113,7 @@ impl Modal {
         }
     }
 
-    async fn call(&self, hub: &Hub, req: Value) -> Result<Value> {
+    async fn call<T: DeserializeOwned>(&self, hub: &Hub, req: &Request) -> Result<T> {
         let id = hub
             .secrets
             .get("modal.token_id")?
@@ -57,9 +138,7 @@ impl Modal {
             .spawn()
             .with_context(|| format!("starting {}", self.helper.display()))?;
         let mut stdin = child.stdin.take().unwrap();
-        stdin
-            .write_all(serde_json::to_vec(&req)?.as_slice())
-            .await?;
+        stdin.write_all(serde_json::to_vec(req)?.as_slice()).await?;
         drop(stdin);
         let out = tokio::time::timeout(Duration::from_secs(45 * 60), child.wait_with_output())
             .await
@@ -73,10 +152,7 @@ impl Modal {
                     .unwrap_or("")
             )
         })?;
-        if let Some(e) = v["error"].as_str() {
-            bail!("Modal: {e}");
-        }
-        Ok(v)
+        reply(v)
     }
 }
 
@@ -110,35 +186,36 @@ fn base_registry() -> String {
 const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32];
 const MEMORY_GB: &[u32] = &[2, 4, 8, 16, 32, 64];
 
-pub fn create_request(image: &str, req: &CreateRequest, hub_id: &str) -> Value {
-    let env: serde_json::Map<String, Value> =
-        req.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+pub fn create_request(image: &str, req: &CreateRequest, hub_id: &str) -> Request {
     let container = req.kind == "container";
-    json!({
-        "op": "create",
-        "image_id": image,
-        "runtime": if container { "gvisor" } else { "vm" },
-        "docker": container,
-        "cpu": 0.25,
-        "cpu_limit": req.size.cpu as f64,
-        "memory_mib": 1024,
-        "memory_limit_mib": req.size.memory_gb * 1024,
-        "timeout_s": 24 * 3600,
-        "env": env,
-        "command": boot_command(),
-        "tags": { "corra-hub": hub_id, "corra-machine": req.machine.to_string() },
-    })
+    Request::Create {
+        image_id: image.to_string(),
+        runtime: if container {
+            Runtime::Gvisor
+        } else {
+            Runtime::Vm
+        },
+        docker: container,
+        cpu: 0.25,
+        cpu_limit: f64::from(req.size.cpu),
+        memory_mib: 1024,
+        memory_limit_mib: req.size.memory_gb * 1024,
+        timeout_s: 24 * 3600,
+        env: req.env.iter().cloned().collect(),
+        command: boot_command(),
+        tags: BTreeMap::from([
+            ("corra-hub".to_string(), hub_id.to_string()),
+            ("corra-machine".to_string(), req.machine.to_string()),
+        ]),
+    }
 }
 
 impl Modal {
     async fn start(&self, hub: &Hub, image: &str, req: CreateRequest) -> Result<String> {
-        let v = self
-            .call(hub, create_request(image, &req, &super::hub_id(hub)))
+        let v: SandboxReply = self
+            .call(hub, &create_request(image, &req, &super::hub_id(hub)))
             .await?;
-        Ok(v["sandbox_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("no sandbox id"))?
-            .to_string())
+        Ok(v.sandbox_id)
     }
 }
 
@@ -223,13 +300,16 @@ impl Provider for Modal {
         if let Some(id) = hub.db.kv_get(&key)? {
             return Ok(id);
         }
-        let v = self
-            .call(hub, json!({ "op": "build_image", "registry": base_registry(), "commands": dockerfile_commands() }))
+        let v: ImageReply = self
+            .call(
+                hub,
+                &Request::BuildImage {
+                    registry: base_registry(),
+                    commands: dockerfile_commands(),
+                },
+            )
             .await?;
-        let id = v["image_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("no image id"))?
-            .to_string();
+        let id = v.image_id;
         hub.db.kv_set(&key, &id)?;
         Ok(id)
     }
@@ -248,15 +328,16 @@ impl Provider for Modal {
     }
 
     async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
-        let v = self
-            .call(hub, json!({ "op": "snapshot", "sandbox_id": provider_ref }))
+        let v: ImageReply = self
+            .call(
+                hub,
+                &Request::Snapshot {
+                    sandbox_id: provider_ref.to_string(),
+                },
+            )
             .await?;
-        let image = v["image_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("no image id"))?
-            .to_string();
         self.destroy(hub, provider_ref).await?;
-        Ok(image)
+        Ok(v.image_id)
     }
 
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
@@ -264,45 +345,119 @@ impl Provider for Modal {
     }
 
     async fn forget(&self, hub: &Hub, sleep_ref: &str) -> Result<()> {
-        self.call(hub, json!({ "op": "delete_image", "image_id": sleep_ref }))
+        let _: IgnoredAny = self
+            .call(
+                hub,
+                &Request::DeleteImage {
+                    image_id: sleep_ref.to_string(),
+                },
+            )
             .await?;
         Ok(())
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let v = self
+        let v: ListReply = self
             .call(
                 hub,
-                json!({ "op": "list", "tags": { "corra-hub": super::hub_id(hub) } }),
+                &Request::List {
+                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub))]),
+                },
             )
             .await?;
-        Ok(v["sandbox_ids"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(v.sandbox_ids)
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {
-        self.call(
-            hub,
-            json!({ "op": "terminate", "sandbox_id": provider_ref }),
-        )
-        .await?;
+        let _: IgnoredAny = self
+            .call(
+                hub,
+                &Request::Terminate {
+                    sandbox_id: provider_ref.to_string(),
+                },
+            )
+            .await?;
         Ok(())
     }
 
     async fn status(&self, hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
-        let v = self
-            .call(hub, json!({ "op": "status", "sandbox_id": provider_ref }))
+        let v: StatusReply = self
+            .call(
+                hub,
+                &Request::Status {
+                    sandbox_id: provider_ref.to_string(),
+                },
+            )
             .await?;
-        Ok(if v["status"] == "running" {
+        Ok(if v.status == "running" {
             ProviderStatus::Running
         } else {
             ProviderStatus::Gone
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        name: String,
+        request: Option<Value>,
+        response: Value,
+    }
+
+    fn check_reply<T: DeserializeOwned>(case: &Case) {
+        if let Err(e) = reply::<T>(case.response.clone()) {
+            panic!(
+                "{}: the hub can't read the reply in contract.json: {e:#}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_hub_speaks_the_modal_helpers_contract() {
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../helpers/modal/testdata/contract.json"
+        ))
+        .unwrap();
+        for case in &cases {
+            let Some(sent) = &case.request else {
+                let err = reply::<IgnoredAny>(case.response.clone()).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("Modal: {}", case.response["error"].as_str().unwrap()),
+                    "{}",
+                    case.name
+                );
+                continue;
+            };
+            let req: Request = serde_json::from_value(sent.clone()).unwrap_or_else(|e| {
+                panic!(
+                    "{}: the hub's Request can't hold contract.json's request: {e}",
+                    case.name
+                )
+            });
+            assert_eq!(
+                &serde_json::to_value(&req).unwrap(),
+                sent,
+                "{}: the hub would send a different request than contract.json",
+                case.name
+            );
+            match req {
+                Request::BuildImage { .. } | Request::Snapshot { .. } => {
+                    check_reply::<ImageReply>(case)
+                }
+                Request::Create { .. } => check_reply::<SandboxReply>(case),
+                Request::List { .. } => check_reply::<ListReply>(case),
+                Request::Status { .. } => check_reply::<StatusReply>(case),
+                Request::DeleteImage { .. } | Request::Terminate { .. } => {
+                    check_reply::<IgnoredAny>(case)
+                }
+            }
+        }
     }
 }
