@@ -367,6 +367,61 @@ async fn a_rejected_refresh_token_asks_to_sign_in_again_and_falls_back_to_a_save
     assert_eq!(github_auth::current(&hub).as_deref(), Some("github_pat_x"));
 }
 
+#[tokio::test]
+async fn a_revoked_sign_in_that_never_expires_gives_way_to_a_saved_token() {
+    let (_dir, hub, fake) = rig().await;
+    hub.secrets
+        .set(
+            github_auth::SECRET,
+            &serde_json::to_string(&Tokens {
+                access_token: "ghu_revoked".into(),
+                expires_at: None,
+                refresh_token: None,
+                refresh_expires_at: None,
+                login: "octocat".into(),
+                needs_sign_in: false,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    hub.secrets.set(github_auth::PAT, "github_pat_x").unwrap();
+    fake.lock().unwrap().access = "github_pat_x".into();
+    let p = hub
+        .create_project(NewProject {
+            name: "web".into(),
+            repos: vec!["octocat/web".into()],
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let t = thread_on(&hub, p.id);
+
+    let made = tokio::time::timeout(
+        Duration::from_secs(10),
+        corra_hub::tools::call(
+            &hub,
+            t.machine.unwrap(),
+            t.id,
+            "turn",
+            "github.repo.create",
+            json!({ "name": "api" }),
+        ),
+    )
+    .await
+    .expect("no approval is asked")
+    .unwrap();
+
+    assert_eq!(made["repo"], "octocat/api");
+    assert!(fake.lock().unwrap().refreshes.is_empty());
+    assert_eq!(
+        github_auth::status(&hub),
+        GithubSignIn::Expired {
+            login: "octocat".into()
+        }
+    );
+    assert_eq!(github_auth::current(&hub).as_deref(), Some("github_pat_x"));
+}
+
 fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
     let m = hub
         .db

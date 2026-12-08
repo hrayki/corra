@@ -203,11 +203,22 @@ pub async fn token(hub: &Hub) -> Result<String> {
 }
 
 pub async fn token_after_rejected(hub: &Hub, rejected: &str) -> Option<String> {
-    let t = stored(hub)?;
-    if t.needs_sign_in || t.refresh_token.is_none() {
+    let mut t = stored(hub)?;
+    if t.needs_sign_in {
         return None;
     }
-    refresh(hub, rejected).await.ok()
+    if t.refresh_token.is_none() {
+        if t.access_token != rejected {
+            return Some(t.access_token);
+        }
+        let _ = needs_sign_in(hub, &mut t);
+        return pat(hub);
+    }
+    match refresh(hub, rejected).await {
+        Ok(fresh) => Some(fresh),
+        Err(_) if stored(hub).is_some_and(|t| t.needs_sign_in) => pat(hub),
+        Err(_) => None,
+    }
 }
 
 pub async fn keep_fresh(hub: &Hub) {
