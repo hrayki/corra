@@ -26,7 +26,7 @@ For a local hub:
 ## Trying a change
 
     scripts/dev-hub up            # a throwaway hub, the app in front of it, and a runner with a scripted Claude
-    scripts/dev-hub seed          # sample projects in every machine state, threads in every status
+    scripts/dev-hub seed          # sample projects in every machine state, threads in every status, six weeks of usage
     scripts/shots '#/' settings   # screenshots of app routes at 1440 and 390 wide, light and dark
     scripts/dev-hub down          # stops what up started
 

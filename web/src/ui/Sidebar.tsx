@@ -11,6 +11,7 @@ import Pin from 'lucide-solid/icons/pin'
 import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
+import ChartColumn from 'lucide-solid/icons/chart-column'
 import { hubDown, liveStatus, loaded, state } from '../lib/store'
 import { hubConfigured, localConnected } from '../lib/desktop'
 import { pushToast, setPaletteOpen } from '../lib/toast'
@@ -162,7 +163,16 @@ export function Sidebar() {
           <img src="/favicon.svg" alt="" class="size-6" />
         </a>
         <UsageMeter />
-        <UpdateButton />
+        <a
+          href="#/usage"
+          aria-label="Usage stats"
+          title="Usage stats"
+          class={headBtn}
+          classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'usage' }}
+          aria-current={route().kind === 'usage' ? 'page' : undefined}
+        >
+          <ChartColumn size={17} />
+        </a>
         <div class="flex-1" />
         <a href="#/new-project" aria-label="New project" title="New project" class={headBtn}>
           <FolderPlus size={17} />
@@ -300,6 +310,7 @@ export function Sidebar() {
             </button>
           </Show>
         </div>
+        <UpdateButton />
         <HubBadge />
         <a
           href="#/settings"

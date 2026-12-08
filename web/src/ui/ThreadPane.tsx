@@ -27,6 +27,7 @@ import { prOf, primaryBranch, refreshChanges, totals as changeTotals } from '../
 import { limitedNow } from '../lib/usage'
 import { paired } from '../lib/catalog'
 import { FindBar, createFind } from './Find'
+import { ThreadUsage } from './ThreadUsage'
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -307,6 +308,7 @@ export function ThreadPane(props: { id: string }) {
                     {context()}
                   </span>
                 </Show>
+                <ThreadUsage thread={props.id} />
               </div>
             </div>
             <IconBtn label="Find in thread (Ctrl+F)" class="max-md:hidden" active={find.open()} onClick={find.toggle}>

@@ -142,10 +142,12 @@ export function UpdateButton() {
   const style = (): JSX.CSSProperties => {
     const p = pos()
     const vw = window.innerWidth
+    const vh = window.innerHeight
     const width = Math.min(356, vw - 16)
+    const below = p.y + p.h / 2 < vh / 2
     return {
       position: 'fixed',
-      top: `${p.y + p.h + 6}px`,
+      ...(below ? { top: `${p.y + p.h + 6}px` } : { bottom: `${vh - p.y + 6}px` }),
       left: `${Math.max(8, Math.min(p.x, vw - width - 8))}px`,
       width: `${width}px`,
     }

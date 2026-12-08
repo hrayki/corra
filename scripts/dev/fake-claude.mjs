@@ -639,7 +639,16 @@ function result(fields, started, uuids) {
         costUSD: 0.0123,
       },
     },
-    model_usage_since_last_result: { [MODEL]: { costUSD: 0.0123, contextWindow: 1000000 } },
+    model_usage_since_last_result: {
+      [MODEL]: {
+        inputTokens: 40,
+        outputTokens: 400,
+        cacheReadInputTokens: 18000,
+        cacheCreationInputTokens: 512,
+        contextWindow: 1000000,
+        costUSD: 0.0123,
+      },
+    },
     permission_denials: [],
     user_message_uuids: uuids,
     uuid: randomUUID(),

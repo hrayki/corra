@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS thread_files (
 ) WITHOUT ROWID;
 "#;
 
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 const OLDEST_VERSION: i64 = 12;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -140,6 +140,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         );
     }
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::usage_stats::SCHEMA)?;
     if !fresh && v < 13 {
         conn.execute_batch(
             "ALTER TABLE projects ADD COLUMN kind TEXT;
@@ -181,6 +182,16 @@ fn migrate(conn: &Connection) -> Result<()> {
                  AND json_extract(events.data, '$.outcome') = 'completed'), 0);
              UPDATE threads SET seen_seq = last_reply_seq;",
         )?;
+    }
+    if !fresh && v < 17 {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        match crate::usage_stats::backfill(conn) {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                conn.execute_batch("ROLLBACK")?;
+                return Err(e).context("adding up the usage of past turns");
+            }
+        }
     }
     conn.execute_batch(
         "UPDATE machines SET provider = 'existing' WHERE provider = 'local';
@@ -801,7 +812,7 @@ impl Db {
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (last_seq, last_runner): (i64, i64) = match tx
             .query_row(
                 "SELECT last_seq, runner_seq FROM threads WHERE id = ?1",
@@ -832,6 +843,7 @@ impl Db {
             "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
             params![thread.to_string(), seq, runner_seq, now_ms()],
         )?;
+        record_usage(&mut tx, thread, seq, ts, event);
         tx.commit()?;
         Ok(Some(StoredEvent {
             seq,
@@ -875,7 +887,7 @@ impl Db {
         events: &[StoredEvent],
     ) -> Result<Vec<StoredEvent>> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let last: i64 = tx
             .query_row(
                 "SELECT last_seq FROM threads WHERE id = ?1",
@@ -899,6 +911,7 @@ impl Db {
                 "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
             )?;
+            record_usage(&mut tx, thread, e.seq, e.ts, &e.event);
             max = e.seq;
             fresh.push(e.clone());
         }
@@ -1135,6 +1148,15 @@ impl Db {
         .then_some(turn))
     }
 
+    pub fn usage_report(
+        &self,
+        range: app::UsageRange,
+        thread: Option<ThreadId>,
+        now: i64,
+    ) -> Result<app::UsageReport> {
+        self.with(|c| crate::usage_stats::report(c, range, thread, now))
+    }
+
     pub fn last_outcome(&self, thread: ThreadId) -> Result<Option<TurnOutcome>> {
         Ok(
             match self
@@ -1166,6 +1188,25 @@ impl Db {
             })
             .collect()
         })
+    }
+}
+
+fn record_usage(
+    tx: &mut rusqlite::Transaction,
+    thread: ThreadId,
+    seq: i64,
+    ts: i64,
+    event: &Event,
+) {
+    if !matches!(event, Event::TurnCompleted { usage: Some(_), .. }) {
+        return;
+    }
+    let recorded = tx.savepoint().and_then(|sp| {
+        crate::usage_stats::record(&sp, thread, seq, ts, event)?;
+        sp.commit()
+    });
+    if let Err(e) = recorded {
+        tracing::warn!(%thread, "couldn't add a turn to the usage stats: {e}");
     }
 }
 
@@ -1239,6 +1280,174 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn usage(db: &Db, range: app::UsageRange) -> app::UsageReport {
+        db.usage_report(range, None, now_ms()).unwrap()
+    }
+
+    #[test]
+    fn a_v16_database_adds_up_its_past_turns_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corra.db");
+        let now = now_ms();
+        let hour = 3_600_000;
+        let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 16).unwrap();
+            conn.execute(
+                "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
+                [project.to_string()],
+            )
+            .unwrap();
+            for (id, agent, created) in [
+                (a, "claude", 1000),
+                (b, "claude", 2000),
+                (c, "antigravity", 3000),
+            ] {
+                conn.execute(
+                    "INSERT INTO threads(id, project, title, agent, cwd, status, created_at, updated_at) VALUES (?1, ?2, 't', ?3, '~/projects/corra', 'idle', ?4, ?4)",
+                    params![id.to_string(), project.to_string(), agent, created],
+                )
+                .unwrap();
+            }
+            let session = r#"{"kind":"session","session_id":"s1","model":"claude-opus-5-5","cwd":"/root/projects/corra","tools":["Bash"],"slash_commands":["compact"],"models":[{"id":"default","name":"Default (recommended)","resolved_model":"claude-opus-5-5"},{"id":"haiku","name":"Haiku","resolved_model":"claude-haiku-5-5"}],"efforts":[],"modes":[]}"#;
+            let u1_start = r#"{"kind":"turn_started","turn":"01a20d55-6406-737e-b6b0-3ad93db5e7a3","input":[{"type":"text","text":"Fix the failing test"}],"settings":{"permission_mode":"bypassPermissions"}}"#;
+            let u1_end = r#"{"kind":"turn_completed","turn":"01a20d55-6406-737e-b6b0-3ad93db5e7a3","outcome":"completed","usage":{"input_tokens":10,"output_tokens":2000,"cache_read_tokens":50000,"cache_write_tokens":8000,"cost_usd":0.5,"duration_ms":60000}}"#;
+            let rows: Vec<(ThreadId, i64, i64, &str, String)> = vec![
+                (a, 1, now - 3 * hour, "session", session.into()),
+                (a, 2, now - 2 * hour - 60_000, "turn_started", u1_start.into()),
+                (a, 3, now - 2 * hour, "turn_completed", u1_end.into()),
+                (a, 4, now - 72 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390575-1","input":[{"type":"text","text":"/compact"}],"settings":{"model":"haiku"}}"#.into()),
+                (a, 5, now - 72 * hour, "item_started", r#"{"kind":"item_started","turn":"t1795520390575-1","item":{"id":"compact-1","type":"compaction","trigger":"manual"}}"#.into()),
+                (a, 6, now - 72 * hour, "item_completed", r#"{"kind":"item_completed","turn":"t1795520390575-1","item":{"id":"compact-1","type":"compaction","trigger":"manual","pre_tokens":19896,"post_tokens":3054,"duration_ms":4215}}"#.into()),
+                (a, 7, now - 72 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390575-1","outcome":"completed","usage":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":0.00121272,"duration_ms":4233}}"#.into()),
+                (b, 1, now - 3 * hour, "session", session.into()),
+                (b, 2, now - 2 * hour - 60_000, "turn_started", u1_start.into()),
+                (b, 3, now - 2 * hour, "turn_completed", u1_end.into()),
+                (b, 4, now - hour, "turn_started", r#"{"kind":"turn_started","turn":"01a20d5a-fa46-7024-87e4-dadff2834753","input":[{"type":"text","text":"Try another way"}],"settings":{}}"#.into()),
+                (b, 5, now - hour, "turn_completed", r#"{"kind":"turn_completed","turn":"01a20d5a-fa46-7024-87e4-dadff2834753","outcome":"interrupted","usage":{"input_tokens":2,"output_tokens":6,"cache_read_tokens":15974,"cache_write_tokens":4759,"cost_usd":0.25,"duration_ms":1022}}"#.into()),
+                (c, 1, now - 40 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"01a20d5b-0000-7000-8000-000000000001","input":[{"type":"text","text":"Plan the release"}],"settings":{"model":"gemini-4-neon"}}"#.into()),
+                (c, 2, now - 40 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"01a20d5b-0000-7000-8000-000000000001","outcome":"completed","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_tokens":0,"cache_write_tokens":0}}"#.into()),
+                (c, 3, now - 39 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390999-0","input":[],"settings":{},"cause":"Continued on its own."}"#.into()),
+                (c, 4, now - 39 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390999-0","outcome":"completed"}"#.into()),
+            ];
+            for (thread, seq, ts, kind, data) in rows {
+                conn.execute(
+                    "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![thread.to_string(), seq, ts, kind, data],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
+                    params![thread.to_string(), seq],
+                )
+                .unwrap();
+            }
+        }
+
+        let db = Db::open(&path).unwrap();
+        assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
+        let all = usage(&db, app::UsageRange::All);
+        assert_eq!(all.totals.turns, 4);
+        assert_eq!(all.totals.compactions, 1);
+        assert_eq!(all.totals.duration_ms, 60000 + 4233 + 1022);
+        assert_eq!(all.totals.output_tokens, 2000 + 6 + 100000);
+        assert!(
+            (all.totals.cost_usd - 5.25121272).abs() < 1e-9,
+            "{}",
+            all.totals.cost_usd
+        );
+        assert!((all.totals.estimated_usd - 4.5).abs() < 1e-9);
+        let models: Vec<(&str, u64)> = all
+            .models
+            .iter()
+            .map(|m| (m.key.as_str(), m.totals.turns))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                ("gemini-4-neon", 1),
+                ("claude-opus-5-5", 2),
+                ("claude-haiku-5-5", 1)
+            ]
+        );
+        let threads: Vec<(ThreadId, u64)> = all
+            .threads
+            .iter()
+            .map(|t| (t.thread, t.totals.turns))
+            .collect();
+        assert_eq!(threads, [(c, 1), (a, 2), (b, 1)]);
+        let day = usage(&db, app::UsageRange::Day);
+        assert_eq!(day.totals.turns, 2);
+        assert!((day.totals.cost_usd - 0.75).abs() < 1e-9);
+
+        db.with(crate::usage_stats::backfill).unwrap();
+        assert_eq!(usage(&db, app::UsageRange::All), all);
+
+        db.append_event(
+            b,
+            None,
+            now,
+            &Event::TurnStarted {
+                turn: "01a20d5c-1111-7000-8000-000000000002".into(),
+                input: vec![],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
+        .unwrap();
+        db.append_event(
+            b,
+            None,
+            now,
+            &Event::TurnCompleted {
+                turn: "01a20d5c-1111-7000-8000-000000000002".into(),
+                outcome: TurnOutcome::Completed,
+                usage: Some(Usage {
+                    input_tokens: 5,
+                    output_tokens: 10,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cost_usd: Some(0.0101),
+                    duration_ms: Some(1000),
+                    models: vec![
+                        ModelUsage {
+                            model: "claude-opus-5-5".into(),
+                            input_tokens: 5,
+                            output_tokens: 10,
+                            cost_usd: Some(0.01),
+                            ..Default::default()
+                        },
+                        ModelUsage {
+                            model: "claude-haiku-5-5".into(),
+                            input_tokens: 100,
+                            output_tokens: 1,
+                            cost_usd: Some(0.0001),
+                            ..Default::default()
+                        },
+                    ],
+                }),
+                error: None,
+                anchor: None,
+                resets_at: None,
+            },
+        )
+        .unwrap();
+        let after = usage(&db, app::UsageRange::All);
+        assert_eq!(after.totals.turns, 5);
+        assert_eq!(after.totals.input_tokens, all.totals.input_tokens + 105);
+        assert!(
+            (after.totals.cost_usd - 5.26131272).abs() < 1e-9,
+            "{}",
+            after.totals.cost_usd
+        );
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        db.with(crate::usage_stats::backfill).unwrap();
+        assert_eq!(usage(&db, app::UsageRange::All).totals, after.totals);
+    }
 
     #[test]
     fn a_database_a_newer_hub_changed_is_refused() {
