@@ -27,7 +27,6 @@ const project = (id: string, name: string, provider: string, default_machine?: s
   provider,
   size: '',
   settings: {},
-  picks: [],
   env: [],
   allow_main: false,
   trusted: false,
@@ -45,6 +44,8 @@ const thread = (id: string, projectId: string, machineId: string | undefined, st
   settings: {},
   status,
   last_seq,
+  last_reply_seq: last_seq,
+  seen_seq: last_seq,
   created_at: 1,
   updated_at: 10,
 })
