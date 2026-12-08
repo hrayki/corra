@@ -1,8 +1,7 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { init, Terminal, FitAddon } from 'ghostty-web'
-import { b64bytes, call, listenTerm, state } from '../lib/store'
-import { providerOf } from '../lib/catalog'
-import { WakeNotice } from './Panel'
+import { b64bytes, call, listenTerm } from '../lib/store'
+import { WakeNotice, machineAway } from './Panel'
 
 let ready: Promise<void> | undefined
 
@@ -104,17 +103,7 @@ export function TerminalPanel(props: { thread: string }) {
     term.focus()
   }
 
-  const needsWake = () => {
-    const t = state.threads[props.thread]
-    const p = t ? state.projects[t.project] : undefined
-    if (!p || !providerOf(p.provider)?.creates_machines) return false
-    const m =
-      (t?.machine && state.machines[t.machine]) ||
-      Object.values(state.machines)
-        .filter((x) => x.project === p.id && x.status !== 'destroyed')
-        .sort((a, b) => b.created_at - a.created_at)[0]
-    return m?.status !== 'connected'
-  }
+  const needsWake = () => machineAway(props.thread)
 
   onMount(() => {
     if (!needsWake()) void start(false)

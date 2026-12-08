@@ -1001,11 +1001,32 @@ impl Hub {
             .db
             .thread(thread)?
             .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        if !self.runner_connected(m) {
-            bail!("the thread's machine isn't running");
+        let m = t
+            .machine
+            .ok_or_else(|| anyhow!("This thread has no machine yet."))?;
+        if self.runner_connected(m) {
+            return Ok((t, m));
         }
-        Ok((t, m))
+        let Some(machine) = self.db.machine(m)? else {
+            bail!("This thread's machine is gone. Send a message to carry on on a new one.");
+        };
+        if !self.makes_machine(m) {
+            bail!("{} is offline.", machine.name);
+        }
+        match machine.status {
+            MachineStatus::Asleep => {
+                bail!("This thread's machine is asleep. Send a message to wake it.")
+            }
+            MachineStatus::Creating => {
+                bail!("This thread's machine is starting. Try again in a moment.")
+            }
+            MachineStatus::Connected | MachineStatus::Offline => {
+                bail!("This thread's machine isn't answering. Try again in a moment.")
+            }
+            MachineStatus::Destroying | MachineStatus::Destroyed | MachineStatus::Failed => {
+                bail!("This thread's machine is gone. Send a message to carry on on a new one.")
+            }
+        }
     }
 
     pub async fn machine_for_upload(self: &Arc<Self>, thread: ThreadId) -> Result<MachineId> {

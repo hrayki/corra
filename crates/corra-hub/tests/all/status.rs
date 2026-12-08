@@ -214,3 +214,90 @@ async fn stopping_a_turn_cancels_its_merge_and_secret_requests_but_not_a_push() 
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
     assert_eq!(status(&hub, thread), ThreadStatus::Idle);
 }
+
+#[tokio::test]
+async fn a_thread_whose_machine_is_away_says_so_plainly() {
+    use corra_hub::db::NewMachine;
+    use corra_proto::app::AppCall;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    let machine = |name: &str, provider: &str, status: MachineStatus| {
+        hub.db
+            .insert_machine(NewMachine {
+                name: name.into(),
+                provider: provider.into(),
+                project: None,
+                size: String::new(),
+                token_hash: corra_hub::hub::hash_token(&corra_hub::hub::new_token("cm")),
+                provider_ref: None,
+                status,
+                kind: None,
+            })
+            .unwrap()
+            .id
+    };
+    let place = |m: Option<MachineId>| {
+        let mut t = hub.db.thread(thread).unwrap().unwrap();
+        t.machine = m;
+        hub.db.update_thread(&t).unwrap();
+    };
+    let said = |call: AppCall| async {
+        corra_hub::ws::exec_call(&hub, call)
+            .await
+            .unwrap_err()
+            .to_string()
+    };
+
+    place(None);
+    assert_eq!(
+        said(AppCall::Changes { thread }).await,
+        "This thread has no machine yet."
+    );
+    place(Some(machine("laptop", "existing", MachineStatus::Offline)));
+    assert_eq!(
+        said(AppCall::Changes { thread }).await,
+        "laptop is offline."
+    );
+    place(Some(machine("corra-p-1", "modal", MachineStatus::Asleep)));
+    for call in [
+        AppCall::Changes { thread },
+        AppCall::ListDir {
+            thread,
+            path: ".".into(),
+        },
+        AppCall::ReadFile {
+            thread,
+            path: "README.md".into(),
+        },
+    ] {
+        assert_eq!(
+            said(call).await,
+            "This thread's machine is asleep. Send a message to wake it."
+        );
+    }
+    for (status, says) in [
+        (
+            MachineStatus::Creating,
+            "This thread's machine is starting. Try again in a moment.",
+        ),
+        (
+            MachineStatus::Connected,
+            "This thread's machine isn't answering. Try again in a moment.",
+        ),
+        (
+            MachineStatus::Offline,
+            "This thread's machine isn't answering. Try again in a moment.",
+        ),
+        (
+            MachineStatus::Failed,
+            "This thread's machine is gone. Send a message to carry on on a new one.",
+        ),
+        (
+            MachineStatus::Destroyed,
+            "This thread's machine is gone. Send a message to carry on on a new one.",
+        ),
+    ] {
+        place(Some(machine("corra-p-2", "modal", status)));
+        assert_eq!(said(AppCall::Changes { thread }).await, says, "{status:?}");
+    }
+}
