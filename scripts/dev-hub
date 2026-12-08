@@ -25,6 +25,7 @@ load() {
   state=$(sed -n 's/^STATE=//p' "$pointer")
   [[ -f $state/hub.env ]] || die "$pointer points at $state, which is gone; remove $pointer"
   source "$state/hub.env"
+  # shellcheck disable=SC2153
   node=$NODE
 }
 
@@ -36,7 +37,7 @@ ours() {
   local name=$1 pid
   pid=$(cat "$state/pids/$name" 2>/dev/null) || return 1
   [[ -n $pid && -r /proc/$pid/environ ]] || return 1
-  tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "CORRA_DEV_HUB=$state" || return 1
+  grep -qxF "CORRA_DEV_HUB=$state" < <(tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ") || return 1
   echo "$pid"
 }
 
@@ -46,7 +47,7 @@ marked() {
     pid=${f#/proc/}
     pid=${pid%/environ}
     [[ $pid == "$$" ]] && continue
-    tr '\0' '\n' 2>/dev/null <"$f" | grep -qxF "CORRA_DEV_HUB=$state" && echo "$pid"
+    grep -qxF "CORRA_DEV_HUB=$state" < <(tr '\0' '\n' 2>/dev/null <"$f") && echo "$pid"
   done
   return 0
 }
@@ -78,7 +79,7 @@ stop_all() {
   for pid in $left; do kill -TERM "$pid" 2>/dev/null || true; done
   [[ -n $left ]] && sleep 1
   for pid in $(marked); do kill -KILL "$pid" 2>/dev/null || true; done
-  [[ -z $left ]] || echo "stopped what was left of its processes: $(echo $left)"
+  [[ -z $left ]] || echo "stopped what was left of its processes: ${left//$'\n'/ }"
   rm -f "$state/bin/corra-hub" "$state/bin/corra-runner"
 }
 
@@ -124,12 +125,14 @@ demo_repo() {
 app_files() {
   local p=$state/home/projects/demo/app
   mkdir -p "$p/web/src/ui" "$p/src"
+  # shellcheck disable=SC2016
   printf '# app\n\nA demo app for the dev hub. The UI is in `web/src/ui/`, the server in `src/main.rs`.\n' >"$p/README.md"
   printf 'fn main() {\n    println!("hello from app");\n}\n' >"$p/src/main.rs"
   {
     printf "import { For } from 'solid-js'\n\ntype Project = { id: string; name: string }\n\n"
     for i in $(seq 5 39); do echo "// filler line $i"; done
     printf '\nexport function Sidebar(props: { projects: Project[] }) {\n  return (\n    <nav class="sidebar">\n'
+    # shellcheck disable=SC2016
     printf '      <For each={props.projects}>{(p) => <a href={`#/p/${p.id}`}>{p.name}</a>}</For>\n'
     printf '    </nav>\n  )\n}\n'
   } >"$p/web/src/ui/Sidebar.tsx"
@@ -271,9 +274,11 @@ status() {
       echo "  $name: stopped"
     fi
   done
+  # shellcheck disable=SC2153
   echo "  app $APP_URL, hub $HUB_URL"
   if [[ -f $state/ids.env ]]; then
     source "$state/ids.env"
+    # shellcheck disable=SC2153
     echo "  demo thread $APP_URL/#/t/$THREAD"
   fi
   if curl -s -m 2 -o /dev/null "$HUB_URL/healthz"; then

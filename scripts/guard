@@ -11,7 +11,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RATCHETS = ROOT / "scripts" / "ratchets.json"
 DESLOP = "deslop-please"
-DESLOP_RUNS = {"rust": ROOT, "go": ROOT / "helpers" / "modal"}
+MODES = ("rust", "web", "desktop")
+DESLOP_RUNS = {
+    "rust": ("rust", ROOT, "rust"),
+    "go": ("go", ROOT / "helpers" / "modal", "rust"),
+    "web": ("ts", ROOT / "web", "web"),
+    "desktop": ("ts", ROOT / "desktop", "desktop"),
+}
+OXLINT_PATHS = {"web": ["src", "tests", "vite.config.ts"], "desktop": ["src", "tests"]}
+GENERATED_TS = ROOT / "web" / "src" / "proto"
+TS_OWNERS = {
+    "local-storage": "web/src/lib/prefs.ts",
+    "hash-route": "web/src/lib/route.ts",
+    "keydown-listener": "web/src/lib/keymap.ts",
+}
+WEB_ONLY = {"local-storage", "hash-route", "keydown-listener", "lib-imports-ui"}
 
 DEBT_LINTS = {
     "clippy::let_underscore_must_use": "handle the Result (log it or pass it up) instead of dropping it with `let _ =`",
@@ -32,6 +46,18 @@ RULES = {
     "cfg-test-hook": "#[cfg(test)] on a production item forks the code tests run: keep test helpers inside a #[cfg(test)] mod, and pass in what tests need (a parameter, a trait, a constructor argument)",
     "dependency-split": "declare the dependency once in [workspace.dependencies] in Cargo.toml and use `name = { workspace = true }` in each crate",
     "deslop": "deep modules, narrow interfaces: fix the structure from first principles (which module owns this state, which layer each module sits at) rather than moving code around to hide the finding",
+    "lib-imports-ui": "web/src/lib is the layer web/src/ui builds on and never imports it: move what lib needs into web/src/lib, or have the UI pass it in as an argument or callback",
+    "import-cycle": "break the cycle at the import that points back up a layer: move what both sides need into a module that imports neither, or pass it in as an argument or callback",
+    "local-storage": "keep localStorage behind web/src/lib/prefs.ts (create it if it isn't there yet): give each stored value a named, typed getter and setter there, so its key and parsing live in one place",
+    "hash-route": "build app links with a function in web/src/lib/route.ts, beside read() that parses them, instead of a '#/' literal, so a route changes in one place",
+    "keydown-listener": "register the shortcut through web/src/lib/keymap.ts (create it if it isn't there yet), the one module that listens for keydown, so shortcuts can't collide or outlive their component",
+    "unsafe-cast": "`as any`, `as never` and `as unknown as` switch the type checker off: fix the type instead (narrow it with a check, add the missing field to the type, or validate unknown input where it enters)",
+    "empty-catch": "an empty catch hides the failure: handle it (show it, log it, or return a fallback the caller can tell apart), or let it propagate",
+}
+
+OXLINT_FIX = {
+    "landmines/no-comments": RULES["comment"],
+    "landmines/no-fixed-sleep": "a fixed sleep in a test is slow or flaky: move time with node:test's mock.timers, or await the event itself (a promise its handler resolves, or the state change)",
 }
 
 RUST_TOKEN = re.compile(
@@ -321,6 +347,370 @@ def scan_go(files, found):
                 found["comment"][r].append(t.line)
 
 
+TS_OP_LIST = (
+    "=> === !== == != <= >= && || ?? ?. ... ++ -- += -= *= /= %= &= |= ^= **= ** <<= >>= >>>= << >>> >> &&= ||= ??="
+).split()
+TS_OPS = re.compile("|".join(re.escape(o) for o in sorted(TS_OP_LIST, key=len, reverse=True)))
+TS_IDENT = re.compile(r"[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*")
+TS_NUM = re.compile(r"0[xXoObB][\w]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?n?|\.\d[\d_]*(?:[eE][+-]?\d+)?")
+TS_REGEX = re.compile(r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[A-Za-z]*")
+JSX_NAME = re.compile(r"[A-Za-z_$][\w$.:-]*")
+TS_EXPR_WORDS = set(
+    "return typeof instanceof in of new delete void throw case do else yield await default extends".split()
+)
+TS_EXPR_PUNCT = set("( [ { , ; = : ? ! & | + - * % ^ ~ < >".split()) | set(TS_OP_LIST) - {"++", "--", "?."}
+
+
+class TsLexer:
+    def __init__(self, src, path):
+        self.src = src
+        self.path = path
+        self.jsx = path.endswith(".tsx")
+        self.pos = 0
+        self.line = 1
+        self.tokens = []
+
+    def emit(self, kind, start, end):
+        self.tokens.append(Token(kind, self.src[start:end], self.line))
+
+    def advance(self, end):
+        self.line += self.src.count("\n", self.pos, end)
+        self.pos = end
+
+    def expr_start(self):
+        last = next((t for t in reversed(self.tokens) if t.kind != "comment"), None)
+        if last is None:
+            return True
+        if last.kind == "tmpl":
+            return last.text.endswith("${")
+        if last.kind == "ident":
+            return last.text in TS_EXPR_WORDS
+        return last.kind == "punct" and last.text in TS_EXPR_PUNCT
+
+    def string(self, quote):
+        i = self.pos + 1
+        while i < len(self.src) and self.src[i] not in (quote, "\n"):
+            i += 2 if self.src[i] == "\\" else 1
+        if i >= len(self.src) or self.src[i] != quote:
+            raise SyntaxError(f"{self.path}:{self.line}: unterminated string")
+        self.emit("str", self.pos, i + 1)
+        self.advance(i + 1)
+
+    def template(self):
+        start = self.pos
+        i = self.pos + 1
+        while i < len(self.src):
+            c = self.src[i]
+            if c == "\\":
+                i += 2
+            elif c == "`":
+                self.emit("tmpl", start, i + 1)
+                self.advance(i + 1)
+                return
+            elif self.src.startswith("${", i):
+                self.emit("tmpl", start, i + 2)
+                self.advance(i + 2)
+                self.code(in_braces=True)
+                start = self.pos
+                i = self.pos + 1
+            else:
+                i += 1
+        raise SyntaxError(f"{self.path}:{self.line}: unterminated template literal")
+
+    def code(self, in_braces=False):
+        depth = 0
+        src = self.src
+        while self.pos < len(src):
+            c = src[self.pos]
+            if c in " \t\r\n":
+                end = self.pos
+                while end < len(src) and src[end] in " \t\r\n":
+                    end += 1
+                self.advance(end)
+            elif src.startswith("//", self.pos):
+                end = src.find("\n", self.pos)
+                end = len(src) if end < 0 else end
+                self.emit("comment", self.pos, end)
+                self.advance(end)
+            elif src.startswith("/*", self.pos):
+                end = src.find("*/", self.pos + 2)
+                if end < 0:
+                    raise SyntaxError(f"{self.path}:{self.line}: unterminated block comment")
+                self.emit("comment", self.pos, end + 2)
+                self.advance(end + 2)
+            elif c in "'\"":
+                self.string(c)
+            elif c == "`":
+                self.template()
+            elif c == "/" and self.expr_start() and (m := TS_REGEX.match(src, self.pos)):
+                self.emit("regex", self.pos, m.end())
+                self.advance(m.end())
+            elif c == "<" and self.jsx and self.expr_start() and self.try_jsx():
+                pass
+            elif c == "}" and depth == 0 and in_braces:
+                return
+            else:
+                depth += (c == "{") - (c == "}")
+                m = TS_IDENT.match(src, self.pos)
+                kind = "ident"
+                if not m:
+                    m = TS_NUM.match(src, self.pos)
+                    kind = "num"
+                if not m:
+                    m = TS_OPS.match(src, self.pos)
+                    kind = "punct"
+                end = m.end() if m else self.pos + 1
+                self.emit(kind, self.pos, end)
+                self.advance(end)
+        if in_braces:
+            raise SyntaxError(f"{self.path}:{self.line}: unclosed brace")
+
+    def try_jsx(self):
+        pos, line, count = self.pos, self.line, len(self.tokens)
+        try:
+            self.jsx_element()
+        except SyntaxError:
+            self.pos, self.line = pos, line
+            del self.tokens[count:]
+            return False
+        self.tokens.append(Token("jsx", "", self.line))
+        return True
+
+    def jsx_space(self):
+        end = self.pos
+        while end < len(self.src) and self.src[end] in " \t\r\n":
+            end += 1
+        self.advance(end)
+
+    def jsx_expr(self):
+        self.emit("punct", self.pos, self.pos + 1)
+        self.advance(self.pos + 1)
+        self.code(in_braces=True)
+        self.emit("punct", self.pos, self.pos + 1)
+        self.advance(self.pos + 1)
+
+    def jsx_element(self):
+        self.advance(self.pos + 1)
+        if self.src.startswith(">", self.pos):
+            self.advance(self.pos + 1)
+            self.jsx_children()
+            return
+        if not (m := JSX_NAME.match(self.src, self.pos)):
+            raise SyntaxError("not a JSX tag")
+        self.advance(m.end())
+        while True:
+            self.jsx_space()
+            if self.src.startswith("/>", self.pos):
+                self.advance(self.pos + 2)
+                return
+            if self.src.startswith(">", self.pos):
+                self.advance(self.pos + 1)
+                self.jsx_children()
+                return
+            if self.src.startswith("{", self.pos):
+                self.jsx_expr()
+                continue
+            if not (m := JSX_NAME.match(self.src, self.pos)):
+                raise SyntaxError("not a JSX attribute")
+            self.advance(m.end())
+            self.jsx_space()
+            if not self.src.startswith("=", self.pos):
+                continue
+            self.advance(self.pos + 1)
+            self.jsx_space()
+            quote = self.src[self.pos : self.pos + 1]
+            if quote in ("'", '"'):
+                end = self.src.find(quote, self.pos + 1)
+                if end < 0:
+                    raise SyntaxError("unterminated JSX attribute")
+                self.emit("str", self.pos, end + 1)
+                self.advance(end + 1)
+            elif quote == "{":
+                self.jsx_expr()
+            else:
+                raise SyntaxError("not a JSX attribute value")
+
+    def jsx_children(self):
+        while self.pos < len(self.src):
+            if self.src.startswith("{", self.pos):
+                self.jsx_expr()
+            elif self.src.startswith("</", self.pos):
+                end = self.src.find(">", self.pos)
+                if end < 0:
+                    raise SyntaxError("unterminated JSX closing tag")
+                self.advance(end + 1)
+                return
+            elif self.src.startswith("<", self.pos):
+                self.jsx_element()
+            else:
+                end = self.pos
+                while end < len(self.src) and self.src[end] not in "{<":
+                    end += 1
+                self.emit("jsxtext", self.pos, end)
+                self.advance(end)
+        raise SyntaxError("unclosed JSX element")
+
+
+def lex_ts(src, path):
+    lexer = TsLexer(src, path)
+    lexer.code()
+    return [t for t in lexer.tokens if t.kind not in ("comment", "jsxtext")]
+
+
+def string_body(token):
+    return token.text[1:-1] if token.kind == "str" else None
+
+
+def ts_hits(tokens):
+    for i, t in enumerate(tokens):
+        nxt = [u.text for u in tokens[i + 1 : i + 3]]
+        member = i > 0 and tokens[i - 1].text in (".", "?.")
+        if t.kind in ("str", "tmpl") and t.text[1:3] == "#/":
+            yield "hash-route", t.line
+        elif t.kind != "ident":
+            continue
+        elif t.text == "localStorage":
+            yield "local-storage", t.line
+        elif t.text == "addEventListener" and nxt[:1] == ["("] and string_body(tokens[i + 2]) == "keydown":
+            yield "keydown-listener", t.line
+        elif t.text == "as" and not member and (nxt[:1] in (["any"], ["never"]) or nxt == ["unknown", "as"]):
+            yield "unsafe-cast", t.line
+        elif t.text == "catch" and not member:
+            j = i + 1
+            if j < len(tokens) and tokens[j].text == "(":
+                depth = 0
+                while j < len(tokens):
+                    depth += (tokens[j].text == "(") - (tokens[j].text == ")")
+                    j += 1
+                    if depth == 0:
+                        break
+            if [u.text for u in tokens[j : j + 2]] == ["{", "}"]:
+                yield "empty-catch", t.line
+
+
+def ts_imports(tokens):
+    for i, t in enumerate(tokens[:-1]):
+        if t.kind != "ident" or (i > 0 and tokens[i - 1].text in (".", "?.")):
+            continue
+        nxt = tokens[i + 1]
+        if t.text == "import" and nxt.kind == "str":
+            yield string_body(nxt), t.line
+        elif t.text == "import" and nxt.text == "(":
+            if i + 2 < len(tokens) and tokens[i + 2].kind == "str":
+                yield string_body(tokens[i + 2]), t.line
+        elif t.text == "import" and nxt.text != ".":
+            for j in range(i + 1, len(tokens) - 1):
+                u = tokens[j]
+                if u.kind == "ident" and u.text == "from" and tokens[j + 1].kind == "str":
+                    yield string_body(tokens[j + 1]), t.line
+                    break
+                if u.text == ";" or (u.kind == "ident" and u.text in ("import", "export")):
+                    break
+        elif t.text == "export":
+            j = i + 1 + (nxt.text == "type")
+            if j < len(tokens) and tokens[j].text == "{":
+                while j < len(tokens) and tokens[j].text != "}":
+                    j += 1
+                j += 1
+            elif j < len(tokens) and tokens[j].text == "*":
+                j += 3 if j + 1 < len(tokens) and tokens[j + 1].text == "as" else 1
+            else:
+                continue
+            if j + 1 < len(tokens) and tokens[j].text == "from" and tokens[j + 1].kind == "str":
+                yield string_body(tokens[j + 1]), t.line
+
+
+def resolve_ts(path, spec, known):
+    if not spec.startswith("."):
+        return None
+    base = (Path(path).parent / spec).as_posix()
+    parts = []
+    for part in base.split("/"):
+        if part == "..":
+            parts.pop()
+        elif part != ".":
+            parts.append(part)
+    base = "/".join(parts)
+    stem = base[:-3] if base.endswith(".js") else base
+    for cand in (base, stem + ".ts", stem + ".tsx", base + "/index.ts", base + "/index.tsx"):
+        if cand in known:
+            return cand
+    return None
+
+
+def strongly_connected(edges):
+    order = {}
+    low = {}
+    stack = []
+    on_stack = set()
+    groups = []
+    for root in sorted(edges):
+        if root in order:
+            continue
+        work = [(root, iter(sorted(edges[root])))]
+        order[root] = low[root] = len(order)
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, children = work[-1]
+            child = next(children, None)
+            if child is None:
+                work.pop()
+                if work:
+                    low[work[-1][0]] = min(low[work[-1][0]], low[node])
+                if low[node] == order[node]:
+                    group = []
+                    while True:
+                        member = stack.pop()
+                        on_stack.discard(member)
+                        group.append(member)
+                        if member == node:
+                            break
+                    if len(group) > 1 or node in edges[node]:
+                        groups.append(sorted(group))
+            elif child not in order:
+                order[child] = low[child] = len(order)
+                stack.append(child)
+                on_stack.add(child)
+                work.append((child, iter(sorted(edges.get(child, ())))))
+            elif child in on_stack:
+                low[node] = min(low[node], order[child])
+    return groups
+
+
+def scan_ts(mode, found):
+    files = sorted(
+        p for p in (ROOT / mode / "src").rglob("*") if p.suffix in (".ts", ".tsx") and GENERATED_TS not in p.parents
+    )
+    lexed = {rel(p): lex_ts(p.read_text(), rel(p)) for p in files}
+    known = {rel(p) for p in (ROOT / mode / "src").rglob("*") if p.suffix in (".ts", ".tsx")}
+    edges = defaultdict(set)
+    lines = defaultdict(list)
+    for r, tokens in lexed.items():
+        for rule, line in ts_hits(tokens):
+            if (mode == "web" or rule not in WEB_ONLY) and TS_OWNERS.get(rule) != r:
+                found[rule][r].append(line)
+        edges.setdefault(r, set())
+        for spec, line in ts_imports(tokens):
+            target = resolve_ts(r, spec, known)
+            if target is None or target not in lexed:
+                continue
+            edges[r].add(target)
+            lines[r, target].append(line)
+            if r.startswith("web/src/lib/") and target.startswith("web/src/ui/"):
+                found["lib-imports-ui"][r].append(line)
+    for group in strongly_connected(edges):
+        members = set(group)
+        found["import-cycle"][",".join(group)].append(
+            tuple(
+                f"{a}:{n} imports {b}"
+                for a in group
+                for b in sorted(edges[a] & members)
+                for n in sorted(set(lines[a, b]))
+            )
+        )
+
+
 def semver_bucket(req):
     m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", req)
     if not m:
@@ -415,7 +805,7 @@ def collect_clippy(clippy, found, failures):
     return proc.returncode == 0
 
 
-def run_deslop(tmp):
+def run_deslop(tmp, modes):
     pinned = tomllib.loads((ROOT / "mise.toml").read_text())["tools"][f"github:deterministic-machines/{DESLOP}"]
     try:
         r = subprocess.run([DESLOP, "--version"], capture_output=True, text=True)
@@ -424,12 +814,14 @@ def run_deslop(tmp):
     words = r.stdout.split()
     if r.returncode != 0 or not words or words[-1] != pinned:
         got = f"is {words[-1]}" if r.returncode == 0 and words else f"didn't run: {r.stderr.strip()}"
-        return f"{DESLOP} {got}, but mise.toml pins {pinned}. Run mise install, and keep the install step in .github/workflows/ci.yml at the same version."
+        return f"{DESLOP} {got}, but mise.toml pins {pinned}: run mise install (CI installs the same pin with scripts/ci-tools)"
     procs = {}
-    for lang, cwd in DESLOP_RUNS.items():
-        out = Path(tmp) / f"{lang}.allow"
+    for run, (lang, cwd, mode) in DESLOP_RUNS.items():
+        if mode not in modes:
+            continue
+        out = Path(tmp) / f"{run}.allow"
         cmd = [DESLOP, "--lang", lang, "--update-allow", str(out)]
-        procs[lang] = (out, subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+        procs[run] = (out, subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
     return procs
 
 
@@ -437,65 +829,120 @@ def entries(path):
     return [line for line in path.read_text().splitlines() if line and not line.startswith("#")]
 
 
-def collect_deslop(procs, found, failures):
+def collect_deslop(procs, found, failures, unsure, modes):
     if isinstance(procs, str):
         failures.append(procs)
-        return False
-    ran = True
-    for lang, (out, proc) in procs.items():
+        unsure.update(("deslop", m) for m in modes)
+        return
+    for run, (out, proc) in procs.items():
         _, err = proc.communicate()
         if proc.returncode != 0:
-            failures.append(f"{DESLOP} --lang {lang} failed:\n{err.strip()}")
-            ran = False
+            failures.append(
+                f"{DESLOP} --lang {DESLOP_RUNS[run][0]} in {rel(DESLOP_RUNS[run][1]) or '.'} failed:\n{err.strip()}"
+            )
+            unsure.add(("deslop", DESLOP_RUNS[run][2]))
             continue
         for line in entries(out):
-            found["deslop"][f"{lang} {line}"].append(line)
-    return ran
+            found["deslop"][f"{run} {line}"].append(line)
 
 
-def explain_deslop(ratchets, tmp):
+def explain_deslop(ratchets, tmp, modes):
     allowed = ratchets.get("deslop", {})
     out = []
-    for lang, cwd in DESLOP_RUNS.items():
-        allow = Path(tmp) / f"{lang}.allowed"
-        allow.write_text("".join(k.split(" ", 1)[1] + "\n" for k in allowed if k.startswith(f"{lang} ")))
+    for run, (lang, cwd, mode) in DESLOP_RUNS.items():
+        if mode not in modes:
+            continue
+        allow = Path(tmp) / f"{run}.allowed"
+        allow.write_text("".join(k.split(" ", 1)[1] + "\n" for k in allowed if k.startswith(f"{run} ")))
         r = subprocess.run([DESLOP, "--lang", lang, "--allow", str(allow)], cwd=cwd, capture_output=True, text=True)
         if r.returncode != 0:
             out.append((r.stdout + r.stderr).rstrip())
     return "\n".join(out)
 
 
-def compare(found, ratchets, failures, notes, unsure):
+def run_oxlint(mode):
+    cwd = ROOT / mode
+    exe = cwd / "node_modules" / ".bin" / "oxlint"
+    if not exe.exists():
+        return f"{rel(exe)} is missing: run pnpm install --frozen-lockfile in {mode}/"
+    cmd = [str(exe), "--format", "json", *OXLINT_PATHS[mode]]
+    return subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def collect_oxlint(mode, proc, found, failures, unsure, messages):
+    if isinstance(proc, str):
+        failures.append(proc)
+        unsure.add(("oxlint", mode))
+        return
+    out, err = proc.communicate()
+    try:
+        diagnostics = json.loads(out)["diagnostics"]
+    except (json.JSONDecodeError, KeyError):
+        failures.append(f"oxlint in {mode}/ failed:\n{(out + err).strip()}")
+        unsure.add(("oxlint", mode))
+        return
+    for d in diagnostics:
+        where = f"{mode}/{d['filename']}"
+        line = d["labels"][0]["span"]["line"] if d.get("labels") else 0
+        m = re.fullmatch(r"([\w-]+)\(([\w-]+)\)", d.get("code") or "")
+        if not m:
+            failures.append(f"oxlint: {where}:{line}: {d['message']}")
+            continue
+        rule = f"{m[1]}/{m[2]}"
+        found[rule][where].append(line)
+        messages[rule].add(d["message"].rstrip("."))
+
+
+def mode_of(rule, key):
+    if rule == "deslop":
+        return DESLOP_RUNS[key.split(" ", 1)[0]][2]
+    head = key.split("/", 1)[0]
+    return head if head in MODES and rule != "dependency-split" else "rust"
+
+
+def is_unsure(rule, key, unsure):
+    mode = mode_of(rule, key)
+    return (rule, mode) in unsure or ("/" in rule and ("oxlint", mode) in unsure)
+
+
+def hit_lines(rule, key, hits):
+    if rule == "dependency-split":
+        return [f"  {key} {h}" for h in hits]
+    if rule == "deslop":
+        return []
+    if rule == "import-cycle":
+        return [f"  {edge}" for cycle in hits for edge in cycle]
+    return [f"  {key}:{h}" for h in sorted(set(hits))]
+
+
+def compare(found, ratchets, failures, notes, unsure, modes, messages):
     for rule in sorted(set(found) | set(ratchets)):
         allowed = ratchets.get(rule, {})
         hits = found.get(rule, {})
-        fix = DEBT_LINTS.get(rule) or RULES[rule]
+        fix = DEBT_LINTS.get(rule) or RULES.get(rule) or OXLINT_FIX.get(rule) or "; ".join(sorted(messages[rule]))
         for key in sorted(set(hits) | set(allowed)):
+            if mode_of(rule, key) not in modes:
+                continue
             have = len(hits.get(key, []))
             limit = allowed.get(key, 0)
             if have > limit:
-                if rule == "dependency-split":
-                    lines = [f"  {key} {h}" for h in hits[key]]
-                elif rule == "deslop":
-                    lines = []
-                else:
-                    lines = [f"  {key}:{h}" for h in sorted(set(hits[key]))]
                 head = (
                     f"{rule}: {key} has {have}, the ratchet in scripts/ratchets.json allows {limit}."
                     if limit
                     else f"{rule}: {key} has {have}, and none are allowed."
                 )
-                failures.append("\n".join([head, *lines, f"  Fix: {fix}."]))
-            elif have < limit and rule not in unsure:
+                failures.append("\n".join([head, *hit_lines(rule, key, hits[key]), f"  Fix: {fix}."]))
+            elif have < limit and not is_unsure(rule, key, unsure):
                 notes.append(f"{rule}: {key} is down from {limit} to {have}")
 
 
-def tightened(found, ratchets, unsure):
+def tightened(found, ratchets, unsure, modes):
     out = {}
     for rule, allowed in ratchets.items():
         kept = {}
         for key, limit in allowed.items():
-            have = limit if rule in unsure else min(limit, len(found.get(rule, {}).get(key, [])))
+            keep = mode_of(rule, key) not in modes or is_unsure(rule, key, unsure)
+            have = limit if keep else min(limit, len(found.get(rule, {}).get(key, [])))
             if have:
                 kept[key] = have
         if kept:
@@ -503,28 +950,45 @@ def tightened(found, ratchets, unsure):
     return dict(sorted(out.items()))
 
 
+def parse_args(args):
+    tighten = "--tighten" in args
+    rest = [a for a in args if a != "--tighten"] or ["all"]
+    if len(rest) != 1 or rest[0] not in (*MODES, "all"):
+        print(f"usage: scripts/guard [{'|'.join(MODES)}|all] [--tighten]", file=sys.stderr)
+        sys.exit(2)
+    return set(MODES) if rest[0] == "all" else {rest[0]}, tighten
+
+
 def main():
+    modes, tighten = parse_args(sys.argv[1:])
     tmp = tempfile.TemporaryDirectory()
-    clippy = run_clippy(tmp.name)
-    deslop = run_deslop(tmp.name)
+    clippy = run_clippy(tmp.name) if "rust" in modes else None
+    deslop = run_deslop(tmp.name, modes)
+    oxlint = {m: run_oxlint(m) for m in OXLINT_PATHS if m in modes}
     found = defaultdict(lambda: defaultdict(list))
-    found.update(scan_rust(sorted(ROOT.glob("crates/**/*.rs"))))
-    scan_go(sorted(ROOT.glob("helpers/modal/**/*.go")), found)
-    scan_dependencies(found)
+    if "rust" in modes:
+        found.update(scan_rust(sorted(ROOT.glob("crates/**/*.rs"))))
+        scan_go(sorted(ROOT.glob("helpers/modal/**/*.go")), found)
+        scan_dependencies(found)
+    for mode in OXLINT_PATHS:
+        if mode in modes:
+            scan_ts(mode, found)
     failures = []
     unsure = set()
-    if not collect_deslop(deslop, found, failures):
-        unsure.add("deslop")
-    if not collect_clippy(clippy, found, failures):
-        unsure.update(DEBT_LINTS)
+    messages = defaultdict(set)
+    collect_deslop(deslop, found, failures, unsure, modes)
+    for mode, proc in oxlint.items():
+        collect_oxlint(mode, proc, found, failures, unsure, messages)
+    if clippy is not None and not collect_clippy(clippy, found, failures):
+        unsure.update((lint, "rust") for lint in DEBT_LINTS)
     ratchets = json.loads(RATCHETS.read_text())
-    if sys.argv[1:] == ["--tighten"]:
-        ratchets = tightened(found, ratchets, unsure)
+    if tighten:
+        ratchets = tightened(found, ratchets, unsure, modes)
         RATCHETS.write_text(json.dumps(ratchets, indent=2) + "\n")
     notes = []
-    compare(found, ratchets, failures, notes, unsure)
+    compare(found, ratchets, failures, notes, unsure, modes, messages)
     if any(f.startswith("deslop: ") for f in failures):
-        failures.append(explain_deslop(ratchets, tmp.name))
+        failures.append(explain_deslop(ratchets, tmp.name, modes))
     if notes:
         failures.append(
             "\n".join(

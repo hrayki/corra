@@ -12,13 +12,16 @@
     "typecheck": "tsc --noEmit",
     "build": "pnpm typecheck && pnpm build:main && pnpm build:preload",
     "test": "node --test tests/",
-    "format": "prettier --write src tests"
+    "format": "prettier --write src tests",
+    "format:check": "prettier --check src tests"
   },
   "devDependencies": {
+    "@interfere/landmines": "^0.4.0",
     "@types/node": "^24.19.2",
     "electron": "^45.6.1",
     "esbuild": "^0.28.2",
+    "oxlint": "^1.97.0",
     "prettier": "^3.10.1",
-    "typescript": "~5.9.3"
+    "typescript": "~7.0.2"
   }
 }

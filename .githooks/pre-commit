@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit
+
+mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR)
+((${#staged[@]})) || exit 0
+
+failed=()
+
+run() {
+  printf '==> %s\n' "$*" >&2
+  "$@" && return 0
+  failed+=("$*")
+  return 1
+}
+
+pick() {
+  local f
+  for f in "${staged[@]}"; do
+    [[ $f =~ $1 ]] && printf '%s\n' "${f#"$2"}"
+  done
+}
+
+in_dir() {
+  local dir=$1
+  shift
+  (cd "$dir" && "$@")
+}
+
+app() {
+  local dir=$1 files
+  mapfile -t files < <(pick "^$dir/(src|tests)/" "$dir/")
+  [[ -d $dir/node_modules ]] || {
+    echo "$dir/node_modules is missing: run pnpm install --frozen-lockfile in $dir/" >&2
+    failed+=("pnpm install in $dir")
+    return
+  }
+  ((${#files[@]})) && run in_dir "$dir" node_modules/.bin/prettier --check --ignore-unknown "${files[@]}"
+  run in_dir "$dir" node_modules/.bin/tsc "${@:2}"
+  run scripts/guard "$dir"
+}
+
+[[ -n $(pick '\.rs$' '') ]] && run cargo fmt --all --check
+mapfile -t go < <(pick '^helpers/modal/.*\.go$' 'helpers/modal/')
+if ((${#go[@]})); then
+  bad=$(cd helpers/modal && gofmt -l "${go[@]}")
+  [[ -z $bad ]] || {
+    echo "these Go files aren't formatted; run gofmt -w on them:" >&2
+    echo "$bad" >&2
+    failed+=("gofmt")
+  }
+fi
+[[ -n $(pick '^web/' '') ]] && app web -b
+[[ -n $(pick '^desktop/' '') ]] && app desktop --noEmit
+[[ -n $(pick '^(scripts/|\.githooks/|\.github/|mise\.toml$)' '') ]] && run scripts/check scripts
+
+if ((${#failed[@]})); then
+  printf '\npre-commit failed:\n' >&2
+  printf '  %s\n' "${failed[@]}" >&2
+  exit 1
+fi

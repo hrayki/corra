@@ -25,14 +25,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: rust-lint
-      - name: Install deslop-please
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -o "$RUNNER_TEMP/deslop.tgz" https://github.com/deterministic-machines/deslop-please/releases/download/v0.2.0/deslop-please-x86_64-unknown-linux-musl-v0.2.0.tar.gz
-          echo "af80470b3d7cccb7218e066f8d505d72492d00fc1736c5843955badbeef2ac0d  $RUNNER_TEMP/deslop.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/deslop.tgz" -C "$RUNNER_TEMP/bin" deslop-please
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: scripts/check rust-lint
+      - run: scripts/ci-tools deslop-please shellcheck actionlint
+      - run: scripts/check rust-lint scripts
 
   rust-test:
     runs-on: ubuntu-latest
@@ -54,23 +48,25 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          version: latest
+      - id: tools
+        run: scripts/ci-tools pnpm deslop-please
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: latest
+          node-version: ${{ steps.tools.outputs.node }}
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --only-shell chromium
-      - run: pnpm build
-      - run: pnpm test
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+      - working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --only-shell chromium
+      - run: scripts/check web
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -100,29 +96,27 @@ jobs:
 
   desktop:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: desktop
+    timeout-minutes: 5
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          version: latest
+      - id: tools
+        run: scripts/ci-tools pnpm deslop-please
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: latest
+          node-version: ${{ steps.tools.outputs.node }}
           cache: pnpm
           cache-dependency-path: desktop/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm test
+      - working-directory: desktop
+        run: pnpm install --frozen-lockfile
+      - run: scripts/check desktop
 
   build-hub:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [web]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -162,6 +156,7 @@ jobs:
   build-runner:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -200,18 +195,18 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [web]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: web-dist
           path: web/dist
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          version: latest
+      - id: tools
+        run: scripts/ci-tools pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: latest
+          node-version: ${{ steps.tools.outputs.node }}
           cache: pnpm
           cache-dependency-path: desktop/pnpm-lock.yaml
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -232,6 +227,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [rust-lint, rust-test, web, modal-helper, desktop, build-hub, build-runner, build-desktop]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: release
     permissions:
       contents: write
