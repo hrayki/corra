@@ -92,7 +92,7 @@ async fn a_new_database_gets_the_whole_schema_and_opens_again() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 14);
+    assert_eq!(v, 15);
 }
 
 #[tokio::test]
@@ -122,6 +122,86 @@ async fn v13_started_by_and_follower_kv_migrate_into_thread_columns() {
     assert_eq!(hub.follower(t.id), Some(follower));
     assert_eq!(hub.thread_kv(t.id, "started_by"), None);
     assert_eq!(hub.thread_kv(t.id, "follower"), None);
+}
+
+#[tokio::test]
+async fn per_project_picks_become_one_pick_per_agent_from_the_project_used_last() {
+    let dir = fixture();
+    let recent = new_id();
+    let stale = new_id();
+    {
+        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let tid: String = c
+            .query_row("SELECT id FROM threads LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        for (project, agent, updated_at) in [
+            (recent, "claude", 3_000),
+            (stale, "claude", 1_000),
+            (stale, "antigravity", 2_000),
+        ] {
+            c.execute(
+                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at)
+                 SELECT ?1, ?2, title, ?3, machine, NULL, cwd, settings, status, 0, created_at, ?4 FROM threads WHERE id = ?5",
+                rusqlite::params![new_id().to_string(), project.to_string(), agent, updated_at, tid],
+            )
+            .unwrap();
+        }
+        for (project, agent, pick) in [
+            (
+                stale,
+                "claude",
+                r#"{"agent":"claude","model":"haiku","effort":"low"}"#,
+            ),
+            (
+                recent,
+                "claude",
+                r#"{"agent":"claude","model":"opus","effort":"xhigh"}"#,
+            ),
+            (
+                recent,
+                "antigravity",
+                r#"{"agent":"antigravity","model":"gemini-2.5-flash"}"#,
+            ),
+            (
+                stale,
+                "antigravity",
+                r#"{"agent":"antigravity","model":"gemini-3-pro","effort":"high"}"#,
+            ),
+        ] {
+            c.execute(
+                "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("pick:{project}:{agent}"), pick],
+            )
+            .unwrap();
+        }
+    }
+    let want = [
+        AgentPick {
+            agent: AgentKind::Claude,
+            settings: AgentSettings {
+                model: Some("opus".into()),
+                effort: Some("xhigh".into()),
+                permission_mode: None,
+            },
+        },
+        AgentPick {
+            agent: AgentKind::Antigravity,
+            settings: AgentSettings {
+                model: Some("gemini-3-pro".into()),
+                effort: Some("high".into()),
+                permission_mode: None,
+            },
+        },
+    ];
+    let hub = open(dir.path()).unwrap();
+    assert_eq!(hub.picks(), want);
+    assert_eq!(
+        hub.db.kv_keys("pick:").unwrap(),
+        ["pick:antigravity", "pick:claude"]
+    );
+    drop(hub);
+    let hub = open(dir.path()).unwrap();
+    assert_eq!(hub.picks(), want);
 }
 
 #[tokio::test]

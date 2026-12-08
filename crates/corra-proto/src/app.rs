@@ -3,8 +3,9 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, AgentSettings, AgentUsage, InputPart, LiveDelta, Machine, MachineId, Project,
-    ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent, Thread, ThreadId, ToolInfo,
+    AgentKind, AgentPick, AgentSettings, AgentUsage, InputPart, LiveDelta, Machine, MachineId,
+    Project, ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent, Thread, ThreadId,
+    ToolInfo,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -172,6 +173,10 @@ pub enum AppCall {
     SetSettings {
         #[ts(type = "Record<string, unknown>")]
         settings: Value,
+    },
+    SetPick {
+        agent: AgentKind,
+        settings: AgentSettings,
     },
     RefreshUsage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,6 +439,15 @@ pub enum HubToApp {
         providers: Vec<ProviderInfo>,
         #[serde(default)]
         tools: Vec<ToolInfo>,
+        #[serde(default)]
+        picks: Vec<AgentPick>,
+    },
+    Settings {
+        #[ts(type = "Record<string, unknown>")]
+        settings: Value,
+    },
+    Picks {
+        picks: Vec<AgentPick>,
     },
     Project {
         project: Project,

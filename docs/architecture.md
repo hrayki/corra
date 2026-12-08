@@ -133,9 +133,12 @@ When both have a newer release, the Update button lets you update Desktop, the h
 
 A thread is one harness session. The hub keeps its events and session files, so it survives a machine reset. A thread
 can move between machines with its uncommitted work, fork from any turn, or rewind to before one. Any Claude Code
-session already on a machine can come in as a thread. A new thread is named by Claude Haiku from its first message, and
-starts with the model and effort last used in its project. The composer accepts arbitrary file attachments, and local
-images referenced by an agent render inline in thread markdown.
+session already on a machine can come in as a thread. A new thread is named by Claude Haiku from its first message.
+The app starts it with the model, effort and permission mode last picked for its harness, in any project, on any
+device; the hub keeps one pick per harness and sends changes to every open app. A model or mode the harness doesn't
+offer falls back to the harness's default. A thread started by an agent gets the pick's model and effort but never its
+permission mode. The composer accepts arbitrary file attachments, and local images referenced by an agent render inline
+in thread markdown.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:
@@ -145,10 +148,11 @@ The hub keeps each message it sends a machine until the runner confirms it, and 
 sent twice goes once. A turn whose machine restarts or sleeps is closed as stopped.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
-continue, at most twice in a row. Usage comes from each harness: Claude Code's rate-limit headers through a local proxy
-in the runner, Antigravity's `agy /usage` every five minutes while a thread works. A Claude response names only the
-windows its request touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't fill
-the gaps: a `claude setup-token` token lacks the scope it needs.
+continue, at most twice in a row. With Auto-resume after usage limit off in Settings, the hub plans no continues and
+drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a
+local proxy in the runner, Antigravity's `agy /usage` every five minutes while a thread works. A Claude response names
+only the windows its request touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
+fill the gaps: a `claude setup-token` token lacks the scope it needs.
 
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
 that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle thread

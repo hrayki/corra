@@ -9,7 +9,7 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import ImageIcon from 'lucide-solid/icons/image'
 import FileIcon from 'lucide-solid/icons/file'
 import { deviceToken } from '../lib/auth'
-import { addPending, call, dropPending, settlePending, state, stopThread, takeRestored } from '../lib/store'
+import { addPending, call, dropPending, rememberPick, settlePending, state, stopThread, takeRestored } from '../lib/store'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
@@ -449,7 +449,10 @@ export function Composer(props: { thread: Thread }) {
     get mode() {
       return state.views[props.thread.id]?.permissionMode
     },
-    onChange: (s) => void call({ op: 'update_thread', thread: props.thread.id, settings: s }).catch((e) => setError((e as Error).message)),
+    onChange: (s) =>
+      void call({ op: 'update_thread', thread: props.thread.id, settings: s })
+        .then(() => rememberPick(props.thread.agent, s))
+        .catch((e) => setError((e as Error).message)),
   })
   const edit = (parts: InputPart[]) => {
     const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
@@ -708,7 +711,7 @@ function ResumeChip(props: { thread: string }) {
     }
   }
   return (
-    <Show when={at() > now()}>
+    <Show when={at() > now() && state.settings.auto_resume !== false}>
       <button
         type="button"
         aria-pressed={!off()}

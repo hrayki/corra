@@ -362,11 +362,10 @@ impl Hub {
             None if self.is_personal_project(p.id) => "~".into(),
             None => Self::project_cwd(&p),
         };
-        let mut s = match self.pick(p.id, agent) {
+        let mut s = match self.pick(agent) {
             Some(k) => AgentSettings {
-                model: k.model,
-                effort: k.effort,
                 permission_mode: None,
+                ..k.settings
             },
             None if agent == AgentKind::Claude => AgentSettings {
                 permission_mode: None,

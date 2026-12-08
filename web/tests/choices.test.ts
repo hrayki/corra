@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelLabel, pickerState } from '../src/lib/choices.ts'
+import { fitPick, modelLabel, pickerState } from '../src/lib/choices.ts'
 import type { Choice } from '../src/proto/Choice.ts'
+import type { AgentSettings } from '../src/proto/AgentSettings.ts'
 
 const efforts: Choice[] = [
   { id: 'low', name: 'Low' },
@@ -87,4 +88,40 @@ test("an agent's model id reads as its family and version", () => {
   assert.equal(modelLabel('claude-opus-5'), 'Opus 5')
   assert.equal(modelLabel('haiku'), 'Haiku')
   assert.equal(modelLabel(undefined), undefined)
+})
+
+test('a pick fits what the agent offers where the thread starts', () => {
+  const cases: { name: string; settings: AgentSettings; models: Choice[]; want: AgentSettings }[] = [
+    {
+      name: 'a model and mode on offer stay',
+      settings: { model: 'opus', effort: 'max', permission_mode: 'auto' },
+      models: claude,
+      want: { model: 'opus', effort: 'max', permission_mode: 'auto' },
+    },
+    {
+      name: "a model that isn't offered falls back to the agent's default",
+      settings: { model: 'claude-opus-4-1', effort: 'high', permission_mode: 'plan' },
+      models: claude,
+      want: { effort: 'high', permission_mode: 'plan' },
+    },
+    {
+      name: "Auto on a model without it falls back to the agent's default mode, and the effort to the nearest below",
+      settings: { model: 'haiku', effort: 'max', permission_mode: 'auto' },
+      models: claude,
+      want: { model: 'haiku', effort: 'high' },
+    },
+    {
+      name: 'with nothing known about the agent yet the pick stays as it is',
+      settings: { model: 'opus', effort: 'max', permission_mode: 'auto' },
+      models: [],
+      want: { model: 'opus', effort: 'max', permission_mode: 'auto' },
+    },
+    {
+      name: 'the old name of Accept edits still counts as on offer',
+      settings: { permission_mode: 'accept-edits' },
+      models: claude,
+      want: { permission_mode: 'accept-edits' },
+    },
+  ]
+  for (const c of cases) assert.deepEqual(fitPick({ agent: 'claude', settings: c.settings, models: c.models }), c.want, c.name)
 })

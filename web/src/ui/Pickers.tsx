@@ -28,6 +28,14 @@ export function rememberChoices(agent: AgentKind, v?: { model?: string; models?:
   if (v?.model) localStorage.setItem(choiceKey(agent, 'default'), v.model)
 }
 
+export function rememberedChoices(agent: AgentKind) {
+  return {
+    models: remembered(agent, 'models') ?? [],
+    modes: remembered(agent, 'modes'),
+    model: localStorage.getItem(choiceKey(agent, 'default')) ?? undefined,
+  }
+}
+
 export function SettingsPickers(props: {
   settings: AgentSettings
   onChange: (s: AgentSettings) => void

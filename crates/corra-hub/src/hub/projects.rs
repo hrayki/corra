@@ -71,7 +71,6 @@ impl Hub {
             provider: provider.clone(),
             kind: None,
             size: "4x8".into(),
-            picks: vec![],
             settings: AgentSettings {
                 permission_mode: n.permission_mode,
                 ..Default::default()
@@ -307,7 +306,6 @@ impl Hub {
             && let Ok(pid) = raw.parse::<ProjectId>()
             && let Ok(Some(mut existing)) = self.db.project(pid)
         {
-            existing.picks = self.picks(existing.id);
             existing.personal = true;
             return Ok(existing);
         }
