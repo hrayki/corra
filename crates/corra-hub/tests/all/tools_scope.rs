@@ -31,6 +31,8 @@ fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str)
         settings: AgentSettings::default(),
         status: ThreadStatus::Idle,
         last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: now,
         updated_at: now,
         pinned_at: None,

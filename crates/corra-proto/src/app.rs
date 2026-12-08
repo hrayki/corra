@@ -227,6 +227,13 @@ pub enum AppCall {
     Interrupt {
         thread: ThreadId,
     },
+    MarkSeen {
+        thread: ThreadId,
+        seq: i64,
+    },
+    MarkUnread {
+        thread: ThreadId,
+    },
     SetResume {
         thread: ThreadId,
         on: bool,

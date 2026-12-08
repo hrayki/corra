@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS threads (
     settled_at INTEGER,
     hidden_at INTEGER,
     started_by TEXT,
-    follower TEXT
+    follower TEXT,
+    last_reply_seq INTEGER NOT NULL DEFAULT 0,
+    seen_seq INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS threads_by_project ON threads(project, updated_at);
 CREATE TABLE IF NOT EXISTS events (
@@ -87,7 +89,7 @@ CREATE TABLE IF NOT EXISTS thread_files (
 ) WITHOUT ROWID;
 "#;
 
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 const OLDEST_VERSION: i64 = 12;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -169,6 +171,16 @@ fn migrate(conn: &Connection) -> Result<()> {
             )?;
         }
         conn.execute("DELETE FROM kv WHERE key LIKE 'pick:%:%'", [])?;
+    }
+    if !fresh && v < 16 {
+        conn.execute_batch(
+            "ALTER TABLE threads ADD COLUMN last_reply_seq INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
+             UPDATE threads SET last_reply_seq = COALESCE((SELECT MAX(seq) FROM events
+               WHERE events.thread = threads.id AND events.kind = 'turn_completed'
+                 AND json_extract(events.data, '$.outcome') = 'completed'), 0);
+             UPDATE threads SET seen_seq = last_reply_seq;",
+        )?;
     }
     conn.execute_batch(
         "UPDATE machines SET provider = 'existing' WHERE provider = 'local';
@@ -907,10 +919,40 @@ impl Db {
                 params![thread.to_string(), seq],
             )?;
             c.execute(
-                "UPDATE threads SET last_seq = MIN(last_seq, ?2) WHERE id = ?1",
+                "UPDATE threads SET last_seq = MIN(last_seq, ?2), last_reply_seq = MIN(last_reply_seq, ?2), seen_seq = MIN(seen_seq, ?2) WHERE id = ?1",
                 params![thread.to_string(), seq],
             )
             .map(|_| ())
+        })
+    }
+
+    pub fn note_reply(&self, thread: ThreadId, seq: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET last_reply_seq = MAX(last_reply_seq, ?2) WHERE id = ?1",
+                params![thread.to_string(), seq],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET seen_seq = MIN(?2, last_seq) WHERE id = ?1 AND seen_seq < MIN(?2, last_seq)",
+                params![thread.to_string(), seq],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    pub fn mark_unread(&self, thread: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET seen_seq = last_reply_seq - 1 WHERE id = ?1 AND last_reply_seq > 0 AND seen_seq >= last_reply_seq",
+                [thread.to_string()],
+            )
+            .map(|n| n > 0)
         })
     }
 
@@ -1127,7 +1169,7 @@ impl Db {
     }
 }
 
-const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by FROM threads";
+const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq FROM threads";
 
 fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -1183,6 +1225,8 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
         settings: parse(r.get(7)?),
         status: ThreadStatus::parse(&r.get::<_, String>(8)?),
         last_seq: r.get(9)?,
+        last_reply_seq: r.get(16)?,
+        seen_seq: r.get(17)?,
         created_at: r.get(10)?,
         updated_at: r.get(11)?,
         pinned_at: r.get(12)?,

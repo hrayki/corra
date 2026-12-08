@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import Plus from 'lucide-solid/icons/plus'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -22,7 +22,7 @@ import { UpdateButton } from './UpdateButton'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
 import { route } from '../lib/route'
-import { knowThreads, markSeen, unread } from '../lib/seen'
+import { isLooking, markSeen, unread } from '../lib/seen'
 import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
 import { AGENT_NAMES } from '../lib/choices'
@@ -67,10 +67,11 @@ export function Sidebar() {
     const pm = personalMachineOf(t)
     return pm ? `machine:${pm.id}` : `project:${projectName(t)}`
   }
-  createEffect(() => knowThreads(Object.values(state.threads)))
   createEffect(() => {
-    const t = current() ? state.threads[current()!] : undefined
-    if (t && t.status === 'idle') markSeen(t.id, t.last_seq)
+    const id = current()
+    const t = id ? state.threads[id] : undefined
+    if (!t || t.status !== 'idle' || !isLooking() || !t.last_reply_seq) return
+    untrack(() => markSeen(t))
   })
   const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current())
   const pinned = createMemo(() =>

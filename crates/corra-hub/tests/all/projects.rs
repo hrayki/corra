@@ -94,6 +94,8 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
         settings: Default::default(),
         status: ThreadStatus::Idle,
         last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: now_ms(),
         updated_at: now_ms(),
         pinned_at: None,

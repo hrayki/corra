@@ -40,6 +40,27 @@ impl Hub {
         })
     }
 
+    pub fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<()> {
+        if self.db.mark_seen(thread, seq)? {
+            self.publish_read(thread)?;
+        }
+        Ok(())
+    }
+
+    pub fn mark_unread(&self, thread: ThreadId) -> Result<()> {
+        if self.db.mark_unread(thread)? {
+            self.publish_read(thread)?;
+        }
+        Ok(())
+    }
+
+    fn publish_read(&self, thread: ThreadId) -> Result<()> {
+        if let Some(t) = self.db.thread(thread)? {
+            self.publish_thread(&t);
+        }
+        Ok(())
+    }
+
     pub fn follower(&self, thread: ThreadId) -> Option<ThreadId> {
         self.db.follower(thread).ok().flatten()
     }
@@ -393,6 +414,8 @@ impl Hub {
             settings: s,
             status: ThreadStatus::Starting,
             last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
             created_at: now,
             updated_at: now,
             pinned_at: None,
@@ -1133,6 +1156,8 @@ impl Hub {
             session_id: None,
             status: ThreadStatus::Idle,
             last_seq: 0,
+            last_reply_seq: 0,
+            seen_seq: 0,
             created_at: now,
             updated_at: now,
             pinned_at: None,

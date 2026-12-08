@@ -3,7 +3,7 @@ import type { Queued } from '../proto/Queued'
 import type { InputPart } from '../proto/InputPart'
 import { createStore, produce, reconcile } from 'solid-js/store'
 import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin } from './auth'
-import { Conn, type ConnState } from './conn'
+import { Conn, deviceQuery, type ConnState } from './conn'
 import { desktop, localConnected, setHubConfigured, setLocalConnected, setLocalUnsynced } from './desktop'
 import { computerLink, mergeSources, pickTransport, withLocal, type ComputerLink, type SourceSnapshot } from './dual'
 import { checkBuild } from './version'
@@ -732,7 +732,8 @@ async function connectHub(httpOrigin: string, canRunLocalOnly: boolean): Promise
   startConn(
     () => {
       const token = deviceToken()
-      return `${wsBase}/app${token ? `?token=${encodeURIComponent(token)}` : ''}`
+      const query = deviceQuery(!!desktop(), navigator)
+      return `${wsBase}/app?${query}${token ? `&token=${encodeURIComponent(token)}` : ''}`
     },
     () => {
       void authState()

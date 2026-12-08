@@ -92,7 +92,7 @@ async fn a_new_database_gets_the_whole_schema_and_opens_again() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 15);
+    assert_eq!(v, 16);
 }
 
 #[tokio::test]
@@ -202,6 +202,118 @@ async fn per_project_picks_become_one_pick_per_agent_from_the_project_used_last(
     drop(hub);
     let hub = open(dir.path()).unwrap();
     assert_eq!(hub.picks(), want);
+}
+
+#[tokio::test]
+async fn threads_from_before_replies_were_tracked_open_as_already_read() {
+    let dir = fixture();
+    let stopped = new_id();
+    let (replied, reply_seq) = {
+        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let (tid, last): (String, i64) = c
+            .query_row("SELECT id, last_seq FROM threads LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let put = |thread: &str, seq: i64, event: Event| {
+            let data = serde_json::to_value(&event).unwrap();
+            c.execute(
+                "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    thread,
+                    seq,
+                    1_764_000_000_000 + seq,
+                    data["kind"].as_str().unwrap(),
+                    data.to_string()
+                ],
+            )
+            .unwrap();
+        };
+        let started = |turn: &str| Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![InputPart::Text {
+                text: "fix the login".into(),
+            }],
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        let ended = |turn: &str, outcome| Event::TurnCompleted {
+            turn: turn.into(),
+            outcome,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+        };
+        put(&tid, last + 1, started("t1"));
+        put(&tid, last + 2, ended("t1", TurnOutcome::Completed));
+        put(&tid, last + 3, started("t2"));
+        put(&tid, last + 4, ended("t2", TurnOutcome::Completed));
+        put(
+            &tid,
+            last + 5,
+            Event::Checkpoint {
+                turn: "t2".into(),
+                repos: vec![],
+            },
+        );
+        put(&tid, last + 6, started("t3"));
+        put(&tid, last + 7, ended("t3", TurnOutcome::Interrupted));
+        c.execute(
+            "UPDATE threads SET last_seq = ?2, status = 'idle' WHERE id = ?1",
+            rusqlite::params![tid, last + 7],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO threads(id, project, title, agent, cwd, settings, status, last_seq, created_at, updated_at)
+             SELECT ?1, project, 'stopped', agent, cwd, settings, 'idle', 2, created_at, updated_at FROM threads WHERE id = ?2",
+            rusqlite::params![stopped.to_string(), tid],
+        )
+        .unwrap();
+        put(&stopped.to_string(), 1, started("s1"));
+        put(
+            &stopped.to_string(),
+            2,
+            ended("s1", TurnOutcome::Interrupted),
+        );
+        (tid.parse::<ThreadId>().unwrap(), last + 4)
+    };
+
+    let hub = open(dir.path()).unwrap();
+    let t = hub.db.thread(replied).unwrap().unwrap();
+    assert_eq!((t.last_reply_seq, t.seen_seq), (reply_seq, reply_seq));
+    assert_eq!(t.last_seq, reply_seq + 3);
+    let s = hub.db.thread(stopped).unwrap().unwrap();
+    assert_eq!((s.last_reply_seq, s.seen_seq), (0, 0));
+
+    hub.append(
+        replied,
+        None,
+        now_ms(),
+        Event::TurnStarted {
+            turn: "t4".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    )
+    .unwrap();
+    hub.append(
+        replied,
+        None,
+        now_ms(),
+        Event::TurnCompleted {
+            turn: "t4".into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+        },
+    )
+    .unwrap();
+    let t = hub.db.thread(replied).unwrap().unwrap();
+    assert_eq!((t.last_reply_seq, t.seen_seq), (reply_seq + 5, reply_seq));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 import { call, state } from '../lib/store'
 import type { Thread } from '../proto/Thread'
-import { markSeen } from '../lib/seen'
+import { markUnread, unread } from '../lib/seen'
 import type { MenuItem } from './bits'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { openRename } from '../lib/toast'
@@ -19,7 +19,11 @@ export function threadActions(t: Thread, onError: (message: string) => void): Me
       label: 'Rename',
       onSelect: () => openRename(t),
     },
-    { label: 'Mark as unread', disabled: t.status !== 'idle', onSelect: () => markSeen(t.id, t.last_seq - 1) },
+    {
+      label: 'Mark as unread',
+      disabled: t.status !== 'idle' || !t.last_reply_seq || unread(t),
+      onSelect: () => run(markUnread(t)),
+    },
     {
       label: 'Fork',
       onSelect: () => run(call<{ id: string }>({ op: 'fork_thread', thread: t.id }).then((n) => (location.hash = `#/t/${n.id}`))),

@@ -354,6 +354,7 @@ const THREADS = [
     project: 4,
     title: 'Why did the nightly backup fail?',
     status: 'idle',
+    unread: true,
     ago: 50 * MIN,
     turns: [
       {
@@ -568,10 +569,11 @@ function putThread(db, t, now) {
   const tid = id('c', t.n)
   const p = PROJECTS.find((x) => x.n === t.project)
   const events = threadEvents(t, now)
+  const reply = events.findLastIndex(({ e }) => e.kind === 'turn_completed' && e.outcome === 'completed') + 1
   db.prepare('DELETE FROM events WHERE thread = ?').run(tid)
   db.prepare('DELETE FROM threads WHERE id = ?').run(tid)
   db.prepare(
-    'INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     tid,
     id('b', p.n),
@@ -589,6 +591,8 @@ function putThread(db, t, now) {
     t.settled ? now - t.settled : null,
     t.hidden ? now - t.hidden : null,
     t.startedBy ? id('c', t.startedBy) : null,
+    reply,
+    t.unread ? 0 : reply,
   )
   const ins = db.prepare('INSERT INTO events (thread, seq, ts, kind, data) VALUES (?, ?, ?, ?, ?)')
   events.forEach(({ ts, e }, i) => ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e)))

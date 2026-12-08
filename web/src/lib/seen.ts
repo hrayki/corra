@@ -1,35 +1,27 @@
 import { createSignal } from 'solid-js'
+import type { Thread } from '../proto/Thread'
+import { call } from './store'
 
-const KEY = 'corra:seen'
+try {
+  localStorage.removeItem('corra:seen')
+} catch {}
 
-function load(): Record<string, number> {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}')
-  } catch {
-    return {}
-  }
+const looking = () => document.visibilityState === 'visible' && document.hasFocus()
+const [isLooking, setLooking] = createSignal(looking())
+window.addEventListener('focus', () => setLooking(looking()))
+window.addEventListener('blur', () => setLooking(looking()))
+document.addEventListener('visibilitychange', () => setLooking(looking()))
+export { isLooking }
+
+export function unread(t: Pick<Thread, 'status' | 'last_reply_seq' | 'seen_seq'>) {
+  return t.status === 'idle' && t.last_reply_seq > t.seen_seq
 }
 
-const [seen, setSeen] = createSignal<Record<string, number>>(load())
-
-function save(next: Record<string, number>) {
-  setSeen(next)
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next))
-  } catch {}
+export function markSeen(t: Thread) {
+  if (t.seen_seq >= t.last_reply_seq) return
+  void call({ op: 'mark_seen', thread: t.id, seq: t.last_reply_seq }).catch(() => {})
 }
 
-export function markSeen(thread: string, seq: number) {
-  if (seen()[thread] !== seq) save({ ...seen(), [thread]: seq })
-}
-
-export function knowThreads(threads: { id: string; last_seq: number }[]) {
-  const cur = seen()
-  const fresh = threads.filter((t) => cur[t.id] === undefined)
-  if (fresh.length) save({ ...cur, ...Object.fromEntries(fresh.map((t) => [t.id, t.last_seq])) })
-}
-
-export function unread(t: { id: string; last_seq: number; status: string }) {
-  const at = seen()[t.id]
-  return t.status === 'idle' && at !== undefined && t.last_seq > at
+export function markUnread(t: Thread) {
+  return call({ op: 'mark_unread', thread: t.id })
 }
