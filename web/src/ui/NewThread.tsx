@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
@@ -11,7 +10,7 @@ import { InputBox, SendButton, SettingsPickers, UploadBar, useInput, useUpload }
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
 import { UploadCancelled, imageBlob, type Outgoing } from '../lib/upload'
-import { AgentIcon, Menu, ModalMono, type MenuItem } from './bits'
+import { AgentIcon, Menu, ProviderIcon, type MenuItem } from './bits'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import {
@@ -338,8 +337,9 @@ export function NewThread(props: { project?: string; machine?: string }) {
                     fallback={
                       <Show when={target()?.kind === 'project'}>
                         <span class="flex min-w-0 items-center gap-1 text-mute">
-                          <Dynamic
-                            component={(target() as Extract<Target, { kind: 'project' }>).project.provider === 'modal' ? ModalMono : Cloud}
+                          <ProviderIcon
+                            provider={(target() as Extract<Target, { kind: 'project' }>).project.provider}
+                            mono
                             size={14}
                             class="shrink-0"
                           />
@@ -350,7 +350,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
                   >
                     {(m) => (
                       <span class={`flex min-w-0 items-center gap-1 font-medium ${machineLook(m()).tone}`}>
-                        <Dynamic component={machineLook(m()).icon} size={14} class="shrink-0" />
+                        <ProviderIcon provider={m().provider} mono size={14} class="shrink-0" />
                         <span class="truncate">
                           {target()!.kind === 'machine' ? machineLook(m()).word : target()!.laptop ? m().name : machineLook(m()).word}
                         </span>

@@ -537,6 +537,8 @@ pub struct CredentialInfo {
     pub label: String,
     pub hint: String,
     pub set: bool,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -580,6 +582,11 @@ pub struct ProviderInfo {
     pub credentials: Vec<CredentialInfo>,
     pub kinds: Vec<KindInfo>,
     pub connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub keys_url: Option<String>,
+    #[serde(default)]
+    pub sleep_keeps_machine: bool,
 }
 
 pub const EXISTING_PROVIDER: &str = "existing";
@@ -597,6 +604,8 @@ impl ProviderInfo {
             credentials: vec![],
             kinds: vec![],
             connected: true,
+            keys_url: None,
+            sleep_keeps_machine: false,
         }
     }
 }

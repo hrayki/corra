@@ -1,0 +1,452 @@
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use async_trait::async_trait;
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use super::http::{env_map, optional_secret, secret, send, status_of};
+use super::{
+    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
+    ProviderStatus, RUNNER_ONCE_SCRIPT, dns_name, hub_tag,
+};
+use crate::hub::Hub;
+
+const API: &str = "https://api.daytona.com";
+const NAME: &str = "Daytona";
+const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32];
+const MEMORY_GB: &[u32] = &[2, 4, 8, 16, 32, 64];
+const LIFETIME_SECS: u64 = 24 * 3600;
+
+pub struct Daytona {
+    api: String,
+    poll: Duration,
+    wait_up_to: Duration,
+    building: tokio::sync::Mutex<()>,
+}
+
+impl Default for Daytona {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Daytona {
+    pub fn new() -> Self {
+        Self::with_api(API, Duration::from_secs(2), Duration::from_secs(50 * 60))
+    }
+
+    pub fn with_api(api: &str, poll: Duration, wait_up_to: Duration) -> Self {
+        Daytona {
+            api: api.trim_end_matches('/').to_string(),
+            poll,
+            wait_up_to,
+            building: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn base(&self, hub: &Hub) -> Result<String> {
+        Ok(optional_secret(hub, "daytona.api_url")?
+            .map(|u| u.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| self.api.clone()))
+    }
+
+    async fn call(
+        &self,
+        hub: &Hub,
+        method: Method,
+        url: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let key = secret(hub, "daytona.api_key")?;
+        let mut rb = hub.http.request(method, url).bearer_auth(key).query(query);
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        send(NAME, rb).await
+    }
+
+    async fn api(
+        &self,
+        hub: &Hub,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let url = format!("{}{path}", self.base(hub)?);
+        self.call(hub, method, &url, query, body).await
+    }
+
+    async fn wait_for(&self, hub: &Hub, id: &str, want: &str) -> Result<Value> {
+        let deadline = tokio::time::Instant::now() + self.wait_up_to;
+        loop {
+            let v = self
+                .api(
+                    hub,
+                    Method::GET,
+                    &format!("/sandboxes/{id}"),
+                    &[("wait", want.into()), ("timeout_ms", "60000".into())],
+                    None,
+                )
+                .await?;
+            let status = v["status"].as_str().unwrap_or_default();
+            if status == want {
+                return Ok(v);
+            }
+            if matches!(status, "failed" | "lost" | "deleting" | "deleted") {
+                bail!(
+                    "the Daytona sandbox is {status}{}",
+                    v["error"]
+                        .as_str()
+                        .map(|e| format!(": {e}"))
+                        .unwrap_or_default()
+                );
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("the Daytona sandbox didn't become {want} in time; it's {status}");
+            }
+            tokio::time::sleep(self.poll).await;
+        }
+    }
+
+    async fn start_runner(
+        &self,
+        hub: &Hub,
+        sandbox: &Value,
+        env: &[(String, String)],
+    ) -> Result<()> {
+        let id = sandbox["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Daytona sent a sandbox with no id"))?;
+        let proxy = sandbox["toolbox_proxy_url"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| anyhow!("Daytona sent a sandbox with no toolbox address"))?;
+        self.call(
+            hub,
+            Method::POST,
+            &toolbox_url(proxy, id, "/processes"),
+            &[],
+            Some(runner_process(env)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn boot(&self, hub: &Hub, id: &str, env: &[(String, String)]) -> Result<()> {
+        let sandbox = self.wait_for(hub, id, "running").await?;
+        self.start_runner(hub, &sandbox, env).await
+    }
+}
+
+pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value {
+    json!({
+        "name": dns_name(&req.name, 128),
+        "image": image,
+        "labels": { "corra-hub": hub_tag, "corra-machine": req.machine.to_string() },
+        "persistent": true,
+        "cores_max": (req.size.cpu.max(1) as f64 / 2.0).max(0.5),
+        "memory_max_mib": req.size.memory_gb.max(1) * 1024,
+        "lifecycle_policy": {
+            "timeout_seconds": LIFETIME_SECS,
+            "on_timeout": "stop",
+            "idle_expiry_seconds": -1,
+        },
+        "wait_seconds": 0,
+    })
+}
+
+pub fn image_request(dockerfile: &str) -> Value {
+    json!({
+        "name": format!("corra-base-{}", &crate::hub::hash_token(dockerfile)[..12]),
+        "dockerfile": dockerfile,
+    })
+}
+
+pub fn runner_process(env: &[(String, String)]) -> Value {
+    json!({
+        "kind": "exec",
+        "argv": ["bash", "-c", RUNNER_ONCE_SCRIPT],
+        "env": env_map(env),
+        "tag": "corra-runner",
+    })
+}
+
+pub fn toolbox_url(proxy: &str, id: &str, path: &str) -> String {
+    let proxy = proxy.trim_end_matches('/');
+    if proxy.rsplit('/').next() == Some(id) {
+        format!("{proxy}{path}")
+    } else {
+        format!("{proxy}/{id}{path}")
+    }
+}
+
+pub fn status_from(s: &str) -> ProviderStatus {
+    match s {
+        "queued" | "pending" | "assigned" | "booting" | "running" => ProviderStatus::Running,
+        "pausing" | "paused" | "stopping" | "stopped" => ProviderStatus::Stopped,
+        _ => ProviderStatus::Gone,
+    }
+}
+
+pub fn labelled(page: &Value, hub_tag: &str) -> Vec<String> {
+    page["sandboxes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["labels"]["corra-hub"] == hub_tag)
+        .filter(|s| !matches!(s["status"].as_str(), Some("deleting" | "deleted")))
+        .filter_map(|s| s["id"].as_str().map(String::from))
+        .collect()
+}
+
+pub fn check_api_url(u: &str) -> std::result::Result<(), &'static str> {
+    match url::Url::parse(u) {
+        Ok(p) if matches!(p.scheme(), "http" | "https") && p.host().is_some() => Ok(()),
+        _ => Err("give the address of a Daytona API, like https://api.daytona.com"),
+    }
+}
+
+#[async_trait]
+impl Provider for Daytona {
+    fn name(&self) -> &'static str {
+        "daytona"
+    }
+
+    fn describe(&self) -> Description {
+        Description {
+            label: "Daytona",
+            about: "Cloud microVMs built from corra's base image.",
+            keys_url: Some("https://app.daytona.com/dashboard/keys"),
+            credentials: &[
+                Credential {
+                    name: "daytona.api_key",
+                    label: "API key",
+                    hint: "A project key with write and delete on sandboxes and write on images.",
+                    optional: false,
+                    check: None,
+                },
+                Credential {
+                    name: "daytona.api_url",
+                    label: "API address",
+                    hint: "Optional. Leave unset for https://api.daytona.com.",
+                    optional: true,
+                    check: Some(check_api_url),
+                },
+            ],
+            kinds: vec![
+                Kind {
+                    name: "sandbox",
+                    label: "Sandbox",
+                    about: "A Linux microVM that boots with its CPU and memory limit.",
+                    sizes: &[],
+                    limits: Some(Limits {
+                        cpus: CPUS,
+                        memory_gb: MEMORY_GB,
+                    }),
+                    sleeps: "It's stopped, keeping its disk.",
+                    max_hours: Some(24),
+                    kvm: false,
+                }
+                .into(),
+            ],
+            listed: true,
+        }
+    }
+
+    fn creates_machines(&self) -> bool {
+        true
+    }
+
+    fn max_lifetime(&self) -> Option<Duration> {
+        Some(Duration::from_secs(LIFETIME_SECS))
+    }
+
+    async fn base_image(&self, hub: &Hub) -> Result<String> {
+        let key = format!(
+            "daytona.base_image:{}:{}",
+            self.base(hub)?,
+            crate::hub::hash_token(BASE_DOCKERFILE)
+        );
+        if let Some(id) = hub.db.kv_get(&key)? {
+            return Ok(id);
+        }
+        let _guard = self.building.lock().await;
+        if let Some(id) = hub.db.kv_get(&key)? {
+            return Ok(id);
+        }
+        let op = self
+            .api(
+                hub,
+                Method::POST,
+                "/images",
+                &[],
+                Some(image_request(BASE_DOCKERFILE)),
+            )
+            .await?;
+        let id = op["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Daytona sent no image id"))?
+            .to_string();
+        let deadline = tokio::time::Instant::now() + self.wait_up_to;
+        loop {
+            let v = self
+                .api(
+                    hub,
+                    Method::GET,
+                    &format!("/images/{id}"),
+                    &[("wait", "ready".into()), ("timeout_ms", "60000".into())],
+                    None,
+                )
+                .await?;
+            match v["status"].as_str().unwrap_or_default() {
+                "ready" => break,
+                "failed" => bail!(
+                    "Daytona couldn't build corra's base image: {}",
+                    v["error"].as_str().unwrap_or("no reason given")
+                ),
+                _ => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("Daytona took too long to build corra's base image");
+            }
+            tokio::time::sleep(self.poll).await;
+        }
+        hub.db.kv_set(&key, &id)?;
+        Ok(id)
+    }
+
+    async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
+        let image = self.base_image(hub).await?;
+        let op = self
+            .api(
+                hub,
+                Method::POST,
+                "/sandboxes",
+                &[],
+                Some(create_request(&image, &req, &hub_tag(hub))),
+            )
+            .await?;
+        let id = op["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Daytona sent no sandbox id"))?
+            .to_string();
+        if let Err(e) = self.boot(hub, &id, &req.env).await {
+            let _ = self.destroy(hub, &id).await;
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    fn sleeps(&self) -> bool {
+        true
+    }
+
+    fn sleep_keeps_machine(&self) -> bool {
+        true
+    }
+
+    async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
+        match self
+            .api(
+                hub,
+                Method::POST,
+                &format!("/sandboxes/{provider_ref}/stop"),
+                &[],
+                None,
+            )
+            .await
+        {
+            Err(e) if status_of(&e) == Some(409) => {}
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+        self.wait_for(hub, provider_ref, "stopped").await?;
+        Ok(provider_ref.to_string())
+    }
+
+    async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
+        self.api(
+            hub,
+            Method::POST,
+            &format!("/sandboxes/{sleep_ref}/start"),
+            &[],
+            None,
+        )
+        .await?;
+        self.boot(hub, sleep_ref, &req.env).await?;
+        Ok(sleep_ref.to_string())
+    }
+
+    async fn forget(&self, hub: &Hub, sleep_ref: &str) -> Result<()> {
+        self.destroy(hub, sleep_ref).await
+    }
+
+    async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
+        let tag = hub_tag(hub);
+        let labels = json!({ "corra-hub": tag }).to_string();
+        let mut out = vec![];
+        let mut cursor: Option<String> = None;
+        let mut path = "/sandboxes/search";
+        loop {
+            let mut q = vec![("limit", "200".to_string())];
+            if path == "/sandboxes/search" {
+                q.push(("labels", labels.clone()));
+            }
+            if let Some(c) = &cursor {
+                q.push(("cursor", c.clone()));
+            }
+            let page = match self.api(hub, Method::GET, path, &q, None).await {
+                Err(e) if status_of(&e) == Some(501) && path == "/sandboxes/search" => {
+                    path = "/sandboxes";
+                    cursor = None;
+                    continue;
+                }
+                r => r?,
+            };
+            out.extend(labelled(&page, &tag));
+            cursor = page["next_cursor"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(String::from);
+            if cursor.is_none() {
+                return Ok(out);
+            }
+        }
+    }
+
+    async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {
+        match self
+            .api(
+                hub,
+                Method::DELETE,
+                &format!("/sandboxes/{provider_ref}"),
+                &[],
+                None,
+            )
+            .await
+        {
+            Err(e) if status_of(&e) == Some(404) => Ok(()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    async fn status(&self, hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
+        match self
+            .api(
+                hub,
+                Method::GET,
+                &format!("/sandboxes/{provider_ref}"),
+                &[],
+                None,
+            )
+            .await
+        {
+            Err(e) if status_of(&e) == Some(404) => Ok(ProviderStatus::Gone),
+            Err(e) => Err(e),
+            Ok(v) => Ok(status_from(v["status"].as_str().unwrap_or_default())),
+        }
+    }
+}

@@ -1167,6 +1167,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             {
                 anyhow::bail!("a credential name may use letters, digits, '.', '_' and '-'");
             }
+            hub.providers.check_credential(name, &value)?;
             hub.secrets.set(name, value.trim())?;
             if name == "claude.token" {
                 hub.usage.reset(AgentKind::Claude);

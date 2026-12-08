@@ -68,12 +68,12 @@ const DAY = 24 * HOUR
 const id = (kind, n) => `5eed${kind}000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
 const MACHINES = [
-  { n: 1, name: 'corra-website-7f3a', provider: 'modal', status: 'connected', seen: 0 },
-  { n: 2, name: 'corra-api-91c2', provider: 'modal', status: 'asleep', seen: 5 * HOUR, sleep: true },
-  { n: 3, name: 'corra-docs-2d8e', provider: 'modal', status: 'creating', seen: null },
-  { n: 4, name: 'corra-infra-c40b', provider: 'modal', status: 'offline', seen: 3 * MIN },
-  { n: 5, name: 'corra-mobile-5e1f', provider: 'modal', status: 'failed', seen: null },
-  { n: 6, name: 'corra-legacy-8b07', provider: 'modal', status: 'destroying', seen: 2 * DAY },
+  { n: 1, name: 'corra-website-7f3a', provider: 'modal', kind: 'vm', status: 'connected', seen: 0 },
+  { n: 2, name: 'corra-api-91c2', provider: 'sprites', kind: 'sprite', status: 'asleep', seen: 5 * HOUR, sleep: true },
+  { n: 3, name: 'corra-docs-2d8e', provider: 'modal', kind: 'vm', status: 'creating', seen: null },
+  { n: 4, name: 'corra-infra-c40b', provider: 'daytona', kind: 'sandbox', status: 'offline', seen: 3 * MIN },
+  { n: 5, name: 'corra-mobile-5e1f', provider: 'e2b', kind: 'sandbox', status: 'failed', seen: null },
+  { n: 6, name: 'corra-legacy-8b07', provider: 'modal', kind: 'vm', status: 'destroying', seen: 2 * DAY },
   { n: 7, name: 'laptop', provider: 'existing', status: 'offline', seen: 2 * HOUR },
 ]
 
@@ -426,7 +426,7 @@ function machineRow(m, now, build) {
     m.status === 'creating' || m.status === 'failed'
       ? null
       : {
-          hostname: m.provider === 'existing' ? m.name : `modal-${m.n}`,
+          hostname: m.provider === 'existing' ? m.name : `${m.provider}-${m.n}`,
           os: 'Linux 6.12',
           cpus: 4,
           memory_mb: 8192,
@@ -453,7 +453,7 @@ function machineRow(m, now, build) {
     sleep_ref: m.sleep ? `im-seed-${m.n}` : null,
     created_at: m.status === 'creating' || m.status === 'failed' ? now - 2 * MIN : now - 3 * DAY,
     last_seen: m.seen === null ? null : now - m.seen,
-    kind: m.provider === 'existing' ? null : 'vm',
+    kind: m.kind ?? null,
   }
 }
 
@@ -687,6 +687,7 @@ function seed() {
   try {
     for (const p of PROJECTS) {
       const pid = id('b', p.n)
+      const m = MACHINES.find((x) => x.n === p.machine) ?? { provider: 'modal', kind: 'vm' }
       const clash = db.prepare('SELECT id FROM projects WHERE name = ? AND id != ?').get(p.name, pid)
       if (clash) throw new Error(`a project named ${p.name} already exists (${clash.id}); seed into a fresh dev hub`)
       db.prepare('DELETE FROM projects WHERE id = ?').run(pid)
@@ -697,12 +698,12 @@ function seed() {
         p.name,
         JSON.stringify(p.repos.map((r) => ({ name: r, github: `example/${r}` }))),
         p.paired ? id('a', p.machine) : null,
-        p.paired ? 'existing' : 'modal',
+        m.provider,
         p.paired ? 'existing' : '4x8',
         JSON.stringify(p.settings ?? {}),
         now - (30 - p.n) * DAY,
         p.trusted ? 1 : 0,
-        p.paired ? null : 'vm',
+        m.kind ?? null,
       )
     }
     const build = runnerBuild()

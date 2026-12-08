@@ -494,6 +494,7 @@ impl corra_hub::providers::Provider for FakeCloud {
         corra_hub::providers::Description {
             label: "FakeCloud",
             about: "",
+            keys_url: None,
             credentials: &[],
             kinds: vec![],
             listed: true,

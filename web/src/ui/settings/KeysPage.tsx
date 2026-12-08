@@ -7,7 +7,7 @@ import { providers } from '../../lib/catalog'
 import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
-import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, inputClass } from '../bits'
+import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, hasBrandIcon, inputClass } from '../bits'
 import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames, type Tone } from './shared'
 import { github, state } from '../../lib/store'
 import { now } from '../../lib/now'
@@ -62,7 +62,6 @@ export function KeysPage() {
       <Section title="Services">
         <Card>
           <GitHub />
-          <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
           <KeyRow
             name="exa.api_key"
             label="Exa"
@@ -80,6 +79,13 @@ export function KeysPage() {
           />
         </Card>
       </Section>
+      <Show when={cloudProviders().length}>
+        <Section title="Sandbox providers">
+          <Card>
+            <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
+          </Card>
+        </Section>
+      </Show>
       <EnvVars />
       <Show when={others().length}>
         <Section title="Other keys" hint="Saved earlier; nothing in corra reads them">
@@ -308,22 +314,26 @@ function ClaudeAgent() {
 
 function ProviderKeys(props: { p: ProviderInfo }) {
   const [open, setOpen] = createSignal(false)
-  const detail = () =>
-    props.p.name === 'modal' ? (
-      <>
-        Creates cloud VMs and containers. Token ID and secret from{' '}
-        <ExtLink href="https://modal.com/settings/tokens" label="Modal API Tokens" />.
-      </>
-    ) : (
-      props.p.about
-    )
+  const detail = () => (
+    <>
+      {props.p.about}
+      <Show when={props.p.keys_url}>
+        {(url) => (
+          <>
+            {' '}
+            Keys from <ExtLink href={url()} label={props.p.label} />.
+          </>
+        )}
+      </Show>
+    </>
+  )
   return (
     <>
       <Row
         wide
         icon={
           <IconBox>
-            <ProviderIcon provider={props.p.name} size={13} />
+            <ProviderIcon provider={props.p.name} size={hasBrandIcon(props.p.name) ? 13 : 16} />
           </IconBox>
         }
         title={

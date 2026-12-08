@@ -9,7 +9,7 @@ import { clock } from '../../lib/format'
 import { createPairingCode, machineWord, projectMachine, seenAgo, type PairingCode } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
-import { Btn, ProviderIcon } from '../bits'
+import { Btn, ProviderIcon, hasBrandIcon } from '../bits'
 import { RepoPicker } from '../RepoPicker'
 import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
 
@@ -185,7 +185,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
       <Row
         icon={
           <IconBox>
-            <ProviderIcon provider={m().provider} size={m().provider === 'modal' ? 13 : 16} />
+            <ProviderIcon provider={m().provider} size={hasBrandIcon(m().provider) ? 13 : 16} />
           </IconBox>
         }
         title={

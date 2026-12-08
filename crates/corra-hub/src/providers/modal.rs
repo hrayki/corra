@@ -152,16 +152,21 @@ impl Provider for Modal {
         Description {
             label: "Modal",
             about: "Cloud machines billed on the CPU and memory they use.",
+            keys_url: Some("https://modal.com/settings/tokens"),
             credentials: &[
                 Credential {
                     name: "modal.token_id",
                     label: "Token ID",
                     hint: "Modal, Settings, API Tokens.",
+                    optional: false,
+                    check: None,
                 },
                 Credential {
                     name: "modal.token_secret",
                     label: "Token secret",
                     hint: "The secret half of the same token.",
+                    optional: false,
+                    check: None,
                 },
             ],
             kinds: vec![

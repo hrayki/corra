@@ -71,6 +71,7 @@ mod all {
     mod restart;
     mod retention;
     mod runtime_context;
+    mod sandboxes;
     mod schema;
     mod secret;
     mod security;
