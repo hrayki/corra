@@ -1,10 +1,11 @@
-import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
 import Check from 'lucide-solid/icons/check'
 import Copy from 'lucide-solid/icons/copy'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { providers } from '../../lib/catalog'
 import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
+import type { AgentKind } from '../../proto/AgentKind'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
 import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, hasBrandIcon, inputClass } from '../bits'
@@ -13,9 +14,27 @@ import { github, state } from '../../lib/store'
 import { now } from '../../lib/now'
 import type { GithubSignIn } from '../../proto/GithubSignIn'
 
-const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token', 'exa.api_key'])
+const KNOWN = new Set([
+  'claude.token',
+  'anthropic.api_key',
+  'gemini.api_key',
+  'openai.api_key',
+  'codex.access_token',
+  'opencode.api_key',
+  'openrouter.api_key',
+  'github.token',
+  'exa.api_key',
+])
 
-const code = 'font-mono text-[12px]'
+const OPENCODE_KEYS: [string, string][] = [
+  ['opencode.api_key', 'Zen'],
+  ['openrouter.api_key', 'OpenRouter'],
+  ['anthropic.api_key', 'Anthropic'],
+  ['openai.api_key', 'OpenAI'],
+  ['gemini.api_key', 'Gemini'],
+]
+
+const code = 'font-mono text-[12px] whitespace-nowrap'
 
 function ExtLink(props: { href: string; label: string }) {
   return (
@@ -53,10 +72,12 @@ export function KeysPage() {
             hint={
               <>
                 Optional Gemini API key from <ExtLink href="https://aistudio.google.com/apikey" label="Google AI Studio" />. Without it,
-                each machine signs in with Google.
+                each machine signs in with Google. OpenCode uses it too.
               </>
             }
           />
+          <CodexAgent />
+          <OpencodeAgent />
         </Card>
       </Section>
       <Section title="Services">
@@ -251,28 +272,30 @@ function expiresIn(ms: number): string {
   return `Code expires in ${min} min`
 }
 
-function ClaudeAgent() {
+function AgentKeys(props: {
+  agent: AgentKind
+  title: string
+  status: { tone: Tone; text: string }
+  detail: JSX.Element
+  children: JSX.Element
+}) {
   const [open, setOpen] = createSignal(false)
-  const hasSub = () => hasSecret('claude.token')
-  const hasApi = () => hasSecret('anthropic.api_key')
-  const connected = () => hasSub() || hasApi()
-  const status = () => (hasSub() ? 'Subscription' : hasApi() ? 'API key' : 'Not set')
   return (
     <>
       <Row
         wide
         icon={
           <IconBox>
-            <AgentIcon agent="claude" size={16} />
+            <AgentIcon agent={props.agent} size={16} />
           </IconBox>
         }
         title={
           <>
-            Claude Code
-            <Dot tone={connected() ? 'ok' : 'off'} text={status()} />
+            {props.title}
+            <Dot tone={props.status.tone} text={props.status.text} />
           </>
         }
-        detail="Runs Claude threads on cloud machines. Use either a subscription token or an API key."
+        detail={props.detail}
       >
         <Btn
           small
@@ -284,31 +307,138 @@ function ClaudeAgent() {
           <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
         </Btn>
       </Row>
-      <Show when={open()}>
-        <KeyRow
-          inset
-          indent
-          name="claude.token"
-          label="Subscription token"
-          hint={
-            <>
-              Run <code class={code}>claude setup-token</code> on your computer and paste the token. Used before an API key.
-            </>
-          }
-        />
-        <KeyRow
-          inset
-          indent
-          name="anthropic.api_key"
-          label="Anthropic API key"
-          hint={
-            <>
-              Pay-as-you-go alternative from <ExtLink href="https://console.anthropic.com/settings/keys" label="Anthropic Console" />.
-            </>
-          }
-        />
-      </Show>
+      <Show when={open()}>{props.children}</Show>
     </>
+  )
+}
+
+function ClaudeAgent() {
+  const status = (): { tone: Tone; text: string } =>
+    hasSecret('claude.token')
+      ? { tone: 'ok', text: 'Subscription' }
+      : hasSecret('anthropic.api_key')
+        ? { tone: 'ok', text: 'API key' }
+        : { tone: 'off', text: 'Not set' }
+  return (
+    <AgentKeys
+      agent="claude"
+      title="Claude Code"
+      status={status()}
+      detail="Runs Claude threads on cloud machines. Use either a subscription token or an API key."
+    >
+      <KeyRow
+        inset
+        indent
+        name="claude.token"
+        label="Subscription token"
+        hint={
+          <>
+            Run <code class={code}>claude setup-token</code> on your computer and paste the token. Used before an API key.
+          </>
+        }
+      />
+      <KeyRow
+        inset
+        indent
+        name="anthropic.api_key"
+        label="Anthropic API key"
+        hint={
+          <>
+            Pay-as-you-go alternative from <ExtLink href="https://console.anthropic.com/settings/keys" label="Anthropic Console" />.
+            OpenCode uses it too.
+          </>
+        }
+      />
+    </AgentKeys>
+  )
+}
+
+function CodexAgent() {
+  const status = (): { tone: Tone; text: string } =>
+    hasSecret('codex.access_token')
+      ? { tone: 'ok', text: 'Access token' }
+      : hasSecret('openai.api_key')
+        ? { tone: 'ok', text: 'API key' }
+        : { tone: 'off', text: 'Machine sign-in' }
+  return (
+    <AgentKeys
+      agent="codex"
+      title="Codex"
+      status={status()}
+      detail={
+        <>
+          Uses an OpenAI API key or a Codex access token. Without either, each machine signs in with{' '}
+          <code class={code}>codex login --device-auth</code>.
+        </>
+      }
+    >
+      <KeyRow
+        inset
+        indent
+        name="openai.api_key"
+        label="OpenAI API key"
+        hint={
+          <>
+            From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. OpenCode uses it too.
+          </>
+        }
+      />
+      <KeyRow
+        inset
+        indent
+        name="codex.access_token"
+        label="Codex access token"
+        hint={
+          <>
+            For ChatGPT Business and Enterprise plans, from{' '}
+            <ExtLink href="https://learn.chatgpt.com/docs/enterprise/access-tokens" label="Access tokens" />. Used before an API key.
+          </>
+        }
+      />
+    </AgentKeys>
+  )
+}
+
+function OpencodeAgent() {
+  const status = (): { tone: Tone; text: string } => {
+    const named = OPENCODE_KEYS.filter(([k]) => hasSecret(k)).map(([, label]) => label)
+    return named.length ? { tone: 'ok', text: named.join(', ') } : { tone: 'off', text: 'Free models' }
+  }
+  return (
+    <AgentKeys
+      agent="opencode"
+      title="OpenCode"
+      status={status()}
+      detail={
+        <>
+          Uses the Anthropic, OpenAI and Gemini keys here, and its own. With none, it runs free models, or each machine signs in with{' '}
+          <code class={code}>opencode auth login</code>.
+        </>
+      }
+    >
+      <KeyRow
+        inset
+        indent
+        name="opencode.api_key"
+        label="OpenCode Zen API key"
+        hint={
+          <>
+            From <ExtLink href="https://opencode.ai/auth" label="OpenCode Zen" />, for its paid models.
+          </>
+        }
+      />
+      <KeyRow
+        inset
+        indent
+        name="openrouter.api_key"
+        label="OpenRouter API key"
+        hint={
+          <>
+            From <ExtLink href="https://openrouter.ai/settings/keys" label="OpenRouter" />.
+          </>
+        }
+      />
+    </AgentKeys>
   )
 }
 
