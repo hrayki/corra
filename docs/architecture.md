@@ -41,9 +41,9 @@ an app shows the thread or a question waits, the hub puts it to sleep. The next 
 was; running programs aren't kept, except on E2B, which pauses a machine with its memory. A machine that dies comes back
 with the next message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its
 connection waits for it; after ten minutes, or once its provider says it's gone, it counts as dead. Delete machine on
-the project page or in Settings deletes the machine and its disk. Empty projects stay in the sidebar. Once a day the
-runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine on its providers that
-it doesn't know.
+the project page or in Settings deletes the machine and its disk. The sidebar shows a project or a paired computer only
+while it has threads; New thread starts one on any of them. Once a day the runner updates the harnesses it installed
+itself. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.
@@ -155,10 +155,12 @@ The app starts it with the model, effort and permission mode last picked for its
 device; the hub keeps one pick per harness and sends changes to every open app. A model or mode the harness doesn't
 offer falls back to the harness's default. A thread started by an agent gets the pick's model and effort but never its
 permission mode. The composer accepts arbitrary file attachments, and local images referenced by an agent render inline
-in thread markdown. Attachments, screenshots included, upload over HTTP to the thread's machine, waking it if needed,
-before the message goes; the message carries only their paths, and the runner turns an uploaded image back into an image
-for the agent, then deletes the uploaded file. Other attachments stay in `~/.corra/uploads/<thread>` until the thread is
-deleted. A paired computer's own threads, sent over its local socket, still carry images in the message.
+in thread markdown. Typing, or pasting with Ctrl+V, Cmd+V or Shift+Insert, while no field, terminal, menu or dialog has
+focus goes to the composer. Paste follows the shortcut rather than the paste event, because a middle click on Linux also
+pastes the selected text. Attachments, screenshots included, upload over HTTP to the thread's machine, waking it if
+needed, before the message goes; the message carries only their paths, and the runner turns an uploaded image back into
+an image for the agent, then deletes the uploaded file. Other attachments stay in `~/.corra/uploads/<thread>` until the
+thread is deleted. A paired computer's own threads, sent over its local socket, still carry images in the message.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:
@@ -217,6 +219,10 @@ Safari says it's a Mac.
 A thread shows Done in the sidebar once a turn finishes with a reply I haven't seen. The hub keeps what I've seen, so
 looking at the thread in any app clears it everywhere. Compaction the hub starts, checkpoints and stopped or failed
 turns don't count as replies.
+
+The sidebar lists pinned threads, then each project or computer with the newest message I sent in any of its threads
+first, and its threads in that same order. The hub times only messages sent from the app, not ones an agent or the hub
+sends; a thread with none counts from when it started.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 

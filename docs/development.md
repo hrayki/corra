@@ -17,6 +17,8 @@ Before pushing, run what CI runs, and format:
     cd desktop && ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm build && pnpm test && pnpm format
     cd helpers/modal && go vet ./... && go test ./...
 
+The app's tests drive Chromium through Playwright; install it once with `cd web && pnpm exec playwright install chromium`.
+
 For a local hub:
 
 - `CORRA_DEV_NO_AUTH` skips signing in. It only works on a loopback address.
@@ -40,6 +42,9 @@ out.
 routes like `'#/'`, `settings` or `t/ID` (`scripts/dev-hub routes` lists the seeded ones), and `--app URL` with
 `--key-file FILE` for another hub. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded
 machines back.
+
+The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
+`relative`, so absolutely positioned children such as `sr-only` labels stay inside it.
 
 ## Recordings
 

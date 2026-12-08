@@ -29,9 +29,9 @@ import { toggleSidebar } from '../lib/layout'
 import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
-import { lastSentBy } from '../lib/order'
+import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
-import { isPersonalMachine, machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
+import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
 import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
 
 const FOLDED = 'corra:sidebar-folded'
@@ -93,67 +93,33 @@ export function Sidebar() {
   const workersOf = (t: Thread) => nest().workers.get(t.id) ?? []
   const swarmShown = (t: Thread) => !!swarmsOpen()[t.id] || workersOf(t).some((w) => w.id === current())
   const groups = createMemo(() => {
-    const byProject = new Map<string, Thread[]>()
-    const byMachine = new Map<string, Thread[]>()
+    const byKey = new Map<string, Thread[]>()
     for (const t of threads()) {
       if (t.pinned_at || t.settled_at || nest().nested.has(t.id)) continue
-      const pm = personalMachineOf(t)
-      if (pm) {
-        const list = byMachine.get(pm.id)
-        if (list) list.push(t)
-        else byMachine.set(pm.id, [t])
-      } else {
-        const name = projectName(t)
-        const list = byProject.get(name)
-        if (list) list.push(t)
-        else byProject.set(name, [t])
-      }
-    }
-    if (!q().trim()) {
-      for (const m of Object.values(state.machines)) {
-        if (isPersonalMachine(m) && m.status === 'connected' && !byMachine.has(m.id)) {
-          byMachine.set(m.id, [])
-        }
-      }
+      const key = groupKeyOf(t)
+      const list = byKey.get(key)
+      if (list) list.push(t)
+      else byKey.set(key, [t])
     }
     const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
     const keep = (t: Thread) => own(t) || workersOf(t).some(own)
-    const flagOf = (open: Thread[]) => mostUrgent(open.flatMap((t) => [t, ...workersOf(t)]).map(shown))
-    const projectGroups = [...byProject.entries()].map(([name, open]) => {
-      open.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
-      return {
-        key: `project:${name}`,
-        foldKey: name,
-        kind: 'project' as const,
-        name,
-        machineId: undefined as string | undefined,
-        keep,
-        flag: flagOf(open),
-        open,
-        hasCurrent: open.some((t) => t.id === current() || workersOf(t).some((w) => w.id === current())),
-      }
-    })
-    const machineGroups = [...byMachine.entries()]
-      .map(([id, open]) => {
-        const m = state.machines[id]
-        if (!m) return undefined
-        open.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
+    return [...byKey.entries()]
+      .map(([key, open]) => {
+        open.sort(newestSentFirst(state.sent))
+        const pm = personalMachineOf(open[0])
         return {
-          key: `machine:${id}`,
-          foldKey: `machine:${id}`,
-          kind: 'machine' as const,
-          name: m.name,
-          machineId: id,
+          key,
+          foldKey: pm ? key : projectName(open[0]),
+          kind: pm ? ('machine' as const) : ('project' as const),
+          name: pm ? pm.name : projectName(open[0]),
+          machineId: pm?.id,
           keep,
-          flag: open.length ? flagOf(open) : undefined,
+          flag: mostUrgent(open.flatMap((t) => [t, ...workersOf(t)]).map(shown)),
           open,
           hasCurrent: open.some((t) => t.id === current() || workersOf(t).some((w) => w.id === current())),
         }
       })
-      .filter((x): x is NonNullable<typeof x> => !!x)
-    return [...projectGroups, ...machineGroups].sort(
-      (a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name),
-    )
+      .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
   })
   const settled = createMemo(() =>
     threads()
@@ -216,7 +182,7 @@ export function Sidebar() {
         </div>
       </div>
       <nav
-        class="min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
+        class="relative min-h-0 space-y-2 overflow-y-auto px-2.5 pt-1 pb-4"
         classList={{ 'flex-1': !settledOpen(), 'shrink grow-0': settledOpen() }}
       >
         <Show when={pinned().length}>
@@ -252,16 +218,7 @@ export function Sidebar() {
                 side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={g.kind === 'machine'} />}</Show>}
               >
                 <Show when={open()}>
-                  <For
-                    each={listed()}
-                    fallback={
-                      <Show when={g.kind === 'machine'}>
-                        <a href={newHref()} class="block px-3 py-2 text-[12.5px] text-faint hover:bg-ink/[0.03] hover:text-ink">
-                          Start a thread in any folder…
-                        </a>
-                      </Show>
-                    }
-                  >
+                  <For each={listed()}>
                     {(t) => (
                       <Show
                         when={workersOf(t).length > 0}
@@ -320,19 +277,21 @@ export function Sidebar() {
           </div>
         </div>
       </Show>
-      <div class="flex h-[52px] shrink-0 items-center gap-1 border-t border-line px-2.5">
-        <button
-          class={`${headBtn} max-md:hidden`}
-          aria-label="Hide the sidebar"
-          title="Hide the sidebar (Ctrl+B)"
-          onClick={() => toggleSidebar(true)}
-        >
-          <PanelLeftClose size={17} />
-        </button>
-        <div class="flex flex-1 justify-center">
+      <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-line px-2.5">
+        <div class="flex">
+          <button
+            class={`${headBtn} max-md:hidden`}
+            aria-label="Hide the sidebar"
+            title="Hide the sidebar (Ctrl+B)"
+            onClick={() => toggleSidebar(true)}
+          >
+            <PanelLeftClose size={17} />
+          </button>
+        </div>
+        <div class="flex">
           <Show when={settled().length}>
             <button
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-mute hover:bg-ink/[0.06] hover:text-ink"
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-mute hover:bg-ink/[0.06] hover:text-ink"
               classList={{ 'bg-ink/[0.07] text-ink': settledOpen() }}
               aria-expanded={settledOpen()}
               onClick={() => setSettledOpen(!settledOpen())}
@@ -342,17 +301,19 @@ export function Sidebar() {
             </button>
           </Show>
         </div>
-        <UpdateButton />
-        <HubBadge />
-        <a
-          href="#/settings"
-          aria-label="Settings"
-          title="Settings"
-          class={headBtn}
-          classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'settings' }}
-        >
-          <Settings size={17} />
-        </a>
+        <div class="flex items-center justify-end gap-1">
+          <UpdateButton />
+          <HubBadge />
+          <a
+            href="#/settings"
+            aria-label="Settings"
+            title="Settings"
+            class={headBtn}
+            classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'settings' }}
+          >
+            <Settings size={17} />
+          </a>
+        </div>
       </div>
     </aside>
   )
