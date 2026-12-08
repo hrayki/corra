@@ -55,6 +55,7 @@ mod all {
     mod follow;
     mod fresh_machines;
     mod github_signin;
+    mod github_tools;
     mod history;
     mod kinds;
     mod kit;
@@ -76,6 +77,7 @@ mod all {
     mod secret;
     mod security;
     mod seen;
+    mod settle;
     mod signin;
     mod status;
     mod strays;

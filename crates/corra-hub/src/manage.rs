@@ -141,6 +141,12 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
             &["thread"],
         ),
         tool(
+            "threads.settle",
+            "Settle a thread, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one.",
+            json!({ "thread": thread, "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." } }),
+            &["thread"],
+        ),
+        tool(
             "threads.move",
             "Move an idle thread to another machine, with its conversation and uncommitted work.",
             json!({ "thread": thread, "to": { "type": "string", "description": "A machine's name. Leave out for the project's own remote machine." } }),
@@ -213,6 +219,7 @@ const MANAGE_ACTIONS: &[&str] = &[
     "threads.send",
     "threads.stop",
     "threads.follow",
+    "threads.settle",
     "threads.move",
     "projects.list",
     "projects.create",
@@ -405,6 +412,38 @@ pub fn follow_thread(
     }
 }
 
+pub async fn settle_thread(
+    hub: &HubRef,
+    caller: &Thread,
+    key: &str,
+    settled: bool,
+    project: Option<ProjectId>,
+) -> Result<Value> {
+    let t = find_thread_scoped(hub, key, project)?;
+    if t.id == caller.id {
+        bail!("that's this thread");
+    }
+    if t.hidden_at.is_some() {
+        bail!("that thread is in the trash");
+    }
+    if settled && hub.follower(t.id) == Some(caller.id) {
+        hub.set_follower(t.id, None);
+    }
+    exec_call(
+        hub,
+        AppCall::UpdateThread {
+            thread: t.id,
+            title: None,
+            pinned: None,
+            settled: Some(settled),
+            hidden: None,
+            settings: None,
+        },
+    )
+    .await?;
+    Ok(json!({ "thread": t.id, "title": t.title, "settled": settled }))
+}
+
 pub async fn send_thread(
     hub: &HubRef,
     caller: &Thread,
@@ -570,6 +609,16 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             .await
         }
         "threads.stop" => stop_thread(hub, caller, &text(&input, "thread")?, None).await,
+        "threads.settle" => {
+            settle_thread(
+                hub,
+                caller,
+                &text(&input, "thread")?,
+                input["settled"].as_bool().unwrap_or(true),
+                None,
+            )
+            .await
+        }
         "threads.move" => {
             let t = find_thread(hub, &text(&input, "thread")?)?;
             let machine = match input["to"].as_str() {
