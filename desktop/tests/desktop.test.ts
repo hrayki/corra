@@ -140,14 +140,18 @@ test("chromium flags add wayland and autoscroll without dropping switches given 
     kind: "navigate",
     hash: "#/t/thread-9",
   });
-  assert.deepEqual(
-    parseCorraUrl("corra://pair?hub=https%3A%2F%2Fhub.test&code=ABCD1234"),
-    {
-      kind: "pair",
-      hub: "https://hub.test",
-      code: "ABCD1234",
-    },
-  );
+});
+
+test("a corra://pair link only focuses the window and never pairs", () => {
+  const link = "corra://pair?hub=https%3A%2F%2Fevil.test&code=ABCD1234";
+  assert.deepEqual(parseCorraUrl(link), { kind: "focus" });
+  assert.deepEqual(parseCliTrigger(["corra-desktop", link]), {
+    kind: "focus",
+  });
+  assert.deepEqual(parseCorraUrl("corra://settings"), {
+    kind: "navigate",
+    hash: "#/settings",
+  });
 });
 
 test("config store manages multiple hubs with isolated partitions and secret box falls back cleanly", () => {
