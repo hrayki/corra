@@ -352,7 +352,11 @@ impl Provider for E2b {
             )
             .await
         {
-            Err(e) if status_of(&e) == Some(409) => {}
+            Err(e) if status_of(&e) == Some(409) => {
+                if self.status(hub, provider_ref).await? != ProviderStatus::Stopped {
+                    return Err(e);
+                }
+            }
             Err(e) => return Err(e),
             Ok(_) => {}
         }

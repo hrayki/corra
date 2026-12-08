@@ -754,6 +754,28 @@ async fn an_e2b_team_on_a_shorter_plan_gets_its_longest_sandbox() {
 }
 
 #[tokio::test]
+async fn an_e2b_sandbox_that_refuses_to_pause_is_not_taken_as_asleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let (url, log) = fake(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/sandboxes/isb1/pause") => status(
+            409,
+            json!({ "code": 409, "message": "Sandbox 'isb1' was resumed while it was being paused, please retry" }),
+        ),
+        ("GET", "/sandboxes/isb1") => ok(json!({ "sandboxID": "isb1", "state": "running" })),
+        _ => status(500, json!({ "code": 500, "message": r.line() })),
+    })
+    .await;
+    let p = E2b::with_api(&url, &url);
+    let err = p.sleep(&hub, "isb1").await.unwrap_err().to_string();
+    assert!(err.contains("resumed while it was being paused"), "{err}");
+    assert_eq!(
+        lines(&take(&log)),
+        ["POST /sandboxes/isb1/pause", "GET /sandboxes/isb1"]
+    );
+}
+
+#[tokio::test]
 async fn an_e2b_runner_that_fails_to_start_takes_its_sandbox_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(
