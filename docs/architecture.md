@@ -195,9 +195,11 @@ last commit, so the coordinator's working copy stays as it was. A worker can ins
 or share the coordinator's folder for read-only work. The hub keeps each swarm, its workers, their batches and how each
 worker's last turn ended in its database, and wakes the coordinator once when a whole batch has ended, early when a
 worker in it fails, or after every worker with `wake: each`. A worker that starts a new turn after its batch has
-reported is a batch of its own. `swarm.finish` stops the workers, settles their threads, which deletes fresh machines,
-and removes the worktrees. Branches stay unless it's asked to delete them, and a worktree with uncommitted changes
-keeps the swarm open unless it's forced. A worker can't start a swarm of its own.
+reported is a batch of its own. The hub's own compaction of an idle worker doesn't count as a worker's turn, and while a
+swarm is open its workers' finished turns don't notify you; the coordinator's does. `swarm.finish` stops the workers,
+settles their threads, which deletes fresh machines, and removes the worktrees. Branches stay unless it's asked to
+delete them, and a worktree with uncommitted changes keeps the swarm open unless it's forced. A worker can't start a
+swarm of its own.
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.
