@@ -13,6 +13,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "threads.send",
     "threads.stop",
     "threads.follow",
+    "threads.settle",
     "swarm.spawn",
     "swarm.status",
     "swarm.send",
@@ -32,6 +33,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "github.pr.merge",
     "github.checks",
     "github.run.logs",
+    "github.run.rerun",
     "github.issue.list",
     "github.issue.view",
     "github.issue.create",
@@ -108,6 +110,15 @@ fn all_defs() -> Vec<ToolDef> {
             json!({
                 "thread": thread,
                 "follow": { "type": "boolean", "description": "False to stop following. Defaults to true." }
+            }),
+            &["thread"],
+        ),
+        tool(
+            "threads.settle",
+            "Settle a thread in this project, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one.",
+            json!({
+                "thread": thread,
+                "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." }
             }),
             &["thread"],
         ),
@@ -285,6 +296,16 @@ fn all_defs() -> Vec<ToolDef> {
                 "repo": repo,
                 "run_id": { "type": "integer" },
                 "all": { "type": "boolean", "description": "Include jobs that didn't fail." }
+            }),
+            &["run_id"],
+        ),
+        tool(
+            "github.run.rerun",
+            "Re-run a GitHub Actions workflow run. Get run_id from github.checks.",
+            json!({
+                "repo": repo,
+                "run_id": { "type": "integer" },
+                "failed_only": { "type": "boolean", "description": "False to re-run all jobs in the run. Defaults to true (failed jobs only)." }
             }),
             &["run_id"],
         ),
@@ -670,6 +691,16 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             input["follow"].as_bool().unwrap_or(true),
             Some(p.id),
         ),
+        "threads.settle" => {
+            crate::manage::settle_thread(
+                hub,
+                t,
+                &req_str("thread")?,
+                input["settled"].as_bool().unwrap_or(true),
+                Some(p.id),
+            )
+            .await
+        }
         "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input),
         "reminders.list" => Ok(serde_json::to_value(crate::reminders::list(hub, t.id)?)?),
         "reminders.cancel" => {

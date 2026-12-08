@@ -281,6 +281,19 @@ fn pr_brief(p: &Value) -> Value {
     })
 }
 
+fn review_comment(c: &Value) -> Value {
+    let line = if c["line"].is_null() {
+        &c["original_line"]
+    } else {
+        &c["line"]
+    };
+    let mut out = json!({ "id": c["id"], "by": c["user"]["login"], "path": c["path"], "line": line, "body": c["body"] });
+    if !c["in_reply_to_id"].is_null() {
+        out["in_reply_to_id"] = c["in_reply_to_id"].clone();
+    }
+    out
+}
+
 fn num(input: &Value, key: &str) -> Result<u64> {
     input[key]
         .as_u64()
@@ -324,6 +337,10 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                 .get(&format!("/issues/{n}/comments?per_page=50"))
                 .await
                 .unwrap_or(json!([]));
+            let review_comments = gh
+                .get(&format!("/pulls/{n}/comments?per_page=50"))
+                .await
+                .unwrap_or(json!([]));
             let mut out = pr_brief(&p);
             out["body"] = p["body"].clone();
             out["mergeable"] = p["mergeable"].clone();
@@ -341,6 +358,12 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                 .as_array()
                 .map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"], "at": c["created_at"] })).collect::<Vec<_>>())
                 .unwrap_or_default());
+            out["review_comments"] = json!(
+                review_comments
+                    .as_array()
+                    .map(|a| a.iter().map(review_comment).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            );
             Ok(out)
         }
         "github.pr.create" => {
@@ -449,6 +472,18 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                 );
             }
             Ok(json!(out))
+        }
+        "github.run.rerun" => {
+            let run = num(input, "run_id")?;
+            let failed_only = input["failed_only"].as_bool().unwrap_or(true);
+            let what = if failed_only {
+                "rerun-failed-jobs"
+            } else {
+                "rerun"
+            };
+            gh.post(&format!("/actions/runs/{run}/{what}"), json!({}))
+                .await?;
+            Ok(json!({ "ok": true, "run_id": run, "failed_only": failed_only }))
         }
         "github.issue.list" => {
             let state = input["state"].as_str().unwrap_or("open");
