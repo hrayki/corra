@@ -148,9 +148,9 @@ pub fn service_failure(events: &str) -> Option<String> {
 
 pub fn status_from(s: &str) -> ProviderStatus {
     match s {
-        "running" => ProviderStatus::Running,
-        "warm" | "cold" | "suspended" => ProviderStatus::Stopped,
-        _ => ProviderStatus::Gone,
+        "running" | "starting" | "provisioning" | "waking" => ProviderStatus::Running,
+        "deleting" | "deleted" | "destroyed" => ProviderStatus::Gone,
+        _ => ProviderStatus::Stopped,
     }
 }
 

@@ -266,6 +266,47 @@ async fn a_sprite_whose_runner_dies_at_once_is_deleted() {
 }
 
 #[tokio::test]
+async fn only_a_missing_or_deleting_sprite_counts_as_gone() {
+    use corra_hub::providers::sprites::status_from;
+    for (s, want) in [
+        ("running", ProviderStatus::Running),
+        ("starting", ProviderStatus::Running),
+        ("provisioning", ProviderStatus::Running),
+        ("waking", ProviderStatus::Running),
+        ("warm", ProviderStatus::Stopped),
+        ("cold", ProviderStatus::Stopped),
+        ("suspended", ProviderStatus::Stopped),
+        ("error", ProviderStatus::Stopped),
+        ("something_new", ProviderStatus::Stopped),
+        ("", ProviderStatus::Stopped),
+        ("deleting", ProviderStatus::Gone),
+        ("deleted", ProviderStatus::Gone),
+        ("destroyed", ProviderStatus::Gone),
+    ] {
+        assert_eq!(status_from(s), want, "{s:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]);
+    let (url, _log) = fake(|r| match r.path.as_str() {
+        "/v1/sprites/broken" => ok(json!({ "name": "broken", "status": "error" })),
+        "/v1/sprites/going" => ok(json!({ "name": "going", "status": "deleting" })),
+        _ => status(404, json!({ "error": "sprite not found" })),
+    })
+    .await;
+    let p = Sprites::with_api(&url, Duration::from_millis(5));
+    assert_eq!(
+        p.status(&hub, "broken").await.unwrap(),
+        ProviderStatus::Stopped
+    );
+    assert_eq!(p.status(&hub, "going").await.unwrap(), ProviderStatus::Gone);
+    assert_eq!(
+        p.status(&hub, "missing").await.unwrap(),
+        ProviderStatus::Gone
+    );
+}
+
+#[tokio::test]
 async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("sprites.token", "fm2_abc")]);
