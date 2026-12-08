@@ -46,6 +46,10 @@ machines back.
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
 `relative`, so absolutely positioned children such as `sr-only` labels stay inside it.
 
+The runner makes its HTTP clients in crates/corra-runner/src/tls.rs: hub_http_client for the hub,
+third_party_http_builder for anything else. Clippy refuses reqwest::Client::new and its relatives anywhere else in the
+runner.
+
 ## Recordings
 
 While `~/.corra/recordings/` exists on a machine, the runner records each Claude Code process it starts there: the app's
