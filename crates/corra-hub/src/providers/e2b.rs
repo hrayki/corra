@@ -6,7 +6,9 @@ use base64::Engine;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::http::{api_error, code_of, env_map, optional_secret, secret, send, status_of};
+use super::http::{
+    ApiError, api_error, code_of, env_map, optional_secret, secret, send, status_of,
+};
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
     hub_tag, with_sandbox_env,
@@ -65,6 +67,27 @@ impl E2b {
             rb = rb.json(&b);
         }
         send(NAME, rb).await
+    }
+
+    async fn post_for_longest(
+        &self,
+        hub: &Hub,
+        path: &str,
+        body: impl Fn(u64) -> Value,
+    ) -> Result<Value> {
+        match self
+            .call(hub, Method::POST, path, Some(body(LIFETIME_SECS)))
+            .await
+        {
+            Err(e) => match plan_hours(&e) {
+                Some(hours) => {
+                    self.call(hub, Method::POST, path, Some(body(hours * 3600)))
+                        .await
+                }
+                None => Err(e),
+            },
+            ok => ok,
+        }
     }
 
     fn envd_url(&self, sandbox: &Value) -> String {
@@ -139,10 +162,21 @@ impl E2b {
     }
 }
 
-pub fn create_request(template: &str, req: &CreateRequest, hub_tag: &str) -> Value {
+pub fn plan_hours(e: &anyhow::Error) -> Option<u64> {
+    let a = e.downcast_ref::<ApiError>().filter(|a| a.status == 400)?;
+    let rest = a.message.strip_prefix("Timeout cannot be greater than ")?;
+    rest.strip_suffix(" hours")
+        .or_else(|| rest.strip_suffix(" hour"))?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|h| *h > 0 && *h * 3600 < LIFETIME_SECS)
+}
+
+pub fn create_request(template: &str, req: &CreateRequest, hub_tag: &str, timeout: u64) -> Value {
     json!({
         "templateID": template,
-        "timeout": LIFETIME_SECS,
+        "timeout": timeout,
         "autoPause": true,
         "metadata": { "corra-hub": hub_tag, "corra-machine": req.machine.to_string() },
         "envVars": env_map(&with_sandbox_env(&req.env)),
@@ -283,13 +317,11 @@ impl Provider for E2b {
 
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
         let template = optional_secret(hub, "e2b.template")?.unwrap_or(DEFAULT_TEMPLATE.into());
+        let tag = hub_tag(hub);
         let sandbox = self
-            .call(
-                hub,
-                Method::POST,
-                "/v2/sandboxes",
-                Some(create_request(&template, &req, &hub_tag(hub))),
-            )
+            .post_for_longest(hub, "/v2/sandboxes", |timeout| {
+                create_request(&template, &req, &tag, timeout)
+            })
             .await?;
         match self.boot(hub, &sandbox).await {
             Ok(id) => Ok(id),
@@ -330,23 +362,17 @@ impl Provider for E2b {
     async fn wake(&self, hub: &Hub, sleep_ref: &str, _req: CreateRequest) -> Result<String> {
         let path = format!("/v2/sandboxes/{sleep_ref}/connect");
         let sandbox = match self
-            .call(
-                hub,
-                Method::POST,
-                &path,
-                Some(json!({ "timeout": LIFETIME_SECS })),
-            )
+            .post_for_longest(hub, &path, |timeout| json!({ "timeout": timeout }))
             .await
         {
             Err(e)
                 if status_of(&e) == Some(409)
                     && code_of(&e) == Some("sandbox_snapshot_guest_agent_unresponsive") =>
             {
-                self.call(
+                self.post_for_longest(
                     hub,
-                    Method::POST,
                     &path,
-                    Some(json!({ "timeout": LIFETIME_SECS, "memory": false })),
+                    |timeout| json!({ "timeout": timeout, "memory": false }),
                 )
                 .await?
             }
