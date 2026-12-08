@@ -162,6 +162,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
     let mut unmatched: Vec<Value> = vec![];
     let mut ids = Ids(HashMap::new());
     let mut exited = false;
+    let mut out = vec![];
     for (n, e) in entries.iter().enumerate() {
         match e["from"].as_str().unwrap_or("") {
             "app" if e["initial"] != true => {
@@ -204,6 +205,17 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
                 exited = true;
                 break;
             }
+            "idle" => loop {
+                let o = tokio::time::timeout(WAIT, out_rx.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("{name}:{}: the session never went idle", n + 1))
+                    .unwrap();
+                let idle = matches!(o, AgentOut::Status(ThreadStatus::Idle));
+                out.push(o);
+                if idle {
+                    break;
+                }
+            },
             _ => {}
         }
     }
@@ -215,7 +227,6 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         .await
         .unwrap_or_else(|_| panic!("{name}: the session didn't end"))
         .unwrap();
-    let mut out = vec![];
     while let Ok(o) = out_rx.try_recv() {
         out.push(o);
     }
@@ -1612,6 +1623,35 @@ async fn a_failed_compaction_says_why_in_its_turn() {
     assert!(
         matches!(&item.body, ItemBody::Compaction { error: Some(e), post_tokens: None, .. } if e == "Conversation too long to summarize."),
         "{item:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_pressed_while_idle_doesnt_hide_the_next_compactions_failure() {
+    let mut entries = load("compact");
+    entries[25]["msg"]["compact_result"] = json!("failed");
+    entries[25]["msg"]["compact_error"] = json!("Conversation too long to summarize.");
+    entries.drain(26..30);
+    entries.splice(
+        19..19,
+        [
+            json!({ "from": "idle" }),
+            json!({ "from": "app", "cmd": "interrupt" }),
+            json!({ "from": "runner", "msg": { "type": "control_request", "request_id": "corra-2", "request": { "subtype": "interrupt", "cancel_queued": true } } }),
+            json!({ "from": "claude", "msg": { "type": "control_response", "response": { "subtype": "success", "request_id": "corra-2", "response": { "cancelled": [], "still_queued": [] } } } }),
+        ],
+    );
+    let out = replay_entries("compact", entries, Duration::ZERO).await;
+    let turns = turns(&out);
+    assert_eq!(turns[1].input, "/compact");
+    let item = turns[1]
+        .items
+        .iter()
+        .find(|i| matches!(i.body, ItemBody::Compaction { .. }))
+        .expect("no compaction in the /compact turn");
+    assert!(
+        matches!(&item.body, ItemBody::Compaction { error: Some(e), .. } if e == "Conversation too long to summarize."),
+        "the failure was taken for the earlier stop: {item:#?}"
     );
 }
 
