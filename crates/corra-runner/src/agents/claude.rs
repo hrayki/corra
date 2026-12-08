@@ -574,7 +574,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                         }
                     }
                     SessionCmd::Interrupt => {
-                        st.interrupting = true;
+                        st.interrupting = st.turn.is_some();
                         proc.control(json!({ "subtype": "interrupt", "cancel_queued": true })).await?;
                         let ids: Vec<String> = st.permissions.keys().cloned().collect();
                         for id in ids {
@@ -711,6 +711,7 @@ fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPa
     );
     st.last_turn = Some(turn.clone());
     st.turn = Some(turn);
+    st.interrupting = false;
     st.user_turn = true;
     st.turn_began = false;
     st.wake_causes.clear();
@@ -799,6 +800,7 @@ fn current_turn(ctx: &SessionCtx, st: &mut State) -> String {
         );
         st.last_turn = Some(t.clone());
         st.turn = Some(t);
+        st.interrupting = false;
         st.user_turn = false;
         st.turn_began = true;
         let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));

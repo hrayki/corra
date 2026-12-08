@@ -104,6 +104,10 @@ pub struct RunningThread {
     pub thread: ThreadId,
     pub last_seq: i64,
     pub status: ThreadStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +172,9 @@ pub enum HubMsg {
         settings: AgentSettings,
     },
     Stop {
+        thread: ThreadId,
+    },
+    CleanupUploads {
         thread: ThreadId,
     },
     TermInput {

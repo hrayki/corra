@@ -417,6 +417,17 @@ impl Db {
         })
     }
 
+    pub fn kv_take(&self, key: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "DELETE FROM kv WHERE key = ?1 RETURNING value",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -858,6 +869,16 @@ impl Db {
                 "{WORKER_SELECT} WHERE w.swarm = ?1 ORDER BY w.rowid"
             ))?;
             st.query_map([swarm], row_worker)?.collect()
+        })
+    }
+
+    pub fn workers_of(&self, coordinator: ThreadId) -> Result<Vec<Worker>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "{WORKER_SELECT} WHERE s.coordinator = ?1 ORDER BY w.rowid"
+            ))?;
+            st.query_map([coordinator.to_string()], row_worker)?
+                .collect()
         })
     }
 

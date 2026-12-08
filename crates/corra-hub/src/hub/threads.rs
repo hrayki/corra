@@ -1001,11 +1001,32 @@ impl Hub {
             .db
             .thread(thread)?
             .ok_or_else(|| anyhow!("no such thread"))?;
-        let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        if !self.runner_connected(m) {
-            bail!("the thread's machine isn't running");
+        let m = t
+            .machine
+            .ok_or_else(|| anyhow!("This thread has no machine yet."))?;
+        if self.runner_connected(m) {
+            return Ok((t, m));
         }
-        Ok((t, m))
+        let Some(machine) = self.db.machine(m)? else {
+            bail!("This thread's machine is gone. Send a message to carry on on a new one.");
+        };
+        if !self.makes_machine(m) {
+            bail!("{} is offline.", machine.name);
+        }
+        match machine.status {
+            MachineStatus::Asleep => {
+                bail!("This thread's machine is asleep. Send a message to wake it.")
+            }
+            MachineStatus::Creating => {
+                bail!("This thread's machine is starting. Try again in a moment.")
+            }
+            MachineStatus::Connected | MachineStatus::Offline => {
+                bail!("This thread's machine isn't answering. Try again in a moment.")
+            }
+            MachineStatus::Destroying | MachineStatus::Destroyed | MachineStatus::Failed => {
+                bail!("This thread's machine is gone. Send a message to carry on on a new one.")
+            }
+        }
     }
 
     pub async fn machine_for_upload(self: &Arc<Self>, thread: ThreadId) -> Result<MachineId> {
@@ -1030,7 +1051,7 @@ impl Hub {
         }
     }
 
-    pub fn sweep_hidden(&self, now: i64) -> Result<usize> {
+    pub async fn sweep_hidden(self: &Arc<Self>, now: i64) -> Result<usize> {
         let Some(days) = self.retention_days() else {
             return Ok(0);
         };
@@ -1044,15 +1065,19 @@ impl Hub {
         let mut n = 0;
         for t in threads {
             let old = t.hidden_at.is_some_and(|at| now - at > days * 86_400_000);
-            if old && t.pinned_at.is_none() && !needed.contains(&t.id) {
-                self.delete_trashed(t.id)?;
+            if old
+                && t.pinned_at.is_none()
+                && !needed.contains(&t.id)
+                && self.db.thread(t.id)?.is_some()
+            {
+                self.delete_thread(t.id).await?;
                 n += 1;
             }
         }
         Ok(n)
     }
 
-    pub fn delete_trashed(&self, thread: ThreadId) -> Result<()> {
+    pub async fn delete_thread(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
         let t = self
             .db
             .thread(thread)?
@@ -1060,8 +1085,24 @@ impl Hub {
         if t.hidden_at.is_none() {
             bail!("move the thread to the trash first");
         }
-        self.stop_live(&t);
-        self.remove_thread(thread)
+        crate::swarm::delete_workers(self, &t).await?;
+        self.discard_thread(&t).await
+    }
+
+    pub(crate) async fn discard_thread(self: &Arc<Self>, t: &Thread) -> Result<()> {
+        crate::reminders::clear_thread(self, t.id);
+        self.stop_live(t);
+        self.cleanup_uploads(t);
+        crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
+        self.remove_thread(t.id)
+    }
+
+    pub(crate) fn cleanup_uploads(&self, t: &Thread) {
+        if let Some(m) = t.machine
+            && self.runner_connected(m)
+        {
+            let _ = self.send_runner(m, HubMsg::CleanupUploads { thread: t.id });
+        }
     }
 
     pub fn auto_settle(&self, now: i64) -> Result<usize> {
@@ -1094,7 +1135,7 @@ impl Hub {
         self.db.delete_thread(thread)?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);
-        self.held_finish.lock().unwrap().remove(&thread);
+        self.drop_held_finish(thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
         Ok(())
     }

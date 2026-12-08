@@ -135,6 +135,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             hub.set_thread_status(t.id, ThreadStatus::Idle)?;
         }
     }
+    hub.restore_background(&threads);
     hub.resume_calls(machine, waiting, &tx)?;
     let old = hub.runners.lock().unwrap().insert(
         machine,
@@ -960,9 +961,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             json!({ "queued": queued })
         }
         AppCall::DeleteThread { thread } => {
-            crate::reminders::clear_thread(hub, thread);
-            crate::lifecycle::retire_thread_ephemeral(hub, thread).await;
-            hub.delete_trashed(thread)?;
+            hub.delete_thread(thread).await?;
             Value::Null
         }
         AppCall::Unqueue { thread, item, send } => {

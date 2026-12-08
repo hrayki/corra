@@ -71,6 +71,7 @@ pub fn build(opts: Options) -> Result<Built> {
     if let Err(e) = hub.restore_requests() {
         tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }
+    hub.restore_held_finishes();
     lifecycle::spawn(hub.clone());
     update::spawn(hub.clone());
     let state = AppState {

@@ -670,6 +670,280 @@ async fn a_worker_that_ends_while_its_batch_is_still_spawning_wakes_the_coordina
 }
 
 #[tokio::test]
+async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
+    let mut s = setup();
+    let hub = s.hub.clone();
+    let machine = s.machine;
+    let (seen_tx, mut seen) = mpsc::unbounded_channel::<HubMsg>();
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = &msg {
+                let reply = match body {
+                    RunnerRequest::WorktreeAdd { dest, .. } => json!({ "path": dest, "repos": [] }),
+                    RunnerRequest::WorktreeRemove { .. } => {
+                        json!({ "removed": ["app"], "kept": [], "branches_deleted": [] })
+                    }
+                    _ => json!(null),
+                };
+                hub.resolve_pending(machine, *id, Ok(reply));
+            }
+            let _ = seen_tx.send(msg);
+        }
+    });
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [
+            { "role": "api", "prompt": "Add the endpoint" },
+            { "role": "docs", "prompt": "Check the docs", "workspace": "inherit" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    let swarm = out["swarm"].as_str().unwrap().to_string();
+    let api = thread_of(&out, "api");
+    let docs = thread_of(&out, "docs");
+    let mut prompted = std::collections::HashSet::new();
+    while prompted.len() < 2 {
+        match tokio::time::timeout(Duration::from_secs(3), seen.recv()).await {
+            Ok(Some(HubMsg::Prompt { spec, .. })) => {
+                prompted.insert(spec.thread);
+            }
+            Ok(Some(_)) => {}
+            _ => panic!("the workers never started"),
+        }
+    }
+    finish_turn(&s.hub, docs, "t1", "Docs are fine.", TurnOutcome::Completed);
+    s.hub
+        .append(
+            api,
+            None,
+            now_ms(),
+            Event::TurnStarted {
+                turn: "t1".into(),
+                input: vec![],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
+        .unwrap();
+
+    let mut lead = s.hub.db.thread(s.coordinator.id).unwrap().unwrap();
+    lead.hidden_at = Some(now_ms());
+    s.hub.db.update_thread(&lead).unwrap();
+    let mut apps = s.hub.apps.subscribe();
+    corra_hub::ws::exec_call(
+        &s.hub,
+        corra_proto::app::AppCall::DeleteThread {
+            thread: s.coordinator.id,
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut stopped = vec![];
+    let mut cleaned = std::collections::HashSet::new();
+    let mut removed_trees = vec![];
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
+        match msg {
+            HubMsg::Stop { thread } => stopped.push(thread),
+            HubMsg::CleanupUploads { thread } => {
+                cleaned.insert(thread);
+            }
+            HubMsg::Request {
+                body:
+                    RunnerRequest::WorktreeRemove {
+                        dest,
+                        delete_branch,
+                        force,
+                        ..
+                    },
+                ..
+            } => removed_trees.push((dest, delete_branch, force)),
+            _ => {}
+        }
+    }
+    assert!(stopped.contains(&api), "{stopped:?}");
+    assert!(stopped.contains(&docs), "{stopped:?}");
+    assert_eq!(
+        removed_trees,
+        [(format!("~/.corra/worktrees/{swarm}/api"), false, false)]
+    );
+    assert_eq!(
+        cleaned,
+        [api, docs, s.coordinator.id].into_iter().collect(),
+        "not every thread's uploads were cleaned up"
+    );
+    for t in [api, docs, s.coordinator.id] {
+        assert!(s.hub.db.thread(t).unwrap().is_none(), "{t} is still there");
+    }
+    assert!(s.hub.db.worker(api).unwrap().is_none());
+    assert!(s.hub.db.threads().unwrap().is_empty());
+    let mut gone = std::collections::HashSet::new();
+    while let Ok(m) = apps.try_recv() {
+        if let corra_hub::hub::Outbound::All(corra_proto::app::HubToApp::ThreadRemoved { thread }) =
+            &*m
+        {
+            gone.insert(*thread);
+        }
+    }
+    assert_eq!(
+        gone,
+        [api, docs, s.coordinator.id].into_iter().collect(),
+        "not every removal reached the apps"
+    );
+}
+
+#[tokio::test]
+async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
+    let mut s = setup();
+    let hub = s.hub.clone();
+    let machine = s.machine;
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request {
+                id,
+                body: RunnerRequest::WorktreeAdd { dest, .. },
+            } = msg
+            {
+                hub.resolve_pending(machine, id, Ok(json!({ "path": dest, "repos": [] })));
+            }
+        }
+    });
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "api", "prompt": "Add the endpoint" }] }),
+    )
+    .await
+    .unwrap();
+    let api = thread_of(&out, "api");
+    s.hub.runners.lock().unwrap().remove(&s.machine);
+    let mut lead = s.hub.db.thread(s.coordinator.id).unwrap().unwrap();
+    lead.hidden_at = Some(now_ms());
+    s.hub.db.update_thread(&lead).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        s.hub.delete_thread(s.coordinator.id),
+    )
+    .await
+    .expect("deleting waited on the offline machine")
+    .unwrap();
+    assert!(s.hub.db.thread(api).unwrap().is_none());
+    assert!(s.hub.db.thread(s.coordinator.id).unwrap().is_none());
+}
+
+fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::UnboundedReceiver<HubMsg>) {
+    let hub = corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+    })
+    .unwrap()
+    .state
+    .hub;
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.runners.lock().unwrap().insert(
+        machine,
+        RunnerConn {
+            tx,
+            live: Default::default(),
+            prepared: Default::default(),
+            conn_id: 2,
+            takes: true,
+            prompt: true,
+        },
+    );
+    (hub, rx)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finish_held_for_subagents_wakes_the_batch_after_a_hub_restart() {
+    let mut s = setup();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "a", "prompt": "One", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap();
+    let a = thread_of(&out, "a");
+    s.hub.set_live_status(a, json!({ "working": 1 }));
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    assert_eq!(
+        next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(30)).await,
+        None,
+        "woke while a subagent still ran"
+    );
+    s.hub.begin_shutdown();
+
+    let (hub, mut rx) = reopen(s._dir.path(), s.machine);
+    let woke = next_for(&mut rx, s.coordinator.id, Duration::from_secs(300))
+        .await
+        .expect("the held finish was lost in the restart");
+    assert!(
+        woke.starts_with(&format!(
+            "[corra] Swarm worker \"a\" ({a}) finished its turn."
+        )),
+        "{woke}"
+    );
+    assert!(woke.contains("A is done."), "{woke}");
+    let status = corra_hub::tools::call(
+        &hub,
+        s.machine,
+        s.coordinator.id,
+        "",
+        "swarm.status",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["workers"][0]["outcome"], "done");
+    assert_eq!(
+        next_for(&mut rx, s.coordinator.id, Duration::from_secs(300)).await,
+        None,
+        "woke twice"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finish_held_across_a_restart_waits_for_subagents_the_runner_still_reports() {
+    let s = setup();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "a", "prompt": "One", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap();
+    let a = thread_of(&out, "a");
+    s.hub.set_live_status(a, json!({ "working": 1 }));
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    s.hub.begin_shutdown();
+
+    let (hub, mut rx) = reopen(s._dir.path(), s.machine);
+    hub.restore_background(&[corra_proto::runner::RunningThread {
+        thread: a,
+        last_seq: 0,
+        status: ThreadStatus::Idle,
+        agents: Some(1),
+        commands: None,
+    }]);
+    assert_eq!(
+        next_for(&mut rx, s.coordinator.id, Duration::from_secs(300)).await,
+        None,
+        "woke while the runner said a subagent still ran"
+    );
+    hub.set_live_status(a, json!({ "working": 0 }));
+    let woke = next_for(&mut rx, s.coordinator.id, Duration::from_secs(60))
+        .await
+        .expect("never woke once the subagent finished");
+    assert!(woke.contains("A is done."), "{woke}");
+}
+
+#[tokio::test]
 async fn only_the_coordinator_tells_the_user_a_swarm_has_finished() {
     let s = setup();
     let mut apps = s.hub.apps.subscribe();

@@ -400,6 +400,7 @@ impl Hub {
         let threads = self.db.threads_in_project(project)?;
         for t in &threads {
             self.stop_live(t);
+            self.cleanup_uploads(t);
         }
         crate::lifecycle::reset_project(self, project).await?;
         for t in threads {

@@ -5,7 +5,7 @@ import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals, type ChangedFile } from '../../lib/changes'
 import { agoText } from '../../lib/format'
-import { WakeNotice, machineOf } from '../Panel'
+import { WakeNotice, machineAway, machineOf } from '../Panel'
 
 type Range = { repo: string; from: string; to: string }
 
@@ -35,6 +35,7 @@ function Uncommitted(props: { thread: string; focus?: string }) {
   const c = () => changesOf(props.thread)
   const count = () => totals(props.thread).files
   const connected = () => machineOf(props.thread)?.status === 'connected'
+  const away = () => machineAway(props.thread)
   createEffect(
     on(connected, (ok) => {
       if (ok) void refreshChanges(props.thread)
@@ -45,7 +46,7 @@ function Uncommitted(props: { thread: string; focus?: string }) {
       <WakeNotice thread={props.thread} compact />
       <Show when={c()?.error && c()!.at}>
         <p class="border-b border-line px-3 py-2 text-[12px] text-mute">
-          Its machine is asleep. These are the changes it showed {agoText(c()!.at)}.
+          {away() ? '' : `${plainGit(c()!.error!)} `}These are the changes it showed {agoText(c()!.at)}.
         </p>
       </Show>
       <Show
@@ -53,7 +54,11 @@ function Uncommitted(props: { thread: string; focus?: string }) {
         fallback={
           <Show
             when={c() && !c()!.error}
-            fallback={<p class="p-5 text-[13px] text-mute">{c()?.error && !c()!.at ? plainGit(c()!.error!) : 'Loading'}</p>}
+            fallback={
+              <Show when={!away()}>
+                <p class="p-5 text-[13px] text-mute">{c()?.error ? plainGit(c()!.error!) : 'Loading'}</p>
+              </Show>
+            }
           >
             <p class="py-16 text-center text-[13px] text-faint">No changes</p>
           </Show>
@@ -147,7 +152,9 @@ function TurnDiff(props: { thread: string; turn: string; file?: string }) {
         </button>
       </div>
       <Show when={ranges().length} fallback={<p class="p-5 text-[13px] text-mute">This turn didn't change any files.</p>}>
-        <For each={ranges()}>{(r) => <RepoDiff thread={props.thread} range={r} focus={props.file} />}</For>
+        <Show when={!machineAway(props.thread)} fallback={<WakeNotice thread={props.thread} compact />}>
+          <For each={ranges()}>{(r) => <RepoDiff thread={props.thread} range={r} focus={props.file} />}</For>
+        </Show>
       </Show>
     </div>
   )

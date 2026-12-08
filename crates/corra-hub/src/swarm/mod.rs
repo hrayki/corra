@@ -548,6 +548,52 @@ async fn read(hub: &HubRef, project: &Project, w: &Worker, last: usize) -> Resul
     Ok(v)
 }
 
+pub async fn delete_workers(hub: &HubRef, coordinator: &Thread) -> Result<()> {
+    let workers: Vec<(Worker, Thread)> = hub
+        .db
+        .workers_of(coordinator.id)?
+        .into_iter()
+        .filter_map(|w| {
+            let t = hub.db.thread(w.thread).ok()??;
+            Some((w, t))
+        })
+        .collect();
+    let removals = workers.iter().map(|(w, t)| async move {
+        hub.stop_live(t);
+        let (Some(dest), Some(branch)) = (&w.info.worktree, &w.info.branch) else {
+            return;
+        };
+        let Some(machine) = t
+            .machine
+            .or(coordinator.machine)
+            .filter(|m| hub.runner_connected(*m))
+        else {
+            return;
+        };
+        let removed = ask_runner(
+            hub,
+            machine,
+            RunnerRequest::WorktreeRemove {
+                cwd: coordinator.cwd.clone(),
+                dest: dest.clone(),
+                branch: branch.clone(),
+                delete_branch: false,
+                force: false,
+            },
+            30,
+        )
+        .await;
+        if let Err(e) = removed {
+            tracing::info!(worker = %t.id, "kept a deleted worker's worktree: {e:#}");
+        }
+    });
+    futures_util::future::join_all(removals).await;
+    for (_, t) in &workers {
+        hub.discard_thread(t).await?;
+    }
+    Ok(())
+}
+
 async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<Value> {
     let swarm = open(hub, coordinator)?;
     let workers = hub.db.workers(&swarm)?;

@@ -367,6 +367,15 @@ pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
     home().join(".corra/uploads").join(thread.to_string())
 }
 
+pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {
+    match tokio::fs::remove_dir_all(upload_dir(thread)).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(%thread, "couldn't remove the thread's uploads: {e}");
+        }
+        _ => {}
+    }
+}
+
 fn safe_upload_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let clean: String = base

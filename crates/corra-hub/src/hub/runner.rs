@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::runner::{HubMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -10,6 +10,8 @@ use tokio::sync::oneshot;
 use super::{Hub, Outbound};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
+const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);
+const HELD_FINISH: &str = "held_finish:";
 
 pub struct LocalThreadSync {
     pub thread: ThreadId,
@@ -227,21 +229,17 @@ impl Hub {
             },
         ));
         if matches!(event, Event::TurnStarted { .. }) {
-            self.held_finish.lock().unwrap().remove(&thread);
+            self.drop_held_finish(thread);
         }
-        if matches!(
+        let held = matches!(
             event,
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,
                 ..
             }
         ) && self.working(thread) > 0
-        {
-            self.held_finish
-                .lock()
-                .unwrap()
-                .insert(thread, event.clone());
-        } else {
+            && self.hold_finish(thread, &event).is_ok();
+        if !held {
             crate::notify::on_event(self, thread, &event);
             self.tell_follower(thread, &event);
         }
@@ -583,7 +581,7 @@ impl Hub {
         self.publish(Outbound::All(working_message(thread, &after)));
         if before.agents > 0
             && after.agents == 0
-            && self.held_finish.lock().unwrap().contains_key(&thread)
+            && self.holds_finish(thread)
             && let Some(hub) = self.me.upgrade()
         {
             tokio::spawn(async move {
@@ -593,15 +591,69 @@ impl Hub {
         }
     }
 
+    fn hold_finish(&self, thread: ThreadId, event: &Event) -> Result<()> {
+        self.db.kv_set(
+            &format!("{HELD_FINISH}{thread}"),
+            &serde_json::to_string(event)?,
+        )
+    }
+
+    pub fn holds_finish(&self, thread: ThreadId) -> bool {
+        matches!(
+            self.db.kv_get(&format!("{HELD_FINISH}{thread}")),
+            Ok(Some(_))
+        )
+    }
+
+    pub(crate) fn drop_held_finish(&self, thread: ThreadId) {
+        let _ = self.db.kv_delete(&format!("{HELD_FINISH}{thread}"));
+    }
+
     fn release_finish(&self, thread: ThreadId) {
         if self.working(thread) > 0 {
             return;
         }
-        let Some(event) = self.held_finish.lock().unwrap().remove(&thread) else {
+        let Some(event) = self
+            .db
+            .kv_take(&format!("{HELD_FINISH}{thread}"))
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Event>(&s).ok())
+        else {
             return;
         };
         crate::notify::on_event(self, thread, &event);
         self.tell_follower(thread, &event);
+    }
+
+    pub fn restore_held_finishes(&self) {
+        let held: Vec<ThreadId> = self
+            .db
+            .kv_keys(HELD_FINISH)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|k| k.strip_prefix(HELD_FINISH)?.parse().ok())
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        let Some(hub) = self.me.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(HELD_AFTER_RESTART).await;
+            for thread in held {
+                hub.release_finish(thread);
+            }
+        });
+    }
+
+    pub fn restore_background(&self, threads: &[RunningThread]) {
+        for t in threads {
+            if t.agents.is_some() || t.commands.is_some() {
+                self.set_background(t.thread, t.agents, t.commands);
+            }
+        }
     }
 
     pub fn background_gone(&self, thread: ThreadId) {

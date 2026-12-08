@@ -9,11 +9,10 @@ import { call, state } from '../../lib/store'
 import { pushToast } from '../../lib/toast'
 import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
-import { providerOf } from '../../lib/catalog'
 import { Btn } from '../bits'
 import { CodeBlock } from '../tools'
 import { Markdown } from '../Markdown'
-import { WakeNotice, machineOf, projectOf } from '../Panel'
+import { WakeNotice, machineAway, projectOf } from '../Panel'
 
 type Entry = { name: string; dir: boolean; size: number }
 type Opened = { path: string; line?: number; find?: boolean }
@@ -51,8 +50,6 @@ export function FilesPanel(props: { thread: string }) {
     setSelected(dir)
     setReading(false)
   }
-  const connected = () => machineOf(props.thread)?.status === 'connected'
-  const makes = () => !!providerOf(projectOf(props.thread)?.provider)?.creates_machines
   createEffect(
     on(panel, (p) => {
       if (p?.kind === 'files' && p.path) show({ path: inside(state.threads[props.thread]?.cwd ?? '', p.path), line: p.line, find: true })
@@ -60,7 +57,7 @@ export function FilesPanel(props: { thread: string }) {
   )
   const away = 'invisible pointer-events-none'
   return (
-    <Show when={!makes() || connected()} fallback={<WakeNotice thread={props.thread} />}>
+    <Show when={!machineAway(props.thread)} fallback={<WakeNotice thread={props.thread} />}>
       <div class="relative h-full">
         <div class="absolute inset-0 flex flex-col" classList={{ [away]: reading() }}>
           <FindBox thread={props.thread} q={q()} setQ={setQ} onOpen={(path) => show({ path })} />
