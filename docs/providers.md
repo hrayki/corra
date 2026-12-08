@@ -11,15 +11,19 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens outside `agy` or turning it
   into a raw model proxy, so corra only talks ACP to `agy` and never reads its credentials.
 
-- **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server, which you install on the
-  machine with `npm install -g @agentclientprotocol/codex-acp`. It signs in with `OPENAI_API_KEY` or `CODEX_API_KEY`
-  from the project's env vars, or with a login saved by `codex login` on the machine.
-- **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server, which you install on the machine with
-  `npm install -g @opencode/cli`. It uses whatever providers `opencode auth login` or the project's env vars give it.
+- **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
+  with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It signs in with
+  `codex.access_token` (a ChatGPT Business or Enterprise access token) or `openai.api_key`, or with a login saved by
+  `codex login --device-auth` on the machine.
+- **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
+  the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
+  Zen), `openrouter.api_key`, `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and any provider
+  `opencode auth login` set up on the machine. With none of these it runs OpenCode's free models.
 
-The runner keeps Antigravity up to date when it installed it itself, in `~/.corra/agy/`, and Claude Code on machines the
-hub made. One you installed yourself is left alone; the project page says when it's behind. Codex and OpenCode are only
-used when they're already installed; the runner looks for `codex-acp` and `opencode` on the `PATH` when it starts.
+The runner keeps Antigravity, Codex and OpenCode up to date when it installed them itself, under `~/.corra/`, and Claude
+Code on machines the hub made. One you installed yourself is used instead and left alone; the project page says when
+it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so their
+login commands work in the machine's terminal.
 
 Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp.rs`) with a small adapter each. Each
 harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission

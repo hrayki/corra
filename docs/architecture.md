@@ -67,9 +67,9 @@ The project folder gets an `AGENTS.md` of corra's: the list of its repos if ther
 ## Keys and permissions
 
 Machines aren't trusted: their agents run whatever a model decides, on code and pages from anywhere. So the hub keeps
-the keys, and a machine holds only the Claude token, its project's env vars and its own hub token. That token reaches
-only its own threads, its project's repos and its project's setups. Whoever has the access key has the hub. Settings
-lists every signed-in device, and signing one out ends it at once.
+the keys, and a machine holds only the keys its agents need, its project's env vars and its own hub token. That token
+reaches only its own threads, its project's repos and its project's setups. Whoever has the access key has the hub.
+Settings lists every signed-in device, and signing one out ends it at once.
 
 An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
 attached to the projects that use it. A setup's `env` file names the variables it needs, and the new-project page asks
@@ -98,11 +98,12 @@ changes.
 A manager project is trusted with everything: its machine gets the hub's own keys, every repo with no push guard,
 merging without asking, and the tools that manage corra. Only the app can turn it on.
 
-Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder,
-any extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
+Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder, any
+extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
 manager project, whether pushing to the default branch and merging wait for a yes, and the names of the env vars corra
 sets, never their values. Claude Code gets them with `--append-system-prompt`, Antigravity through
-`_meta.antigravity.systemPrompt.append`, and Codex and OpenCode through `systemPrompt` when their ACP server offers it.
+`_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt`, and OpenCode through an `instructions` file
+passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has no system prompt.
 
 The hub reaches GitHub with either a token saved in Settings or a GitHub sign-in through an OAuth App's device flow. A
 sign-in's access token lasts eight hours; the hub refreshes it with its refresh token shortly before then or when
