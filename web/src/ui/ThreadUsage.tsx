@@ -4,6 +4,7 @@ import { state } from '../lib/store'
 import { tokens } from '../lib/format'
 import { allTokens, modelName, money } from '../lib/usageStats'
 import { Breakdown, UsageFigures, usageReport } from './UsageStats'
+import { escapeCloses } from './bits'
 
 export function ThreadUsage(props: { thread: string }) {
   const finished = createMemo(() => state.views[props.thread]?.turns.filter((t) => t.outcome).length ?? 0)
@@ -14,13 +15,11 @@ export function ThreadUsage(props: { thread: string }) {
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close()
-  }
   const close = () => {
     setOpen(false)
     document.removeEventListener('keydown', onKey)
   }
+  const onKey = escapeCloses(close)
   onCleanup(() => document.removeEventListener('keydown', onKey))
   const toggle = () => {
     if (open()) return close()

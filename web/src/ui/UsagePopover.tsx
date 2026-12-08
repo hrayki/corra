@@ -4,7 +4,7 @@ import Gauge from 'lucide-solid/icons/gauge'
 import { loaded, refreshUsage, state } from '../lib/store'
 import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
-import { AgentIcon } from './bits'
+import { AgentIcon, escapeCloses } from './bits'
 
 const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
   state.harnesses.filter((h) => h.supports_usage).map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
@@ -21,9 +21,7 @@ export function UsageMeter() {
     setOpen(false)
     document.removeEventListener('keydown', onKey)
   }
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close()
-  }
+  const onKey = escapeCloses(close)
   onCleanup(() => document.removeEventListener('keydown', onKey))
 
   const toggle = () => {

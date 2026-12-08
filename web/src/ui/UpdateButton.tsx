@@ -9,7 +9,7 @@ import type { HubVersion } from '../proto/HubVersion'
 import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
 import { desktop, desktopUpdate, desktopUpdateReady } from '../lib/desktop'
-import { Btn } from './bits'
+import { Btn, escapeCloses } from './bits'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
 
 export function UpdateButton() {
@@ -116,13 +116,11 @@ export function UpdateButton() {
     }
   }
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close()
-  }
   const close = () => {
     setOpen(false)
     document.removeEventListener('keydown', onKey)
   }
+  const onKey = escapeCloses(close)
   onCleanup(() => document.removeEventListener('keydown', onKey))
   const toggle = () => {
     if (open()) return close()

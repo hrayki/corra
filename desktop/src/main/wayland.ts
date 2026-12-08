@@ -70,11 +70,6 @@ export function parseCorraUrl(raw: string): CliAction | null {
   if (host === "settings") {
     return { kind: "navigate", hash: "#/settings" };
   }
-  if (host === "pair") {
-    const hub = parsed.searchParams.get("hub")?.trim() ?? "";
-    const code = parsed.searchParams.get("code")?.trim() ?? "";
-    if (hub && code) return { kind: "pair", hub, code };
-  }
   return { kind: "focus" };
 }
 

@@ -206,7 +206,6 @@ export class DesktopUpdater extends EventEmitter {
   private readonly repoUrl: string;
   private readonly installDir: string;
   private readonly pubKeyJson: string;
-  private readonly requireSigned: boolean;
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
   private readonly fetchImpl: typeof fetch;
@@ -219,7 +218,6 @@ export class DesktopUpdater extends EventEmitter {
       releasesUrl?: string;
       repoUrl?: string;
       pubKeyJson?: string;
-      requireSigned?: boolean;
       platform?: NodeJS.Platform;
       arch?: string;
       fetchImpl?: typeof fetch;
@@ -238,8 +236,6 @@ export class DesktopUpdater extends EventEmitter {
     this.repoUrl = (opts.repoUrl ?? DEFAULT_REPO_URL).replace(/\/+$/, "");
     this.pubKeyJson =
       opts.pubKeyJson ?? process.env.CORRA_RELEASE_PUBKEY ?? BUILT_IN_PUBKEY;
-    this.requireSigned =
-      opts.requireSigned ?? process.env.CORRA_REQUIRE_SIGNED === "1";
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.onRelaunch = opts.onRelaunch ?? (() => undefined);
     this.current = {
@@ -332,12 +328,17 @@ export class DesktopUpdater extends EventEmitter {
       const sumsBytes = Buffer.from(await sumsRes.arrayBuffer());
 
       const sigRes = await this.fetchImpl(`${base}/SHA256SUMS.sig`);
-      let sigBytes: Buffer | null = null;
-      if (sigRes.ok) {
-        sigBytes = Buffer.from(await sigRes.arrayBuffer());
-      } else if (sigRes.status !== 404 || this.requireSigned) {
+      if (!sigRes.ok) {
         throw new Error(`Failed to fetch SHA256SUMS.sig (${sigRes.status})`);
       }
+      const sigBytes = Buffer.from(await sigRes.arrayBuffer());
+      verifyReleaseSignature(this.pubKeyJson, sumsBytes, sigBytes);
+      const sumsText = sumsBytes.toString("utf8");
+      verifySha256Sums(
+        sumsText,
+        "VERSION",
+        crypto.createHash("sha256").update(`${targetVersion}\n`).digest("hex"),
+      );
 
       const tarRes = await this.fetchImpl(`${base}/${asset}`);
       if (!tarRes.ok) {
@@ -379,11 +380,7 @@ export class DesktopUpdater extends EventEmitter {
       });
 
       this.patch({ status: "verifying", progressPct: 100 });
-      const actualSha = hash.digest("hex");
-      if (sigBytes) {
-        verifyReleaseSignature(this.pubKeyJson, sumsBytes, sigBytes);
-      }
-      verifySha256Sums(sumsBytes.toString("utf8"), asset, actualSha);
+      verifySha256Sums(sumsText, asset, hash.digest("hex"));
 
       fs.rmSync(nextDir, { recursive: true, force: true });
       fs.mkdirSync(nextDir, { recursive: true });

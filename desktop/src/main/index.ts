@@ -114,25 +114,6 @@ function handleAction(argv: readonly string[]): void {
         windows.showOrFocus();
       }
       return;
-    case "pair":
-      windows.showOrFocus();
-      void pairThisComputer(
-        { hubUrl: action.hub, code: action.code },
-        { socketPath: localSocket.path },
-      )
-        .then((res) => {
-          config.addHub({
-            name: new URL(res.hubUrl).host,
-            url: res.hubUrl,
-            machineId: res.machineId,
-            runnerTokenFile: res.tokenFile,
-          });
-          tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
-          localSocket.retryNow();
-          windows.reloadForActiveHub();
-        })
-        .catch(() => undefined);
-      return;
     default:
       windows.showOrFocus();
   }

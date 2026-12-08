@@ -12,6 +12,31 @@ import { Markdown } from './Markdown'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
+const OWNS_ESCAPE = [
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[role="menuitem"]',
+  '[role="option"]',
+  '[role="textbox"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+].join(', ')
+
+const OWNS_ENTER = [
+  OWNS_ESCAPE,
+  'a[href]',
+  'button',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+].join(', ')
+
 function hubFields(input: unknown): [string, unknown][] {
   const rank = (k: string) => {
     const i = FIELD_ORDER.indexOf(k)
@@ -86,14 +111,13 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   createEffect(() => {
     if (!allowEscape()) return
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null
-      if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) return
-      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
       if (card !== document.querySelector('[data-approval]')) return
-      if (e.key === 'Enter' && allowEnter()) {
+      const target = e.target instanceof Element ? e.target : null
+      if (e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)) {
         e.preventDefault()
         respond({ type: 'allow', always: false })
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
         e.preventDefault()
         respond({ type: 'deny' })
       }

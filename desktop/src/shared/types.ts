@@ -72,8 +72,7 @@ export type CliAction =
   | { kind: "focus" }
   | { kind: "toggle" }
   | { kind: "navigate"; hash: string }
-  | { kind: "focus_waiting" }
-  | { kind: "pair"; hub: string; code: string };
+  | { kind: "focus_waiting" };
 
 export type PairRequest = {
   hubUrl: string;
