@@ -361,6 +361,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
                 class={`${pill} ml-auto shrink-0`}
                 items={agents().map((o) => ({
                   label: o.harness.name,
+                  icon: <AgentIcon agent={o.harness.kind} size={14} />,
                   hint: o.harness.vendor,
                   detail: o.note,
                   disabled: !o.ready,

@@ -8,7 +8,7 @@ import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
-import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, hasBrandIcon, inputClass } from '../bits'
+import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, inputClass } from '../bits'
 import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames, type Tone } from './shared'
 import { github, state } from '../../lib/store'
 import { now } from '../../lib/now'
@@ -463,7 +463,7 @@ function ProviderKeys(props: { p: ProviderInfo }) {
         wide
         icon={
           <IconBox>
-            <ProviderIcon provider={props.p.name} size={hasBrandIcon(props.p.name) ? 13 : 16} />
+            <ProviderIcon provider={props.p.name} size={16} />
           </IconBox>
         }
         title={
