@@ -713,6 +713,8 @@ impl Runner {
                     thread: *id,
                     last_seq: s.next_seq - 1,
                     status: s.status,
+                    agents: Some(s.background.0),
+                    commands: Some(s.background.1),
                 }
             })
             .collect();
@@ -735,6 +737,8 @@ impl Runner {
                 thread: *thread,
                 last_seq,
                 status: ThreadStatus::Idle,
+                agents: None,
+                commands: None,
             });
         }
         if let Some(store) = &self.local_store
@@ -748,6 +752,8 @@ impl Runner {
                     thread,
                     last_seq,
                     status: ThreadStatus::Idle,
+                    agents: None,
+                    commands: None,
                 });
             }
         }
@@ -891,6 +897,9 @@ impl Runner {
                     s.parking = false;
                 }
                 self.cmd(thread, SessionCmd::Stop)
+            }
+            HubMsg::CleanupUploads { thread } => {
+                tokio::spawn(files::cleanup_uploads(thread));
             }
             HubMsg::TermInput { term, data } => self.terms.input(&term, &data),
             HubMsg::TermResize { term, cols, rows } => self.terms.resize(&term, cols, rows),
@@ -1761,6 +1770,7 @@ impl Runner {
                 self.cmd(thread, SessionCmd::Stop);
                 match store.delete_thread(thread) {
                     Ok(()) => {
+                        tokio::spawn(files::cleanup_uploads(thread));
                         let _ = self.local_push.send(HubToApp::ThreadRemoved { thread });
                         reply_ok(&client_tx, serde_json::Value::Null);
                     }

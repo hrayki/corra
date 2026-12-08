@@ -94,7 +94,7 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     hub.db
         .kv_set("settings", &json!({ "retention_days": "30" }).to_string())
         .unwrap();
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
+    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
     for t in [recent, visible, parent, fork] {
         assert!(hub.db.thread(t).unwrap().is_some());
@@ -104,7 +104,7 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     let mut f = hub.db.thread(fork).unwrap().unwrap();
     f.session_id = Some("forked".into());
     hub.db.update_thread(&f).unwrap();
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
+    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, parent));
 }
 
@@ -122,13 +122,13 @@ async fn the_trash_empties_after_30_days_unless_a_thread_is_pinned() {
     t.pinned_at = Some(now - 50 * DAY);
     hub.db.update_thread(&t).unwrap();
 
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
+    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
     for t in [recent, visible, pinned] {
         assert!(hub.db.thread(t).unwrap().is_some());
         assert!(!hub.db.file_sizes(t).unwrap().is_empty());
     }
-    assert!(hub.delete_trashed(visible).is_err());
+    assert!(hub.delete_thread(visible).await.is_err());
     assert!(hub.db.thread(visible).unwrap().is_some());
 }
 
@@ -143,12 +143,12 @@ async fn a_trash_set_to_never_keeps_everything() {
     hub.db
         .kv_set("settings", &json!({ "retention_days": "" }).to_string())
         .unwrap();
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 0);
+    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 0);
     assert!(hub.db.thread(old).unwrap().is_some());
 
     hub.set_setting("retention_days", json!("500")).unwrap();
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 0);
+    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 0);
     hub.set_setting("retention_days", json!(null)).unwrap();
-    assert_eq!(hub.sweep_hidden(now).unwrap(), 1);
+    assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
 }

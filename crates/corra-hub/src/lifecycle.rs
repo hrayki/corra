@@ -86,7 +86,7 @@ pub fn spawn(hub: Arc<Hub>) {
                     .and_then(|v| v.parse::<i64>().ok())
                     .unwrap_or(0);
                 if now - swept > 86_400_000 {
-                    match hub.sweep_hidden(now) {
+                    match hub.sweep_hidden(now).await {
                         Ok(n) => {
                             if n > 0 {
                                 tracing::info!(

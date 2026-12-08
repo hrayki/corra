@@ -102,7 +102,7 @@ pub fn runtime_context(ctx: &SessionCtx) -> String {
     out
 }
 
-pub async fn inline_images(input: Vec<InputPart>) -> Vec<InputPart> {
+pub async fn inline_images(input: Vec<InputPart>, uploads: &std::path::Path) -> Vec<InputPart> {
     use base64::Engine;
     let mut out = Vec::with_capacity(input.len());
     for part in input {
@@ -113,11 +113,15 @@ pub async fn inline_images(input: Vec<InputPart>) -> Vec<InputPart> {
                 size,
                 media_type: Some(media_type),
             } if media_type.starts_with("image/") => {
-                match tokio::fs::read(crate::files::expand(&path)).await {
-                    Ok(bytes) => InputPart::Image {
-                        media_type,
-                        data: base64::engine::general_purpose::STANDARD.encode(bytes),
-                    },
+                let file = crate::files::expand(&path);
+                match tokio::fs::read(&file).await {
+                    Ok(bytes) => {
+                        remove_upload(&file, uploads).await;
+                        InputPart::Image {
+                            media_type,
+                            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                        }
+                    }
                     Err(e) => {
                         tracing::warn!("couldn't read the uploaded image {path}: {e}");
                         InputPart::File {
@@ -135,14 +139,30 @@ pub async fn inline_images(input: Vec<InputPart>) -> Vec<InputPart> {
     out
 }
 
+async fn remove_upload(file: &std::path::Path, uploads: &std::path::Path) {
+    let (Ok(file), Ok(uploads)) = (
+        tokio::fs::canonicalize(file).await,
+        tokio::fs::canonicalize(uploads).await,
+    ) else {
+        return;
+    };
+    if file != uploads
+        && file.starts_with(&uploads)
+        && let Err(e) = tokio::fs::remove_file(&file).await
+    {
+        tracing::warn!("couldn't remove the inlined upload {}: {e}", file.display());
+    }
+}
+
 fn inline_sends(ctx: &mut SessionCtx) {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut upstream = std::mem::replace(&mut ctx.cmds, rx);
+    let uploads = crate::files::upload_dir(ctx.spec.thread);
     tokio::spawn(async move {
         while let Some(cmd) = upstream.recv().await {
             let cmd = match cmd {
                 SessionCmd::Send { input, settings } => SessionCmd::Send {
-                    input: inline_images(input).await,
+                    input: inline_images(input, &uploads).await,
                     settings,
                 },
                 other => other,
@@ -158,7 +178,8 @@ pub fn spawn(mut ctx: SessionCtx) {
     tokio::spawn(async move {
         inline_sends(&mut ctx);
         if let Some(input) = ctx.initial.take() {
-            ctx.initial = Some(inline_images(input).await);
+            ctx.initial =
+                Some(inline_images(input, &crate::files::upload_dir(ctx.spec.thread)).await);
         }
         for p in crate::git::ensure_repos_with_proxy(
             &ctx.cwd,
@@ -294,59 +315,76 @@ pub fn session_base(agent: AgentKind, cwd: &std::path::Path) -> std::path::PathB
 mod tests {
     use super::*;
 
+    const PNG: [u8; 6] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a];
+
+    fn file(name: &str, path: &std::path::Path, media_type: &str) -> InputPart {
+        InputPart::File {
+            name: name.into(),
+            path: path.to_string_lossy().to_string(),
+            size: 6,
+            media_type: Some(media_type.into()),
+        }
+    }
+
     #[tokio::test]
-    async fn an_uploaded_image_reaches_the_agent_as_an_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let png = dir.path().join("shot.png");
-        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0d, 0x0a]).unwrap();
-        let path = png.to_string_lossy().to_string();
-        let missing = dir.path().join("gone.png").to_string_lossy().to_string();
+    async fn an_uploaded_image_reaches_the_agent_inline_and_leaves_the_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let uploads = root.path().join("uploads").join(new_id().to_string());
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let shot = uploads.join("a1-shot.png");
+        let notes = uploads.join("a2-notes.txt");
+        let screen = elsewhere.join("screen.png");
+        let linked = uploads.join("a3-linked.png");
+        std::fs::write(&shot, PNG).unwrap();
+        std::fs::write(&notes, PNG).unwrap();
+        std::fs::write(&screen, PNG).unwrap();
+        std::os::unix::fs::symlink(&screen, &linked).unwrap();
+        let sneaky = uploads
+            .join("..")
+            .join("..")
+            .join("elsewhere")
+            .join("screen.png");
+        let missing = uploads.join("gone.png");
+        let inlined = InputPart::Image {
+            media_type: "image/png".into(),
+            data: "iVBORw0K".into(),
+        };
         let input = vec![
-            InputPart::File {
-                name: "shot.png".into(),
-                path: path.clone(),
-                size: 6,
-                media_type: Some("image/png".into()),
-            },
-            InputPart::File {
-                name: "notes.txt".into(),
-                path: path.clone(),
-                size: 6,
-                media_type: Some("text/plain".into()),
-            },
-            InputPart::File {
-                name: "gone.png".into(),
-                path: missing.clone(),
-                size: 6,
-                media_type: Some("image/png".into()),
-            },
+            file("shot.png", &shot, "image/png"),
+            file("notes.txt", &notes, "text/plain"),
+            file("screen.png", &screen, "image/png"),
+            file("screen.png", &sneaky, "image/png"),
+            file("linked.png", &linked, "image/png"),
+            file("gone.png", &missing, "image/png"),
             InputPart::Text {
                 text: "what's wrong here?".into(),
             },
         ];
         assert_eq!(
-            inline_images(input).await,
+            inline_images(input, &uploads).await,
             vec![
-                InputPart::Image {
-                    media_type: "image/png".into(),
-                    data: "iVBORw0K".into(),
-                },
-                InputPart::File {
-                    name: "notes.txt".into(),
-                    path,
-                    size: 6,
-                    media_type: Some("text/plain".into()),
-                },
-                InputPart::File {
-                    name: "gone.png".into(),
-                    path: missing,
-                    size: 6,
-                    media_type: Some("image/png".into()),
-                },
+                inlined.clone(),
+                file("notes.txt", &notes, "text/plain"),
+                inlined.clone(),
+                inlined.clone(),
+                inlined,
+                file("gone.png", &missing, "image/png"),
                 InputPart::Text {
                     text: "what's wrong here?".into(),
                 },
             ]
+        );
+        assert!(!shot.exists(), "the inlined upload stayed on disk");
+        assert!(notes.exists(), "a file that isn't an image went");
+        assert!(
+            screen.exists(),
+            "an image outside the thread's uploads went"
+        );
+        assert!(
+            linked.symlink_metadata().is_ok(),
+            "a link out of the uploads went"
         );
     }
 }

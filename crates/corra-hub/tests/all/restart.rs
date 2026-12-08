@@ -367,6 +367,8 @@ async fn connect(rig: &Rig, url: &str, waiting: Vec<WaitingCall>) -> (Ws, Vec<Hu
                 thread: rig.thread,
                 last_seq: 0,
                 status: ThreadStatus::Running,
+                agents: None,
+                commands: None,
             }],
             takes: false,
             prompt: false,
