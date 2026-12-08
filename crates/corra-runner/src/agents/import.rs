@@ -322,10 +322,11 @@ pub fn history(s: &FoundSession) -> Result<Vec<(i64, Event)>> {
                         _ => ToolStatus::Completed,
                     };
                     ItemBody::ToolCall {
-                        name: p["name"].as_str().unwrap_or("tool").to_string(),
+                        name: canonical_tool_name(p["name"].as_str().unwrap_or("tool")),
                         input: p["input"].clone(),
                         output,
                         status,
+                        subagent: None,
                     }
                 }
                 _ => continue,

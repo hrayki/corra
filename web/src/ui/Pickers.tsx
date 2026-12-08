@@ -3,7 +3,9 @@ import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
-import { AGENT_NAMES, fitEffort, pickerState } from '../lib/choices'
+import { fitEffort, pickerState } from '../lib/choices'
+import { harnessOf } from '../lib/store'
+import type { HarnessInfo } from '../proto/HarnessInfo'
 import { Menu } from './bits'
 
 const pill =
@@ -40,6 +42,7 @@ export function SettingsPickers(props: {
   settings: AgentSettings
   onChange: (s: AgentSettings) => void
   agent?: AgentKind
+  harness?: HarnessInfo
   model?: string
   models?: Choice[]
   efforts?: Choice[]
@@ -47,10 +50,11 @@ export function SettingsPickers(props: {
   mode?: string
 }) {
   const agent = () => props.agent ?? 'claude'
+  const harness = () => props.harness ?? harnessOf(agent())
   const models = () => (props.models?.length ? props.models : (remembered(agent(), 'models') ?? []))
   const st = createMemo(() =>
     pickerState({
-      agent: agent(),
+      harness: harness(),
       settings: props.settings,
       models: models(),
       modes: props.modes?.length ? props.modes : remembered(agent(), 'modes'),
@@ -96,7 +100,7 @@ export function SettingsPickers(props: {
             ? [
                 {
                   label: st().modelName,
-                  detail: `The list shows once ${AGENT_NAMES[agent()]} has started here.`,
+                  detail: `The list shows once ${harness().name} has started here.`,
                   checked: true,
                   onSelect: () => {},
                 },

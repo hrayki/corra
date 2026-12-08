@@ -329,6 +329,7 @@ mod tests {
                 to: Some("2.1.332".into()),
                 error: "no space left".into(),
             }),
+            harness: None,
         };
         let json = serde_json::to_value(&failed).unwrap();
         assert_eq!(

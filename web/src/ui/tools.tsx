@@ -4,6 +4,7 @@ import type { JsonValue } from '../proto/serde_json/JsonValue'
 import { shortPath } from '../lib/format'
 import { Picture } from './bits'
 import { highlightCode, langOfPath } from '../lib/markdown'
+import { canonicalToolName, mcpParts } from '../lib/toolnames'
 
 export type Summary = { verb: string; detail: string; full?: string; plain?: boolean }
 
@@ -18,21 +19,7 @@ function partialField(json: string | undefined, key: string): string | undefined
   }
 }
 
-const LEGACY_ACP: Record<string, string> = {
-  'acp:read': 'Read',
-  'acp:edit': 'Edit',
-  'acp:delete': 'Delete',
-  'acp:move': 'Move',
-  'acp:search': 'Grep',
-  'acp:execute': 'Bash',
-  'acp:think': 'Think',
-  'acp:fetch': 'WebFetch',
-  'acp:switch_mode': 'SwitchMode',
-}
-
-export function canonicalToolName(name: string): string {
-  return LEGACY_ACP[name] ?? name
-}
+export { canonicalToolName }
 
 export function toolSummary(rawName: string, input: JsonValue | null | undefined, live?: string, cwd?: string): Summary {
   const name = canonicalToolName(rawName)
@@ -77,7 +64,8 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
       return { verb: 'Switched mode', detail: String(f('title') ?? ''), plain: true }
     case 'Agent':
     case 'Task':
-      return { verb: 'Agent', detail: String(f('description') ?? '') }
+    case 'invoke_subagent':
+      return { verb: 'Agent', detail: String(f('description') ?? f('Role') ?? '') }
     case 'TaskCreate':
       return { verb: 'Added task', detail: String(f('subject') ?? '') }
     case 'TaskUpdate':
@@ -92,7 +80,8 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
         verb: 'Loaded tools',
         detail: String(f('query') ?? '')
           .replace(/^select:/, '')
-          .replace(/mcp__corra__/g, ''),
+          .replace(/mcp__corra__/g, '')
+          .replace(/corra\./g, ''),
       }
     case 'Skill':
       return { verb: 'Skill', detail: String(f('skill') ?? '') }
@@ -105,7 +94,8 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
     case 'acp:other':
       return { verb: String(f('title') ?? 'Tool'), detail: '', plain: true }
     default: {
-      const m = name.match(/^mcp__(.+?)__(.+)$/)
+      const parts = mcpParts(name)
+      const m = parts ? [name, parts.server, parts.tool] : null
       if (m) {
         if (m[1] === 'corra' && m[2] === 'files_download') {
           return { verb: 'Shared download', detail: shortPath(f('path'), cwd) }

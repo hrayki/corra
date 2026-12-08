@@ -1,14 +1,4 @@
-const LEGACY_ACP: Record<string, string> = {
-  'acp:read': 'Read',
-  'acp:edit': 'Edit',
-  'acp:delete': 'Delete',
-  'acp:move': 'Move',
-  'acp:search': 'Grep',
-  'acp:execute': 'Bash',
-  'acp:think': 'Think',
-  'acp:fetch': 'WebFetch',
-  'acp:switch_mode': 'SwitchMode',
-}
+import { canonicalToolName, mcpParts } from './toolnames.ts'
 
 function asObject(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
@@ -19,7 +9,7 @@ function nonEmptyString(v: unknown): string {
 }
 
 export function canonicalApprovalTool(rawTool: string): string {
-  return LEGACY_ACP[rawTool] ?? rawTool
+  return canonicalToolName(rawTool)
 }
 
 export function approvalHeading(rawTool: string, input: unknown): string {
@@ -47,8 +37,8 @@ export function approvalHeading(rawTool: string, input: unknown): string {
       if (tool === 'acp:other' || tool === 'Tool' || tool === '') {
         return title && title.length <= 72 ? `Allow ${title}?` : 'Allow this?'
       }
-      const m = tool.match(/^mcp__(.+?)__(.+)$/)
-      return m ? `Use ${m[2].replace(/_/g, ' ')} from ${m[1]}?` : `Use ${tool}?`
+      const m = mcpParts(tool)
+      return m ? `Use ${m.tool.replace(/_/g, ' ')} from ${m.server}?` : `Use ${tool}?`
     }
   }
 }

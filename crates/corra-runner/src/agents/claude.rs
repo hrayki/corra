@@ -118,9 +118,8 @@ fn spawn_claude(
     for d in &ctx.extra_dirs {
         cmd.arg("--add-dir").arg(d);
     }
-    if let Some(text) = &ctx.spec.context {
-        cmd.arg("--append-system-prompt").arg(text);
-    }
+    cmd.arg("--append-system-prompt")
+        .arg(super::runtime_context(ctx));
     let mut servers = serde_json::Map::new();
     let mut allowed = vec![];
     if !ctx.spec.tools.is_empty() {
@@ -487,6 +486,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
             agents: Some(vec![]),
             working: Some(0),
             commands: Some(0),
+            work: None,
         },
     );
     let (deferred_tx, mut deferred_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -775,12 +775,7 @@ fn close_tools(ctx: &SessionCtx, tools: impl IntoIterator<Item = (String, ToolIn
                 item: Item {
                     id,
                     parent: t.parent,
-                    body: ItemBody::ToolCall {
-                        name: t.name,
-                        input: t.input,
-                        output: None,
-                        status: ToolStatus::Failed,
-                    },
+                    body: tool_body(&t.name, t.input, None, ToolStatus::Failed),
                 },
             },
         );
@@ -843,6 +838,7 @@ fn background(ctx: &SessionCtx, at: i64) {
             agents: None,
             working: None,
             commands: None,
+            work: None,
         },
     );
 }
@@ -914,6 +910,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
                     agents: None,
                     working: None,
                     commands: None,
+                    work: None,
                 },
             );
         }
@@ -999,6 +996,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     models: st.models.clone(),
                     efforts: vec![],
                     modes: vec![],
+                    harness: Some(Box::new(HarnessInfo::of(AgentKind::Claude))),
                 },
             );
         }
@@ -1047,6 +1045,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                         agents: None,
                         working: None,
                         commands: None,
+                        work: None,
                     },
                 );
             }
@@ -1354,7 +1353,7 @@ fn context_seen(ctx: &SessionCtx, st: &mut State, used: u64) {
 }
 
 fn running_agents(ctx: &SessionCtx, st: &State) {
-    let tools = st
+    let tools: Vec<String> = st
         .running_tasks
         .iter()
         .filter_map(|id| {
@@ -1362,6 +1361,29 @@ fn running_agents(ctx: &SessionCtx, st: &State) {
                 .iter()
                 .find(|(_, t)| *t == id)
                 .map(|(tool, _)| tool.clone())
+        })
+        .collect();
+    let work = tools
+        .iter()
+        .map(|tool| {
+            let task = st.background_tasks.get(tool);
+            let agent = match task {
+                Some(t) => is_agent(&t.kind),
+                None => st.agents.contains_key(tool),
+            };
+            BackgroundWork {
+                id: tool.clone(),
+                kind: if agent {
+                    WorkKind::Agent
+                } else {
+                    WorkKind::Command
+                },
+                label: task
+                    .map(|t| t.description.clone())
+                    .filter(|d| !d.is_empty()),
+                since: None,
+                until: None,
+            }
         })
         .collect();
     emit(
@@ -1373,6 +1395,7 @@ fn running_agents(ctx: &SessionCtx, st: &State) {
             agents: Some(tools),
             working: Some(st.working),
             commands: Some(st.commands),
+            work: Some(work),
         },
     );
 }
@@ -1548,6 +1571,7 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                             agents: None,
                             working: None,
                             commands: None,
+                            work: None,
                         },
                     );
                     context_seen(ctx, st, used);
@@ -1598,6 +1622,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     agents: None,
                     working: None,
                     commands: None,
+                    work: None,
                 },
             );
             context_seen(ctx, st, used);
@@ -1669,12 +1694,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                         item: Item {
                             id,
                             parent: parent.clone(),
-                            body: ItemBody::ToolCall {
-                                name,
-                                input,
-                                output: None,
-                                status: ToolStatus::Running,
-                            },
+                            body: tool_body(&name, input, None, ToolStatus::Running),
                         },
                     },
                 );
@@ -1682,6 +1702,58 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             _ => {}
         }
     }
+}
+
+fn model_usage(v: &Value) -> Vec<ModelUsage> {
+    let mut out: Vec<ModelUsage> = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(model, u)| {
+            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            ModelUsage {
+                model: model.clone(),
+                input_tokens: n("inputTokens"),
+                output_tokens: n("outputTokens"),
+                cache_read_tokens: n("cacheReadInputTokens"),
+                cache_write_tokens: n("cacheCreationInputTokens"),
+                cost_usd: u["costUSD"].as_f64(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.model.cmp(&b.model));
+    out
+}
+
+fn tool_body(name: &str, input: Value, output: Option<ToolOutput>, status: ToolStatus) -> ItemBody {
+    ItemBody::ToolCall {
+        name: canonical_tool_name(name),
+        subagent: subagent_of(name, &input).map(Box::new),
+        input,
+        output,
+        status,
+    }
+}
+
+fn subagent_of(name: &str, input: &Value) -> Option<Subagent> {
+    if name != "Agent" && name != "Task" {
+        return None;
+    }
+    let s = |k: &str| {
+        input[k]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    };
+    Some(Subagent {
+        description: s("description").unwrap_or_else(|| "Agent".into()),
+        prompt: s("prompt").unwrap_or_default(),
+        kind: s("subagent_type"),
+        model: s("model"),
+        effort: s("effort"),
+        background: input["run_in_background"] == true,
+        session: None,
+    })
 }
 
 fn parse_todos(input: &Value) -> Option<Vec<Todo>> {
@@ -1788,17 +1860,17 @@ fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 item: Item {
                     id,
                     parent,
-                    body: ItemBody::ToolCall {
-                        name,
+                    body: tool_body(
+                        &name,
                         input,
-                        output: Some(ToolOutput {
+                        Some(ToolOutput {
                             text,
                             is_error,
                             images,
                             deferred: None,
                         }),
                         status,
-                    },
+                    ),
                 },
             },
         );
@@ -1972,24 +2044,11 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
 
 fn turn_usage(msg: &Value) -> Usage {
     let u = &msg["usage"];
-    let since = msg["model_usage_since_last_result"].as_object();
-    let cost = since.map(|m| {
+    let cost = msg["model_usage_since_last_result"].as_object().map(|m| {
         m.values()
             .filter_map(|v| v["costUSD"].as_f64())
             .sum::<f64>()
     });
-    let models = since
-        .into_iter()
-        .flatten()
-        .map(|(model, v)| ModelUsage {
-            model: model.clone(),
-            input_tokens: v["inputTokens"].as_u64().unwrap_or(0),
-            output_tokens: v["outputTokens"].as_u64().unwrap_or(0),
-            cache_read_tokens: v["cacheReadInputTokens"].as_u64().unwrap_or(0),
-            cache_write_tokens: v["cacheCreationInputTokens"].as_u64().unwrap_or(0),
-            cost_usd: v["costUSD"].as_f64(),
-        })
-        .collect();
     Usage {
         input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
         output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
@@ -1997,7 +2056,8 @@ fn turn_usage(msg: &Value) -> Usage {
         cache_write_tokens: u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
         cost_usd: cost,
         duration_ms: msg["duration_ms"].as_u64(),
-        models,
+        reasoning_tokens: None,
+        models: model_usage(&msg["model_usage_since_last_result"]),
     }
 }
 
@@ -2042,7 +2102,7 @@ async fn on_control_request(
                     plan: input["plan"].as_str().unwrap_or_default().to_string(),
                 },
                 _ => AgentRequest::ToolApproval {
-                    tool: tool.clone(),
+                    tool: canonical_tool_name(&tool),
                     input: input.clone(),
                     reason: req["decision_reason"]
                         .as_str()

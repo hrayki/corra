@@ -642,6 +642,7 @@ impl Hub {
             providers: self.providers.info(self),
             tools: crate::tools::info(self),
             picks: self.picks(),
+            harnesses: HarnessInfo::all(),
         })
     }
 

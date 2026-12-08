@@ -6,6 +6,22 @@ use serde_json::{Value, json};
 use crate::hub::HubRef;
 use crate::ws::exec_call;
 
+pub fn agent_names() -> Vec<&'static str> {
+    AgentKind::ALL.iter().map(AgentKind::as_str).collect()
+}
+
+pub fn agent_named(name: Option<&str>, default: AgentKind) -> Result<AgentKind> {
+    match name {
+        None => Ok(default),
+        Some(n) => AgentKind::parse(n).ok_or_else(|| {
+            anyhow!(
+                "unknown agent {n}; choose one of {}",
+                agent_names().join(", ")
+            )
+        }),
+    }
+}
+
 fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> ToolDef {
     ToolDef {
         action: action.into(),
@@ -96,7 +112,7 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
             json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "prompt": { "type": "string", "description": "The task for the new agent." },
-                "agent": { "type": "string", "enum": ["claude", "antigravity"], "description": "Which agent runs the new thread. Defaults to this thread's agent." },
+                "agent": { "type": "string", "enum": agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
                 "on": { "type": "string", "description": "A machine's name. Leave out for the project's usual machine." },
                 "model": { "type": "string", "description": "Optional model id." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
@@ -490,12 +506,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             read_thread(hub, &text(&input, "thread")?, last, None)
         }
         "threads.start" => {
-            let target_agent = match input["agent"].as_str() {
-                None => caller.agent,
-                Some("claude") => AgentKind::Claude,
-                Some("antigravity") => AgentKind::Antigravity,
-                Some(other) => bail!("unknown agent {other}; choose claude or antigravity"),
-            };
+            let target_agent = agent_named(input["agent"].as_str(), caller.agent)?;
             let p = find_project(hub, &text(&input, "project")?)?;
             let machine = match input["on"].as_str() {
                 Some(n) => Some(find_machine(hub, n)?.id),

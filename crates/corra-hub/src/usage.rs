@@ -212,7 +212,9 @@ pub fn ingest_usage(hub: &Hub, mut incoming: AgentUsage) -> AgentUsage {
 pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
     let mut incoming = match agent {
         AgentKind::Claude => parse_claude_rate_limit_event(raw),
-        AgentKind::Antigravity => parse_generic_rate_limit(raw),
+        AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => {
+            parse_generic_rate_limit(raw)
+        }
     };
     canonical(&mut incoming);
     if incoming.is_empty() {
@@ -263,7 +265,7 @@ pub fn record_limit_hit(hub: &Hub, agent: AgentKind, resets_at: Option<i64>, err
                 "limit".to_string()
             }
         }
-        AgentKind::Antigravity => "quota".to_string(),
+        AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => "quota".to_string(),
     };
     let detail = error
         .map(str::trim)

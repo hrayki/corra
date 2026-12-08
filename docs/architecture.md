@@ -98,10 +98,11 @@ changes.
 A manager project is trusted with everything: its machine gets the hub's own keys, every repo with no push guard,
 merging without asking, and the tools that manage corra. Only the app can turn it on.
 
-Each thread's agent gets a few lines added to its system prompt (`StartSpec.context`, passed as Claude Code's
-`--append-system-prompt` and Antigravity's `_meta.antigravity.systemPrompt.append`): whether its project is a manager
-project, whether pushing to the default branch and merging wait for a yes, and the names of the env vars corra sets,
-never their values.
+Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder,
+any extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
+manager project, whether pushing to the default branch and merging wait for a yes, and the names of the env vars corra
+sets, never their values. Claude Code gets them with `--append-system-prompt`, Antigravity through
+`_meta.antigravity.systemPrompt.append`, and Codex and OpenCode through `systemPrompt` when their ACP server offers it.
 
 The hub reaches GitHub with either a token saved in Settings or a GitHub sign-in through an OAuth App's device flow. A
 sign-in's access token lasts eight hours; the hub refreshes it with its refresh token shortly before then or when

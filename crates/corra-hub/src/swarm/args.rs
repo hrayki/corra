@@ -89,8 +89,8 @@ fn worker(v: &Value, n: usize) -> Result<WorkerSpec> {
         None => None,
         Some(a) => Some(AgentKind::parse(&a).ok_or_else(|| {
             anyhow!(
-                "unknown agent {a}; choose {}",
-                AgentKind::ALL.map(|k| k.as_str()).join(" or ")
+                "unknown agent {a}; choose one of {}",
+                crate::manage::agent_names().join(", ")
             )
         })?),
     };
@@ -189,7 +189,9 @@ mod tests {
         let s = spawn(&json!({ "workers": [
             { "role": "api", "prompt": " Add the endpoint " },
             { "role": "review-2", "prompt": "Review it", "agent": "antigravity", "model": "gemini-3-pro", "effort": "low", "workspace": "inherit" },
-            { "role": "e2e", "prompt": "Run the suite", "fresh": true }
+            { "role": "e2e", "prompt": "Run the suite", "fresh": true },
+            { "role": "port", "prompt": "Port it", "agent": "codex" },
+            { "role": "docs", "prompt": "Document it", "agent": "opencode" }
         ]}))
         .unwrap();
         assert_eq!(s.wake, Wake::Batch);
@@ -200,6 +202,8 @@ mod tests {
         assert_eq!(s.workers[1].model.as_deref(), Some("gemini-3-pro"));
         assert_eq!(s.workers[1].workspace, Workspace::Inherit);
         assert_eq!(s.workers[2].workspace, Workspace::Fresh);
+        assert_eq!(s.workers[3].agent, Some(AgentKind::Codex));
+        assert_eq!(s.workers[4].agent, Some(AgentKind::Opencode));
 
         let one = spawn(&json!({ "workers": [{ "role": "solo", "prompt": "x" }] })).unwrap();
         assert_eq!(one.wake, Wake::Each);
@@ -234,8 +238,8 @@ mod tests {
                 .contains("two workers are called a")
         );
         assert!(
-            err(json!({ "workers": [{ "role": "a", "prompt": "x", "agent": "codex" }] }))
-                .contains("claude or antigravity")
+            err(json!({ "workers": [{ "role": "a", "prompt": "x", "agent": "cursor" }] }))
+                .contains("choose one of claude, antigravity, codex, opencode")
         );
         assert!(
             err(json!({ "workers": [{ "role": "a", "prompt": "x", "effort": "huge" }] }))

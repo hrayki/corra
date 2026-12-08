@@ -1640,6 +1640,7 @@ mod tests {
                     cache_write_tokens: 0,
                     cost_usd: Some(0.0101),
                     duration_ms: Some(1000),
+                    reasoning_tokens: None,
                     models: vec![
                         ModelUsage {
                             model: "claude-opus-5-5".into(),

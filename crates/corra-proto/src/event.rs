@@ -36,6 +36,9 @@ pub enum Event {
         efforts: Vec<crate::Choice>,
         #[serde(default)]
         modes: Vec<crate::Choice>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        harness: Option<Box<crate::HarnessInfo>>,
     },
     TurnStarted {
         turn: String,
@@ -104,6 +107,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         commands: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        work: Option<Vec<BackgroundWork>>,
     },
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +135,98 @@ impl Event {
     pub fn is_transient(&self) -> bool {
         matches!(self, Event::Status { .. })
     }
+
+    pub fn status() -> Event {
+        Event::Status {
+            context: None,
+            rate_limit: None,
+            background: None,
+            agents: None,
+            working: None,
+            commands: None,
+            work: None,
+        }
+    }
+
+    pub fn work(work: Vec<BackgroundWork>) -> Event {
+        let agents = work.iter().map(|w| w.id.clone()).collect();
+        let working = work.iter().filter(|w| w.kind == WorkKind::Agent).count() as u32;
+        let commands = work.iter().filter(|w| w.kind == WorkKind::Command).count() as u32;
+        Event::Status {
+            context: None,
+            rate_limit: None,
+            background: None,
+            agents: Some(agents),
+            working: Some(working),
+            commands: Some(commands),
+            work: Some(work),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum WorkKind {
+    Agent,
+    Command,
+    Wait,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BackgroundWork {
+    pub id: String,
+    pub kind: WorkKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub since: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Subagent {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModelUsage {
+    pub model: String,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -188,25 +286,11 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub duration_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub models: Vec<ModelUsage>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct ModelUsage {
-    pub model: String,
-    #[serde(default)]
-    pub input_tokens: u64,
-    #[serde(default)]
-    pub output_tokens: u64,
-    #[serde(default)]
-    pub cache_read_tokens: u64,
-    #[serde(default)]
-    pub cache_write_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub cost_usd: Option<f64>,
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -249,6 +333,9 @@ pub enum ItemBody {
         #[ts(optional)]
         output: Option<ToolOutput>,
         status: ToolStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        subagent: Option<Box<Subagent>>,
     },
     Todos {
         todos: Vec<Todo>,

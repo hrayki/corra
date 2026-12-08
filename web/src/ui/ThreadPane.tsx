@@ -7,7 +7,7 @@ import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
-import { closeThread, liveStatus, loadEarlier, loaded, openThread, state } from '../lib/store'
+import { closeThread, liveStatus, loadEarlier, loaded, openThread, state, threadHarness } from '../lib/store'
 import { desktop } from '../lib/desktop'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
@@ -227,7 +227,7 @@ export function ThreadPane(props: { id: string }) {
                   {project()?.personal ? threadFolderLabel(thread()!, project()?.name) : project()?.name}
                 </span>
                 <span class="text-faint">·</span>
-                <span class="max-sm:hidden">{thread()!.agent === 'antigravity' ? 'Antigravity' : 'Claude Code'}</span>
+                <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
                 <span class="text-faint max-sm:hidden">·</span>
                 <Show
                   when={machine()}

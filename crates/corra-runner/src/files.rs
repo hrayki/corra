@@ -133,6 +133,7 @@ pub async fn handle_with_git_proxy(
             corra_proto::AgentKind::Claude => {
                 bail!("Claude usage updates automatically during turns")
             }
+            other => bail!("{} doesn't report its usage to corra", other.name()),
         },
         RunnerRequest::TermOpen { .. }
         | RunnerRequest::TermAttach { .. }

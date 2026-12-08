@@ -1,9 +1,12 @@
+pub mod acp;
 pub mod antigravity;
 mod child;
 pub mod claude;
 pub mod claude_proxy;
+pub mod codex;
 pub mod import;
 pub mod mcp;
+pub mod opencode;
 mod record;
 #[cfg(test)]
 mod replay;
@@ -72,6 +75,31 @@ pub struct SessionCtx {
     pub out: mpsc::UnboundedSender<AgentOut>,
     pub cmds: mpsc::UnboundedReceiver<SessionCmd>,
     pub initial: Option<Vec<InputPart>>,
+}
+
+pub fn runtime_context(ctx: &SessionCtx) -> String {
+    let mut out = format!(
+        "You are working in a corra thread on this machine. The project folder is {}.",
+        ctx.cwd.display()
+    );
+    if !ctx.extra_dirs.is_empty() {
+        let dirs: Vec<String> = ctx
+            .extra_dirs
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect();
+        out.push_str(&format!(" You can also use {}.", dirs.join(", ")));
+    }
+    if let Some(old) = &ctx.spec.moved_from {
+        out.push_str(&format!(
+            " This thread moved here from another machine; the project folder was {old} there."
+        ));
+    }
+    if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
+        out.push_str("\n\n");
+        out.push_str(given.trim_end());
+    }
+    out
 }
 
 pub async fn inline_images(input: Vec<InputPart>) -> Vec<InputPart> {
@@ -157,11 +185,25 @@ pub fn spawn(mut ctx: SessionCtx) {
                 }
             }
         }
-        match ctx.spec.agent {
-            AgentKind::Claude => claude::run(ctx).await,
-            AgentKind::Antigravity => antigravity::run(ctx).await,
+        match acp::Adapter::of(ctx.spec.agent) {
+            None => claude::run(ctx).await,
+            Some(adapter) => acp::run(ctx, adapter).await,
         }
     });
+}
+
+pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+pub fn installed(kind: AgentKind) -> Option<std::path::PathBuf> {
+    match acp::Adapter::of(kind) {
+        None => Some(std::path::PathBuf::from(claude::find_bin())),
+        Some(a) => a.installed(),
+    }
 }
 
 fn notice(ctx: &SessionCtx, level: NoticeLevel, text: String) {
@@ -232,22 +274,19 @@ pub fn session_files(
     cwd: &std::path::Path,
     session_id: &str,
 ) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
-    match agent {
-        AgentKind::Claude => (
+    match acp::Adapter::of(agent) {
+        None => (
             claude::session_base(cwd),
             claude::session_files(cwd, session_id),
         ),
-        AgentKind::Antigravity => (
-            antigravity::store_dir(),
-            antigravity::session_files(session_id),
-        ),
+        Some(a) => (a.store_dir(), a.session_files(session_id)),
     }
 }
 
 pub fn session_base(agent: AgentKind, cwd: &std::path::Path) -> std::path::PathBuf {
-    match agent {
-        AgentKind::Claude => claude::session_base(cwd),
-        AgentKind::Antigravity => antigravity::store_dir(),
+    match acp::Adapter::of(agent) {
+        None => claude::session_base(cwd),
+        Some(a) => a.store_dir(),
     }
 }
 

@@ -5,7 +5,8 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Folder from 'lucide-solid/icons/folder'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
-import { addPending, call, loaded, rememberPick, sendsLocally, state } from '../lib/store'
+import { addPending, call, harnessOf, loaded, rememberPick, sendsLocally, state } from '../lib/store'
+import { offers } from '../lib/harness'
 import { InputBox, SendButton, SettingsPickers, UploadBar, useInput, useUpload } from './Composer'
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
@@ -33,11 +34,6 @@ import type { Machine } from '../proto/Machine'
 type Target =
   | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
   | { kind: 'machine'; key: string; machine: Machine; label: string; laptop: true }
-
-const AGENTS: { id: AgentKind; name: string; hint: string }[] = [
-  { id: 'claude', name: 'Claude Code', hint: 'Anthropic' },
-  { id: 'antigravity', name: 'Antigravity', hint: 'Google, Gemini' },
-]
 
 export function NewThread(props: { project?: string; machine?: string }) {
   const projects = createMemo(() =>
@@ -126,13 +122,13 @@ export function NewThread(props: { project?: string; machine?: string }) {
     return t?.kind === 'machine' ? recentMachineFolders(t.machine.id).slice(0, 5) : []
   })
 
-  const [agent, setAgentRaw] = createSignal<AgentKind>(
-    localStorage.getItem('corra_last_agent') === 'antigravity' ? 'antigravity' : 'claude',
-  )
+  const [agent, setAgentRaw] = createSignal<AgentKind>((localStorage.getItem('corra_last_agent') as AgentKind | null) ?? 'claude')
+  const agents = createMemo(() => offers(state.harnesses, machine()))
+  const offered = () => agents().find((o) => o.harness.kind === agent()) ?? agents()[0]
   const [picked, setPicked] = createSignal<AgentSettings>({})
   const settings = createMemo((): AgentSettings => {
     const { agent: _, ...last } = state.picks[agent()] ?? { agent: agent() }
-    return fitPick({ agent: agent(), settings: { ...last, ...picked() }, ...rememberedChoices(agent()) })
+    return fitPick({ harness: offered()?.harness ?? harnessOf(agent()), settings: { ...last, ...picked() }, ...rememberedChoices(agent()) })
   })
   const setAgent = (a: AgentKind) => {
     setAgentRaw(a)
@@ -363,10 +359,17 @@ export function NewThread(props: { project?: string; machine?: string }) {
                 label="Agent"
                 align="end"
                 class={`${pill} ml-auto shrink-0`}
-                items={AGENTS.map((a) => ({ label: a.name, hint: a.hint, checked: agent() === a.id, onSelect: () => setAgent(a.id) }))}
+                items={agents().map((o) => ({
+                  label: o.harness.name,
+                  hint: o.harness.vendor,
+                  detail: o.note,
+                  disabled: !o.ready,
+                  checked: agent() === o.harness.kind,
+                  onSelect: () => setAgent(o.harness.kind),
+                }))}
               >
                 <AgentIcon agent={agent()} size={14} />
-                <span class="font-medium">{AGENTS.find((a) => a.id === agent())!.name}</span>
+                <span class="font-medium">{offered()?.harness.name ?? agent()}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
             </div>

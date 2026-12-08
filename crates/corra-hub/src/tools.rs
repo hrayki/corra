@@ -77,7 +77,7 @@ fn all_defs() -> Vec<ToolDef> {
             "Start a new thread in this project with its own agent working on a prompt. Returns the new thread's id. You follow the new thread unless follow is false.",
             json!({
                 "prompt": { "type": "string", "description": "The task for the new agent." },
-                "agent": { "type": "string", "enum": ["claude", "antigravity"], "description": "Which agent runs the new thread. Defaults to this thread's agent." },
+                "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
                 "model": { "type": "string", "description": "Optional model id." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
                 "follow": { "type": "boolean", "description": "False to start it without following it." },
@@ -123,7 +123,7 @@ fn all_defs() -> Vec<ToolDef> {
                         "properties": {
                             "role": { "type": "string", "description": "A short name for the worker, unique in the swarm: lowercase letters, digits and '-', like api or review-1." },
                             "prompt": { "type": "string", "description": "The worker's task. It doesn't see this conversation, so say everything it needs, including whether to commit." },
-                            "agent": { "type": "string", "enum": ["claude", "antigravity"], "description": "Which agent runs it. Defaults to this thread's agent." },
+                            "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs it. Defaults to this thread's agent." },
                             "model": { "type": "string", "description": "Optional model id." },
                             "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
                             "workspace": { "type": "string", "enum": ["worktree", "inherit"], "description": "worktree, the default, for its own git worktree and branch; inherit to share your folder, for read-only work like reviews and research." },
@@ -616,12 +616,7 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             crate::manage::read_thread(hub, &req_str("thread")?, last, Some(p.id))
         }
         "threads.start" => {
-            let target_agent = match input["agent"].as_str() {
-                None => t.agent,
-                Some("claude") => AgentKind::Claude,
-                Some("antigravity") => AgentKind::Antigravity,
-                Some(other) => bail!("unknown agent {other}; choose claude or antigravity"),
-            };
+            let target_agent = crate::manage::agent_named(input["agent"].as_str(), t.agent)?;
             let prompt = req_str("prompt")?;
             let follow = input["follow"].as_bool().unwrap_or(true);
             let fresh = input["fresh"].as_bool().unwrap_or(false);

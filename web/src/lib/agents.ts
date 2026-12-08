@@ -1,4 +1,7 @@
 import type { ItemView, ThreadView, TurnView } from './timeline'
+import type { Subagent } from '../proto/Subagent'
+import type { BackgroundWork } from '../proto/BackgroundWork'
+import { canonicalToolName } from './toolnames.ts'
 
 export type AgentState = 'running' | 'done' | 'failed' | 'stopped'
 
@@ -23,11 +26,27 @@ export type AgentInfo = {
 type ToolBody = Extract<ItemView['body'], { type: 'tool_call' }>
 type InfoBody = Extract<ItemView['body'], { type: 'agent_info' }>
 
-export const isAgentCall = (it: ItemView) => it.body.type === 'tool_call' && (it.body.name === 'Agent' || it.body.name === 'Task')
+export function subagentOf(it: ItemView): Subagent | undefined {
+  const b = it.body
+  if (b.type !== 'tool_call') return undefined
+  if (b.subagent) return b.subagent
+  if (b.name !== 'Agent' && b.name !== 'Task') return undefined
+  const s = (k: string) => text(field(b, k))
+  return {
+    description: s('description') ?? 'Agent',
+    prompt: s('prompt') ?? '',
+    kind: s('subagent_type'),
+    model: s('model'),
+    effort: s('effort'),
+    background: field(b, 'run_in_background') === true,
+  }
+}
+
+export const isAgentCall = (it: ItemView) => subagentOf(it) !== undefined
 
 export function startedThread(it: ItemView): string | undefined {
   const b = it.body
-  if (b.type !== 'tool_call' || b.name !== 'mcp__corra__threads_start' || b.status !== 'completed') return undefined
+  if (b.type !== 'tool_call' || canonicalToolName(b.name) !== 'corra.threads_start' || b.status !== 'completed') return undefined
   try {
     const v = JSON.parse(b.output?.text ?? '') as { thread?: unknown }
     return typeof v.thread === 'string' ? v.thread : undefined
@@ -37,7 +56,7 @@ export function startedThread(it: ItemView): string | undefined {
 }
 
 export const runningHere = (it: ItemView) =>
-  isAgentCall(it) && (it.body as ToolBody).status === 'running' && field(it.body as ToolBody, 'run_in_background') !== true
+  isAgentCall(it) && (it.body as ToolBody).status === 'running' && subagentOf(it)?.background !== true
 
 export const isTaskCall = (it: ItemView) =>
   isAgentCall(it) || (it.body.type === 'tool_call' && it.body.name === 'Bash' && field(it.body, 'run_in_background') === true)
@@ -45,6 +64,12 @@ export const isTaskCall = (it: ItemView) =>
 function field(b: ToolBody, k: string): unknown {
   const i = b.input
   return i && typeof i === 'object' && !Array.isArray(i) ? (i as Record<string, unknown>)[k] : undefined
+}
+
+export function runningWork(live: { work?: BackgroundWork[]; agents?: string[] } | undefined): BackgroundWork[] | undefined {
+  if (!live) return undefined
+  if (live.work) return live.work
+  return live.agents?.map((id) => ({ id, kind: 'agent' }))
 }
 
 const TRAILER = /\n*agentId: [\s\S]*$/
@@ -56,18 +81,19 @@ const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
 
 export function agentInfo(it: ItemView, kids: ItemView[], running: string[] | undefined, now: number): AgentInfo {
   const b = it.body as ToolBody
+  const sub = subagentOf(it)
   const meta = kids.find((k) => k.body.type === 'agent_info')?.body as InfoBody | undefined
-  const background = meta?.background ?? (field(b, 'run_in_background') === true || RECEIPT.test(b.output?.text ?? ''))
+  const background = meta?.background ?? (sub?.background === true || RECEIPT.test(b.output?.text ?? ''))
   const task = kids.find((k) => k.id.startsWith('task:'))
   const steps = kids.filter(isAgentStep)
   const info: AgentInfo = {
     id: it.id,
-    description: String(field(b, 'description') ?? 'Agent'),
-    kind: meta?.kind ?? text(field(b, 'subagent_type')),
-    prompt: String(field(b, 'prompt') ?? ''),
+    description: sub?.description || 'Agent',
+    kind: meta?.kind ?? sub?.kind,
+    prompt: sub?.prompt ?? '',
     background,
-    model: meta?.model ?? text(field(b, 'model')),
-    effort: text(field(b, 'effort')),
+    model: meta?.model ?? sub?.model,
+    effort: sub?.effort,
     tokens: meta?.tokens,
     tools: meta?.tool_uses ?? steps.filter((k) => k.body.type === 'tool_call').length,
     took: meta?.duration_ms ?? undefined,
