@@ -857,23 +857,10 @@ impl Runner {
                 if self.seen(&delivery, out) || self.held_contains(thread, &delivery) {
                     return;
                 }
-                match self.sessions.get_mut(&thread) {
-                    Some(s) if s.parking || s.stopping => s.held.push((input, settings, delivery)),
-                    Some(s) => {
-                        s.idle_since = None;
-                        let _ = s.cmds.send(SessionCmd::Send { input, settings });
-                        self.took(delivery, true, Some(out));
-                    }
-                    None => match self.parked.remove(&thread) {
-                        Some(mut spec) => {
-                            if let Some(settings) = settings {
-                                spec.settings = settings;
-                            }
-                            self.start(spec, Some(input), Some(out));
-                            self.took(delivery, true, Some(out));
-                        }
-                        None => self.took(delivery, false, Some(out)),
-                    },
+                match self.send_to_session(thread, input, settings, delivery.clone(), Some(out)) {
+                    Ok(true) => self.took(delivery, true, Some(out)),
+                    Ok(false) => {}
+                    Err(_) => self.took(delivery, false, Some(out)),
                 }
             }
             HubMsg::Interrupt { thread } => self.cmd(thread, SessionCmd::Interrupt),
@@ -1692,35 +1679,41 @@ impl Runner {
                 queue: _,
                 client_id: _,
             } => {
-                if let Some(s) = self.sessions.get_mut(&thread) {
-                    s.idle_since = None;
-                    let _ = s.cmds.send(SessionCmd::Send { input, settings });
-                    reply_ok(&client_tx, serde_json::json!({ "queued": false }));
-                } else if let Ok(Some(t)) = store.get_thread(thread) {
-                    let mut merged = t.settings.clone();
-                    if let Some(s) = &settings {
-                        merged.merge(s);
-                    }
-                    let spec = StartSpec {
-                        thread,
-                        agent: t.agent,
-                        cwd: t.cwd.clone(),
-                        extra_dirs: vec![],
-                        resume_session: t.session_id.clone(),
-                        settings: merged,
-                        next_seq: t.last_seq + 1,
-                        tools: vec![],
-                        repos: vec![],
-                        agent_env: vec![],
-                        moved_from: None,
-                        fork_of: None,
-                        resume_at: None,
-                        context: None,
-                    };
-                    self.start(spec, Some(input), tx);
-                    reply_ok(&client_tx, serde_json::json!({ "queued": false }));
-                } else {
-                    reply_err(&client_tx, "no such thread".into());
+                self.switch_at = None;
+                let stored = store.get_thread(thread).ok().flatten();
+                let settings = settings.map(|s| {
+                    let mut merged = stored
+                        .as_ref()
+                        .map(|t| t.settings.clone())
+                        .unwrap_or_default();
+                    merged.merge(&s);
+                    merged
+                });
+                match self.send_to_session(thread, input, settings, None, tx) {
+                    Ok(_) => reply_ok(&client_tx, serde_json::json!({ "queued": false })),
+                    Err((input, settings)) => match stored {
+                        Some(t) => {
+                            let spec = StartSpec {
+                                thread,
+                                agent: t.agent,
+                                cwd: t.cwd.clone(),
+                                extra_dirs: vec![],
+                                resume_session: t.session_id.clone(),
+                                settings: settings.unwrap_or(t.settings),
+                                next_seq: t.last_seq + 1,
+                                tools: vec![],
+                                repos: vec![],
+                                agent_env: vec![],
+                                moved_from: None,
+                                fork_of: None,
+                                resume_at: None,
+                                context: None,
+                            };
+                            self.start(spec, Some(input), tx);
+                            reply_ok(&client_tx, serde_json::json!({ "queued": false }));
+                        }
+                        None => reply_err(&client_tx, "no such thread".into()),
+                    },
                 }
             }
             AppCall::Interrupt { thread } => {
@@ -1909,6 +1902,37 @@ impl Runner {
             };
             send_app_msg(&client_tx, &reply);
         });
+    }
+
+    fn send_to_session(
+        &mut self,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+        settings: Option<AgentSettings>,
+        delivery: Option<String>,
+        out: Option<&OutTx>,
+    ) -> std::result::Result<bool, (Vec<InputPart>, Option<AgentSettings>)> {
+        match self.sessions.get_mut(&thread) {
+            Some(s) if s.parking || s.stopping => {
+                s.held.push((input, settings, delivery));
+                Ok(false)
+            }
+            Some(s) => {
+                s.idle_since = None;
+                let _ = s.cmds.send(SessionCmd::Send { input, settings });
+                Ok(true)
+            }
+            None => match self.parked.remove(&thread) {
+                Some(mut spec) => {
+                    if let Some(settings) = settings {
+                        spec.settings = settings;
+                    }
+                    self.start(spec, Some(input), out);
+                    Ok(true)
+                }
+                None => Err((input, settings)),
+            },
+        }
     }
 
     fn park_idle(&mut self) {
@@ -2152,6 +2176,130 @@ mod tests {
         assert!(!settled((1, 0), Some(long_ago), wait), "a background agent");
         assert!(!settled((0, 0), Some(std::time::Instant::now()), wait));
         assert!(!settled((0, 0), None, wait));
+    }
+
+    fn test_runner(dir: &std::path::Path) -> Runner {
+        let (agent_tx, _) = mpsc::unbounded_channel();
+        let (hub_tx, _) = mpsc::unbounded_channel();
+        let (bg_tx, _) = mpsc::unbounded_channel();
+        let (local_push, _) = broadcast::channel(16);
+        Runner {
+            sessions: HashMap::new(),
+            outbox: Outbox::default(),
+            ended_while_offline: HashMap::new(),
+            stop_waiters: HashMap::new(),
+            agent_tx,
+            hub_tx,
+            calls: calls::Calls::default(),
+            sync: None,
+            hub_url: String::new(),
+            token: String::new(),
+            git_token: None,
+            git_proxy: None,
+            agents: Default::default(),
+            keep_agents: false,
+            managed: false,
+            agents_job: None,
+            agents_at: None,
+            terms: term::Terms::default(),
+            bg_tx,
+            parked: HashMap::new(),
+            own_build: None,
+            newer: None,
+            fetching: None,
+            fetched: None,
+            switch_at: None,
+            switch_soon: false,
+            took: Default::default(),
+            connected: None,
+            hub_up: false,
+            local_store: Some(LocalStore::open(&dir.join("local.db")).unwrap()),
+            local_push,
+            local_terms: HashMap::new(),
+        }
+    }
+
+    fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) -> Session {
+        let spec = StartSpec {
+            thread,
+            agent: AgentKind::Claude,
+            cwd: "~".into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![],
+            repos: vec![],
+            agent_env: vec![],
+            moved_from: None,
+            fork_of: None,
+            resume_at: None,
+            context: None,
+        };
+        Session {
+            cmds,
+            status: ThreadStatus::Idle,
+            next_seq: 1,
+            agent: AgentKind::Claude,
+            cwd: PathBuf::from("/"),
+            session_id: Some("s1".into()),
+            baseline: Default::default(),
+            spec,
+            idle_since: None,
+            background: (0, 0),
+            parking: true,
+            stopping: false,
+            held: vec![],
+            restart: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = test_runner(dir.path());
+        let thread = new_id();
+        let (cmds, mut sent) = mpsc::unbounded_channel();
+        r.sessions.insert(thread, closing_session(thread, cmds));
+        r.switch_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+        let (client_tx, mut replies) = mpsc::unbounded_channel();
+        r.handle_local_call(
+            7,
+            AppCall::Send {
+                thread,
+                input: vec![InputPart::Text {
+                    text: "hello".into(),
+                }],
+                settings: None,
+                queue: false,
+                client_id: None,
+            },
+            client_tx,
+            Default::default(),
+            None,
+        );
+        assert!(
+            sent.try_recv().is_err(),
+            "the message went to a session that is shutting down"
+        );
+        assert_eq!(
+            r.sessions[&thread].held.len(),
+            1,
+            "the message wasn't kept for the restart"
+        );
+        assert!(
+            r.switch_at.is_none(),
+            "a runner update would still drop the kept message"
+        );
+        let reply: HubToApp = serde_json::from_str(&replies.try_recv().unwrap()).unwrap();
+        assert!(matches!(
+            reply,
+            HubToApp::Reply {
+                id: 7,
+                err: None,
+                ..
+            }
+        ));
     }
 
     #[test]
