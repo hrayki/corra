@@ -1,4 +1,6 @@
-import { For, Show, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js'
+import Check from 'lucide-solid/icons/check'
+import Copy from 'lucide-solid/icons/copy'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { providers } from '../../lib/catalog'
@@ -6,7 +8,10 @@ import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
 import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, inputClass } from '../bits'
-import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames } from './shared'
+import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames, type Tone } from './shared'
+import { github, state } from '../../lib/store'
+import { now } from '../../lib/now'
+import type { GithubSignIn } from '../../proto/GithubSignIn'
 
 const KNOWN = new Set(['claude.token', 'anthropic.api_key', 'gemini.api_key', 'github.token', 'exa.api_key'])
 
@@ -56,21 +61,7 @@ export function KeysPage() {
       </Section>
       <Section title="Services">
         <Card>
-          <KeyRow
-            name="github.token"
-            label="GitHub"
-            icon={
-              <IconBox>
-                <GitHubIcon size={16} class="text-ink" />
-              </IconBox>
-            }
-            hint={
-              <>
-                Repos, PRs, issues and setup repo. Fine-grained token (Contents, Pull requests and Issues write; Actions and Checks read)
-                from <ExtLink href="https://github.com/settings/personal-access-tokens/new" label="GitHub" />.
-              </>
-            }
-          />
+          <GitHub />
           <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
           <KeyRow
             name="exa.api_key"
@@ -99,6 +90,159 @@ export function KeysPage() {
       </Show>
     </Page>
   )
+}
+
+const tokenHint = () => (
+  <>
+    Fine-grained token (Contents, Pull requests and Issues write; Actions and Checks read) from{' '}
+    <ExtLink href="https://github.com/settings/personal-access-tokens/new" label="GitHub" />.
+  </>
+)
+
+const githubIcon = () => (
+  <IconBox>
+    <GitHubIcon size={16} class="text-ink" />
+  </IconBox>
+)
+
+function GitHub() {
+  const [error, setError] = createSignal('')
+  const [tokenOpen, setTokenOpen] = createSignal(false)
+  const [copied, setCopied] = createSignal(false)
+  createEffect(() => {
+    if (state.conn === 'open') void github('github_auth').catch((e) => setError((e as Error).message))
+  })
+  const act = (op: Parameters<typeof github>[0]) => {
+    setError('')
+    return github(op).catch((e) => setError((e as Error).message))
+  }
+  const auth = () => state.github
+  const hasToken = () => hasSecret('github.token')
+  const copy = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setError("Couldn't copy the code. Type it on GitHub instead.")
+    }
+  }
+  const status = (): { tone: Tone; text: string } => {
+    const a = auth()
+    switch (a?.state) {
+      case 'signed_in':
+        return { tone: 'ok', text: `Signed in as ${a.login}` }
+      case 'expired':
+        return { tone: 'warn', text: 'Sign-in expired' }
+      case 'waiting':
+        return { tone: 'accent', text: 'Waiting for GitHub' }
+      default:
+        return hasToken() ? { tone: 'ok', text: 'Token' } : { tone: 'off', text: 'Not set' }
+    }
+  }
+  const detail = () => {
+    const a = auth()
+    if (a?.state === 'expired')
+      return hasToken()
+        ? `Sign in again as ${a.login}. Until then the saved token is used.`
+        : `Sign in again as ${a.login} to keep using repos, PRs and issues.`
+    if (a?.state === 'signed_in') return 'Repos, PRs, issues and setup repo. Corra refreshes the sign-in on its own.'
+    if (a?.state === 'waiting') return 'Repos, PRs, issues and setup repo.'
+    return 'Repos, PRs, issues and setup repo. Sign in with GitHub, or add a token.'
+  }
+  return (
+    <Show
+      when={auth() && auth()!.state !== 'off'}
+      fallback={
+        <KeyRow name="github.token" label="GitHub" icon={githubIcon()} hint={<>Repos, PRs, issues and setup repo. {tokenHint()}</>} />
+      }
+    >
+      <Row
+        wide
+        icon={githubIcon()}
+        title={
+          <>
+            GitHub
+            <Dot tone={status().tone} text={status().text} />
+          </>
+        }
+        detail={detail()}
+      >
+        <Switch>
+          <Match when={auth()?.state === 'signed_in'}>
+            <InlineConfirm
+              label="Disconnect"
+              confirmLabel="Disconnect"
+              danger
+              kind="plain"
+              class="min-w-[4.5rem]"
+              onConfirm={() => act('github_sign_out')}
+            />
+          </Match>
+          <Match when={auth()?.state === 'expired'}>
+            <Btn small kind="ghost" onClick={() => void act('github_sign_out')}>
+              Disconnect
+            </Btn>
+            <Btn small kind="primary" onClick={() => void act('github_sign_in')}>
+              Sign in again
+            </Btn>
+          </Match>
+          <Match when={auth()?.state === 'waiting'}>
+            <Btn small kind="ghost" onClick={() => void act('github_cancel_sign_in')}>
+              Cancel
+            </Btn>
+          </Match>
+          <Match when={auth()?.state === 'signed_out'}>
+            <Btn
+              small
+              kind={tokenOpen() ? 'ghost' : 'plain'}
+              class={tokenOpen() ? 'bg-ink/5 text-ink' : ''}
+              onClick={() => setTokenOpen(!tokenOpen())}
+            >
+              Token
+              <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': tokenOpen() }} />
+            </Btn>
+            <Btn small kind="primary" onClick={() => void act('github_sign_in')}>
+              Sign in with GitHub
+            </Btn>
+          </Match>
+        </Switch>
+      </Row>
+      <Show when={auth()?.state === 'waiting' && (auth() as Extract<GithubSignIn, { state: 'waiting' }>)}>
+        {(w) => (
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2 bg-panel px-4 py-3 sm:pl-[60px]">
+            <div class="min-w-0 flex-1 basis-56">
+              <div class="text-[12.5px] text-mute">
+                Enter this code at <ExtLink href={w().verification_uri} label={w().verification_uri.replace(/^https?:\/\//, '')} />
+              </div>
+              <div class="mt-1 flex items-center gap-2">
+                <span class="font-mono text-[19px] font-semibold tracking-[0.14em] select-all">{w().user_code}</span>
+                <Btn small kind="ghost" onClick={() => void copy(w().user_code)}>
+                  <Show when={copied()} fallback={<Copy size={13} />}>
+                    <Check size={13} class="text-ok" />
+                  </Show>
+                  {copied() ? 'Copied' : 'Copy'}
+                </Btn>
+              </div>
+            </div>
+            <div class="text-[12.5px] text-mute tabular-nums">{expiresIn(w().expires_at - now())}</div>
+          </div>
+        )}
+      </Show>
+      <Show when={auth()?.state === 'signed_out' && tokenOpen()}>
+        <KeyRow inset indent name="github.token" label="Personal access token" hint={tokenHint()} />
+      </Show>
+      <Show when={error() || (auth()?.state === 'signed_out' && (auth() as Extract<GithubSignIn, { state: 'signed_out' }>).error)}>
+        {(e) => <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{e()}</p>}
+      </Show>
+    </Show>
+  )
+}
+
+function expiresIn(ms: number): string {
+  if (ms <= 0) return 'Code expired'
+  const min = Math.ceil(ms / 60000)
+  return `Code expires in ${min} min`
 }
 
 function ClaudeAgent() {

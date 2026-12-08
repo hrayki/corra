@@ -134,6 +134,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         moved_from: None,
         resume_at: None,
         fork_of: None,
+        context: None,
     };
     let ctx = SessionCtx {
         baseline: Default::default(),
@@ -1030,6 +1031,7 @@ async fn record_with(
             moved_from: None,
             resume_at: None,
             fork_of: None,
+            context: None,
         },
         cwd: cwd.clone(),
         extra_dirs: vec![],
@@ -1165,6 +1167,7 @@ async fn session_left_with_a_background_command(
             moved_from: None,
             resume_at: None,
             fork_of: None,
+            context: None,
         },
         cwd,
         extra_dirs: vec![],

@@ -223,6 +223,7 @@ struct Acp {
     early: VecDeque<Value>,
     bypass_flag: bool,
     can_respawn: bool,
+    prompt_append: Option<String>,
 }
 
 impl Acp {
@@ -248,6 +249,7 @@ impl Acp {
             early: VecDeque::new(),
             bypass_flag: bypass,
             can_respawn: true,
+            prompt_append: None,
         })
     }
 
@@ -259,6 +261,7 @@ impl Acp {
             early: VecDeque::new(),
             bypass_flag: false,
             can_respawn: false,
+            prompt_append: None,
         }
     }
 
@@ -677,7 +680,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     }
 }
 
-async fn initialize_acp(acp: &mut Acp) -> Result<()> {
+async fn initialize_acp(acp: &mut Acp, context: Option<&str>) -> Result<()> {
     let init = acp
         .call(
             "initialize",
@@ -693,7 +696,19 @@ async fn initialize_acp(acp: &mut Acp) -> Result<()> {
         "agy {}",
         init["agentInfo"]["version"].as_str().unwrap_or("?")
     );
+    acp.prompt_append = context
+        .filter(|_| {
+            init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true
+        })
+        .map(String::from);
     Ok(())
+}
+
+fn with_prompt_append(acp: &Acp, mut params: Value) -> Value {
+    if let Some(text) = &acp.prompt_append {
+        params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": text } } });
+    }
+    params
 }
 
 fn is_replay_update(msg: &Value) -> bool {
@@ -718,12 +733,15 @@ async fn reopen_session(
     servers: &[Value],
     dirs: &[String],
 ) -> Result<Result<Value, (i64, String)>> {
-    let params = json!({
-        "sessionId": id,
-        "cwd": cwd,
-        "mcpServers": servers,
-        "additionalDirectories": dirs,
-    });
+    let params = with_prompt_append(
+        acp,
+        json!({
+            "sessionId": id,
+            "cwd": cwd,
+            "mcpServers": servers,
+            "additionalDirectories": dirs,
+        }),
+    );
     match acp.call("session/resume", params.clone()).await? {
         Ok(r) => return Ok(Ok(r)),
         Err((code, msg)) if code == -32002 => return Ok(Err((code, msg))),
@@ -787,7 +805,7 @@ async fn respawn_without_bypass(
     acp.kill().await;
     st.pending.clear();
     *acp = Acp::spawn(bin, ctx, false)?;
-    initialize_acp(acp).await?;
+    initialize_acp(acp, ctx.spec.context.as_deref()).await?;
     authenticate(ctx, acp, bin, st).await?;
     let dirs: Vec<String> = ctx
         .extra_dirs
@@ -816,7 +834,7 @@ async fn talk(
     servers: Vec<Value>,
     current: mcp::CurrentTurn,
 ) -> Result<()> {
-    initialize_acp(acp).await?;
+    initialize_acp(acp, ctx.spec.context.as_deref()).await?;
     let mut st = State {
         session: String::new(),
         settings: ctx.spec.settings.clone(),
@@ -1103,7 +1121,10 @@ async fn open_session(
     let r = acp
         .call(
             "session/new",
-            json!({ "cwd": cwd, "mcpServers": servers, "additionalDirectories": dirs }),
+            with_prompt_append(
+                acp,
+                json!({ "cwd": cwd, "mcpServers": servers, "additionalDirectories": dirs }),
+            ),
         )
         .await?
         .map_err(|(_, m)| anyhow!("Antigravity didn't open a conversation: {m}"))?;
@@ -1396,7 +1417,9 @@ fn content(input: &[InputPart]) -> Vec<Value> {
             InputPart::Image { media_type, data } => {
                 json!({ "type": "image", "mimeType": media_type, "data": data })
             }
-            InputPart::File { name, path, size } => {
+            InputPart::File {
+                name, path, size, ..
+            } => {
                 json!({ "type": "text", "text": format!("Attached file {name} ({size} bytes): {path}") })
             }
         })
@@ -2784,6 +2807,7 @@ mod tests {
                 moved_from: None,
                 resume_at: None,
                 fork_of: None,
+                context: None,
             },
             cwd: "/tmp".into(),
             extra_dirs: vec![],

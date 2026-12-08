@@ -740,15 +740,14 @@ impl Hub {
             .project(t.project)?
             .ok_or_else(|| anyhow!("no such project"))?;
         let tools = crate::tools::defs_for_async(self, &p, machine).await;
+        let given = self.given_env(&p);
+        let context = self.runtime_context(&p, &given);
         let agent_env = {
             let mut env = self.agent_env_for_machine(t.agent, machine)?;
-            env.extend(self.project_env(&p));
-            if p.trusted {
-                env.extend(self.trusted_env());
-            }
+            env.extend(given);
             env
         };
-        let mark = crate::follow::spec_mark(&tools, &agent_env);
+        let mark = crate::follow::spec_mark(&tools, &agent_env, &context);
         let (takes, prompt) = self
             .runners
             .lock()
@@ -787,6 +786,7 @@ impl Hub {
                     .thread_kv(thread, "fork_of")
                     .and_then(|s| serde_json::from_str(&s).ok()),
                 resume_at,
+                context: Some(context.clone()),
             };
             self.send_runner(
                 machine,
@@ -842,6 +842,7 @@ impl Hub {
                     .thread_kv(thread, "fork_of")
                     .and_then(|s| serde_json::from_str(&s).ok()),
                 resume_at: self.take_thread_kv(thread, "resume_at"),
+                context: Some(context),
             };
             self.send_runner(
                 machine,
@@ -970,6 +971,21 @@ impl Hub {
             bail!("the thread's machine isn't running");
         }
         Ok((t, m))
+    }
+
+    pub async fn machine_for_upload(self: &Arc<Self>, thread: ThreadId) -> Result<MachineId> {
+        let mut t = self
+            .db
+            .thread(thread)?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        if let Some(m) = t.machine
+            && self.going_to_sleep(m)
+        {
+            self.wait_for_sleep(m).await;
+        }
+        let m = self.ensure_machine(&mut t).await?;
+        self.touch_machine(m);
+        Ok(m)
     }
 
     pub fn mark_started_by(&self, thread: ThreadId, parent: ThreadId) {

@@ -118,6 +118,9 @@ fn spawn_claude(
     for d in &ctx.extra_dirs {
         cmd.arg("--add-dir").arg(d);
     }
+    if let Some(text) = &ctx.spec.context {
+        cmd.arg("--append-system-prompt").arg(text);
+    }
     let mut servers = serde_json::Map::new();
     let mut allowed = vec![];
     if !ctx.spec.tools.is_empty() {
@@ -641,7 +644,9 @@ async fn send_user(
                 "type": "image",
                 "source": { "type": "base64", "media_type": media_type, "data": data }
             }),
-            InputPart::File { name, path, size } => json!({
+            InputPart::File {
+                name, path, size, ..
+            } => json!({
                 "type": "text",
                 "text": format!("Attached file {name} ({size} bytes): {path}")
             }),

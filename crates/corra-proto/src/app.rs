@@ -288,6 +288,10 @@ pub enum AppCall {
         name: String,
     },
     ListSecrets,
+    GithubAuth,
+    GithubSignIn,
+    GithubCancelSignIn,
+    GithubSignOut,
     ListProviders,
     ListTools,
     Presence {
@@ -620,6 +624,9 @@ pub enum HubToApp {
     TermExit {
         thread: ThreadId,
         term: String,
+    },
+    GithubAuth {
+        auth: crate::GithubSignIn,
     },
 }
 

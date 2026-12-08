@@ -9,7 +9,8 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import ImageIcon from 'lucide-solid/icons/image'
 import FileIcon from 'lucide-solid/icons/file'
 import { deviceToken } from '../lib/auth'
-import { addPending, call, dropPending, rememberPick, settlePending, state, stopThread, takeRestored } from '../lib/store'
+import { addPending, call, dropPending, rememberPick, sendsLocally, settlePending, state, stopThread, takeRestored } from '../lib/store'
+import { UploadCancelled, imageBlob, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
@@ -23,36 +24,50 @@ import { pushToast } from '../lib/toast'
 export { SettingsPickers }
 
 type Image = { media_type: string; data: string }
-type UploadedFile = { name: string; path: string; size: number }
 
-export async function uploadThreadFiles(thread: string, files: File[]): Promise<UploadedFile[]> {
-  const out: UploadedFile[] = []
-  for (const f of files) {
-    const token = deviceToken()
-    const r = await fetch(`/upload/${encodeURIComponent(thread)}?name=${encodeURIComponent(f.name || 'file')}`, {
-      method: 'POST',
-      headers: token ? { authorization: `Bearer ${token}` } : undefined,
-      body: f,
-    })
-    if (!r.ok) {
-      let msg = `Couldn't upload ${f.name || 'file'} (${r.status})`
-      try {
-        const body = (await r.json()) as { error?: string }
-        if (body.error) msg = body.error
-      } catch {}
-      throw new Error(msg)
+export function useUpload() {
+  const [progress, setProgress] = createSignal<UploadState | null>(null)
+  let controller: AbortController | null = null
+  const run = async (thread: string, items: Outgoing[]): Promise<Uploaded[]> => {
+    controller = new AbortController()
+    try {
+      return await uploadAll(thread, items, deviceToken(), setProgress, controller.signal)
+    } finally {
+      controller = null
+      setProgress(null)
     }
-    const saved = (await r.json()) as UploadedFile
-    out.push(saved)
   }
-  return out
+  onCleanup(() => controller?.abort())
+  return { progress, run, cancel: () => controller?.abort() }
+}
+
+export function UploadBar(props: { progress: UploadState; waking?: string | null; onCancel: () => void }) {
+  return (
+    <div class="mb-2" role="status" aria-live="polite">
+      <div class="flex items-center gap-2 text-[12.5px] text-mute">
+        <span class="min-w-0 flex-1 truncate tabular-nums">
+          {props.waking ? `Waking ${props.waking} to upload…` : uploadLabel(props.progress)}
+        </span>
+        <button
+          type="button"
+          class="-my-1 shrink-0 rounded px-1.5 py-1 text-mute hover:text-ink max-md:-my-3 max-md:py-3"
+          onClick={() => props.onCancel()}
+        >
+          Cancel
+        </button>
+      </div>
+      <div class="mt-1.5 h-0.5 overflow-hidden rounded-full bg-line">
+        <div class="h-full rounded-full bg-ink transition-[width] duration-150 ease-out" style={{ width: `${percent(props.progress)}%` }} />
+      </div>
+    </div>
+  )
 }
 
 export function useInput(key?: () => string) {
   const [text, setTextRaw] = createSignal('')
   const [images, setImagesRaw] = createSignal<Image[]>([])
   const [files, setFiles] = createSignal<File[]>([])
-  const [uploaded, setUploaded] = createSignal<UploadedFile[]>([])
+  const [uploaded, setUploaded] = createSignal<Uploaded[]>([])
   const [opened, setOpened] = createSignal(0)
   if (key)
     createEffect(
@@ -100,16 +115,16 @@ export function useInput(key?: () => string) {
     e.preventDefault()
     dropped.forEach(addFile)
   }
-  const parts = (extraFiles: UploadedFile[] = []): InputPart[] => [
-    ...images().map((i) => ({ type: 'image' as const, ...i })),
+  const parts = (extraFiles: Uploaded[] = [], pics: Image[] = images()): InputPart[] => [
+    ...pics.map((i) => ({ type: 'image' as const, ...i })),
     ...[...uploaded(), ...extraFiles].map((f) => ({ type: 'file' as const, ...f })),
     ...(text().trim() ? [{ type: 'text' as const, text: text().trimEnd() }] : []),
   ]
   const hasContent = () => !!(text().trim() || images().length || files().length || uploaded().length)
-  const clear = () => {
+  const clear = (sent?: { images: Image[]; files: File[] }) => {
     setText('')
-    setImages([])
-    setFiles([])
+    setImages(sent ? (xs) => xs.filter((x) => !sent.images.includes(x)) : [])
+    setFiles(sent ? (xs) => xs.filter((f) => !sent.files.includes(f)) : [])
     setUploaded([])
   }
   return {
@@ -245,7 +260,9 @@ export function InputBox(props: {
             <For each={props.input.uploaded()}>
               {(f, i) => (
                 <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
-                  <FileIcon size={13} class="shrink-0 text-mute" />
+                  <Show when={f.media_type?.startsWith('image/')} fallback={<FileIcon size={13} class="shrink-0 text-mute" />}>
+                    <ImageIcon size={13} class="shrink-0 text-mute" />
+                  </Show>
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
                   <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
                   <button
@@ -370,7 +387,8 @@ const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator
 export function Composer(props: { thread: Thread }) {
   const input = useInput(() => props.thread.id)
   const [error, setError] = createSignal('')
-  const [uploading, setUploading] = createSignal(false)
+  const upload = useUpload()
+  const uploading = () => !!upload.progress()
   const busy = () => props.thread.status === 'running' || props.thread.status === 'waiting' || props.thread.status === 'starting'
   createEffect(() => {
     if (!state.restore[props.thread.id]?.texts.length) return
@@ -383,28 +401,41 @@ export function Composer(props: { thread: Thread }) {
     const now = untrack(input.text).trimEnd()
     input.setText([...(now ? [now] : []), ...back.texts].join('\n\n'))
   })
+  const offline = () => {
+    const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
+    return m && paired(m.provider) && m.status !== 'connected' ? m.name : null
+  }
   const send = async (now = false) => {
     if (!input.hasContent() || uploading()) return
-    const pendingFiles = input.files()
     setError('')
-    let newlyUploaded: UploadedFile[] = []
-    if (pendingFiles.length) {
-      setUploading(true)
+    const inline = sendsLocally(props.thread.id) || !!offline()
+    const sent = { images: input.images(), files: input.files() }
+    const before = input.uploaded()
+    const outgoing: Outgoing[] = [
+      ...(inline ? [] : sent.images.map((im, i) => imageBlob(im.media_type, im.data, i + 1))),
+      ...sent.files.map((f) => ({ name: f.name, blob: f as Blob, image: false })),
+    ]
+    let saved: Uploaded[] = []
+    if (outgoing.length) {
       try {
-        newlyUploaded = await uploadThreadFiles(props.thread.id, pendingFiles)
+        saved = await upload.run(props.thread.id, outgoing)
       } catch (e) {
-        setError((e as Error).message)
-        setUploading(false)
+        if (!(e instanceof UploadCancelled)) setError((e as Error).message)
         return
       }
-      setUploading(false)
     }
-    const parts = input.parts(newlyUploaded)
+    const parts = input.parts(saved, inline ? sent.images : [])
     if (!parts.length) return
-    input.clear()
+    const shown = inline
+      ? parts
+      : [
+          ...sent.images.map((im) => ({ type: 'image' as const, ...im })),
+          ...parts.filter((p) => !(p.type === 'file' && p.media_type?.startsWith('image/'))),
+        ]
+    input.clear(sent)
     const queued = busy() && !now
     const client = crypto.randomUUID()
-    const shown = addPending(props.thread.id, parts, queued, client)
+    const pending = addPending(props.thread.id, shown, queued, client)
     try {
       const r = await call<{ queued?: boolean } | null>({
         op: 'send',
@@ -413,15 +444,19 @@ export function Composer(props: { thread: Thread }) {
         queue: queued,
         client_id: client,
       })
-      settlePending(props.thread.id, shown, r?.queued ?? queued)
+      settlePending(props.thread.id, pending, r?.queued ?? queued)
     } catch (e) {
-      dropPending(props.thread.id, shown)
+      dropPending(props.thread.id, pending)
       setError((e as Error).message)
       const t = parts.find((p) => p.type === 'text')
       if (t && t.type === 'text') input.setText(t.text)
-      const kept = parts.flatMap((p) => (p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size }] : []))
-      if (kept.length) input.setUploaded(kept)
+      input.setImages((xs) => [...sent.images, ...xs])
+      input.setUploaded([...before, ...saved.filter((f) => !f.media_type)])
     }
+  }
+  const waking = () => {
+    const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
+    return m && m.status !== 'connected' ? m.name : null
   }
   createEffect(() => {
     const v = state.views[props.thread.id]
@@ -460,17 +495,15 @@ export function Composer(props: { thread: Thread }) {
     if (text) input.setText(now ? `${now}\n\n${text}` : text)
     const pics = parts.flatMap((p) => (p.type === 'image' ? [{ media_type: p.media_type, data: p.data }] : []))
     if (pics.length) input.setImages((xs) => [...xs, ...pics])
-    const savedFiles = parts.flatMap((p) => (p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size }] : []))
+    const savedFiles = parts.flatMap((p) =>
+      p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type }] : [],
+    )
     if (savedFiles.length) input.setUploaded((xs) => [...xs, ...savedFiles])
     requestAnimationFrame(() => {
       const ta = document.querySelector<HTMLTextAreaElement>('[data-composer]')
       ta?.focus()
       ta?.setSelectionRange(ta.value.length, ta.value.length)
     })
-  }
-  const offline = () => {
-    const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
-    return m && paired(m.provider) && m.status !== 'connected' ? m.name : null
   }
   return (
     <div class="px-4 pt-2 pb-4 sm:px-6">
@@ -481,6 +514,7 @@ export function Composer(props: { thread: Thread }) {
         <Show when={offline()}>
           <div class="mb-2 text-[12.5px] text-mute">{offline()} is offline. The thread carries on when it's back.</div>
         </Show>
+        <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
         <RemindersTray thread={props.thread.id} />
         <QueueTray thread={props.thread} onEdit={edit} />
         <InputBox

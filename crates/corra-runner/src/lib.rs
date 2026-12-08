@@ -98,6 +98,7 @@ fn spec_changed(cur: &StartSpec, next: &StartSpec) -> bool {
         || files::expand(&cur.cwd) != files::expand(&next.cwd)
         || next.resume_at.is_some()
         || next.moved_from.is_some()
+        || cur.context != next.context
         || spec_mark(&cur.tools, &cur.agent_env) != spec_mark(&next.tools, &next.agent_env)
 }
 
@@ -1651,6 +1652,7 @@ impl Runner {
                     moved_from: None,
                     fork_of: None,
                     resume_at: None,
+                    context: None,
                 };
                 self.start(spec, Some(input), tx);
                 match serde_json::to_value(thread) {
@@ -1688,6 +1690,7 @@ impl Runner {
                         moved_from: None,
                         fork_of: None,
                         resume_at: None,
+                        context: None,
                     };
                     self.start(spec, Some(input), tx);
                     reply_ok(&client_tx, serde_json::json!({ "queued": false }));

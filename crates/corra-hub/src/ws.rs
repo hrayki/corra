@@ -804,6 +804,7 @@ pub fn is_credential(name: &str) -> bool {
     !(name.starts_with("env.")
         || name.starts_with("machine_token.")
         || name.starts_with("push.")
+        || name == crate::github_auth::SECRET
         || name == "key-check")
 }
 
@@ -881,32 +882,11 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             trusted: trusted.unwrap_or(false),
         })?)?,
         AppCall::AddRepo { project, github } => {
-            let mut p = hub
-                .db
-                .project(project)?
-                .ok_or_else(|| anyhow!("no such project"))?;
-            let full = github.trim().trim_end_matches(".git").to_string();
-            let short = full.rsplit('/').next().unwrap_or(&full).to_string();
-            if !full.contains('/') {
-                anyhow::bail!("give the repo as owner/name");
-            }
-            if !p.repos.iter().any(|r| r.name == short) {
-                p.repos.push(Repo {
-                    name: short,
-                    github: Some(full),
-                });
-                hub.db.update_project(&p)?;
-                hub.publish_project(&p);
-            }
-            let awake = hub
-                .db
-                .machines()?
-                .into_iter()
-                .find(|m| m.project == Some(p.id) && hub.runner_connected(m.id));
+            let (p, awake) = hub.attach_repo(project, &github)?;
             if let Some(m) = awake {
                 let hub = hub.clone();
                 tokio::spawn(async move {
-                    let _ = crate::kit::prepare(&hub, &p, m.id).await;
+                    let _ = crate::kit::prepare(&hub, &p, m).await;
                 });
             }
             Value::Null
@@ -1210,6 +1190,16 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 hub.exa.invalidate();
             }
             Value::Null
+        }
+        AppCall::GithubAuth => serde_json::to_value(crate::github_auth::status(hub))?,
+        AppCall::GithubSignIn => serde_json::to_value(crate::github_auth::start(hub).await?)?,
+        AppCall::GithubCancelSignIn => {
+            crate::github_auth::cancel(hub);
+            serde_json::to_value(crate::github_auth::status(hub))?
+        }
+        AppCall::GithubSignOut => {
+            crate::github_auth::sign_out(hub)?;
+            serde_json::to_value(crate::github_auth::status(hub))?
         }
         AppCall::ListProviders => serde_json::to_value(hub.providers.info(hub))?,
         AppCall::ListTools => serde_json::to_value(crate::tools::info(hub))?,

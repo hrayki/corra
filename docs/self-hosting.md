@@ -35,14 +35,19 @@ And if you need them:
   works too.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
+- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of corra's
+  own. The app needs Device Flow on; corra sends no client secret. Set it empty to hide Sign in with GitHub and use only
+  a token.
 
 Open the address, sign in with the key, and in Settings add:
 
 - `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google.
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
-- `github.token`: fine-grained, for your repos, with Contents, Pull requests and Issues read and write, Actions and
-  Checks read.
+- GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo` and
+  `workflow` scopes, and the hub refreshes the sign-in on its own. Or add `github.token` instead: fine-grained, for your
+  repos, with Contents, Pull requests and Issues read and write, Actions and Checks read. While you're signed in, the
+  sign-in is used instead of the token.
 - `modal.token_id` and `modal.token_secret` for Modal machines.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 - Your setup repo (see below).

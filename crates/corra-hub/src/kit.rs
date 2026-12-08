@@ -2,7 +2,7 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -60,9 +60,7 @@ pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
     {
         return Ok(Some(k.clone()));
     }
-    let Some(token) = hub.secrets.get("github.token")? else {
-        bail!("add github.token in Settings → Credentials to use a setup repo");
-    };
+    let token = crate::github_auth::token(hub).await?;
     let gh = |url: String| {
         hub.http
             .get(url)

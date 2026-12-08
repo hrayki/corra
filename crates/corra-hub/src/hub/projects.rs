@@ -255,6 +255,37 @@ impl Hub {
         }))
     }
 
+    pub fn attach_repo(
+        &self,
+        project: ProjectId,
+        github: &str,
+    ) -> Result<(Project, Option<MachineId>)> {
+        let mut p = self
+            .db
+            .project(project)?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        let full = github.trim().trim_end_matches(".git").to_string();
+        let short = full.rsplit('/').next().unwrap_or(&full).to_string();
+        if !full.contains('/') {
+            bail!("give the repo as owner/name");
+        }
+        if !p.repos.iter().any(|r| r.name == short) {
+            p.repos.push(Repo {
+                name: short,
+                github: Some(full),
+            });
+            self.db.update_project(&p)?;
+            self.publish_project(&p);
+        }
+        let awake = self
+            .db
+            .machines()?
+            .into_iter()
+            .find(|m| m.project == Some(p.id) && self.runner_connected(m.id))
+            .map(|m| m.id);
+        Ok((p, awake))
+    }
+
     pub fn remove_repo(&self, project: ProjectId, name: &str) -> Result<Project> {
         let mut p = self
             .db

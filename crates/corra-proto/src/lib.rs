@@ -118,6 +118,9 @@ pub enum InputPart {
         name: String,
         path: String,
         size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        media_type: Option<String>,
     },
 }
 
@@ -440,6 +443,32 @@ pub struct StartSpec {
     pub resume_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_of: Option<ForkSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[ts(export)]
+pub enum GithubSignIn {
+    Off,
+    SignedOut {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        error: Option<String>,
+    },
+    Waiting {
+        user_code: String,
+        verification_uri: String,
+        expires_at: i64,
+    },
+    SignedIn {
+        login: String,
+    },
+    Expired {
+        login: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

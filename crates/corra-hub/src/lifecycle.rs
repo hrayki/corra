@@ -66,6 +66,7 @@ pub fn spawn(hub: Arc<Hub>) {
                 tracing::warn!("compacting idle threads failed: {e:#}");
             }
             crate::usage::check_antigravity(&hub, true);
+            crate::github_auth::keep_fresh(&hub).await;
             if rounds == 1 {
                 hub.redeliver_unconnected();
             }
