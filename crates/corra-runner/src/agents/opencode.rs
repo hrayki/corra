@@ -1,25 +1,97 @@
 use std::path::PathBuf;
 
-use corra_proto::Subagent;
-use serde_json::Value;
+use anyhow::Result;
+use corra_proto::{Event, NoticeLevel, Subagent};
+use serde_json::{Value, json};
 use tokio::process::Command;
 
-pub const MISSING: &str =
-    "OpenCode isn't installed on this machine. Install it with `npm install -g @opencode/cli`.";
+use super::SessionCtx;
 
-pub const SIGN_IN: &str = "OpenCode needs a provider sign-in on this machine: run `opencode auth login` there, or add the provider's API key to the project's env vars.";
+pub const SIGN_IN: &str = "OpenCode needs a provider sign-in on this machine: add a provider's API key in Settings › Keys, or run `opencode auth login` there.";
+
+pub const REFUSED: &str = "OpenCode couldn't sign in to this model's provider: add or check its key in Settings › Keys, run `opencode auth login` on this machine, or pick a free model.";
 
 const CHILD: &str = "opencode/child-session";
+
+pub const CHILD_UPDATE: &str = "opencode/session/child_update";
+
+const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub fn installed() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORRA_OPENCODE_BIN") {
         return Some(PathBuf::from(p));
     }
+    let own = super::updates::Places::here(false).opencode_bin();
+    if own.is_file() {
+        return Some(own);
+    }
     super::on_path("opencode")
 }
 
+pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+    if let Some(p) = installed() {
+        return Ok(p);
+    }
+    let places = super::updates::Places::here(false);
+    let client = super::updates::client();
+    let release = super::updates::opencode_latest(&client, &places).await?;
+    let _ = ctx.out.send(super::AgentOut::Event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: format!("Installing OpenCode {} on this machine.", release.version),
+    }));
+    super::updates::install_missing_opencode(&client, &places, &release).await
+}
+
 pub fn args(cmd: &mut Command) {
-    cmd.arg("acp");
+    cmd.arg("acp").env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+}
+
+pub fn client_meta() -> Value {
+    json!({ "opencode/child-session-updates": true })
+}
+
+pub fn with_instructions(existing: Option<&str>, file: &str) -> Option<String> {
+    let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        None => json!({}),
+        Some(s) => serde_json::from_str::<Value>(s)
+            .ok()
+            .filter(Value::is_object)?,
+    };
+    match config.get_mut("instructions") {
+        Some(Value::Array(list)) => list.push(json!(file)),
+        None | Some(Value::Null) => config["instructions"] = json!([file]),
+        Some(_) => return None,
+    }
+    Some(config.to_string())
+}
+
+pub fn context(cmd: &mut Command, ctx: &SessionCtx) {
+    let path = super::updates::Places::here(false).opencode_context(&ctx.spec.thread.to_string());
+    let written = path
+        .parent()
+        .map(std::fs::create_dir_all)
+        .unwrap_or(Ok(()))
+        .and_then(|_| std::fs::write(&path, super::runtime_context(ctx)));
+    if let Err(e) = written {
+        tracing::warn!("couldn't write OpenCode's corra context: {e}");
+        return;
+    }
+    let existing = ctx
+        .spec
+        .agent_env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == CONFIG)
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(CONFIG).ok());
+    match with_instructions(existing.as_deref(), &path.to_string_lossy()) {
+        Some(config) => {
+            cmd.env(CONFIG, config);
+        }
+        None => {
+            tracing::warn!("{CONFIG} isn't a JSON object, so OpenCode runs without corra's context")
+        }
+    }
 }
 
 pub fn store_dir() -> PathBuf {
@@ -54,4 +126,93 @@ pub fn child_of(u: &Value) -> Option<(String, Option<String>)> {
         c["id"].as_str()?.to_string(),
         c["title"].as_str().map(String::from),
     ))
+}
+
+pub fn backgrounded(u: &Value) -> Option<String> {
+    let meta = &u["rawOutput"]["metadata"];
+    if meta["status"] != "running" {
+        return None;
+    }
+    meta["sessionID"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChildUpdate {
+    Running,
+    Ended { failed: bool },
+    Update(Value),
+}
+
+pub fn child_update(params: &Value) -> Option<(String, Option<String>, ChildUpdate)> {
+    let child = params["childSessionId"].as_str()?.to_string();
+    let title = params["title"].as_str().map(String::from);
+    let what = match params["type"].as_str()? {
+        "update" => ChildUpdate::Update(params["update"].clone()),
+        "status" => match params["status"].as_str()? {
+            "created" | "running" => ChildUpdate::Running,
+            "completed" => ChildUpdate::Ended { failed: false },
+            _ => ChildUpdate::Ended { failed: true },
+        },
+        _ => return None,
+    };
+    Some((child, title, what))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
+        let file = "/home/me/.corra/opencode/context/t1.md";
+        assert_eq!(
+            with_instructions(None, file).as_deref(),
+            Some(r#"{"instructions":["/home/me/.corra/opencode/context/t1.md"]}"#)
+        );
+        let theirs =
+            r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"]}"#;
+        let merged: Value =
+            serde_json::from_str(&with_instructions(Some(theirs), file).unwrap()).unwrap();
+        assert_eq!(merged["model"], "anthropic/claude-sonnet-5-5");
+        assert_eq!(merged["instructions"], json!(["AGENTS.local.md", file]));
+        assert_eq!(with_instructions(Some("not json"), file), None);
+        assert_eq!(
+            with_instructions(Some(r#"{"instructions":"x"}"#), file),
+            None
+        );
+    }
+
+    #[test]
+    fn a_child_update_from_opencode_names_the_child_and_what_happened() {
+        let p = |status: &str| json!({"rootSessionId":"ses_root","childSessionId":"ses_kid","parentSessionId":"ses_root","depth":1,"title":"Run sleep 20 then cat a.txt","type":"status","status":status});
+        assert_eq!(
+            child_update(&p("created")),
+            Some((
+                "ses_kid".into(),
+                Some("Run sleep 20 then cat a.txt".into()),
+                ChildUpdate::Running
+            ))
+        );
+        assert_eq!(
+            child_update(&p("completed")).unwrap().2,
+            ChildUpdate::Ended { failed: false }
+        );
+        for s in ["failed", "interrupted"] {
+            assert_eq!(
+                child_update(&p(s)).unwrap().2,
+                ChildUpdate::Ended { failed: true }
+            );
+        }
+        let up = json!({"childSessionId":"ses_kid","type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}});
+        assert!(
+            matches!(child_update(&up), Some((_, None, ChildUpdate::Update(u))) if u["content"]["text"] == "hello")
+        );
+        let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","rawOutput":{"metadata":{"sessionID":"ses_kid","status":"running","truncated":false}}});
+        assert_eq!(backgrounded(&done).as_deref(), Some("ses_kid"));
+        let shell = json!({"rawOutput":{"metadata":{"status":"completed","exit":0}}});
+        assert_eq!(backgrounded(&shell), None);
+    }
 }

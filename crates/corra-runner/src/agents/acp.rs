@@ -20,6 +20,8 @@ const WAKE_QUIET: Duration = Duration::from_millis(150);
 const WAKE_MID_REPLY: Duration = Duration::from_secs(120);
 const WAKE_TOOL_HOLD: Duration = Duration::from_secs(30 * 60);
 const BYPASS: &str = "bypassPermissions";
+const PLAN: &str = "plan";
+const FULL_ACCESS: &str = "agent-full-access";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
@@ -69,8 +71,8 @@ impl Adapter {
     async fn binary(self, ctx: &SessionCtx) -> Result<PathBuf> {
         match self {
             Adapter::Antigravity => antigravity::install(ctx).await,
-            Adapter::Codex => codex::installed().ok_or_else(|| anyhow!(codex::MISSING)),
-            Adapter::Opencode => opencode::installed().ok_or_else(|| anyhow!(opencode::MISSING)),
+            Adapter::Codex => codex::install(ctx).await,
+            Adapter::Opencode => opencode::install(ctx).await,
         }
     }
 
@@ -87,6 +89,9 @@ impl Adapter {
         for (k, v) in &ctx.spec.agent_env {
             cmd.env(k, v);
         }
+        if self == Adapter::Opencode {
+            opencode::context(&mut cmd, ctx);
+        }
         crate::git::apply_git_env(
             &mut cmd,
             &ctx.hub_url,
@@ -97,6 +102,10 @@ impl Adapter {
     }
 
     fn bypass_flag(self) -> bool {
+        self == Adapter::Antigravity
+    }
+
+    fn reply_ends_with_usage(self) -> bool {
         self == Adapter::Antigravity
     }
 
@@ -120,6 +129,14 @@ impl Adapter {
             Adapter::Antigravity => "Antigravity needs a Google sign-in on this machine".into(),
             Adapter::Codex => codex::SIGN_IN.into(),
             Adapter::Opencode => opencode::SIGN_IN.into(),
+        }
+    }
+
+    fn sign_in_refused(self) -> String {
+        match self {
+            Adapter::Antigravity => self.signed_out(),
+            Adapter::Codex => codex::REFUSED.into(),
+            Adapter::Opencode => opencode::REFUSED.into(),
         }
     }
 
@@ -159,6 +176,20 @@ impl Adapter {
     fn child_of(self, u: &Value) -> Option<(String, Option<String>)> {
         match self {
             Adapter::Opencode => opencode::child_of(u),
+            _ => None,
+        }
+    }
+
+    fn backgrounded(self, u: &Value) -> Option<String> {
+        match self {
+            Adapter::Opencode => opencode::backgrounded(u),
+            _ => None,
+        }
+    }
+
+    fn client_meta(self) -> Option<Value> {
+        match self {
+            Adapter::Opencode => Some(opencode::client_meta()),
             _ => None,
         }
     }
@@ -235,12 +266,22 @@ impl Drop for Watch {
     }
 }
 
+#[derive(Debug)]
+struct EndedTurn(String);
+
+impl std::fmt::Display for EndedTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EndedTurn {}
+
 pub async fn run(mut ctx: SessionCtx, adapter: Adapter) {
-    let error = drive(&mut ctx, adapter)
-        .await
-        .err()
-        .map(|e| format!("{e:#}"));
-    if let Some(e) = &error {
+    let failed = drive(&mut ctx, adapter).await.err();
+    let shown = failed.as_ref().is_some_and(|e| e.is::<EndedTurn>());
+    let error = failed.map(|e| format!("{e:#}"));
+    if let Some(e) = error.as_ref().filter(|_| !shown) {
         emit(
             &ctx,
             Event::Notice {
@@ -389,6 +430,7 @@ struct Choices {
     model: Option<(String, Vec<Choice>, String)>,
     effort: Option<(String, Vec<Choice>, String)>,
     mode: Option<(String, Vec<Choice>, String)>,
+    collab: Option<(String, Vec<Choice>, String)>,
     modes: Vec<Choice>,
     mode_now: Option<String>,
     variants: Vec<Choice>,
@@ -435,6 +477,8 @@ impl Choices {
                     self.effort = Some(entry);
                 } else if cat == "mode" {
                     self.mode = Some(entry);
+                } else if cat == "collaboration_mode" {
+                    self.collab = Some(entry);
                 }
             }
         }
@@ -521,6 +565,18 @@ impl Choices {
                 c
             })
             .collect();
+        if let Some(plan) = self.collab_plan()
+            && !out.iter().any(|c| c.id == PLAN)
+        {
+            let at = out.iter().position(|c| c.id == BYPASS).unwrap_or(out.len());
+            out.insert(
+                at,
+                Choice {
+                    id: PLAN.into(),
+                    ..plan
+                },
+            );
+        }
         if !out.iter().any(|c| c.id == BYPASS) {
             out.push(Choice {
                 id: BYPASS.into(),
@@ -541,7 +597,15 @@ impl Choices {
         changed
     }
 
+    fn collab_plan(&self) -> Option<Choice> {
+        let (_, list, _) = self.collab.as_ref()?;
+        list.iter().find(|c| c.id == PLAN).cloned()
+    }
+
     fn mode_current(&self) -> Option<String> {
+        if self.collab.as_ref().is_some_and(|(_, _, now)| now == PLAN) {
+            return Some(PLAN.into());
+        }
         match &self.mode {
             Some((_, _, now)) if !now.is_empty() => Some(now.clone()),
             _ => self.mode_now.clone(),
@@ -559,6 +623,7 @@ impl Choices {
 fn mode_to_corra(id: &str) -> String {
     match id {
         "accept-edits" => "acceptEdits".into(),
+        FULL_ACCESS => BYPASS.into(),
         other => other.to_string(),
     }
 }
@@ -578,7 +643,7 @@ fn mode_for(permission: &str, available: &[String]) -> Option<String> {
     available.iter().find(|a| a.as_str() == alt).cloned()
 }
 
-const RANKS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const RANKS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
 fn rank(id: &str) -> Option<usize> {
     RANKS.iter().position(|r| r.eq_ignore_ascii_case(id))
@@ -606,6 +671,7 @@ fn effort_for(effort: &str, available: &[Choice]) -> Option<String> {
 
 struct Tool {
     kind: String,
+    raw: String,
     name: String,
     input: Value,
     output: String,
@@ -616,9 +682,11 @@ struct Child {
     anchor: String,
     turn: String,
     text: Option<(String, String)>,
+    last: String,
     tools: HashMap<String, Tool>,
     n: u64,
     owned: bool,
+    background: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -678,6 +746,7 @@ struct State {
     work: Vec<BackgroundWork>,
     timers: Vec<(tokio::time::Instant, String)>,
     children: HashMap<String, Child>,
+    waiting: HashMap<String, String>,
     subagents: HashMap<String, Subagent>,
     watch: Option<Watch>,
 }
@@ -723,6 +792,7 @@ impl State {
             work: vec![],
             timers: vec![],
             children: HashMap::new(),
+            waiting: HashMap::new(),
             subagents: HashMap::new(),
             watch: None,
         }
@@ -759,6 +829,7 @@ async fn drive(ctx: &mut SessionCtx, adapter: Adapter) -> Result<()> {
     drop(server);
     match result {
         Ok(()) => Ok(()),
+        Err(e) if e.is::<EndedTurn>() => Err(e),
         Err(e) => {
             let tail = acp.tail().await;
             Err(anyhow!(with_output(format!("{e:#}"), &tail)))
@@ -767,12 +838,16 @@ async fn drive(ctx: &mut SessionCtx, adapter: Adapter) -> Result<()> {
 }
 
 async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
+    let mut caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "subagents": {} });
+    if let Some(meta) = st.adapter.client_meta() {
+        caps["_meta"] = meta;
+    }
     let init = acp
         .call(
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "subagents": {} },
+                "clientCapabilities": caps,
                 "clientInfo": { "name": "corra", "version": env!("CARGO_PKG_VERSION") },
             }),
         )
@@ -955,8 +1030,25 @@ async fn talk(
     } else {
         let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Idle));
     }
-    authenticate(ctx, acp, bin, &mut st).await?;
-    open_session(ctx, acp, &mut st, &servers).await?;
+    let mut opened = authenticate(ctx, acp, bin, &mut st).await;
+    if opened.is_ok() {
+        opened = open_session(ctx, acp, &mut st, &servers).await;
+    }
+    if let Err(e) = opened {
+        if st.turn.is_none() {
+            return Err(e);
+        }
+        let text = format!("{e:#}");
+        let tail = acp.tail().await;
+        if !tail.is_empty() {
+            tracing::warn!("{} didn't start: {text}\n{tail}", acp.program);
+        }
+        drop_held(ctx, &mut st);
+        finish_turn(ctx, &mut st, TurnOutcome::Failed, Some(text.clone()));
+        st.failed = Some(text.clone());
+        idle(ctx, &st);
+        return Err(EndedTurn(text).into());
+    }
     st.watch = adapter.watch(&st.session);
     apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await?;
     announce(ctx, &st);
@@ -1393,9 +1485,13 @@ async fn apply_settings(
             if first || !st.bypass {
                 st.bypass = true;
                 st.needs_respawn = false;
-                if st.choices.mode_current().as_deref() == Some("plan") {
-                    let target = mode_for("acceptEdits", &st.choices.mode_ids())
-                        .or_else(|| mode_for("default", &st.choices.mode_ids()));
+                set_collab(ctx, acp, st, false, await_reply, first).await?;
+                let ids = st.choices.mode_ids();
+                if ids.iter().any(|m| m == FULL_ACCESS) {
+                    set_acp_mode(ctx, acp, st, FULL_ACCESS, await_reply, first).await?;
+                } else if st.choices.mode_current().as_deref() == Some(PLAN) {
+                    let target =
+                        mode_for("acceptEdits", &ids).or_else(|| mode_for("default", &ids));
                     if let Some(mode) = target {
                         set_acp_mode(ctx, acp, st, &mode, await_reply, first).await?;
                     }
@@ -1422,7 +1518,15 @@ async fn apply_settings(
                     st.needs_respawn = true;
                 }
             }
-            if let Some(mode) = mode_for(&norm, &st.choices.mode_ids()) {
+            let native = mode_for(&norm, &st.choices.mode_ids());
+            let collab = native.is_none() && norm == PLAN && st.choices.collab_plan().is_some();
+            let collab_ok = set_collab(ctx, acp, st, collab, await_reply, first).await?;
+            if collab {
+                if collab_ok {
+                    changed.permission_mode = Some(norm);
+                    mode_changed = true;
+                }
+            } else if let Some(mode) = native {
                 if set_acp_mode(ctx, acp, st, &mode, await_reply, first).await? {
                     changed.permission_mode = Some(norm);
                     mode_changed = true;
@@ -1445,6 +1549,43 @@ async fn apply_settings(
         }
     }
     Ok(())
+}
+
+async fn set_collab(
+    ctx: &SessionCtx,
+    acp: &mut Acp,
+    st: &mut State,
+    plan: bool,
+    await_reply: bool,
+    first: bool,
+) -> Result<bool> {
+    let Some((id, list, now)) = st.choices.collab.clone() else {
+        return Ok(false);
+    };
+    let want = if plan {
+        PLAN.to_string()
+    } else {
+        match list.iter().find(|c| c.id != PLAN) {
+            Some(c) => c.id.clone(),
+            None => return Ok(false),
+        }
+    };
+    if now == want {
+        return Ok(true);
+    }
+    if !list.iter().any(|c| c.id == want) {
+        return Ok(false);
+    }
+    let ok = if await_reply {
+        set_option_wait(ctx, acp, st, &id, &want, first).await?
+    } else {
+        set_option(acp, st, &id, &want).await?;
+        true
+    };
+    if ok && let Some(c) = st.choices.collab.as_mut() {
+        c.2 = want;
+    }
+    Ok(ok)
 }
 
 async fn set_acp_mode(
@@ -1623,7 +1764,7 @@ fn rearm_wake(st: &mut State) {
     }
     let wait = if !st.tools.is_empty() {
         WAKE_TOOL_HOLD
-    } else if st.saw_usage && st.reply_open {
+    } else if st.saw_usage && st.reply_open && st.adapter.reply_ends_with_usage() {
         WAKE_MID_REPLY
     } else {
         WAKE_QUIET
@@ -2058,7 +2199,7 @@ fn tool_input(kind: &str, call: &Value) -> Value {
             let cmd = input["command"]
                 .as_str()
                 .or_else(|| input["CommandLine"].as_str())
-                .or(title)
+                .or(title.filter(|t| Some(*t) != call["name"].as_str()))
                 .map(String::from);
             if let Some(c) = cmd {
                 if let Some(t) = title
@@ -2117,7 +2258,8 @@ fn tool_input(kind: &str, call: &Value) -> Value {
         }
         _ => {}
     }
-    if input["description"].is_null() {
+    let ended = matches!(call["status"].as_str(), Some("completed" | "failed"));
+    if input["description"].is_null() && !ended {
         let body = output_text(call);
         if !body.is_empty() && Some(body.as_str()) != title {
             input["description"] = json!(body);
@@ -2198,6 +2340,9 @@ async fn on_message(
             acp.write(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("corra doesn't handle {other}") } }))
                 .await?;
         }
+        (Some(opencode::CHILD_UPDATE), None) if st.adapter == Adapter::Opencode => {
+            on_child_update(ctx, st, &msg["params"]);
+        }
         (Some(_), None) => {}
         (None, Some(id)) => {
             let Some(id) = id.as_u64() else {
@@ -2211,6 +2356,11 @@ async fn on_message(
                         .as_str()
                         .unwrap_or("the prompt failed")
                         .to_string();
+                    let text = if text.starts_with("Authentication required") {
+                        format!("{} ({text})", st.adapter.sign_in_refused())
+                    } else {
+                        text
+                    };
                     if let Some(item) = steer {
                         emit(
                             ctx,
@@ -2396,6 +2546,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 id.to_string(),
                 Tool {
                     kind,
+                    raw: u["name"].as_str().unwrap_or_default().to_string(),
                     name: name.clone(),
                     input: input.clone(),
                     output: output_text(u),
@@ -2467,6 +2618,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 return;
             };
             let turn = current(ctx, st);
+            let adapter = st.adapter;
             let Some(t) = st.tools.get_mut(id) else {
                 return;
             };
@@ -2476,19 +2628,59 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                     .filter(|r| r.is_object())
                     .map(|r| r.get("arguments").cloned().unwrap_or_else(|| r.clone()))
                     .unwrap_or_else(|| json!({}))
+            } else if t.subagent.is_some() {
+                u.get("rawInput")
+                    .filter(|r| r.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
             } else {
                 tool_input(kind, u)
             };
+            let mut grew = false;
             if let Value::Object(more) = more
                 && let Value::Object(have) = &mut t.input
             {
                 for (k, v) in more {
+                    grew |= have.get(&k) != Some(&v);
                     have.insert(k, v);
                 }
             }
             let out = output_text(u);
             if !out.is_empty() {
                 t.output = out;
+            }
+            let child = matches!(u["status"].as_str(), Some("completed"))
+                .then(|| adapter.backgrounded(u))
+                .flatten()
+                .filter(|_| t.subagent.is_some());
+            if grew && let Some(old) = &t.subagent {
+                let fresh = adapter.subagent(&t.raw, &t.input).map(|s| Subagent {
+                    session: old.session.clone(),
+                    background: old.background,
+                    ..s
+                });
+                if let Some(sub) = fresh.filter(|s| s != old) {
+                    t.input["description"] = json!(sub.description);
+                    t.input["prompt"] = json!(sub.prompt);
+                    t.subagent = Some(sub.clone());
+                    let item = Item {
+                        id: id.to_string(),
+                        parent: None,
+                        body: ItemBody::ToolCall {
+                            name: t.name.clone(),
+                            input: t.input.clone(),
+                            output: None,
+                            status: ToolStatus::Running,
+                            subagent: Some(Box::new(sub.clone())),
+                        },
+                    };
+                    st.subagents.insert(id.to_string(), sub);
+                    let home = st.homes.get(id).cloned().unwrap_or_else(|| turn.clone());
+                    emit(ctx, Event::ItemStarted { turn: home, item });
+                }
+            }
+            if let Some(child) = child {
+                send_to_background(ctx, st, id, &child);
             }
             match u["status"].as_str() {
                 Some("completed") => complete_tool(ctx, st, &turn, id, false),
@@ -2572,6 +2764,58 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             }
         }
         _ => {}
+    }
+}
+
+fn send_to_background(ctx: &SessionCtx, st: &mut State, tool: &str, child: &str) {
+    let Some(sub) = st.tools.get_mut(tool).and_then(|t| t.subagent.as_mut()) else {
+        return;
+    };
+    sub.background = true;
+    sub.session = Some(child.to_string());
+    let sub = sub.clone();
+    let label = Some(sub.description.clone());
+    st.subagents.insert(tool.to_string(), sub);
+    match st.children.get_mut(child) {
+        Some(c) if c.anchor == tool => c.background = true,
+        Some(_) => return,
+        None => {
+            st.waiting.insert(child.to_string(), tool.to_string());
+        }
+    }
+    add_work(
+        ctx,
+        st,
+        BackgroundWork {
+            id: tool.to_string(),
+            kind: WorkKind::Agent,
+            label,
+            since: Some(now_ms()),
+            until: None,
+        },
+    );
+}
+
+fn on_child_update(ctx: &SessionCtx, st: &mut State, params: &Value) {
+    let Some((child, title, what)) = opencode::child_update(params) else {
+        return;
+    };
+    match what {
+        opencode::ChildUpdate::Update(u) => on_child(ctx, st, &child, title, &u),
+        opencode::ChildUpdate::Running => {
+            adopt(ctx, st, &child, title, None);
+            child_state(ctx, st, &child, &json!({ "state": "running" }));
+        }
+        opencode::ChildUpdate::Ended { failed } => {
+            adopt(ctx, st, &child, title, None);
+            let stop = if failed { "error" } else { "end_turn" };
+            child_state(
+                ctx,
+                st,
+                &child,
+                &json!({ "state": "idle", "stopReason": stop }),
+            );
+        }
     }
 }
 
@@ -2746,6 +2990,7 @@ fn adopt(
     if st.children.contains_key(child) {
         return;
     }
+    let background = st.waiting.contains_key(child);
     let claimed: HashSet<String> = st.children.values().map(|c| c.anchor.clone()).collect();
     let open: Vec<(&String, &Tool)> = st
         .tools
@@ -2758,11 +3003,12 @@ fn adopt(
             !d.is_empty() && ti.contains(d.as_str())
         })
     };
-    let found = open
-        .iter()
-        .find(|(_, t)| fits(t))
-        .or_else(|| (open.len() == 1).then(|| &open[0]))
-        .map(|(id, _)| (*id).clone());
+    let found = st.waiting.remove(child).or_else(|| {
+        open.iter()
+            .find(|(_, t)| fits(t))
+            .or_else(|| (open.len() == 1).then(|| &open[0]))
+            .map(|(id, _)| (*id).clone())
+    });
     let (anchor, owned) = match found {
         Some(id) => (id, false),
         None => (format!("subagent:{child}"), true),
@@ -2805,15 +3051,18 @@ fn adopt(
             anchor,
             turn,
             text: None,
+            last: String::new(),
             tools: HashMap::new(),
             n: 0,
             owned,
+            background,
         },
     );
 }
 
 fn close_child_text(ctx: &SessionCtx, c: &mut Child) -> Option<String> {
     let (id, text) = c.text.take()?;
+    c.last = text.clone();
     emit(
         ctx,
         Event::ItemCompleted {
@@ -2829,6 +3078,19 @@ fn close_child_text(ctx: &SessionCtx, c: &mut Child) -> Option<String> {
 }
 
 fn on_child(ctx: &SessionCtx, st: &mut State, child: &str, title: Option<String>, u: &Value) {
+    let prefix = title.as_ref().map(|t| format!("{t}: "));
+    let own;
+    let u = match (prefix, u["title"].as_str()) {
+        (Some(p), Some(full)) if full.starts_with(&p) => {
+            own = {
+                let mut v = u.clone();
+                v["title"] = json!(full[p.len()..]);
+                v
+            };
+            &own
+        }
+        _ => u,
+    };
     adopt(ctx, st, child, title, None);
     let kind = u["sessionUpdate"].as_str().unwrap_or("");
     if kind == "state_update" {
@@ -2902,6 +3164,7 @@ fn on_child(ctx: &SessionCtx, st: &mut State, child: &str, title: Option<String>
             let out = output_text(u);
             let t = c.tools.entry(id.to_string()).or_insert(Tool {
                 kind: u["kind"].as_str().unwrap_or("").to_string(),
+                raw: u["name"].as_str().unwrap_or_default().to_string(),
                 name,
                 input: json!({}),
                 output: String::new(),
@@ -2975,9 +3238,28 @@ fn child_state(ctx: &SessionCtx, st: &mut State, child: &str, state: &Value) {
             }
         }
         Some("idle") => {
-            let text = close_child_text(ctx, c).unwrap_or_default();
+            let text = close_child_text(ctx, c).unwrap_or_else(|| c.last.clone());
             let failed = state["stopReason"] == "error";
-            if c.owned {
+            if c.background && !c.owned {
+                let anchor = c.anchor.clone();
+                let turn = c.turn.clone();
+                emit(
+                    ctx,
+                    Event::ItemCompleted {
+                        turn,
+                        item: Item {
+                            id: format!("task:{anchor}"),
+                            parent: Some(anchor.clone()),
+                            body: ItemBody::TaskResult {
+                                status: if failed { "failed" } else { "completed" }.into(),
+                                summary: None,
+                                text,
+                            },
+                        },
+                    },
+                );
+                end_work(ctx, st, &anchor);
+            } else if c.owned {
                 let anchor = c.anchor.clone();
                 let turn = c.turn.clone();
                 let sub = st.subagents.get(&anchor).cloned();
@@ -4953,25 +5235,31 @@ mod tests {
         json!({
             "sessionId": "cx1",
             "models": { "currentModelId": "gpt-6.2-sol[low]", "availableModels": [
-                { "modelId": "gpt-6.2-sol[low]", "name": "gpt-6.2-sol (low)" },
-                { "modelId": "gpt-6.2-sol[high]", "name": "gpt-6.2-sol (high)" },
-                { "modelId": "gpt-6.2-sol[ultra]", "name": "gpt-6.2-sol (ultra)" },
-                { "modelId": "gpt-6.2-mini[medium]", "name": "gpt-6.2-mini (medium)" }
+                { "modelId": "gpt-6.2-sol[low]", "name": "6.2 Sol (low)", "description": "Fast, go-to model for coding and everyday work. Fast responses with lighter reasoning" },
+                { "modelId": "gpt-6.2-sol[high]", "name": "6.2 Sol (high)", "description": "Fast, go-to model for coding and everyday work. Greater reasoning depth for complex problems" },
+                { "modelId": "gpt-6.2-sol[ultra]", "name": "6.2 Sol (ultra)", "description": "Fast, go-to model for coding and everyday work. Maximum reasoning with automatic task delegation" },
+                { "modelId": "gpt-6-luna[medium]", "name": "6 Luna (medium)", "description": "Fast and affordable model for easier tasks. Balances speed and reasoning depth for everyday tasks" }
             ]},
             "modes": { "currentModeId": "agent", "availableModes": [
-                { "id": "read-only", "name": "Read-only" },
-                { "id": "workspace-write", "name": "Workspace access" },
-                { "id": "agent", "name": "Auto review" },
-                { "id": "agent-full-access", "name": "Full access" }
+                { "id": "read-only", "name": "Read-only", "description": "Requires approval to edit files and access the internet." },
+                { "id": "workspace-write", "name": "Workspace access", "description": "Edit workspace files; ask before writing outside the workspace or accessing the network." },
+                { "id": "agent", "name": "Auto review", "description": "Only ask for actions detected as potentially unsafe" },
+                { "id": "agent-full-access", "name": "Full access", "description": "Unrestricted access to the internet and any file on your computer" }
             ]},
             "configOptions": [
-                { "id": "model", "name": "Model", "category": "model", "currentValue": "gpt-6.2-sol", "options": [
-                    { "value": "gpt-6.2-sol", "name": "gpt-6.2-sol" }, { "value": "gpt-6.2-mini", "name": "gpt-6.2-mini" } ] },
-                { "id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "currentValue": "low", "options": [
+                { "id": "model", "name": "Model", "description": "Model Codex uses for the session", "category": "model", "type": "select", "currentValue": "gpt-6.2-sol", "options": [
+                    { "value": "gpt-6.2-sol", "name": "6.2 Sol", "description": "Fast, go-to model for coding and everyday work." },
+                    { "value": "gpt-6-luna", "name": "6 Luna", "description": "Fast and affordable model for easier tasks." } ] },
+                { "id": "reasoning_effort", "name": "Reasoning effort", "description": "How much reasoning effort the model should use", "category": "thought_level", "type": "select", "currentValue": "low", "options": [
                     { "value": "low", "name": "Low" }, { "value": "high", "name": "High" }, { "value": "ultra", "name": "Ultra" } ] },
-                { "id": "mode", "name": "Mode", "category": "mode", "currentValue": "agent", "options": [
+                { "id": "fast-mode", "name": "Fast mode", "description": "1.5x speed, increased usage", "category": "speed", "type": "select", "currentValue": "off", "options": [
+                    { "value": "off", "name": "Off" }, { "value": "on", "name": "On" } ] },
+                { "id": "mode", "name": "Mode", "description": "Approval and sandboxing preset for the session", "category": "mode", "type": "select", "currentValue": "agent", "options": [
                     { "value": "read-only", "name": "Read-only" }, { "value": "workspace-write", "name": "Workspace access" },
-                    { "value": "agent", "name": "Auto review" }, { "value": "agent-full-access", "name": "Full access" } ] }
+                    { "value": "agent", "name": "Auto review", "description": "Only ask for actions detected as potentially unsafe" },
+                    { "value": "agent-full-access", "name": "Full access", "description": "Unrestricted access to the internet and any file on your computer" } ] },
+                { "id": "collaboration_mode", "name": "Collaboration mode", "description": "How Codex collaborates for subsequent turns", "category": "collaboration_mode", "type": "select", "currentValue": "default", "options": [
+                    { "value": "default", "name": "Default" }, { "value": "plan", "name": "Plan", "description": "Plan before making changes" } ] }
             ]
         })
     }
@@ -5029,10 +5317,22 @@ mod tests {
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(efforts, ["low", "high", "ultra"]);
-        let mini = models.iter().find(|m| m.id == "gpt-6.2-mini").unwrap();
-        assert_eq!(mini.efforts.as_ref().unwrap()[0].id, "medium");
-        assert!(modes.iter().any(|m| m.id == "agent-full-access"));
-        assert!(modes.iter().any(|m| m.id == BYPASS));
+        let luna = models.iter().find(|m| m.id == "gpt-6-luna").unwrap();
+        assert_eq!(luna.efforts.as_ref().unwrap()[0].id, "medium");
+        let named: Vec<(&str, &str)> = modes
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("read-only", "Read-only"),
+                ("workspace-write", "Workspace access"),
+                ("agent", "Auto review"),
+                ("plan", "Plan"),
+                (BYPASS, "Full access")
+            ]
+        );
         assert!(harness.is_some_and(|h| h.supports_fork && h.kind == AgentKind::Codex));
 
         let done = tool_items(&evs, true);
@@ -5081,18 +5381,108 @@ mod tests {
             panic!("the session should end with an error")
         };
         assert!(e.contains("codex login"), "{e}");
-        assert!(e.contains("OPENAI_API_KEY"), "{e}");
+        assert!(e.contains("Settings › Keys"), "{e}");
+        assert!(events(&out).iter().any(|ev| matches!(ev,
+            Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(t), .. } if t == e)));
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, AgentOut::Status(ThreadStatus::Error)))
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() {
+        let (mut cx, mut rx, cmd) = launch(Adapter::Codex, vec![], |spec| {
+            spec.agent_env = vec![("CODEX_ACCESS_TOKEN".into(), "token".into())];
+            spec.settings.permission_mode = Some("plan".into());
+        });
+        let init = cx.expect("initialize").await;
+        cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())
+            .await;
+        let new = cx.next().await;
+        assert_eq!(
+            new["method"], "session/new",
+            "an access token needs no authenticate"
+        );
+        cx.answer(&new, codex_session()).await;
+        let set = cx.expect("session/set_config_option").await;
+        assert_eq!(
+            (&set["params"]["configId"], &set["params"]["value"]),
+            (&json!("collaboration_mode"), &json!("plan"))
+        );
+        let mut planned = codex_session();
+        planned["configOptions"][4]["currentValue"] = json!("plan");
+        cx.answer(&set, json!({ "configOptions": planned["configOptions"] }))
+            .await;
+        let p = cx.expect("session/prompt").await;
+        cx.send(json!({ "jsonrpc": "2.0", "id": p["id"], "error": { "code": -32000, "message": "Authentication required" } }))
+            .await;
+        let out = drain(&mut rx, ended).await;
+        let evs = events(&out);
+        assert!(
+            evs.iter().any(
+                |e| matches!(e, Event::Session { permission_mode: Some(m), .. } if m == "plan")
+            )
+        );
+        assert!(evs.iter().any(|e| matches!(e, Event::TurnCompleted { error: Some(t), .. }
+            if t.starts_with("Codex couldn't sign in to OpenAI") && t.contains("Settings › Keys") && t.contains("Authentication required"))));
+
+        cmd.send(SessionCmd::Settings(AgentSettings {
+            permission_mode: Some(BYPASS.into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let mut asked = vec![];
+        for _ in 0..2 {
+            let set = cx.expect("session/set_config_option").await;
+            asked.push((
+                set["params"]["configId"].as_str().unwrap().to_string(),
+                set["params"]["value"].as_str().unwrap().to_string(),
+            ));
+            cx.answer(&set, json!({})).await;
+        }
+        assert_eq!(
+            asked,
+            [
+                ("collaboration_mode".to_string(), "default".to_string()),
+                ("mode".to_string(), "agent-full-access".to_string())
+            ]
+        );
+        let out = drain(&mut rx, |o| {
+            matches!(o, AgentOut::Event(Event::SettingsChanged { .. }))
+        })
+        .await;
+        assert!(
+            events(&out)
+                .iter()
+                .any(|e| matches!(e, Event::SettingsChanged { settings }
+            if settings.permission_mode.as_deref() == Some(BYPASS)))
+        );
+
+        cmd.send(SessionCmd::Settings(AgentSettings {
+            permission_mode: Some("agent".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let set = cx.expect("session/set_config_option").await;
+        assert_eq!(
+            (&set["params"]["configId"], &set["params"]["value"]),
+            (&json!("mode"), &json!("agent"))
+        );
     }
 
     const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
 
     #[tokio::test]
-    async fn opencode_runs_without_authenticate_and_nests_its_child_session_under_the_subagent_call()
-     {
+    async fn opencode_backgrounds_its_subagent_and_reports_the_child_when_it_finishes() {
         let servers =
             vec![json!({ "name": "corra", "command": "corra-runner", "args": [], "env": [] })];
         let (mut oc, mut rx, cmd) = launch(Adapter::Opencode, servers, |_| {});
         let init = oc.expect("initialize").await;
+        assert_eq!(
+            init["params"]["clientCapabilities"]["_meta"]["opencode/child-session-updates"],
+            true
+        );
         oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
             .await;
         let new = oc.next().await;
@@ -5101,20 +5491,32 @@ mod tests {
         assert!(new["params"].get("_meta").is_none());
         assert_eq!(new["params"]["mcpServers"][0]["name"], "corra");
         oc.answer(&new, json!({ "sessionId": "ses_root", "configOptions": [
-            { "id": "model", "name": "Model", "category": "model", "currentValue": "opencode/big-pickle", "options": [
-                { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" } ] },
-            { "id": "effort", "name": "Effort", "category": "thought_level", "currentValue": "high", "options": [
+            { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode/big-pickle", "options": [
+                { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" },
+                { "value": "opencode/deepseek-v4.1-flash-free", "name": "OpenCode / DeepSeek V4.1 Flash Free" } ] },
+            { "id": "effort", "name": "Effort", "description": "Available effort levels for this model", "category": "thought_level", "type": "select", "currentValue": "high", "options": [
                 { "value": "low", "name": "low" }, { "value": "high", "name": "high" } ] },
-            { "id": "mode", "name": "Mode", "category": "mode", "currentValue": "build", "options": [
-                { "value": "build", "name": "build" }, { "value": "plan", "name": "plan" } ] }
+            { "id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build", "options": [
+                { "value": "build", "name": "Build", "description": "The default agent. Executes tools based on configured permissions." },
+                { "value": "plan", "name": "Plan", "description": "Read-only agent for exploring the codebase and planning work before implementation." } ] }
         ] })).await;
         let p = oc.expect("session/prompt").await;
         let up = |u: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses_root", "update": u } });
-        let meta = json!({ "opencode/child-session": { "id": "ses_child", "parentID": "ses_root", "depth": 1, "title": "Find the tests (@explore subagent)" } });
-        oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_task","name":"subagent","kind":"think","title":"Find the tests","status":"in_progress","rawInput":{"description":"Find the tests","prompt":"List every test file.","subagent_type":"explore"}}))).await;
-        oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"ses_child:call_1","name":"glob","kind":"search","title":"Find the tests: **/*_test.rs","status":"completed","rawInput":{"pattern":"**/*_test.rs"},"_meta":meta}))).await;
-        oc.send(up(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Two files."},"_meta":meta}))).await;
-        oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_task","status":"completed","rawOutput":{"output":"Two files."}}))).await;
+        let kid = |more: Value| {
+            let mut params = json!({ "rootSessionId": "ses_root", "childSessionId": "ses_kid", "parentSessionId": "ses_root", "depth": 1, "title": "Run sleep 20 then cat a.txt" });
+            for (k, v) in more.as_object().unwrap() {
+                params[k] = v.clone();
+            }
+            json!({ "jsonrpc": "2.0", "method": "opencode/session/child_update", "params": params })
+        };
+        let meta = json!({ "opencode/child-session": { "id": "ses_kid", "parentID": "ses_root", "depth": 1, "title": "Run sleep 20 then cat a.txt" } });
+        oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_sub","name":"subagent","title":"subagent","kind":"think","status":"pending","locations":[],"rawInput":{}}))).await;
+        oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"in_progress","kind":"think","title":"subagent","locations":[],"rawInput":{"agent":"general","description":"Run sleep 20 then cat a.txt","prompt":"Run sleep 20 then cat a.txt with your shell tool and report its contents"}}))).await;
+        oc.send(kid(json!({"type":"status","status":"created"})))
+            .await;
+        oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"The subagent is working in the background (sessionID: ses_kid)."}}],"rawOutput":{"metadata":{"sessionID":"ses_kid","status":"running","truncated":false}}}))).await;
+        oc.send(kid(json!({"type":"status","status":"running"})))
+            .await;
         oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_mcp","name":"corra_threads_list","kind":"other","title":"corra_threads_list","status":"pending","rawInput":{"project":"demo"}}))).await;
         oc.send(
             json!({ "jsonrpc": "2.0", "id": 90, "method": "session/request_permission", "params": {
@@ -5145,10 +5547,22 @@ mod tests {
         assert_eq!(reply["id"], 90);
         assert_eq!(reply["result"]["outcome"]["optionId"], "once");
         oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_mcp","status":"completed","rawOutput":"[]"}))).await;
-        oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
-        let out = drain(&mut rx, ended).await;
+        oc.send(up(json!({"sessionUpdate":"usage_update","used":5211,"size":200000,"cost":{"amount":0,"currency":"USD"}}))).await;
+        oc.answer(&p, json!({"stopReason":"end_turn","usage":{"inputTokens":3961,"outputTokens":127,"totalTokens":10259,"thoughtTokens":27,"cachedReadTokens":6144},"_meta":{}})).await;
+        let first = drain(&mut rx, ended).await;
+
+        oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"ses_kid:call_sh","name":"shell","title":"Run sleep 20 then cat a.txt: shell","kind":"execute","status":"pending","locations":[{"path":"/tmp"}],"rawInput":{"cwd":"/tmp"},"_meta":meta}}))).await;
+        oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"tool_call_update","toolCallId":"ses_kid:call_sh","status":"in_progress","kind":"execute","title":"Run sleep 20 then cat a.txt: sleep 20; cat a.txt","locations":[{"path":"/tmp"}],"rawInput":{"command":"sleep 20; cat a.txt","timeout":30000,"cwd":"/tmp"},"_meta":meta}}))).await;
+        oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"tool_call_update","toolCallId":"ses_kid:call_sh","status":"completed","locations":[{"path":"/tmp"}],"content":[{"type":"content","content":{"type":"text","text":"hello\n"}}],"rawOutput":{"metadata":{"status":"completed","truncated":false,"exit":0}},"_meta":meta}}))).await;
+        oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_kid","content":{"type":"text","text":"Contents of `a.txt`: hello"},"_meta":meta}}))).await;
+        oc.send(kid(json!({"type":"status","status":"completed"})))
+            .await;
+        oc.send(up(json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_after","content":{"type":"text","text":"The subagent finished: hello"}}))).await;
+        let after = drain(&mut rx, ended).await;
+
         let mut all: Vec<&AgentOut> = asked.iter().collect();
-        all.extend(out.iter());
+        all.extend(first.iter());
+        all.extend(after.iter());
         let evs: Vec<&Event> = all
             .iter()
             .filter_map(|o| match o {
@@ -5157,38 +5571,60 @@ mod tests {
             })
             .collect();
         let started = tool_items(&evs, false);
-        let task = started.iter().find(|i| i.id == "call_task").unwrap();
+        let sub = started.iter().rev().find(|i| i.id == "call_sub").unwrap();
         assert!(
-            matches!(&task.body, ItemBody::ToolCall { name, subagent: Some(s), .. }
-            if name == "Agent" && s.description == "Find the tests" && s.kind.as_deref() == Some("explore") && !s.background)
+            matches!(&sub.body, ItemBody::ToolCall { name, subagent: Some(s), .. }
+            if name == "Agent" && s.description == "Run sleep 20 then cat a.txt" && s.kind.as_deref() == Some("general") && s.prompt.starts_with("Run sleep 20"))
         );
-        let kids: Vec<(&str, &str)> = evs
-            .iter()
-            .filter_map(|e| match e {
-                Event::ItemCompleted { item, .. }
-                    if item.parent.as_deref() == Some("call_task") =>
-                {
-                    Some((
-                        item.id.as_str(),
-                        match &item.body {
-                            ItemBody::ToolCall { name, .. } => name.as_str(),
-                            ItemBody::AgentMessage { text } => text.as_str(),
-                            _ => "",
-                        },
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
+        let done = tool_items(&evs, true);
+        assert!(done.iter().any(|i| i.id == "call_sub"
+            && matches!(&i.body, ItemBody::ToolCall { status: ToolStatus::Completed, subagent: Some(s), .. }
+                if s.background && s.session.as_deref() == Some("ses_kid"))));
+        let first_sh = started.iter().find(|i| i.id == "ses_kid:call_sh").unwrap();
+        assert!(
+            matches!(&first_sh.body, ItemBody::ToolCall { input, .. } if input.get("command").is_none()),
+            "the tool's name isn't its command"
+        );
+        let sh = done.iter().find(|i| i.id == "ses_kid:call_sh").unwrap();
+        assert_eq!(sh.parent.as_deref(), Some("call_sub"));
+        let ItemBody::ToolCall {
+            name,
+            input,
+            output,
+            ..
+        } = &sh.body
+        else {
+            unreachable!()
+        };
+        assert_eq!(name, "Bash");
+        assert_eq!(input["command"], "sleep 20; cat a.txt");
+        assert!(input.get("description").is_none(), "{input}");
+        assert_eq!(output.as_ref().unwrap().text, "hello\n");
+        assert!(done.iter().any(|i| i.id == "call_mcp"
+            && matches!(&i.body, ItemBody::ToolCall { name, .. } if name == "corra.threads_list")));
+        let mut before: Vec<&Event> = events(&asked);
+        before.extend(events(&first));
         assert_eq!(
-            kids,
-            [("ses_child:call_1", "Grep"), ("call_task:m1", "Two files.")]
+            last_work(&before),
+            Some(vec![("call_sub".to_string(), WorkKind::Agent)])
         );
+        let result = evs.iter().find_map(|e| match e {
+            Event::ItemCompleted { item, .. } if item.id == "task:call_sub" => Some(item),
+            _ => None,
+        });
+        let result = result.unwrap();
+        assert_eq!(result.parent.as_deref(), Some("call_sub"));
+        assert!(
+            matches!(&result.body, ItemBody::TaskResult { status, text, .. } if status == "completed" && text == "Contents of `a.txt`: hello")
+        );
+        assert_eq!(last_work(&events(&after)), Some(vec![]));
         assert!(!evs.iter().any(
             |e| matches!(e, Event::ItemStarted { item, .. } if item.id.starts_with("subagent:"))
         ));
-        assert!(tool_items(&evs, true).iter().any(|i| i.id == "call_mcp"
-            && matches!(&i.body, ItemBody::ToolCall { name, .. } if name == "corra.threads_list")));
+        let woke = evs.iter().any(|e| {
+            matches!(e, Event::TurnStarted { cause: Some(c), .. } if c == "Continued on its own.")
+        });
+        assert!(woke);
         let session = evs.iter().find_map(|e| match e {
             Event::Session {
                 model,
@@ -5202,7 +5638,45 @@ mod tests {
         let (model, modes, efforts, harness) = session.unwrap();
         assert_eq!(model.as_deref(), Some("opencode/big-pickle"));
         assert_eq!(efforts, 2);
-        assert!(modes.iter().any(|m| m.id == "plan"));
+        let ids: Vec<&str> = modes.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["build", "plan", BYPASS]);
         assert!(harness.is_some_and(|h| h.supports_fork && h.kind == AgentKind::Opencode));
+    }
+
+    #[tokio::test]
+    async fn opencode_without_the_child_opt_in_still_nests_inline_child_updates() {
+        let (mut oc, mut rx, _cmd) = launch(Adapter::Opencode, vec![], |_| {});
+        let init = oc.expect("initialize").await;
+        oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
+            .await;
+        let new = oc.expect("session/new").await;
+        oc.answer(
+            &new,
+            json!({ "sessionId": "ses_root", "configOptions": [] }),
+        )
+        .await;
+        let p = oc.expect("session/prompt").await;
+        let up = |u: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses_root", "update": u } });
+        let meta = json!({ "opencode/child-session": { "id": "ses_kid", "parentID": "ses_root", "depth": 1, "title": "Read a.txt file" } });
+        oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_sub","name":"subagent","title":"subagent","kind":"think","status":"pending","locations":[],"rawInput":{}}))).await;
+        oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"in_progress","kind":"think","title":"subagent","locations":[],"rawInput":{"agent":"general","description":"Read a.txt file","prompt":"Run cat a.txt with your shell tool and report its contents"}}))).await;
+        oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"ses_kid:call_1","name":"shell","title":"Read a.txt file: shell","kind":"execute","status":"pending","locations":[{"path":"/tmp"}],"rawInput":{"cwd":"/tmp"},"_meta":meta}))).await;
+        oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"ses_kid:call_1","status":"completed","locations":[{"path":"/tmp"}],"content":[{"type":"content","content":{"type":"text","text":"hello\n"}}],"rawInput":{"command":"cat a.txt"},"_meta":meta}))).await;
+        oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hello"}}],"rawOutput":{"metadata":{"status":"completed"}}}))).await;
+        oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+        let out = drain(&mut rx, ended).await;
+        let evs = events(&out);
+        let kids: Vec<&str> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::ItemCompleted { item, .. } if item.parent.as_deref() == Some("call_sub") => {
+                    Some(item.id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kids, ["ses_kid:call_1"]);
+        assert!(tool_items(&evs, true).iter().any(|i| i.id == "call_sub"
+            && matches!(&i.body, ItemBody::ToolCall { subagent: Some(s), .. } if !s.background && s.description == "Read a.txt file")));
     }
 }
