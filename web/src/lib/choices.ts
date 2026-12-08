@@ -2,9 +2,9 @@ import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { Choice } from '../proto/Choice'
 
-const RANKS = ['low', 'medium', 'high', 'xhigh', 'max']
+const RANKS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
-export const EFFORTS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max' }
+export const EFFORTS: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'xHigh', max: 'Max', ultra: 'Ultra' }
 
 export function normalizeModeId(id: string | undefined): string | undefined {
   return id === 'accept-edits' ? 'acceptEdits' : id

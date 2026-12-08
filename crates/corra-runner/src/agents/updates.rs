@@ -13,13 +13,19 @@ use tokio::io::AsyncWriteExt;
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 const AGY_MANIFESTS: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+const NPM_REGISTRY: &str = "https://registry.npmjs.org";
+const CODEX_PACKAGE: &str = "@agentclientprotocol/codex-acp";
+const OPENCODE_PACKAGE: &str = "@opencode/cli";
 const IMAGE_CLAUDE: &str = "/usr/local/bin/claude";
 const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 const PART: &str = "corra-part";
-const AGY_MAX_BYTES: u64 = 1 << 30;
+const MAX_DOWNLOAD: u64 = 1 << 30;
 const RUN_WAIT: Duration = Duration::from_secs(30);
+const NPM_WAIT: Duration = Duration::from_secs(30 * 60);
 
 static AGY_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CODEX_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static OPENCODE_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -27,6 +33,7 @@ pub struct Places {
     pub managed: bool,
     pub claude_releases: String,
     pub agy_manifests: String,
+    pub npm_registry: String,
 }
 
 impl Places {
@@ -36,7 +43,42 @@ impl Places {
             managed,
             claude_releases: CLAUDE_RELEASES.into(),
             agy_manifests: AGY_MANIFESTS.into(),
+            npm_registry: NPM_REGISTRY.into(),
         }
+    }
+
+    fn codex_root(&self) -> PathBuf {
+        self.home.join(".corra/codex")
+    }
+
+    fn codex_current(&self) -> PathBuf {
+        self.codex_root().join("current")
+    }
+
+    pub fn codex_bin(&self) -> PathBuf {
+        self.codex_current().join("node_modules/.bin/codex-acp")
+    }
+
+    fn opencode_dir(&self) -> PathBuf {
+        self.home.join(".corra/opencode")
+    }
+
+    pub fn opencode_bin(&self) -> PathBuf {
+        self.opencode_dir().join("opencode")
+    }
+
+    pub fn opencode_context(&self, thread: &str) -> PathBuf {
+        self.opencode_dir()
+            .join("context")
+            .join(format!("{thread}.md"))
+    }
+
+    fn registry(&self, package: &str) -> String {
+        format!(
+            "{}/{}",
+            self.npm_registry.trim_end_matches('/'),
+            package.replace('/', "%2f")
+        )
     }
 
     fn record(&self) -> PathBuf {
@@ -69,6 +111,8 @@ pub struct Found {
     pub claude: Option<PathBuf>,
     pub claude_pinned: bool,
     pub agy: Option<PathBuf>,
+    pub codex: Option<PathBuf>,
+    pub opencode: Option<PathBuf>,
 }
 
 impl Found {
@@ -78,6 +122,8 @@ impl Found {
             claude: (claude.is_absolute() && claude.is_file()).then_some(claude),
             claude_pinned: std::env::var_os("CORRA_CLAUDE_BIN").is_some(),
             agy: super::antigravity::installed(),
+            codex: super::codex::installed(),
+            opencode: super::opencode::installed(),
         }
     }
 }
@@ -177,6 +223,7 @@ pub fn installed_version(bin: &Path, wait: Duration) -> Option<String> {
             .env_remove("CORRA_TOKEN_FILE")
             .env("DISABLE_AUTOUPDATER", "1")
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -218,6 +265,20 @@ fn owns_claude(places: &Places, found: &Found) -> bool {
 
 fn owns_agy(places: &Places, found: &Found) -> bool {
     found.agy.as_ref().is_some_and(|p| *p == places.agy_bin())
+}
+
+fn owns_codex(places: &Places, found: &Found) -> bool {
+    found
+        .codex
+        .as_ref()
+        .is_some_and(|p| *p == places.codex_bin())
+}
+
+fn owns_opencode(places: &Places, found: &Found) -> bool {
+    found
+        .opencode
+        .as_ref()
+        .is_some_and(|p| *p == places.opencode_bin())
 }
 
 pub fn recall(mut agents: Vec<AgentAvailability>, record: &Record) -> Vec<AgentAvailability> {
@@ -270,13 +331,16 @@ pub fn client() -> reqwest::Client {
 enum Release {
     Claude(String),
     Agy(AgyRelease),
+    Codex(String),
+    Opencode(OpencodeRelease),
 }
 
 impl Release {
     fn version(&self) -> &str {
         match self {
-            Release::Claude(v) => v,
+            Release::Claude(v) | Release::Codex(v) => v,
             Release::Agy(r) => &r.version,
+            Release::Opencode(r) => &r.version,
         }
     }
 }
@@ -289,10 +353,12 @@ pub async fn run(
 ) -> Record {
     tidy(places);
     let client = client();
-    for kind in [AgentKind::Claude, AgentKind::Antigravity] {
+    for kind in AgentKind::ALL {
         let (bin, owned) = match kind {
+            AgentKind::Claude => (found.claude.clone(), owns_claude(places, found)),
             AgentKind::Antigravity => (found.agy.clone(), owns_agy(places, found)),
-            _ => (found.claude.clone(), owns_claude(places, found)),
+            AgentKind::Codex => (found.codex.clone(), owns_codex(places, found)),
+            AgentKind::Opencode => (found.opencode.clone(), owns_opencode(places, found)),
         };
         if bin.is_none() && !owned {
             continue;
@@ -305,8 +371,12 @@ pub async fn run(
             None => None,
         };
         let release = match kind {
+            AgentKind::Claude => claude_latest(&client, places).await.map(Release::Claude),
             AgentKind::Antigravity => agy_latest(&client, places).await.map(Release::Agy),
-            _ => claude_latest(&client, places).await.map(Release::Claude),
+            AgentKind::Codex => codex_latest(&client, places).await.map(Release::Codex),
+            AgentKind::Opencode => opencode_latest(&client, places)
+                .await
+                .map(Release::Opencode),
         };
         let release = match release {
             Ok(r) => r,
@@ -341,6 +411,8 @@ pub async fn run(
         let done = match &release {
             Release::Claude(v) => install_claude(&client, places, v).await,
             Release::Agy(rel) => install_agy(&client, places, rel).await,
+            Release::Codex(v) => install_codex(places, v).await,
+            Release::Opencode(rel) => install_opencode(&client, places, rel).await,
         };
         match done {
             Ok(v) => set(&mut agents, kind, Some(v), None),
@@ -373,14 +445,22 @@ fn tidy(places: &Places) {
     for dir in [
         places.claude_root(),
         places.agy_dir(),
+        places.codex_root(),
+        places.opencode_dir(),
         places.home.join(".local/bin"),
     ] {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().ends_with(PART) {
-                let _ = std::fs::remove_file(e.path());
+            if !e.file_name().to_string_lossy().ends_with(PART) {
+                continue;
+            }
+            let path = e.path();
+            if path.is_dir() && !path.is_symlink() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
@@ -410,10 +490,18 @@ fn claude_platform() -> Result<String> {
         "aarch64" => "arm64",
         a => bail!("Claude Code has no build for {a}"),
     };
-    let musl = ["/lib/libc.musl-x86_64.so.1", "/lib/libc.musl-aarch64.so.1"]
+    Ok(format!("linux-{arch}{}", if musl() { "-musl" } else { "" }))
+}
+
+fn musl() -> bool {
+    ["/lib/libc.musl-x86_64.so.1", "/lib/libc.musl-aarch64.so.1"]
         .iter()
-        .any(|p| Path::new(p).exists());
-    Ok(format!("linux-{arch}{}", if musl { "-musl" } else { "" }))
+        .any(|p| Path::new(p).exists())
+}
+
+fn avx2() -> bool {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .is_ok_and(|c| c.split_whitespace().any(|w| w == "avx2"))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -524,8 +612,11 @@ fn point(launcher: &Path, target: &Path) -> Result<()> {
     let dir = launcher
         .parent()
         .ok_or_else(|| anyhow!("{} has no folder", launcher.display()))?;
+    let name = launcher
+        .file_name()
+        .ok_or_else(|| anyhow!("{} has no name", launcher.display()))?;
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".claude.{PART}"));
+    let tmp = dir.join(format!(".{}.{PART}", name.to_string_lossy()));
     let _ = std::fs::remove_file(&tmp);
     std::os::unix::fs::symlink(target, &tmp)?;
     std::fs::rename(&tmp, launcher)?;
@@ -631,36 +722,282 @@ async fn put_agy(client: &reqwest::Client, places: &Places, rel: &AgyRelease) ->
     let dir = places.agy_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let archive = dir.join(format!("agy.tar.gz.{PART}"));
-    fetch_checked::<sha2::Sha512>(client, &rel.url, &archive, AGY_MAX_BYTES, &rel.sha512).await?;
+    fetch_checked::<sha2::Sha512>(client, &rel.url, &archive, MAX_DOWNLOAD, &rel.sha512).await?;
     let part = dir.join(format!("agy.{PART}"));
-    let (from, to) = (archive.clone(), part.clone());
+    unpack_one(&archive, &part, "the Antigravity CLI", |p| {
+        p.file_name().is_some_and(|n| n == "antigravity")
+    })
+    .await?;
+    let reported = try_binary(&part).await?;
+    tokio::fs::rename(&part, places.agy_bin()).await?;
+    Ok(reported)
+}
+
+async fn unpack_one(
+    archive: &Path,
+    to: &Path,
+    what: &'static str,
+    pick: impl Fn(&Path) -> bool + Send + 'static,
+) -> Result<()> {
+    let (from, dest) = (archive.to_path_buf(), to.to_path_buf());
     let unpacked = tokio::task::spawn_blocking(move || -> Result<()> {
         let file = std::fs::File::open(&from)?;
         let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
         for entry in tar.entries()? {
             let mut entry = entry?;
-            if entry
-                .path()?
-                .file_name()
-                .is_some_and(|n| n == "antigravity")
-            {
-                entry.unpack(&to)?;
+            if pick(&entry.path()?) {
+                entry.unpack(&dest)?;
                 return Ok(());
             }
         }
-        bail!("the Antigravity CLI download has no antigravity binary")
+        bail!("the {what} download has no binary")
     })
     .await
     .map_err(|e| anyhow!("unpacking stopped: {e}"))
     .and_then(|r| r);
-    let _ = std::fs::remove_file(&archive);
-    if let Err(e) = unpacked {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    let _ = std::fs::remove_file(archive);
+    if unpacked.is_err() {
+        let _ = std::fs::remove_file(to);
     }
-    let reported = try_binary(&part).await?;
-    tokio::fs::rename(&part, places.agy_bin()).await?;
+    unpacked
+}
+
+async fn npm_latest(client: &reqwest::Client, places: &Places, package: &str) -> Result<String> {
+    let meta: Value = client
+        .get(format!("{}/latest", places.registry(package)))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("reading {package}'s npm release"))?;
+    let v = meta["version"].as_str().unwrap_or_default();
+    if parse_version(v).as_deref() != Some(v) {
+        bail!("{package}'s npm release didn't name a version");
+    }
+    Ok(v.to_string())
+}
+
+pub async fn codex_latest(client: &reqwest::Client, places: &Places) -> Result<String> {
+    npm_latest(client, places, CODEX_PACKAGE).await
+}
+
+async fn install_codex(places: &Places, version: &str) -> Result<String> {
+    let _one = CODEX_INSTALL.lock().await;
+    put_codex(places, version).await
+}
+
+pub async fn install_missing_codex(places: &Places, version: &str) -> Result<PathBuf> {
+    let _one = CODEX_INSTALL.lock().await;
+    if !places.codex_bin().is_file() {
+        put_codex(places, version).await?;
+    }
+    Ok(places.codex_bin())
+}
+
+fn last_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(300)
+        .collect()
+}
+
+async fn put_codex(places: &Places, version: &str) -> Result<String> {
+    if parse_version(version).as_deref() != Some(version) {
+        bail!("Codex's release didn't name a version");
+    }
+    let npm = super::on_path("npm").ok_or_else(|| anyhow!(super::codex::NO_NPM))?;
+    let root = places.codex_root();
+    tokio::fs::create_dir_all(&root).await?;
+    let part = root.join(format!("{version}.{PART}"));
+    let _ = tokio::fs::remove_dir_all(&part).await;
+    let mut cmd = tokio::process::Command::new(npm);
+    cmd.arg("install")
+        .arg("--prefix")
+        .arg(&part)
+        .args(["--no-audit", "--no-fund", "--omit=dev", "--loglevel=error"])
+        .arg(format!("{CODEX_PACKAGE}@{version}"))
+        .env_remove("CORRA_TOKEN")
+        .env_remove("CORRA_TOKEN_FILE")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let ran = tokio::time::timeout(NPM_WAIT, cmd.output()).await;
+    let fail = |e: anyhow::Error| {
+        let _ = std::fs::remove_dir_all(&part);
+        Err(e)
+    };
+    let out = match ran {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return fail(anyhow!("couldn't run npm: {e}")),
+        Err(_) => return fail(anyhow!("npm took over 30 minutes")),
+    };
+    if !out.status.success() {
+        return fail(anyhow!(
+            "npm couldn't install Codex: {}",
+            last_line(&out.stderr)
+        ));
+    }
+    let bin = part.join("node_modules/.bin/codex-acp");
+    let reported = tokio::task::spawn_blocking(move || installed_version(&bin, RUN_WAIT))
+        .await
+        .ok()
+        .flatten();
+    let Some(reported) = reported else {
+        return fail(anyhow!("the new Codex doesn't run on this machine"));
+    };
+    let dest = root.join(version);
+    if dest.exists() {
+        tokio::fs::remove_dir_all(&dest).await?;
+    }
+    tokio::fs::rename(&part, &dest).await?;
+    let before = std::fs::read_link(places.codex_current()).ok();
+    point(&places.codex_current(), Path::new(version))?;
+    expose(
+        places,
+        "codex",
+        &places.codex_current().join("node_modules/.bin/codex"),
+    );
+    let mut keep = vec![PathBuf::from(version)];
+    keep.extend(before);
+    prune_dirs(&root, &keep);
     Ok(reported)
+}
+
+fn prune_dirs(root: &Path, keep: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let path = e.path();
+        if keep.iter().any(|k| k.as_os_str() == name.as_str())
+            || parse_version(&name).as_deref() != Some(name.as_str())
+            || path.is_symlink()
+            || !path.is_dir()
+        {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+pub struct OpencodeRelease {
+    pub version: String,
+    url: String,
+    sha512: String,
+}
+
+fn opencode_target() -> Result<String> {
+    let os = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "darwin",
+        o => bail!("OpenCode has no build for {o}"),
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        a => bail!("OpenCode has no build for {a}"),
+    };
+    let mut target = format!("{os}-{arch}");
+    if os == "linux" && arch == "x64" && !avx2() {
+        target.push_str("-baseline");
+    }
+    if os == "linux" && musl() {
+        target.push_str("-musl");
+    }
+    Ok(target)
+}
+
+fn sha512_of_integrity(integrity: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = integrity
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("sha512-"))?;
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    (raw.len() == 64).then(|| hex(&raw))
+}
+
+pub async fn opencode_latest(client: &reqwest::Client, places: &Places) -> Result<OpencodeRelease> {
+    let version = npm_latest(client, places, OPENCODE_PACKAGE).await?;
+    let package = format!("{OPENCODE_PACKAGE}-{}", opencode_target()?);
+    let meta: Value = client
+        .get(format!("{}/{version}", places.registry(&package)))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("reading {package}'s npm release"))?;
+    let (Some(url), Some(sha512)) = (
+        meta["dist"]["tarball"].as_str(),
+        meta["dist"]["integrity"]
+            .as_str()
+            .and_then(sha512_of_integrity),
+    ) else {
+        bail!("{package} {version} has no download with a checksum");
+    };
+    Ok(OpencodeRelease {
+        version,
+        url: url.to_string(),
+        sha512,
+    })
+}
+
+async fn install_opencode(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &OpencodeRelease,
+) -> Result<String> {
+    let _one = OPENCODE_INSTALL.lock().await;
+    put_opencode(client, places, rel).await
+}
+
+pub async fn install_missing_opencode(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &OpencodeRelease,
+) -> Result<PathBuf> {
+    let _one = OPENCODE_INSTALL.lock().await;
+    if !places.opencode_bin().is_file() {
+        put_opencode(client, places, rel).await?;
+    }
+    Ok(places.opencode_bin())
+}
+
+async fn put_opencode(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &OpencodeRelease,
+) -> Result<String> {
+    let dir = places.opencode_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    let archive = dir.join(format!("opencode.tgz.{PART}"));
+    fetch_checked::<sha2::Sha512>(client, &rel.url, &archive, MAX_DOWNLOAD, &rel.sha512).await?;
+    let part = dir.join(format!("opencode.{PART}"));
+    unpack_one(&archive, &part, "OpenCode", |p| {
+        p == Path::new("package/bin/opencode")
+    })
+    .await?;
+    let reported = try_binary(&part).await?;
+    tokio::fs::rename(&part, places.opencode_bin()).await?;
+    expose(places, "opencode", &places.opencode_bin());
+    Ok(reported)
+}
+
+fn expose(places: &Places, name: &str, target: &Path) {
+    let link = places.home.join(".local/bin").join(name);
+    if link.symlink_metadata().is_ok() || super::on_path(name).is_some() {
+        return;
+    }
+    if let Err(e) = point(&link, target) {
+        tracing::warn!("couldn't put {name} in ~/.local/bin: {e:#}");
+    }
 }
 
 #[cfg(test)]
@@ -719,16 +1056,51 @@ mod tests {
     }
 
     fn tgz(bin: &[u8]) -> Vec<u8> {
+        tgz_at("cli/antigravity", bin)
+    }
+
+    fn tgz_at(path: &str, bin: &[u8]) -> Vec<u8> {
         let mut tgz = vec![];
         let gz = flate2::write::GzEncoder::new(&mut tgz, flate2::Compression::fast());
         let mut tar = tar::Builder::new(gz);
+        let mut readme = tar::Header::new_gnu();
+        readme.set_size(2);
+        readme.set_mode(0o644);
+        readme.set_cksum();
+        tar.append_data(&mut readme, "package/README.md", &b"hi"[..])
+            .unwrap();
         let mut h = tar::Header::new_gnu();
         h.set_size(bin.len() as u64);
         h.set_mode(0o755);
         h.set_cksum();
-        tar.append_data(&mut h, "cli/antigravity", bin).unwrap();
+        tar.append_data(&mut h, path, bin).unwrap();
         tar.into_inner().unwrap().finish().unwrap();
         tgz
+    }
+
+    fn release_opencode(files: &Files, base: &str, version: &str, served: &[u8], sum_of: &[u8]) {
+        use base64::Engine;
+        let target = opencode_target().unwrap();
+        let integrity = format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD
+                .encode(sha2::Sha512::digest(tgz_at("package/bin/opencode", sum_of)))
+        );
+        let mut f = files.lock().unwrap();
+        f.insert(
+            "/npm/@opencode%2fcli/latest".into(),
+            serde_json::to_vec(&serde_json::json!({ "name": "@opencode/cli", "version": version }))
+                .unwrap(),
+        );
+        f.insert(
+            format!("/npm/@opencode%2fcli-{target}/{version}"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": version,
+                "dist": { "tarball": format!("{base}/oc.tgz"), "integrity": integrity }
+            }))
+            .unwrap(),
+        );
+        f.insert("/oc.tgz".into(), tgz_at("package/bin/opencode", served));
     }
 
     fn release_agy(files: &Files, base: &str, version: &str, served: &[u8], sum_of: &[u8]) {
@@ -756,6 +1128,7 @@ mod tests {
             managed,
             claude_releases: format!("{base}/claude"),
             agy_manifests: format!("{base}/agy"),
+            npm_registry: format!("{base}/npm"),
         }
     }
 
@@ -792,6 +1165,11 @@ mod tests {
             parse_version("antigravity version v1.6.0-rc.1").as_deref(),
             Some("1.6.0-rc.1")
         );
+        assert_eq!(
+            parse_version("@agentclientprotocol/codex-acp 2.13.0").as_deref(),
+            Some("2.13.0")
+        );
+        assert_eq!(parse_version("opencode v2.4.5\n").as_deref(), Some("2.4.5"));
         assert_eq!(parse_version("../../2.1.0"), None);
         assert_eq!(parse_version("Claude Code"), None);
         assert_eq!(parse_version(""), None);
@@ -836,8 +1214,8 @@ mod tests {
         let paired = places(home, "http://x", false);
         let found = |claude: Option<&str>, agy: Option<&str>| Found {
             claude: claude.map(PathBuf::from),
-            claude_pinned: false,
             agy: agy.map(PathBuf::from),
+            ..Default::default()
         };
         assert!(owns_claude(
             &modal,
@@ -1003,6 +1381,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn opencode_installs_the_build_npm_lists_for_this_platform_and_refuses_a_tampered_one() {
+        let home = tempfile::tempdir().unwrap();
+        let files: Files = Default::default();
+        let base = serve(files.clone()).await;
+        let p = places(home.path(), &base, false);
+        put(&p.opencode_bin(), &script("opencode v2.4.4", true));
+        let client = client();
+
+        release_opencode(
+            &files,
+            &base,
+            "2.4.5",
+            &script("opencode v6.6.6", true),
+            &script("opencode v2.4.5", true),
+        );
+        let rel = opencode_latest(&client, &p).await.unwrap();
+        assert_eq!(rel.version, "2.4.5");
+        assert!(install_opencode(&client, &p, &rel).await.is_err());
+        assert_eq!(
+            installed_version(&p.opencode_bin(), RUN_WAIT).as_deref(),
+            Some("2.4.4")
+        );
+        assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
+
+        let good = script("opencode v2.4.5", true);
+        release_opencode(&files, &base, "2.4.5", &good, &good);
+        let rel = opencode_latest(&client, &p).await.unwrap();
+        assert_eq!(install_opencode(&client, &p, &rel).await.unwrap(), "2.4.5");
+        assert_eq!(
+            installed_version(&p.opencode_bin(), RUN_WAIT).as_deref(),
+            Some("2.4.5")
+        );
+        let linked = home.path().join(".local/bin/opencode");
+        if super::super::on_path("opencode").is_none() {
+            assert_eq!(std::fs::read_link(&linked).unwrap(), p.opencode_bin());
+        }
+        assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
+
+        files.lock().unwrap().insert(
+            "/npm/@opencode%2fcli/latest".into(),
+            br#"{"version":"../../etc"}"#.to_vec(),
+        );
+        assert!(opencode_latest(&client, &p).await.is_err());
+    }
+
+    #[test]
+    fn an_npm_integrity_becomes_the_sha512_it_names() {
+        let sum = sha2::Sha512::digest(b"opencode");
+        let b64 = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(sum)
+        };
+        assert_eq!(
+            sha512_of_integrity(&format!("sha1-abc sha512-{b64}")).as_deref(),
+            Some(hex(&sum).as_str())
+        );
+        assert_eq!(sha512_of_integrity("sha1-abc"), None);
+        assert_eq!(sha512_of_integrity("sha512-bm90IDY0IGJ5dGVz"), None);
+    }
+
+    #[tokio::test]
     async fn a_day_s_check_updates_corra_s_agents_and_only_reports_the_user_s() {
         let home = tempfile::tempdir().unwrap();
         let files: Files = Default::default();
@@ -1014,12 +1453,22 @@ mod tests {
 
         let theirs = home.path().join("bin/claude");
         put(&theirs, &script("2.1.1 (Claude Code)", true));
+        let their_codex = home.path().join("bin/codex-acp");
+        put(
+            &their_codex,
+            &script("@agentclientprotocol/codex-acp 2.12.0", true),
+        );
+        files.lock().unwrap().insert(
+            "/npm/@agentclientprotocol%2fcodex-acp/latest".into(),
+            br#"{"name":"@agentclientprotocol/codex-acp","version":"2.13.0"}"#.to_vec(),
+        );
         let paired = places(home.path(), &base, false);
         put(&paired.agy_bin(), &script("1.5.18", true));
         let found = Found {
             claude: Some(theirs.clone()),
-            claude_pinned: false,
             agy: Some(paired.agy_bin()),
+            codex: Some(their_codex.clone()),
+            ..Default::default()
         };
         let reports = Mutex::new(vec![]);
         let record = run(&paired, &found, vec![], |a: &[AgentAvailability]| {
@@ -1051,6 +1500,15 @@ mod tests {
             Some("1.5.20")
         );
         assert_eq!(by(AgentKind::Antigravity).update, None);
+        assert_eq!(by(AgentKind::Codex).version.as_deref(), Some("2.12.0"));
+        assert_eq!(
+            by(AgentKind::Codex).update,
+            Some(AgentUpdate::Outdated {
+                latest: "2.13.0".into()
+            })
+        );
+        assert!(!paired.codex_bin().exists());
+        assert!(record.agents.iter().all(|a| a.kind != AgentKind::Opencode));
         let reports = reports.into_inner().unwrap();
         assert!(
             reports
@@ -1095,9 +1553,8 @@ mod tests {
         let modal = places(home.path(), &base, true);
         files.lock().unwrap().remove("/agy/cli.tar.gz");
         let found = Found {
-            claude: None,
-            claude_pinned: false,
             agy: Some(modal.agy_bin()),
+            ..Default::default()
         };
         std::fs::write(modal.agy_bin(), script("1.5.19", true)).unwrap();
         let record = run(&modal, &found, vec![], |_: &[AgentAvailability]| {}).await;

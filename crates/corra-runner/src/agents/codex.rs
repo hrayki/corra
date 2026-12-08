@@ -1,36 +1,64 @@
 use std::path::PathBuf;
 
+use anyhow::Result;
+use corra_proto::{Event, NoticeLevel};
 use tokio::process::Command;
 
 use super::SessionCtx;
 
-pub const MISSING: &str = "Codex isn't installed on this machine. Install its ACP server with `npm install -g @agentclientprotocol/codex-acp`.";
+pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex's ACP server yourself with `npm install -g @agentclientprotocol/codex-acp`.";
 
-pub const SIGN_IN: &str = "Codex needs a sign-in on this machine: add CODEX_API_KEY or OPENAI_API_KEY to the project's env vars, or run `codex login` there.";
+pub const SIGN_IN: &str = "Codex needs a sign-in on this machine: add an OpenAI API key or a Codex access token in Settings › Keys, or run `codex login --device-auth` there.";
+
+pub const REFUSED: &str = "Codex couldn't sign in to OpenAI: check the OpenAI API key or Codex access token in Settings › Keys, or run `codex login --device-auth` on this machine.";
 
 const KEYS: [&str; 2] = ["CODEX_API_KEY", "OPENAI_API_KEY"];
+
+const TOKEN: &str = "CODEX_ACCESS_TOKEN";
 
 pub fn installed() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORRA_CODEX_ACP_BIN") {
         return Some(PathBuf::from(p));
     }
+    let own = super::updates::Places::here(false).codex_bin();
+    if own.is_file() {
+        return Some(own);
+    }
     super::on_path("codex-acp")
+}
+
+pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+    if let Some(p) = installed() {
+        return Ok(p);
+    }
+    let places = super::updates::Places::here(false);
+    let version = super::updates::codex_latest(&super::updates::client(), &places).await?;
+    let _ = ctx.out.send(super::AgentOut::Event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: format!("Installing Codex {version} on this machine."),
+    }));
+    super::updates::install_missing_codex(&places, &version).await
 }
 
 pub fn args(cmd: &mut Command) {
     cmd.env("NO_BROWSER", "1");
 }
 
-pub fn auth_method(ctx: &SessionCtx) -> Option<&'static str> {
-    let given = ctx
-        .spec
+fn given(ctx: &SessionCtx, names: &[&str]) -> bool {
+    ctx.spec
         .agent_env
         .iter()
-        .any(|(k, v)| KEYS.contains(&k.as_str()) && !v.is_empty())
-        || KEYS
+        .any(|(k, v)| names.contains(&k.as_str()) && !v.is_empty())
+        || names
             .iter()
-            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    given.then_some("api-key")
+            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+pub fn auth_method(ctx: &SessionCtx) -> Option<&'static str> {
+    if given(ctx, &[TOKEN]) {
+        return None;
+    }
+    given(ctx, &KEYS).then_some("api-key")
 }
 
 pub fn store_dir() -> PathBuf {

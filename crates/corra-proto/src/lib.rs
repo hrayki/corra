@@ -187,18 +187,22 @@ impl HarnessInfo {
             AgentKind::Codex => HarnessInfo {
                 vendor: "OpenAI".into(),
                 supports_effort: true,
+                installs_itself: true,
                 modes: vec![
-                    mode("agent", "Auto Review"),
-                    mode("read-only", "Read Only"),
-                    mode("workspace-write", "Workspace Write"),
-                    mode("agent-full-access", "Full Access"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("agent", "Auto review"),
+                    mode("read-only", "Read-only"),
+                    mode("workspace-write", "Workspace access"),
+                    mode("plan", "Plan"),
+                    mode("bypassPermissions", "Full access"),
                 ],
                 ..base
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
                 supports_subagents: true,
+                supports_background_work: true,
+                supports_effort: true,
+                installs_itself: true,
                 modes: vec![
                     mode("build", "Build"),
                     mode("plan", "Plan"),

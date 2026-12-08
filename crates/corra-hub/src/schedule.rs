@@ -474,4 +474,70 @@ mod tests {
             vec![("GEMINI_API_KEY".to_string(), "hub-gemini".to_string())]
         );
     }
+
+    #[tokio::test]
+    async fn codex_and_opencode_get_the_hub_keys_their_providers_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = crate::build(crate::Options {
+            data: dir.path().to_path_buf(),
+            public_url: "http://127.0.0.1:1".into(),
+            dev_no_auth: true,
+        })
+        .unwrap();
+        let hub = built.state.hub;
+        let env = |agent| {
+            let mut e = hub.agent_env(agent).unwrap();
+            e.sort();
+            e
+        };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert!(env(AgentKind::Codex).is_empty());
+        assert!(env(AgentKind::Opencode).is_empty());
+
+        hub.secrets.set("openai.api_key", " sk-openai\n").unwrap();
+        hub.secrets.set("anthropic.api_key", "sk-ant").unwrap();
+        hub.secrets.set("gemini.api_key", "gem").unwrap();
+        hub.secrets.set("openrouter.api_key", "sk-or").unwrap();
+        hub.secrets.set("opencode.api_key", "").unwrap();
+        assert_eq!(env(AgentKind::Codex), [pair("OPENAI_API_KEY", "sk-openai")]);
+        assert_eq!(
+            env(AgentKind::Opencode),
+            [
+                pair("ANTHROPIC_API_KEY", "sk-ant"),
+                pair("GEMINI_API_KEY", "gem"),
+                pair("OPENAI_API_KEY", "sk-openai"),
+                pair("OPENROUTER_API_KEY", "sk-or"),
+            ]
+        );
+        assert_eq!(
+            env(AgentKind::Claude),
+            [pair("ANTHROPIC_API_KEY", "sk-ant")]
+        );
+
+        hub.secrets.set("codex.access_token", "cat").unwrap();
+        hub.secrets.set("opencode.api_key", "zen").unwrap();
+        assert_eq!(env(AgentKind::Codex), [pair("CODEX_ACCESS_TOKEN", "cat")]);
+        assert!(env(AgentKind::Opencode).contains(&pair("OPENCODE_API_KEY", "zen")));
+
+        let machine = hub
+            .db
+            .insert_machine(crate::db::NewMachine {
+                name: "laptop".into(),
+                provider: "existing".into(),
+                project: None,
+                size: String::new(),
+                token_hash: "tok".into(),
+                provider_ref: None,
+                status: corra_proto::MachineStatus::Connected,
+                kind: None,
+            })
+            .unwrap();
+        for agent in [AgentKind::Codex, AgentKind::Opencode] {
+            assert!(
+                hub.agent_env_for_machine(agent, machine.id)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
 }
