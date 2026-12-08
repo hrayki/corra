@@ -79,6 +79,7 @@ mod all {
     mod seen;
     mod settle;
     mod signin;
+    mod sleep;
     mod status;
     mod strays;
     mod swarm;
