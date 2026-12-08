@@ -231,16 +231,15 @@ impl Hub {
         if matches!(event, Event::TurnStarted { .. }) {
             self.drop_held_finish(thread);
         }
-        if matches!(
+        let held = matches!(
             event,
             Event::TurnCompleted {
                 outcome: TurnOutcome::Completed,
                 ..
             }
         ) && self.working(thread) > 0
-        {
-            self.hold_finish(thread, &event)?;
-        } else {
+            && self.hold_finish(thread, &event).is_ok();
+        if !held {
             crate::notify::on_event(self, thread, &event);
             self.tell_follower(thread, &event);
         }
