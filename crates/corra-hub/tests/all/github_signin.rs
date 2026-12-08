@@ -393,6 +393,8 @@ fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
         settings: AgentSettings::default(),
         status: ThreadStatus::Running,
         last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
         created_at: now,
         updated_at: now,
         pinned_at: None,
