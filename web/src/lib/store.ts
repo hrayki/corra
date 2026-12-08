@@ -431,7 +431,10 @@ function setPicks(picks: AgentPick[]) {
   setState('picks', reconcile(Object.fromEntries(picks.map((p) => [p.agent, p]))))
 }
 
-const DEVICE_MODE_KEYS: Partial<Record<AgentKind, string>> = { claude: 'corra_last_settings', antigravity: 'corra_last_settings_antigravity' }
+const DEVICE_MODE_KEYS: Partial<Record<AgentKind, string>> = {
+  claude: 'corra_last_settings',
+  antigravity: 'corra_last_settings_antigravity',
+}
 
 function adoptDeviceModes() {
   for (const [agent, key] of Object.entries(DEVICE_MODE_KEYS) as [AgentKind, string][]) {

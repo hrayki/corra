@@ -35,7 +35,6 @@ type Target =
   | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
   | { kind: 'machine'; key: string; machine: Machine; label: string; laptop: true }
 
-
 export function NewThread(props: { project?: string; machine?: string }) {
   const projects = createMemo(() =>
     Object.values(state.projects)
