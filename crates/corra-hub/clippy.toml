@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "it blocks a tokio worker thread the hub shares with every other task; use tokio::time::sleep" },
+]

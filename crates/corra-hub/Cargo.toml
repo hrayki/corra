@@ -44,3 +44,6 @@ uuid = { version = "1.29.3", features = ["v7", "serde"] }
 [dev-dependencies]
 tokio-tungstenite = "0.29.0"
 tokio = { version = "1.54.1", features = ["full", "test-util"] }
+
+[lints.clippy]
+disallowed_methods = "deny"
