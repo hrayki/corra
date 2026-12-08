@@ -320,7 +320,7 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
                 crate::zipstream::write_dir_zip(&path, writer_sync)
             });
             let stream = tokio_util::io::ReaderStream::new(reader);
-            let res = reqwest::Client::new()
+            let res = crate::tls::hub_http_client(None)
                 .put(&url)
                 .bearer_auth(&token)
                 .header("content-type", "application/zip")
@@ -346,7 +346,7 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
             .to_string();
         tokio::spawn(async move {
             let stream = tokio_util::io::ReaderStream::new(file);
-            let res = reqwest::Client::new()
+            let res = crate::tls::hub_http_client(None)
                 .put(&url)
                 .bearer_auth(&token)
                 .header("content-type", &mime)
@@ -415,7 +415,7 @@ async fn receive_upload(
     let part = dir.join(format!(".{prefix}-{name}.part"));
 
     let url = format!("{}/runner/upload/{transfer}", hub_url.trim_end_matches('/'));
-    let resp = reqwest::Client::new()
+    let resp = crate::tls::hub_http_client(None)
         .get(&url)
         .bearer_auth(token)
         .send()

@@ -40,3 +40,6 @@ webpki-roots = "1.0.12"
 [dev-dependencies]
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 tempfile = "3"
+
+[lints.clippy]
+disallowed_methods = "deny"

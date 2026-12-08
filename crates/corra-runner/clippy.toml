@@ -1,0 +1,6 @@
+disallowed-methods = [
+  { path = "reqwest::Client::new", reason = "make HTTP clients in tls.rs, so calls to the hub get its TLS policy" },
+  { path = "reqwest::Client::builder", reason = "make HTTP clients in tls.rs, so calls to the hub get its TLS policy" },
+  { path = "reqwest::ClientBuilder::new", reason = "make HTTP clients in tls.rs, so calls to the hub get its TLS policy" },
+  { path = "reqwest::get", reason = "make HTTP clients in tls.rs, so calls to the hub get its TLS policy" },
+]

@@ -28,7 +28,7 @@ impl ClaudeProxy {
     }
 
     pub async fn start(upstream: String, out: mpsc::UnboundedSender<AgentOut>) -> Result<Self> {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::third_party_http_builder()
             .no_gzip()
             .no_brotli()
             .no_deflate()
@@ -377,7 +377,9 @@ mod tests {
             .await
             .unwrap();
 
-        let resp = reqwest::Client::new()
+        let resp = crate::tls::third_party_http_builder()
+            .build()
+            .unwrap()
             .post(format!("{}/v1/messages", proxy.url()))
             .header("x-api-key", "test-key")
             .body(r#"{"model":"claude"}"#)

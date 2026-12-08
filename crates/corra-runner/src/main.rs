@@ -58,7 +58,7 @@ fn default_token_file() -> PathBuf {
 async fn pair(cli: PairCli) -> Result<()> {
     let hub = cli.hub.trim().trim_end_matches('/').to_string();
     let name = cli.name.or_else(default_hostname);
-    let resp = reqwest::Client::new()
+    let resp = corra_runner::tls::hub_http_client(None)
         .post(format!("{hub}/pair/machine"))
         .json(&serde_json::json!({
             "code": cli.code.trim(),

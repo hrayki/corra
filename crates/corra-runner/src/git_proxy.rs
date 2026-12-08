@@ -17,8 +17,7 @@ pub struct GitProxy {
 
 impl GitProxy {
     pub async fn start(hub_url: String, initial_token: String) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(crate::tls::hub_tls_config(&[b"http/1.1"]))
+        let client = crate::tls::hub_http_builder()
             .no_gzip()
             .no_brotli()
             .no_deflate()
@@ -245,7 +244,7 @@ mod tests {
             .await
             .unwrap();
 
-        let resp = reqwest::Client::new()
+        let resp = crate::tls::hub_http_client(None)
             .get(format!(
                 "{}/git/acme/app.git/info/refs?service=git-upload-pack",
                 proxy.url()
@@ -262,7 +261,7 @@ mod tests {
         );
 
         proxy.set_token("tok-2".into());
-        let resp = reqwest::Client::new()
+        let resp = crate::tls::hub_http_client(None)
             .post(format!("{}/git/acme/app.git/git-receive-pack", proxy.url()))
             .header("content-type", "application/x-git-receive-pack-request")
             .body(b"pack-payload".to_vec())
@@ -272,7 +271,7 @@ mod tests {
         assert_eq!(resp.status(), 200);
 
         let wrong_secret_base = proxy.url().rsplit_once('/').unwrap().0;
-        let bad = reqwest::Client::new()
+        let bad = crate::tls::hub_http_client(None)
             .get(format!(
                 "{wrong_secret_base}/not-the-secret/git/acme/app.git/info/refs?service=git-upload-pack"
             ))
