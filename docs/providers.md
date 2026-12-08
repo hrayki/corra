@@ -46,14 +46,16 @@ the harness gave them.
   starts the service again.
 - **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
   base image there once, as a named image, and makes persistent sandboxes from it that boot at the project's CPU and
-  memory limits (a Daytona core is two CPUs). Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours
-  after it starts, so one still awake is put to sleep before then.
-- **E2B**: supported. A sandbox starts from the `base` template, or the one in `e2b.template`, with that template's CPUs
-  and memory (base has 2 CPUs and 512 MB), so corra offers no sizes. The runner runs as root, started through the
-  sandbox's process API. Asleep, a sandbox is paused with its memory, so programs are still running when it wakes; one
-  whose memory can't be restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows
-  on Pro; when the team's plan allows less, as Hobby's hour does, it asks for that, and the sandbox pauses when it runs
-  out.
+  memory limits (a Daytona core is two CPUs). It waits up to 20 minutes for the base image and 3 minutes for a sandbox
+  to start or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still
+  awake is put to sleep before then.
+- **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B, whose API is at
+  `api.<domain>` and sandboxes at `49983-<id>.<domain>`. A sandbox starts from the `base` template, or the one in
+  `e2b.template`, with that template's CPUs and memory (base has 2 CPUs and 512 MB), so corra offers no sizes. The
+  runner runs as root, started through the sandbox's process API. Asleep, a sandbox is paused with its memory, so
+  programs are still running when it wakes; one whose memory can't be restored is rebooted from its disk. Corra asks for
+  24 hours with auto-pause, the most E2B allows on Pro; when the team's plan allows less, as Hobby's hour does, it asks
+  for that, and the sandbox pauses when it runs out.
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Threads can pick any local folder, and Claude Code uses that
   computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its

@@ -107,10 +107,11 @@ passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has no system prompt.
 
 The hub reaches GitHub with either a token saved in Settings or a GitHub sign-in through an OAuth App's device flow. A
 sign-in's access token lasts eight hours; the hub refreshes it with its refresh token shortly before then or when
-GitHub rejects it, one refresh at a time, and saves the new pair in one write. When the refresh token is refused or
-runs out, Settings asks to sign in again, and the saved token, if any, is used meanwhile. A manager machine's `GH_TOKEN`
-is the access token from when its thread's process started, so it stops working at the next refresh; the thread picks
-up the new one at its next message after a turn.
+GitHub rejects it, one refresh at a time, and saves the new pair in one write. When GitHub refuses a refresh or the
+refresh token runs out, Settings asks to sign in again, and the saved token, if any, is used meanwhile. It does the same
+while the access token has run out and refreshes keep failing. A refresh that finishes after Disconnect doesn't sign the
+hub back in. A manager machine's `GH_TOKEN` is the access token from when its thread's process started, so it stops
+working at the next refresh; the thread picks up the new one at its next message after a turn.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address.
@@ -155,8 +156,9 @@ device; the hub keeps one pick per harness and sends changes to every open app. 
 offer falls back to the harness's default. A thread started by an agent gets the pick's model and effort but never its
 permission mode. The composer accepts arbitrary file attachments, and local images referenced by an agent render inline
 in thread markdown. Attachments, screenshots included, upload over HTTP to the thread's machine, waking it if needed,
-before the message goes; the message carries only their paths, and the runner turns an uploaded image back into an
-image for the agent. A paired computer's own threads, sent over its local socket, still carry images in the message.
+before the message goes; the message carries only their paths, and the runner turns an uploaded image back into an image
+for the agent, then deletes the uploaded file. Other attachments stay in `~/.corra/uploads/<thread>` until the thread is
+deleted. A paired computer's own threads, sent over its local socket, still carry images in the message.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:
@@ -186,7 +188,7 @@ force.
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
 follower gets a short message. Cross-project follow notes carry status only, without reply text. A thread started with
 `threads.start` is followed by the one that started it. Each thread has one follower, and following can't go in a
-circle.
+circle. A turn that ends with subagents still running is reported once they finish, even across a hub restart.
 
 A thread can coordinate a swarm with the `swarm.*` tools: it starts workers, each with a role, a prompt and any agent,
 model and effort, and they nest under it in the sidebar. By default a worker gets a git worktree of each repo in the
@@ -199,7 +201,8 @@ reported is a batch of its own. The hub's own compaction of an idle worker doesn
 swarm is open its workers' finished turns don't notify you; the coordinator's does. `swarm.finish` stops the workers,
 settles their threads, which deletes fresh machines, and removes the worktrees. Branches stay unless it's asked to
 delete them, and a worktree with uncommitted changes keeps the swarm open unless it's forced. A worker can't start a
-swarm of its own.
+swarm of its own. Deleting the coordinator deletes its workers too: the hub stops them, removes their worktrees that
+have no uncommitted changes, and deletes their threads and fresh machines. Their branches stay.
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.
