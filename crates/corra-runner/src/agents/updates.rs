@@ -321,7 +321,7 @@ fn set(
 }
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::tls::third_party_http_builder()
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(120))
         .build()

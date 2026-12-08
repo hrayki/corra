@@ -322,14 +322,21 @@ async fn sleep_now(
     let old = hub.db.machine_sleep_ref(m.id).ok().flatten();
     match provider.sleep(hub, r).await {
         Ok(new) => {
-            let _ = hub.db.set_machine_sleep_ref(m.id, Some(&new));
+            let recorded = hub.db.set_machine_sleep_ref(m.id, Some(&new));
+            if let Err(e) = &recorded {
+                tracing::error!(
+                    machine = %m.name,
+                    "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
+                );
+            }
             let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
             let _ = hub.db.kv_delete(&format!("awake_since:{}", m.id));
             hub.publish_machine(m.id);
             settle_threads(hub, m.id, notice);
             hub.activity.lock().unwrap().remove(&m.id);
             hub.compact_woke.lock().unwrap().remove(&m.id);
-            if let Some(old) = old.filter(|o| *o != new)
+            if recorded.is_ok()
+                && let Some(old) = old.filter(|o| *o != new)
                 && let Err(e) = provider.forget(hub, &old).await
             {
                 tracing::warn!(machine = %m.name, "couldn't delete the previous sleep: {e:#}");

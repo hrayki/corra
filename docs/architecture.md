@@ -86,8 +86,9 @@ in workflows that run only on the default branch or tags.
 Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback,
 and runners reject P-256 CA certificate chains.
 
-Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests, checks, issues, merging, and
-creating a repo, which joins the thread's project at once so its machine can push to it),
+Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests with their reviews and inline review
+comments, checks, re-running a workflow run, issues, merging, and creating a repo, which joins the thread's project at
+once so its machine can push to it),
 `secret.request`, thread tools scoped to their project, one-shot reminders (`reminders.set`, `reminders.list`,
 `reminders.cancel`), and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight
 to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is
@@ -193,6 +194,8 @@ A thread can follow another in the same or another project: when the followed th
 follower gets a short message. Cross-project follow notes carry status only, without reply text. A thread started with
 `threads.start` is followed by the one that started it. Each thread has one follower, and following can't go in a
 circle. A turn that ends with subagents still running is reported once they finish, even across a hub restart.
+`threads.settle` settles a thread or reopens it, like Settle in the app: settling deletes its fresh machine, and the
+caller stops following it. A thread can settle threads in its own project; a manager thread can settle any.
 
 A thread can coordinate a swarm with the `swarm.*` tools: it starts workers, each with a role, a prompt and any agent,
 model and effort, and they nest under it in the sidebar. By default a worker gets a git worktree of each repo in the

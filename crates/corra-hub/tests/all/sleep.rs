@@ -1,0 +1,107 @@
+use std::sync::Mutex;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{Hub, NewProject};
+use corra_hub::providers::{CreateRequest, Description, Provider};
+use corra_proto::*;
+
+#[derive(Default)]
+struct Snapshots {
+    forgotten: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Provider for Snapshots {
+    fn name(&self) -> &'static str {
+        "snapshots"
+    }
+    fn describe(&self) -> Description {
+        Description {
+            label: "Snapshots",
+            about: "",
+            keys_url: None,
+            credentials: &[],
+            kinds: vec![],
+            listed: true,
+        }
+    }
+    fn creates_machines(&self) -> bool {
+        true
+    }
+    fn sleeps(&self) -> bool {
+        true
+    }
+    async fn create(&self, _hub: &Hub, _req: CreateRequest) -> Result<String> {
+        Ok("box-1".into())
+    }
+    async fn sleep(&self, _hub: &Hub, _provider_ref: &str) -> Result<String> {
+        Ok("snap-new".into())
+    }
+    async fn forget(&self, _hub: &Hub, sleep_ref: &str) -> Result<()> {
+        self.forgotten.lock().unwrap().push(sleep_ref.into());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let provider = std::sync::Arc::new(Snapshots::default());
+    hub.providers.add(provider.clone());
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("snapshots".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let m = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "m".into(),
+            provider: "snapshots".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: Some("box-1".into()),
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .unwrap()
+        .id;
+    hub.db.set_machine_sleep_ref(m, Some("snap-old")).unwrap();
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_sleep_ref BEFORE UPDATE OF sleep_ref ON machines
+             BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+        )
+        .unwrap();
+
+    corra_hub::lifecycle::sleep_project(&hub, p.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        hub.db.machine_sleep_ref(m).unwrap().as_deref(),
+        Some("snap-old")
+    );
+    assert!(
+        !provider
+            .forgotten
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "snap-old"),
+        "the sleep the machine still points at was deleted"
+    );
+}

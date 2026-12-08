@@ -106,13 +106,22 @@ pub fn hub_tls_config(alpn: &[&[u8]]) -> ClientConfig {
     cfg
 }
 
+#[allow(clippy::disallowed_methods)]
+pub fn hub_http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().tls_backend_preconfigured(hub_tls_config(&[b"http/1.1"]))
+}
+
 pub fn hub_http_client(timeout: Option<Duration>) -> reqwest::Client {
-    let mut b =
-        reqwest::Client::builder().tls_backend_preconfigured(hub_tls_config(&[b"http/1.1"]));
+    let mut b = hub_http_builder();
     if let Some(t) = timeout {
         b = b.timeout(t);
     }
     b.build().expect("hub http client")
+}
+
+#[allow(clippy::disallowed_methods)]
+pub fn third_party_http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
 }
 
 pub fn hub_ws_connector() -> tokio_tungstenite::Connector {

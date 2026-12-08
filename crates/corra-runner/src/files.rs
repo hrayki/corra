@@ -320,7 +320,7 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
                 crate::zipstream::write_dir_zip(&path, writer_sync)
             });
             let stream = tokio_util::io::ReaderStream::new(reader);
-            let res = reqwest::Client::new()
+            let res = crate::tls::hub_http_client(None)
                 .put(&url)
                 .bearer_auth(&token)
                 .header("content-type", "application/zip")
@@ -346,7 +346,7 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
             .to_string();
         tokio::spawn(async move {
             let stream = tokio_util::io::ReaderStream::new(file);
-            let res = reqwest::Client::new()
+            let res = crate::tls::hub_http_client(None)
                 .put(&url)
                 .bearer_auth(&token)
                 .header("content-type", &mime)
@@ -415,7 +415,7 @@ async fn receive_upload(
     let part = dir.join(format!(".{prefix}-{name}.part"));
 
     let url = format!("{}/runner/upload/{transfer}", hub_url.trim_end_matches('/'));
-    let resp = reqwest::Client::new()
+    let resp = crate::tls::hub_http_client(None)
         .get(&url)
         .bearer_auth(token)
         .send()
@@ -451,16 +451,7 @@ async fn receive_upload(
     }))
 }
 
-const GIT_READ_ONLY: &[&str] = &[
-    "status",
-    "diff",
-    "log",
-    "show",
-    "branch",
-    "rev-parse",
-    "ls-files",
-    "worktree",
-];
+const GIT_READ_ONLY: &[&str] = &["status", "diff", "log", "show", "rev-parse", "ls-files"];
 
 async fn git(cwd: &Path, args: &[String]) -> Result<Value> {
     let Some(sub) = args.first() else {
@@ -468,6 +459,12 @@ async fn git(cwd: &Path, args: &[String]) -> Result<Value> {
     };
     if !GIT_READ_ONLY.contains(&sub.as_str()) {
         bail!("git {sub} isn't allowed here");
+    }
+    if args
+        .iter()
+        .any(|a| a == "--output" || a.starts_with("--output="))
+    {
+        bail!("git --output isn't allowed here");
     }
     let out = tokio::process::Command::new("git")
         .arg("-C")
@@ -482,4 +479,61 @@ async fn git(cwd: &Path, args: &[String]) -> Result<Value> {
         "stdout": String::from_utf8_lossy(&out.stdout),
         "stderr": String::from_utf8_lossy(&out.stderr),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_read_only_git_command_refuses_commands_that_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run(&repo, &["add", "a.txt"]);
+        run(&repo, &["commit", "-qm", "first"]);
+        run(&repo, &["branch", "keep"]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+
+        let tree = dir.path().join("tree");
+        let out = dir.path().join("out.patch");
+        for args in [
+            vec!["branch", "-D", "keep"],
+            vec!["worktree", "add", tree.to_str().unwrap()],
+            vec!["diff", &format!("--output={}", out.display())],
+            vec!["log", "-p", "--output", out.to_str().unwrap()],
+        ] {
+            assert!(
+                git(&repo, &strings(&args)).await.is_err(),
+                "git {args:?} was allowed"
+            );
+        }
+        run(&repo, &["rev-parse", "--verify", "-q", "keep"]);
+        assert!(!tree.exists());
+        assert!(!out.exists());
+
+        let diff = git(&repo, &strings(&["diff", "--no-color"])).await.unwrap();
+        assert!(diff["stdout"].as_str().unwrap().contains("+two"));
+        let files = git(&repo, &strings(&["ls-files"])).await.unwrap();
+        assert_eq!(files["stdout"], "a.txt\n");
+    }
 }
