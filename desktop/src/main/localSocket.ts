@@ -200,10 +200,14 @@ export class LocalSocketClient extends EventEmitter {
       return;
     }
     if (parsed.t === "reply" && typeof parsed.id === "number") {
-      const p = this.pending.get(parsed.id);
+      const id =
+        parsed.id === 0 && parsed.err && this.pending.size === 1
+          ? [...this.pending.keys()][0]
+          : parsed.id;
+      const p = this.pending.get(id);
       if (!p) return;
       clearTimeout(p.timer);
-      this.pending.delete(parsed.id);
+      this.pending.delete(id);
       if (typeof parsed.err === "string" && parsed.err) {
         p.reject(new Error(parsed.err));
       } else {

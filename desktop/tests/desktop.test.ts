@@ -403,6 +403,40 @@ test("local socket client speaks native AppRequest and HubToApp messages", async
   }
 });
 
+test("an error the runner can't tie to a call fails the one call waiting instead of timing out", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
+  const sockPath = path.join(dir, "local.sock");
+  const server = net.createServer((socket) => {
+    socket.on("data", () => {
+      socket.write(
+        JSON.stringify({
+          t: "reply",
+          id: 0,
+          err: "bad app message: unknown variant `new_op`",
+        }) + "\n",
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+  const client = new LocalSocketClient(sockPath);
+  client.start();
+  try {
+    for (let i = 0; i < 150 && !client.connected; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const started = Date.now();
+    await assert.rejects(
+      () => client.call({ op: "new_op" }),
+      /unknown variant `new_op`/,
+    );
+    assert.ok(Date.now() - started < 2000, "the call waited for its timeout");
+  } finally {
+    client.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a window loaded later gets the runner's current threads, not the ones from when the socket connected", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
   const sockPath = path.join(dir, "local.sock");
