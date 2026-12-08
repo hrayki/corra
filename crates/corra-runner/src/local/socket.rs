@@ -91,7 +91,7 @@ async fn handle_client(
 
     let subs_push = subs.clone();
     let out_push = out_tx.clone();
-    let pusher = tokio::spawn(async move {
+    let mut pusher = tokio::spawn(async move {
         loop {
             match push_rx.recv().await {
                 Ok(msg) => {
@@ -118,7 +118,12 @@ async fn handle_client(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(
+                        "a local app missed {n} messages, so it's disconnected to resync"
+                    );
+                    break;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -128,9 +133,17 @@ async fn handle_client(
     let mut buf = String::new();
     loop {
         buf.clear();
-        let n = reader.read_line(&mut buf).await?;
-        if n == 0 {
-            break;
+        let read = tokio::select! {
+            read = reader.read_line(&mut buf) => read,
+            _ = &mut pusher => break,
+        };
+        match read {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::debug!("local socket read failed: {e}");
+                break;
+            }
         }
         let line = buf.trim();
         if line.is_empty() {
@@ -139,10 +152,14 @@ async fn handle_client(
         let req: AppRequest = match serde_json::from_str(line) {
             Ok(r) => r,
             Err(e) => {
+                let id = serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .and_then(|v| v.get("id")?.as_u64())
+                    .unwrap_or(0);
                 send_app_msg(
                     &out_tx,
                     &HubToApp::Reply {
-                        id: 0,
+                        id,
                         ok: None,
                         err: Some(format!("bad app message: {e}")),
                     },
@@ -166,4 +183,83 @@ async fn handle_client(
     pusher.abort();
     writer.abort();
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::net::UnixStream;
+
+    async fn connect(
+        dir: &std::path::Path,
+        push_tx: broadcast::Sender<HubToApp>,
+    ) -> (
+        BufReader<UnixStream>,
+        mpsc::UnboundedReceiver<LocalCommand>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let path = dir.join("local.sock");
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let server = spawn(path.clone(), cmd_tx, push_tx).unwrap();
+        let stream = UnixStream::connect(&path).await.unwrap();
+        assert!(matches!(
+            cmd_rx.recv().await,
+            Some(LocalCommand::Connected { .. })
+        ));
+        (BufReader::new(stream), cmd_rx, server)
+    }
+
+    #[tokio::test]
+    async fn a_client_that_misses_pushed_messages_is_disconnected_to_resync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (push_tx, _) = broadcast::channel(4);
+        let (mut reader, _cmds, server) = connect(dir.path(), push_tx.clone()).await;
+        for _ in 0..32 {
+            push_tx
+                .send(HubToApp::ThreadRemoved {
+                    thread: corra_proto::new_id(),
+                })
+                .unwrap();
+        }
+        let mut line = String::new();
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                line.clear();
+                if !matches!(reader.read_line(&mut line).await, Ok(n) if n > 0) {
+                    return;
+                }
+            }
+        })
+        .await;
+        server.abort();
+        assert!(
+            closed.is_ok(),
+            "a client that missed messages stayed connected with a gap"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_the_runner_cannot_read_is_answered_under_its_own_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (push_tx, _) = broadcast::channel(4);
+        let (mut reader, _cmds, server) = connect(dir.path(), push_tx).await;
+        reader
+            .get_mut()
+            .write_all(b"{\"id\":7,\"op\":\"no_such_op\"}\n")
+            .await
+            .unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        server.abort();
+        let HubToApp::Reply { id, ok, err } = serde_json::from_str(&line).unwrap() else {
+            panic!("expected a reply, got {line}");
+        };
+        assert_eq!(id, 7);
+        assert!(ok.is_none());
+        assert!(err.unwrap().contains("no_such_op"));
+    }
 }
