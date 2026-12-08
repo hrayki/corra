@@ -668,3 +668,33 @@ async fn a_worker_that_ends_while_its_batch_is_still_spawning_wakes_the_coordina
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(said[0].starts_with("[corra] All 2 workers"), "{said:#?}");
 }
+
+#[tokio::test]
+async fn only_the_coordinator_tells_the_user_a_swarm_has_finished() {
+    let s = setup();
+    let mut apps = s.hub.apps.subscribe();
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "a", "prompt": "One", "workspace": "inherit" }] }),
+    )
+    .await
+    .unwrap();
+    let a = thread_of(&out, "a");
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    finish_turn(
+        &s.hub,
+        s.coordinator.id,
+        "t1",
+        "All done.",
+        TurnOutcome::Completed,
+    );
+    let mut done = vec![];
+    while let Ok(m) = apps.try_recv() {
+        if let corra_hub::hub::Outbound::Notice(corra_proto::app::HubToApp::Notify { notice }) = &*m
+        {
+            done.push(notice["thread"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    assert_eq!(done, [s.coordinator.id.to_string()]);
+}
