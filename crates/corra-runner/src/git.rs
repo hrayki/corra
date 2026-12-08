@@ -295,6 +295,83 @@ pub async fn ensure_repos(
     ensure_repos_with_proxy(root, hub, token, None, repos).await
 }
 
+fn hub_remote_base<'a>(remote: &'a str, gh: &str) -> Option<&'a str> {
+    let gh = gh.trim().trim_matches('/').trim_end_matches(".git");
+    if !gh.contains('/') {
+        return None;
+    }
+    let trimmed = remote.trim().trim_end_matches('/');
+    let no_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let after_scheme = if no_git.len() >= 8 && no_git[..8].eq_ignore_ascii_case("https://") {
+        &no_git[8..]
+    } else if no_git.len() >= 7 && no_git[..7].eq_ignore_ascii_case("http://") {
+        &no_git[7..]
+    } else {
+        return None;
+    };
+    let (authority, _) = after_scheme.split_once('/')?;
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split_once(']')?.0
+    } else {
+        host_port
+            .split_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(host_port)
+    };
+    if host.is_empty()
+        || host.eq_ignore_ascii_case("github.com")
+        || host.eq_ignore_ascii_case("www.github.com")
+    {
+        return None;
+    }
+    let suffix = format!("/git/{gh}");
+    let split = no_git.len().checked_sub(suffix.len())?;
+    let authority_end = no_git.len() - after_scheme.len() + authority.len();
+    if split < authority_end
+        || !no_git.is_char_boundary(split)
+        || !no_git[split..].eq_ignore_ascii_case(&suffix)
+    {
+        return None;
+    }
+    Some(no_git[..split].trim_end_matches('/'))
+}
+
+async fn sync_existing_repo(
+    dir: &Path,
+    gh: &str,
+    hub: &str,
+    url: &str,
+    key: &str,
+    header: &str,
+) -> Option<String> {
+    if !hub.is_empty()
+        && let Ok(origin) = git(dir, &["remote", "get-url", "origin"], &[]).await
+        && let Some(old_base) = hub_remote_base(&origin, gh)
+    {
+        if origin.trim() != url
+            && let Err(e) = git(dir, &["remote", "set-url", "origin", url], &[]).await
+        {
+            return Some(format!("couldn't update origin for {gh}: {e}"));
+        }
+        if old_base != hub {
+            let old_key = format!("http.{old_base}/.extraHeader");
+            if git(dir, &["config", "--get", &old_key], &[]).await.is_ok()
+                && let Err(e) = git(dir, &["config", "--unset-all", &old_key], &[]).await
+            {
+                tracing::warn!("couldn't clear {old_key} in {}: {e:#}", dir.display());
+            }
+        }
+    }
+    if let Err(e) = git(dir, &["config", key, header], &[]).await {
+        tracing::warn!("couldn't set {key} in {}: {e:#}", dir.display());
+    }
+    None
+}
+
 pub async fn ensure_repos_with_proxy(
     root: &Path,
     hub: &str,
@@ -315,7 +392,9 @@ pub async fn ensure_repos_with_proxy(
         let url = format!("{hub}/git/{gh}.git");
         let key = format!("http.{hub}/.extraHeader");
         if dir.join(".git").exists() {
-            let _ = git(&dir, &["config", &key, &header], &[]).await;
+            if let Some(problem) = sync_existing_repo(&dir, gh, hub, &url, &key, &header).await {
+                problems.push(problem);
+            }
             continue;
         }
         if let Some(parent) = dir.parent() {
@@ -724,4 +803,279 @@ async fn restore_work_checked_with_proxy(
         restored.push(repo.to_string());
     }
     Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_sync(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn init_repo_with_origin(dir: &Path, origin: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        git_sync(dir, &["init", "-q", "-b", "main"]);
+        git_sync(dir, &["remote", "add", "origin", origin]);
+    }
+
+    struct RemoteCase {
+        name: &'static str,
+        gh: &'static str,
+        before: &'static str,
+        stale_base: Option<&'static str>,
+        want: &'static str,
+    }
+
+    const REMOTE_CASES: &[RemoteCase] = &[
+        RemoteCase {
+            name: "old-hub",
+            gh: "acme/app",
+            before: "https://old-hub.example.com/git/acme/app.git",
+            stale_base: Some("https://old-hub.example.com"),
+            want: "https://corra.example.com/git/acme/app.git",
+        },
+        RemoteCase {
+            name: "no-dot-git",
+            gh: "acme/app",
+            before: "https://old-hub.example.com/git/acme/app",
+            stale_base: Some("https://old-hub.example.com"),
+            want: "https://corra.example.com/git/acme/app.git",
+        },
+        RemoteCase {
+            name: "subpath-and-case",
+            gh: "acme/app",
+            before: "https://old-hub.example.com/corra/git/Acme/App.git",
+            stale_base: Some("https://old-hub.example.com/corra"),
+            want: "https://corra.example.com/git/acme/app.git",
+        },
+        RemoteCase {
+            name: "loopback-v4",
+            gh: "acme/app",
+            before: "http://127.0.0.1:7810/git/acme/app.git",
+            stale_base: Some("http://127.0.0.1:7810"),
+            want: "https://corra.example.com/git/acme/app.git",
+        },
+        RemoteCase {
+            name: "loopback-v6",
+            gh: "acme/app",
+            before: "http://[::1]:7810/git/acme/app.git",
+            stale_base: Some("http://[::1]:7810"),
+            want: "https://corra.example.com/git/acme/app.git",
+        },
+        RemoteCase {
+            name: "already-current",
+            gh: "acme/app",
+            before: "https://corra.example.com/git/acme/app.git",
+            stale_base: None,
+            want: "https://corra.example.com/git/acme/app.git",
+        },
+        RemoteCase {
+            name: "github-https",
+            gh: "acme/app",
+            before: "https://github.com/acme/app.git",
+            stale_base: None,
+            want: "https://github.com/acme/app.git",
+        },
+        RemoteCase {
+            name: "github-ssh",
+            gh: "acme/app",
+            before: "git@github.com:acme/app.git",
+            stale_base: None,
+            want: "git@github.com:acme/app.git",
+        },
+        RemoteCase {
+            name: "github-org-named-git",
+            gh: "git/app",
+            before: "https://github.com/git/app.git",
+            stale_base: None,
+            want: "https://github.com/git/app.git",
+        },
+        RemoteCase {
+            name: "gitlab-https",
+            gh: "acme/app",
+            before: "https://gitlab.com/acme/app.git",
+            stale_base: None,
+            want: "https://gitlab.com/acme/app.git",
+        },
+        RemoteCase {
+            name: "different-repo-slug",
+            gh: "acme/app",
+            before: "https://old-hub.example.com/git/other/repo.git",
+            stale_base: None,
+            want: "https://old-hub.example.com/git/other/repo.git",
+        },
+        RemoteCase {
+            name: "file-url",
+            gh: "acme/app",
+            before: "file:///tmp/git/acme/app.git",
+            stale_base: None,
+            want: "file:///tmp/git/acme/app.git",
+        },
+    ];
+
+    #[tokio::test]
+    async fn ensure_repos_rewrites_stale_hub_remotes_and_leaves_other_remotes_alone() {
+        let new_hub = "https://corra.example.com";
+        for case in REMOTE_CASES {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo_dir = tmp.path().join(case.name);
+            init_repo_with_origin(&repo_dir, case.before);
+            if let Some(old_base) = case.stale_base {
+                let old_key = format!("http.{old_base}/.extraHeader");
+                git_sync(
+                    &repo_dir,
+                    &["config", &old_key, "Authorization: Bearer old"],
+                );
+            }
+
+            let repos = vec![corra_proto::Repo {
+                name: case.name.into(),
+                github: Some(case.gh.into()),
+            }];
+            let problems = ensure_repos(tmp.path(), new_hub, "cg_new", &repos).await;
+            assert!(problems.is_empty(), "{}: {problems:?}", case.name);
+            assert_eq!(
+                git_sync(&repo_dir, &["remote", "get-url", "origin"]),
+                case.want,
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                git_sync(
+                    &repo_dir,
+                    &[
+                        "config",
+                        "--get",
+                        "http.https://corra.example.com/.extraHeader"
+                    ],
+                ),
+                "Authorization: Bearer cg_new",
+                "{}",
+                case.name
+            );
+            if let Some(old_base) = case.stale_base {
+                let old_key = format!("http.{old_base}/.extraHeader");
+                let status = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo_dir)
+                    .args(["config", "--get", &old_key])
+                    .status()
+                    .unwrap();
+                assert!(
+                    !status.success(),
+                    "{}: stale {old_key} wasn't cleared",
+                    case.name
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rewritten_stale_hub_remote_routes_through_the_local_git_proxy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("bare.git");
+        let seed = tmp.path().join("seed");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&seed).unwrap();
+        git_sync(&bare, &["init", "--bare", "-q"]);
+        git_sync(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("readme.txt"), "hello\n").unwrap();
+        git_sync(&seed, &["add", "readme.txt"]);
+        git_sync(&seed, &["commit", "-q", "-m", "init"]);
+        git_sync(
+            &seed,
+            &["push", "-q", bare.to_str().unwrap(), "HEAD:refs/heads/main"],
+        );
+        git_sync(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+        let bare_srv = bare.clone();
+        let seen_auth = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let seen_srv = seen_auth.clone();
+        let hub = axum::Router::new().route(
+            "/git/acme/app.git/info/refs",
+            axum::routing::get(move |req: axum::extract::Request| {
+                let bare_srv = bare_srv.clone();
+                let seen_srv = seen_srv.clone();
+                async move {
+                    let auth = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    seen_srv.lock().unwrap().push(auth);
+                    let out = tokio::process::Command::new("git")
+                        .args(["upload-pack", "--stateless-rpc", "--advertise-refs"])
+                        .arg(&bare_srv)
+                        .output()
+                        .await
+                        .unwrap();
+                    let line = "# service=git-upload-pack\n";
+                    let mut resp = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
+                    resp.extend_from_slice(&out.stdout);
+                    axum::response::Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .header(
+                            "content-type",
+                            "application/x-git-upload-pack-advertisement",
+                        )
+                        .body(axum::body::Body::from(resp))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, hub).await {
+                tracing::warn!("test hub stopped: {e}");
+            }
+        });
+        let hub_url = format!("http://{hub_addr}");
+        let proxy = crate::git_proxy::GitProxy::start(hub_url.clone(), "cg_live".into())
+            .await
+            .unwrap();
+
+        let repo_dir = tmp.path().join("app");
+        init_repo_with_origin(&repo_dir, "https://dead-hub.invalid/git/acme/app.git");
+        let repos = vec![corra_proto::Repo {
+            name: "app".into(),
+            github: Some("acme/app".into()),
+        }];
+        let problems =
+            ensure_repos_with_proxy(tmp.path(), &hub_url, "cg_cfg", Some(proxy.url()), &repos)
+                .await;
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&repo_dir).args(["ls-remote", "origin"]);
+        apply_git_env(&mut cmd, &hub_url, Some(proxy.url()), None);
+        let out = cmd.output().await.unwrap();
+        assert!(
+            out.status.success(),
+            "ls-remote failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("refs/heads/main"),
+            "missing main ref in {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(
+            *seen_auth.lock().unwrap(),
+            vec![Some("Bearer cg_live".to_string())]
+        );
+    }
 }
