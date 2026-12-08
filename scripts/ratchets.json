@@ -255,7 +255,23 @@
     "rust tangle corra_hub::auth::end_session,corra_hub::auth::list_sessions,corra_hub::auth::revoke_session,corra_hub::exa::api_key,corra_hub::exa::defs,corra_hub::github::Api,corra_hub::github::Gh,corra_hub::github::branch_pr,corra_hub::github::checks_summary,corra_hub::github::create_repo,corra_hub::github::list_repos,corra_hub::github::run,corra_hub::github_auth::cancel,corra_hub::github_auth::client_id,corra_hub::github_auth::current,corra_hub::github_auth::login,corra_hub::github_auth::needs_sign_in,corra_hub::github_auth::pat,corra_hub::github_auth::poll,corra_hub::github_auth::post_form,corra_hub::github_auth::publish,corra_hub::github_auth::publish_if_changed,corra_hub::github_auth::refresh,corra_hub::github_auth::save,corra_hub::github_auth::save_same_sign_in,corra_hub::github_auth::set_flow,corra_hub::github_auth::sign_in_count,corra_hub::github_auth::sign_out,corra_hub::github_auth::start,corra_hub::github_auth::status,corra_hub::github_auth::stored,corra_hub::github_auth::token,corra_hub::github_auth::token_after_rejected,corra_hub::github_auth::web,corra_hub::hub::Hub,corra_hub::hub::HubRef,corra_hub::import::project_at,corra_hub::import::session,corra_hub::import::sessions,corra_hub::kit::current,corra_hub::kit::machine_setups,corra_hub::kit::prepare,corra_hub::kit::prepare_with,corra_hub::kit::setups,corra_hub::lifecycle::delete_machine,corra_hub::lifecycle::lost,corra_hub::lifecycle::move_off,corra_hub::lifecycle::provider_gone,corra_hub::lifecycle::remove_paired,corra_hub::lifecycle::reset_project,corra_hub::lifecycle::rest,corra_hub::lifecycle::retire,corra_hub::lifecycle::retire_moved,corra_hub::lifecycle::retire_thread_ephemeral,corra_hub::lifecycle::settle_threads,corra_hub::lifecycle::sleep_now,corra_hub::lifecycle::sleep_over,corra_hub::lifecycle::sleep_project,corra_hub::lifecycle::stop_sessions,corra_hub::manage::defs,corra_hub::manage::find_thread_scoped,corra_hub::manage::follow_thread,corra_hub::manage::read_thread,corra_hub::manage::send_thread,corra_hub::manage::settle_thread,corra_hub::manage::stop_thread,corra_hub::notify::deliver,corra_hub::notify::enabled,corra_hub::notify::on_event,corra_hub::notify::open_desktops,corra_hub::notify::send,corra_hub::notify::someone_looking,corra_hub::notify::subscribed,corra_hub::notify::subscriptions,corra_hub::notify::unsubscribe,corra_hub::notify::vapid_key,corra_hub::providers::ProjectStageGuard,corra_hub::providers::Provider,corra_hub::providers::Providers,corra_hub::providers::await_runner,corra_hub::providers::daytona::Daytona,corra_hub::providers::e2b::E2b,corra_hub::providers::http::optional_secret,corra_hub::providers::http::secret,corra_hub::providers::hub_id,corra_hub::providers::hub_tag,corra_hub::providers::modal::Modal,corra_hub::providers::runner_label,corra_hub::providers::sprites::Sprites,corra_hub::reminders::cancel,corra_hub::reminders::clear_thread,corra_hub::reminders::list,corra_hub::reminders::publish,corra_hub::reminders::schedule,corra_hub::reminders::set_from_input,corra_hub::schedule::auto_compact_window,corra_hub::schedule::auto_resume,corra_hub::schedule::cancel_continue,corra_hub::schedule::is_quiet_turn,corra_hub::schedule::note_cache_use,corra_hub::schedule::plan_continue,corra_hub::schedule::planned_continue,corra_hub::schedule::resume_off,corra_hub::schedule::save_cache_use,corra_hub::schedule::set_resume,corra_hub::schedule::take_quiet_turn,corra_hub::schedule::tries,corra_hub::swarm::apply,corra_hub::swarm::ask_runner,corra_hub::swarm::delete_workers,corra_hub::swarm::find,corra_hub::swarm::finish,corra_hub::swarm::hubs_own_turn,corra_hub::swarm::on_event,corra_hub::swarm::on_failure,corra_hub::swarm::open,corra_hub::swarm::read,corra_hub::swarm::run,corra_hub::swarm::spawn,corra_hub::swarm::spawn_one,corra_hub::swarm::status,corra_hub::swarm::stop,corra_hub::swarm::worker_json,corra_hub::tools::defs_for,corra_hub::tools::defs_for_async,corra_hub::tools::info,corra_hub::tools::resume,corra_hub::tools::run,corra_hub::tools::store_secret,corra_hub::update::status,corra_hub::update::tell,corra_hub::usage::antigravity_machine,corra_hub::usage::check_antigravity,corra_hub::usage::ingest_rate_limit,corra_hub::usage::ingest_usage,corra_hub::usage::load,corra_hub::usage::load_stored,corra_hub::usage::note_turn_completed,corra_hub::usage::publish_current,corra_hub::usage::record_limit_hit,corra_hub::usage::refresh,corra_hub::usage::refresh_for,corra_hub::usage::save_stored,corra_hub::ws::exec_call,corra_hub::ws::exec_call_inner,corra_hub::ws::term_machine": 1,
     "rust wide-directory crates/corra-hub/src/": 1,
     "rust wide-directory crates/corra-hub/tests/all/": 1,
-    "rust wide-directory crates/corra-runner/src/": 1
+    "rust wide-directory crates/corra-runner/src/": 1,
+    "web shallow-module web/src/lib": 1,
+    "web wide-directory src/lib/": 1,
+    "web wide-directory src/proto/": 1,
+    "web wide-directory src/ui/": 1,
+    "web wide-directory tests/": 1
+  },
+  "empty-catch": {
+    "desktop/src/main/localSocket.ts": 1,
+    "desktop/src/main/service.ts": 2,
+    "desktop/src/main/updater.ts": 1,
+    "web/src/lib/conn.ts": 1,
+    "web/src/lib/drafts.ts": 3,
+    "web/src/lib/notify.ts": 1,
+    "web/src/lib/seen.ts": 1,
+    "web/src/lib/upload.ts": 1,
+    "web/src/lib/version.ts": 1
   },
   "existing-literal": {
     "crates/corra-hub/src/hub/mod.rs": 3,
@@ -292,6 +308,82 @@
     "crates/corra-hub/tests/all/swarm.rs": 3,
     "crates/corra-hub/tests/all/titles.rs": 3,
     "crates/corra-hub/tests/all/uploads.rs": 3
+  },
+  "hash-route": {
+    "web/src/App.tsx": 3,
+    "web/src/lib/notify.ts": 3,
+    "web/src/ui/Agents.tsx": 1,
+    "web/src/ui/CommandPalette.tsx": 5,
+    "web/src/ui/Gate.tsx": 2,
+    "web/src/ui/ImportSession.tsx": 2,
+    "web/src/ui/NewProject.tsx": 2,
+    "web/src/ui/NewThread.tsx": 7,
+    "web/src/ui/ProjectPage.tsx": 3,
+    "web/src/ui/Settings.tsx": 4,
+    "web/src/ui/Sidebar.tsx": 12,
+    "web/src/ui/ThreadLine.tsx": 1,
+    "web/src/ui/ThreadPane.tsx": 3,
+    "web/src/ui/Timeline.tsx": 1,
+    "web/src/ui/UsageStats.tsx": 2,
+    "web/src/ui/actions.ts": 3,
+    "web/src/ui/panel/SwarmPanel.tsx": 1,
+    "web/src/ui/settings/MachinesPage.tsx": 4
+  },
+  "import-cycle": {
+    "web/src/lib/auth.ts,web/src/lib/desktop.ts,web/src/lib/store.ts,web/src/lib/version.ts": 1,
+    "web/src/ui/Agents.tsx,web/src/ui/Timeline.tsx": 1,
+    "web/src/ui/Panel.tsx,web/src/ui/Terminal.tsx,web/src/ui/panel/DiffPanel.tsx,web/src/ui/panel/FilesPanel.tsx": 1
+  },
+  "keydown-listener": {
+    "web/src/lib/jump.ts": 1,
+    "web/src/lib/layout.ts": 1,
+    "web/src/lib/tooltip.ts": 1,
+    "web/src/lib/typeto.ts": 1,
+    "web/src/ui/CommandPalette.tsx": 1,
+    "web/src/ui/Find.tsx": 1,
+    "web/src/ui/Overlays.tsx": 1,
+    "web/src/ui/Requests.tsx": 1,
+    "web/src/ui/ThreadUsage.tsx": 1,
+    "web/src/ui/UpdateButton.tsx": 1,
+    "web/src/ui/UsagePopover.tsx": 1,
+    "web/src/ui/bits.tsx": 3
+  },
+  "landmines/no-cold-start-in-test": {
+    "desktop/tests/desktop.test.ts": 9
+  },
+  "landmines/no-fixed-sleep": {
+    "desktop/tests/desktop.test.ts": 3
+  },
+  "landmines/no-silent-catch": {
+    "desktop/src/main/index.ts": 1,
+    "web/src/lib/desktop.ts": 3,
+    "web/src/lib/notify.ts": 2,
+    "web/src/lib/seen.ts": 1,
+    "web/src/lib/store.ts": 4,
+    "web/src/ui/Agents.tsx": 1,
+    "web/src/ui/UsagePopover.tsx": 1
+  },
+  "landmines/no-test-doubles": {
+    "desktop/tests/desktop.test.ts": 2,
+    "web/tests/conn.test.ts": 1
+  },
+  "landmines/no-unsignaled-poll": {
+    "desktop/tests/desktop.test.ts": 1
+  },
+  "local-storage": {
+    "web/src/lib/auth.ts": 5,
+    "web/src/lib/drafts.ts": 3,
+    "web/src/lib/layout.ts": 4,
+    "web/src/lib/notify.ts": 7,
+    "web/src/lib/panel.ts": 4,
+    "web/src/lib/seen.ts": 1,
+    "web/src/lib/store.ts": 3,
+    "web/src/lib/theme.ts": 2,
+    "web/src/ui/NewThread.tsx": 6,
+    "web/src/ui/Pickers.tsx": 6,
+    "web/src/ui/Settings.tsx": 2,
+    "web/src/ui/Sidebar.tsx": 4,
+    "web/src/ui/UsageStats.tsx": 2
   },
   "raw-kv": {
     "crates/corra-hub/src/auth.rs": 16,
@@ -353,5 +445,14 @@
     "crates/corra-runner/src/agents/updates.rs": 2,
     "crates/corra-runner/tests/all/deliveries.rs": 1,
     "crates/corra-runner/tests/all/local_daemon.rs": 2
+  },
+  "unicorn/no-useless-spread": {
+    "web/src/lib/conn.ts": 1
+  },
+  "unsafe-cast": {
+    "web/src/lib/markdown.ts": 1,
+    "web/src/ui/Terminal.tsx": 1,
+    "web/src/ui/actions.ts": 1,
+    "web/src/ui/tools.tsx": 1
   }
 }

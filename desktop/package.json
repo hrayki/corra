@@ -15,9 +15,11 @@
     "format": "prettier --write src tests"
   },
   "devDependencies": {
+    "@interfere/landmines": "^0.4.0",
     "@types/node": "^24.19.2",
     "electron": "^45.6.1",
     "esbuild": "^0.28.2",
+    "oxlint": "^1.97.0",
     "prettier": "^3.10.1",
     "typescript": "~7.0.2"
   }

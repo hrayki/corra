@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": ["./node_modules/@interfere/landmines/configs/recommended.json"],
+  "categories": { "correctness": "error" },
+  "ignorePatterns": ["src/proto/**"],
+  "rules": {
+    "landmines/no-comments": ["error", { "publicApi": [], "allow": [] }]
+  },
+  "overrides": [{ "files": ["**/*.tsx"], "rules": { "eslint/no-unassigned-vars": "off" } }]
+}
