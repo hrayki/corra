@@ -140,6 +140,29 @@ pub const TRUSTED_ENV: &[(&str, &str)] = &[
     ("modal.token_secret", "MODAL_TOKEN_SECRET"),
 ];
 
+type KeyChoices = &'static [(&'static str, &'static str)];
+
+pub fn agent_keys(agent: AgentKind) -> &'static [KeyChoices] {
+    match agent {
+        AgentKind::Claude => &[&[
+            ("claude.token", "CLAUDE_CODE_OAUTH_TOKEN"),
+            ("anthropic.api_key", "ANTHROPIC_API_KEY"),
+        ]],
+        AgentKind::Antigravity => &[&[("gemini.api_key", "GEMINI_API_KEY")]],
+        AgentKind::Codex => &[&[
+            ("codex.access_token", "CODEX_ACCESS_TOKEN"),
+            ("openai.api_key", "OPENAI_API_KEY"),
+        ]],
+        AgentKind::Opencode => &[
+            &[("opencode.api_key", "OPENCODE_API_KEY")],
+            &[("openrouter.api_key", "OPENROUTER_API_KEY")],
+            &[("anthropic.api_key", "ANTHROPIC_API_KEY")],
+            &[("openai.api_key", "OPENAI_API_KEY")],
+            &[("gemini.api_key", "GEMINI_API_KEY")],
+        ],
+    }
+}
+
 #[derive(Default)]
 pub struct NewProject {
     pub name: String,
@@ -744,22 +767,22 @@ impl Hub {
         include_keys: bool,
     ) -> Result<Vec<(String, String)>> {
         let mut env = vec![];
-        if include_keys
-            && agent == AgentKind::Antigravity
-            && let Some(k) = self.secrets.get("gemini.api_key")?
-            && !k.trim().is_empty()
-        {
-            env.push(("GEMINI_API_KEY".to_string(), k.trim().to_string()));
-        }
-        if agent == AgentKind::Claude {
-            if include_keys {
-                let clean = |s: String| s.split_whitespace().collect::<String>();
-                if let Some(t) = self.secrets.get("claude.token")? {
-                    env.push(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), clean(t)));
-                } else if let Some(k) = self.secrets.get("anthropic.api_key")? {
-                    env.push(("ANTHROPIC_API_KEY".to_string(), clean(k)));
+        if include_keys {
+            for choices in agent_keys(agent) {
+                for (secret, var) in *choices {
+                    let value = self
+                        .secrets
+                        .get(secret)?
+                        .map(|s| s.split_whitespace().collect::<String>())
+                        .filter(|s| !s.is_empty());
+                    if let Some(v) = value {
+                        env.push((var.to_string(), v));
+                        break;
+                    }
                 }
             }
+        }
+        if agent == AgentKind::Claude {
             match crate::schedule::auto_compact_window(self) {
                 crate::schedule::AutoCompactWindow::Auto => {}
                 crate::schedule::AutoCompactWindow::Off => {
