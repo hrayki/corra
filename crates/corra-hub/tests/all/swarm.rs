@@ -835,6 +835,119 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     assert!(s.hub.db.thread(s.coordinator.id).unwrap().is_none());
 }
 
+#[tokio::test]
+async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_machines() {
+    let mut s = setup();
+    let hub = s.hub.clone();
+    let machine = s.machine;
+    let (seen_tx, mut seen) = mpsc::unbounded_channel::<HubMsg>();
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = &msg {
+                let reply = match body {
+                    RunnerRequest::WorktreeAdd { dest, .. } => json!({ "path": dest, "repos": [] }),
+                    RunnerRequest::WorktreeRemove { .. } => {
+                        json!({ "removed": ["app"], "kept": [], "branches_deleted": [] })
+                    }
+                    _ => json!(null),
+                };
+                hub.resolve_pending(machine, *id, Ok(reply));
+            }
+            let _ = seen_tx.send(msg);
+        }
+    });
+    let out = tool(
+        &s,
+        "swarm.spawn",
+        json!({ "workers": [{ "role": "api", "prompt": "Add the endpoint" }] }),
+    )
+    .await
+    .unwrap();
+    let swarm = out["swarm"].as_str().unwrap().to_string();
+    let api = thread_of(&out, "api");
+    corra_hub::reminders::schedule(
+        &s.hub,
+        s.coordinator.id,
+        now_ms() + 60 * 60 * 1000,
+        "Check on the workers",
+        now_ms(),
+    )
+    .unwrap();
+    let fresh = s
+        .hub
+        .db
+        .insert_machine(NewMachine {
+            name: "fresh".into(),
+            provider: "retiredcloud".into(),
+            project: Some(s.coordinator.project),
+            size: "4x8".into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: Some("box-9".into()),
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .unwrap()
+        .id;
+    let solo = Thread {
+        id: new_id(),
+        title: "solo".into(),
+        machine: Some(fresh),
+        status: ThreadStatus::Idle,
+        ..s.coordinator.clone()
+    };
+    s.hub.db.insert_thread(&solo).unwrap();
+    s.hub
+        .set_ephemeral(
+            fresh,
+            &corra_hub::hub::EphemeralMachine {
+                thread: solo.id,
+                expires_at: now_ms() + 60 * 60 * 1000,
+            },
+        )
+        .unwrap();
+
+    corra_hub::ws::exec_call(
+        &s.hub,
+        corra_proto::app::AppCall::DeleteProject {
+            project: s.coordinator.project,
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut removed_trees = vec![];
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
+        if let HubMsg::Request {
+            body: RunnerRequest::WorktreeRemove { dest, .. },
+            ..
+        } = msg
+        {
+            removed_trees.push(dest);
+        }
+    }
+    assert_eq!(
+        removed_trees,
+        [format!("~/.corra/worktrees/{swarm}/api")],
+        "the worker's worktree was left behind"
+    );
+    assert!(
+        corra_hub::reminders::all(&s.hub).unwrap().is_empty(),
+        "the coordinator's reminder outlived its project"
+    );
+    assert!(
+        !s.hub.is_ephemeral(fresh),
+        "the fresh machine is still held"
+    );
+    assert_eq!(
+        s.hub.db.machine(fresh).unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    for t in [api, solo.id, s.coordinator.id] {
+        assert!(s.hub.db.thread(t).unwrap().is_none(), "{t} is still there");
+    }
+}
+
 fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::UnboundedReceiver<HubMsg>) {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),

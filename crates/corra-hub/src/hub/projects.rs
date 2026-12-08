@@ -397,15 +397,13 @@ impl Hub {
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let threads = self.db.threads_in_project(project)?;
-        for t in &threads {
-            self.stop_live(t);
-            self.cleanup_uploads(t);
+        for t in self.db.threads_in_project(project)? {
+            crate::swarm::delete_workers(self, &t).await?;
+        }
+        for t in self.db.threads_in_project(project)? {
+            self.discard_thread(&t).await?;
         }
         crate::lifecycle::reset_project(self, project).await?;
-        for t in threads {
-            self.remove_thread(t.id)?;
-        }
         self.project_stages.lock().unwrap().remove(&project);
         self.db.delete_project(project)?;
         self.publish(Outbound::All(HubToApp::ProjectRemoved { project }));
