@@ -80,7 +80,7 @@
     "crates/corra-runner/src/agents/updates.rs": 17,
     "crates/corra-runner/src/calls.rs": 1,
     "crates/corra-runner/src/files.rs": 3,
-    "crates/corra-runner/src/git.rs": 15,
+    "crates/corra-runner/src/git.rs": 14,
     "crates/corra-runner/src/git_proxy.rs": 4,
     "crates/corra-runner/src/kit.rs": 8,
     "crates/corra-runner/src/lib.rs": 38,
