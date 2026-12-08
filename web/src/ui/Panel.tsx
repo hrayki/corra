@@ -17,6 +17,7 @@ import { FilesPanel } from './panel/FilesPanel'
 import { SwarmPanel } from './panel/SwarmPanel'
 import { workersOf } from '../lib/swarm'
 import { Btn } from './bits'
+import type { MachineStatus } from '../proto/MachineStatus'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
 
@@ -49,6 +50,13 @@ export function machineOf(thread: string) {
   return Object.values(state.machines)
     .filter((m) => m.project === t.project && m.status !== 'destroyed')
     .sort((a, b) => b.created_at - a.created_at)[0]
+}
+
+const AWAY: Partial<Record<MachineStatus, string>> = {
+  offline: 'This project’s machine isn’t answering.',
+  creating: 'This project’s machine is starting.',
+  failed: 'This project’s machine failed to start.',
+  destroying: 'This project’s machine is being removed.',
 }
 
 export function machineAway(thread: string) {
@@ -95,7 +103,7 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
               when={stage() || waking()}
               fallback={
                 <span class="text-mute">
-                  {m() ? 'This project’s machine is asleep.' : 'This project doesn’t have a running machine yet.'}
+                  {m() ? (AWAY[m()!.status] ?? 'This project’s machine is asleep.') : 'This project doesn’t have a running machine yet.'}
                 </span>
               }
             >
