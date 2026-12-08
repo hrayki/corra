@@ -62,7 +62,6 @@ export function KeysPage() {
       <Section title="Services">
         <Card>
           <GitHub />
-          <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
           <KeyRow
             name="exa.api_key"
             label="Exa"
@@ -80,6 +79,13 @@ export function KeysPage() {
           />
         </Card>
       </Section>
+      <Show when={cloudProviders().length}>
+        <Section title="Sandbox providers">
+          <Card>
+            <For each={cloudProviders()}>{(p) => <ProviderKeys p={p} />}</For>
+          </Card>
+        </Section>
+      </Show>
       <EnvVars />
       <Show when={others().length}>
         <Section title="Other keys" hint="Saved earlier; nothing in corra reads them">
