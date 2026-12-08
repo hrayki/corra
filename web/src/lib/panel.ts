@@ -6,6 +6,7 @@ export type Panel =
   | { kind: 'files'; path?: string; line?: number }
   | { kind: 'terminal' }
   | { kind: 'agent'; tool: string }
+  | { kind: 'swarm' }
 
 const TAB = 'corra_panel_tab'
 const [panel, setPanelSignal] = createSignal<Panel | null>(null)
@@ -19,7 +20,7 @@ export function setPanel(p: Panel | null) {
 
 export function lastTab(): Panel {
   const t = localStorage.getItem(TAB)
-  return { kind: t === 'files' || t === 'terminal' ? t : 'diff' }
+  return { kind: t === 'files' || t === 'terminal' || t === 'swarm' ? t : 'diff' }
 }
 
 export function openFile(ref: { path: string; line?: number }) {

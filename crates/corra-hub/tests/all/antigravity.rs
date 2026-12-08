@@ -39,6 +39,7 @@ fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     t

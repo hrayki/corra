@@ -47,6 +47,7 @@ impl<'a> Log<'a> {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            worker: None,
         };
         hub.db.insert_thread(&t).unwrap();
         let log = Log {

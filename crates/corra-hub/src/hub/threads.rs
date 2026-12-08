@@ -11,6 +11,12 @@ use super::{Delivery, History, Hub, Outbound, title_from};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
+pub enum Cwd {
+    Project,
+    Picked(String),
+    Swarm(String),
+}
+
 impl Hub {
     pub fn history_before(&self, thread: ThreadId, before: i64, turns: i64) -> Result<History> {
         let starts = self.db.turn_starts_before(thread, before, turns + 1)?;
@@ -77,6 +83,7 @@ impl Hub {
     }
 
     pub fn tell_follower(&self, thread: ThreadId, event: &Event) {
+        crate::swarm::on_event(self, thread, event);
         if !matches!(event, Event::TurnCompleted { .. } | Event::Request { .. }) {
             return;
         }
@@ -119,12 +126,13 @@ impl Hub {
     }
 
     pub fn tell_follower_text(&self, thread: ThreadId, what: &str) {
+        crate::swarm::on_failure(self, thread, what);
         if let Some((follower, t, project)) = self.followed(thread) {
             self.say_to(thread, follower, crate::follow::line(&t, &project, what));
         }
     }
 
-    fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
+    pub(crate) fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
         match self.db.thread(follower) {
             Ok(Some(f)) if f.hidden_at.is_none() => {}
             _ => {
@@ -316,7 +324,7 @@ impl Hub {
             Some(project),
             agent,
             machine,
-            None,
+            Cwd::Project,
             settings,
             input,
             false,
@@ -340,7 +348,7 @@ impl Hub {
             Some(project),
             agent,
             machine,
-            None,
+            Cwd::Project,
             settings,
             input,
             fresh,
@@ -355,9 +363,28 @@ impl Hub {
         project: Option<ProjectId>,
         agent: AgentKind,
         machine: Option<MachineId>,
-        cwd: Option<String>,
+        cwd: Cwd,
         settings: AgentSettings,
         input: Vec<InputPart>,
+        fresh: bool,
+        max_hours: Option<u32>,
+    ) -> Result<Thread> {
+        let t = self.add_thread(
+            project, agent, machine, cwd, settings, &input, fresh, max_hours,
+        )?;
+        self.start_thread(&t, input);
+        Ok(t)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_thread(
+        self: &Arc<Self>,
+        project: Option<ProjectId>,
+        agent: AgentKind,
+        machine: Option<MachineId>,
+        cwd: Cwd,
+        settings: AgentSettings,
+        input: &[InputPart],
         fresh: bool,
         max_hours: Option<u32>,
     ) -> Result<Thread> {
@@ -377,11 +404,14 @@ impl Hub {
             .and_then(|id| self.db.machine(id).ok().flatten())
             .is_some_and(|m| m.provider == "existing")
             || p.provider == "existing";
-        let resolved_cwd = match cwd.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
-            Some(c) if personal_target => c,
-            Some(_) => bail!("custom folders are only supported on paired computers"),
-            None if self.is_personal_project(p.id) => "~".into(),
-            None => Self::project_cwd(&p),
+        let resolved_cwd = match cwd {
+            Cwd::Swarm(c) => c,
+            Cwd::Picked(c) if !c.trim().is_empty() && personal_target => c.trim().to_string(),
+            Cwd::Picked(c) if !c.trim().is_empty() => {
+                bail!("custom folders are only supported on paired computers")
+            }
+            Cwd::Picked(_) | Cwd::Project if self.is_personal_project(p.id) => "~".into(),
+            Cwd::Picked(_) | Cwd::Project => Self::project_cwd(&p),
         };
         let mut s = match self.pick(agent) {
             Some(k) => AgentSettings {
@@ -406,7 +436,7 @@ impl Hub {
         let t = Thread {
             id,
             project: p.id,
-            title: title_from(&input),
+            title: title_from(input),
             agent,
             machine: resolved_machine,
             session_id: None,
@@ -422,6 +452,7 @@ impl Hub {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            worker: None,
         };
         if let Err(e) = self.db.insert_thread(&t) {
             if fresh && let Some(m) = resolved_machine {
@@ -431,7 +462,12 @@ impl Hub {
             return Err(e);
         }
         self.publish_thread(&t);
+        Ok(t)
+    }
+
+    pub fn start_thread(self: &Arc<Self>, t: &Thread, input: Vec<InputPart>) {
         let hub = self.clone();
+        let id = t.id;
         let seed = t.title.clone();
         tokio::spawn(async move {
             let first = input.clone();
@@ -444,7 +480,6 @@ impl Hub {
                 }
             }
         });
-        Ok(t)
     }
 
     async fn name_thread(self: &Arc<Self>, id: ThreadId, seed: &str, input: &[InputPart]) {
@@ -1180,6 +1215,7 @@ impl Hub {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            worker: None,
             ..t.clone()
         };
         self.db.insert_thread(&n)?;

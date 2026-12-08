@@ -97,6 +97,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     (dir, hub, fake, t)

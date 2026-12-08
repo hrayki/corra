@@ -32,6 +32,7 @@ fn long_thread(hub: &HubRef) -> Thread {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     let add = |e: Event| hub.append(t.id, None, 1, e).unwrap();
@@ -208,6 +209,7 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_summary_and_agent_calls
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     let big_text = "x".repeat(4000);
@@ -340,6 +342,7 @@ fn settle_thread(
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     hub.db.update_thread(&t).unwrap();

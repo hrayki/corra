@@ -92,7 +92,23 @@ async fn a_new_database_gets_the_whole_schema_and_opens_again() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 17);
+    assert_eq!(v, 18);
+}
+
+#[tokio::test]
+async fn an_old_database_gets_the_swarm_tables_and_its_threads_stay_plain() {
+    let dir = fixture();
+    let hub = open(dir.path()).unwrap();
+    let t = hub.db.threads().unwrap().pop().unwrap();
+    assert_eq!(t.worker, None);
+    let swarm = hub.db.open_or_start_swarm(t.id, "s1", 1).unwrap();
+    assert_eq!(hub.db.open_or_start_swarm(t.id, "s2", 2).unwrap(), swarm);
+    hub.db.finish_swarm(&swarm, 3).unwrap();
+    assert_eq!(hub.db.open_swarm(t.id).unwrap(), None);
+    assert_eq!(hub.db.open_or_start_swarm(t.id, "s3", 4).unwrap(), "s3");
+    drop(hub);
+    let hub = open(dir.path()).unwrap();
+    assert_eq!(hub.db.open_swarm(t.id).unwrap().as_deref(), Some("s3"));
 }
 
 #[tokio::test]

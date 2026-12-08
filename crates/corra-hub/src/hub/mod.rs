@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 pub use approvals::{Approval, CallRef, CallRoute, Waiter};
 pub use runner::LocalThreadSync;
+pub use threads::Cwd;
 
 use crate::db::{Db, MachineAuth, pick_key};
 use crate::providers::Providers;

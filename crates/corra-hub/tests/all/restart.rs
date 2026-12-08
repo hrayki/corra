@@ -104,6 +104,7 @@ fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> Thread
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     for e in [
@@ -307,6 +308,7 @@ async fn rig() -> (Rig, String, HubRef) {
             settled_at: None,
             hidden_at: None,
             started_by: None,
+            worker: None,
         })
         .unwrap();
     hub.append(

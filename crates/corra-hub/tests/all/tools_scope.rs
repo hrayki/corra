@@ -39,6 +39,7 @@ fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str)
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
     t

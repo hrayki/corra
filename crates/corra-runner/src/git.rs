@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use corra_proto::{FileChange, RepoCheckpoint, ThreadId};
 use tokio::process::Command;
 
-async fn git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+pub(crate) async fn git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let mut c = Command::new("git");
     c.arg("-C")
         .arg(repo)

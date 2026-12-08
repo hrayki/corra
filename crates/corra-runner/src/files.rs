@@ -92,6 +92,20 @@ pub async fn handle_with_git_proxy(
             None => Ok(json!({ "repos": 0 })),
         },
         RunnerRequest::Changes { cwd } => Ok(crate::git::uncommitted(&expand(&cwd)).await),
+        RunnerRequest::WorktreeAdd { cwd, dest, branch } => {
+            crate::worktree::add(&expand(&cwd), &expand(&dest), &branch).await
+        }
+        RunnerRequest::WorktreeRemove {
+            cwd,
+            dest,
+            branch,
+            delete_branch,
+            force,
+        } => {
+            crate::worktree::remove(&expand(&cwd), &expand(&dest), &branch, delete_branch, force)
+                .await
+        }
+        RunnerRequest::WorkSummary { cwd } => Ok(crate::worktree::summary(&expand(&cwd)).await),
         RunnerRequest::Folders { path } => {
             tokio::task::spawn_blocking(move || folders(&path)).await?
         }

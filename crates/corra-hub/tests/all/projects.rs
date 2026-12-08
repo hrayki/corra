@@ -102,6 +102,7 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
 

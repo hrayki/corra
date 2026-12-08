@@ -501,15 +501,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                 Some(n) => Some(find_machine(hub, n)?.id),
                 None => None,
             };
-            let base = if target_agent == caller.agent {
-                caller.settings.clone()
-            } else {
-                AgentSettings {
-                    model: None,
-                    effort: caller.settings.effort.clone(),
-                    permission_mode: caller.settings.permission_mode.clone(),
-                }
-            };
+            let base = crate::tools::child_settings(caller, target_agent);
             let settings = AgentSettings {
                 model: input["model"].as_str().map(String::from).or(base.model),
                 effort: input["effort"].as_str().map(String::from).or(base.effort),

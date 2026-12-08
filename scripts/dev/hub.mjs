@@ -408,6 +408,81 @@ const THREADS = [
       { text: '/compact', items: [{ compaction: {}, running: true }], open: true },
     ],
   },
+  {
+    n: 17,
+    project: 1,
+    title: 'Ship the billing page',
+    status: 'idle',
+    ago: 3 * MIN,
+    turns: [
+      {
+        text: 'Ship the billing page: API, UI and an end-to-end run. Use a swarm.',
+        items: [
+          tool(
+            'mcp__corra__swarm_spawn',
+            {
+              workers: [
+                { role: 'api', prompt: 'Add GET /billing/invoices with pagination.' },
+                { role: 'ui', prompt: 'Build the billing page against the new endpoint.' },
+                { role: 'review', prompt: 'Review both branches for security issues.', agent: 'antigravity', workspace: 'inherit' },
+                { role: 'e2e', prompt: 'Run the end-to-end suite on a clean machine.', fresh: true },
+              ],
+            },
+            '{"swarm":"b7c41e09","wake":"batch","workers":[…]}',
+          ),
+          { text: 'Four workers are on it; I’ll hear back once the batch ends.' },
+        ],
+      },
+    ],
+  },
+  {
+    n: 18,
+    project: 1,
+    title: 'Add the invoices endpoint',
+    status: 'running',
+    ago: 1 * MIN,
+    startedBy: 17,
+    worker: { swarm: 'b7c41e09', role: 'api', workspace: 'worktree' },
+    turns: [{ text: 'Add GET /billing/invoices with pagination.', items: [tool('Bash', { command: 'cargo test billing', description: 'Run the billing tests' }, null, 'running')], open: true }],
+  },
+  {
+    n: 19,
+    project: 1,
+    title: 'Build the billing page',
+    status: 'waiting',
+    ago: 2 * MIN,
+    startedBy: 17,
+    worker: { swarm: 'b7c41e09', role: 'ui', workspace: 'worktree' },
+    turns: [
+      {
+        text: 'Build the billing page against the new endpoint.',
+        items: [tool('Bash', { command: 'pnpm add @stripe/stripe-js', description: 'Add the Stripe client' }, null, 'running')],
+        request: { type: 'tool_approval', tool: 'Bash', input: { command: 'pnpm add @stripe/stripe-js', description: 'Add the Stripe client' } },
+        open: true,
+      },
+    ],
+  },
+  {
+    n: 20,
+    project: 1,
+    title: 'Review the billing branches',
+    agent: 'antigravity',
+    status: 'idle',
+    ago: 2 * MIN,
+    startedBy: 17,
+    worker: { swarm: 'b7c41e09', role: 'review', workspace: 'inherit' },
+    turns: [{ text: 'Review both branches for security issues.', items: [{ text: 'No issues: every query is parameterised and the endpoint checks the account.' }] }],
+  },
+  {
+    n: 21,
+    project: 1,
+    title: 'Run the end-to-end suite',
+    status: 'error',
+    ago: 2 * MIN,
+    startedBy: 17,
+    worker: { swarm: 'b7c41e09', role: 'e2e', workspace: 'fresh' },
+    turns: [{ text: 'Run the end-to-end suite on a clean machine.', items: [], failed: 'The fresh machine ran out of time before the suite finished.' }],
+  },
 ]
 
 function runnerBuild() {
@@ -647,8 +722,11 @@ function putThread(db, t, now) {
   const p = PROJECTS.find((x) => x.n === t.project)
   const events = threadEvents(t, now)
   const reply = events.findLastIndex(({ e }) => e.kind === 'turn_completed' && e.outcome === 'completed') + 1
+  const w = t.worker
+  const worktree = w?.workspace === 'worktree' ? `~/.corra/worktrees/${w.swarm}/${w.role}` : null
   db.prepare('DELETE FROM events WHERE thread = ?').run(tid)
   db.prepare('DELETE FROM threads WHERE id = ?').run(tid)
+  db.prepare('DELETE FROM swarm_workers WHERE thread = ?').run(tid)
   db.prepare(
     'INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
@@ -656,13 +734,13 @@ function putThread(db, t, now) {
     id('b', p.n),
     t.title,
     t.agent ?? 'claude',
-    p.machine ? id('a', p.machine) : null,
+    p.machine && w?.workspace !== 'fresh' ? id('a', p.machine) : null,
     t.agent === 'antigravity' ? null : id('d', t.n),
-    `~/projects/${p.name}`,
-    JSON.stringify(p.settings ?? {}),
+    worktree ?? `~/projects/${p.name}`,
+    JSON.stringify(t.agent === 'antigravity' ? {} : (p.settings ?? {})),
     t.status,
     events.length,
-    now - t.ago - DAY,
+    w ? now - DAY + t.n * 1000 : now - t.ago - DAY,
     now - t.ago,
     t.pinned ? now - t.pinned : null,
     t.settled ? now - t.settled : null,
@@ -673,6 +751,27 @@ function putThread(db, t, now) {
   )
   const ins = db.prepare('INSERT INTO events (thread, seq, ts, kind, data) VALUES (?, ?, ?, ?, ?)')
   events.forEach(({ ts, e }, i) => ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e)))
+  if (w) {
+    db.prepare('INSERT OR IGNORE INTO swarms (id, coordinator, created_at) VALUES (?, ?, ?)').run(w.swarm, id('c', t.startedBy), now - t.ago)
+    const outcome = { idle: 'done', error: 'failed' }[t.status] ?? null
+    const last = t.turns.at(-1)
+    db.prepare(
+      'INSERT INTO swarm_workers (thread, swarm, role, workspace, branch, worktree, batch, wake, outcome, error, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      tid,
+      w.swarm,
+      w.role,
+      w.workspace,
+      worktree ? `swarm/${w.swarm}/${w.role}` : null,
+      worktree,
+      `${w.swarm}-1`,
+      'batch',
+      outcome,
+      last?.failed ?? null,
+      outcome === 'done' ? (last?.items.findLast((i) => i.text)?.text ?? null) : null,
+      now - t.ago,
+    )
+  }
   db.prepare('DELETE FROM usage_turns WHERE thread = ?').run(tid)
   for (const { ts, e, compactions } of events)
     if (e.kind === 'turn_completed') putUsage(db, tid, id('b', p.n), t.agent ?? 'claude', e.turn, ts, e.usage, compactions)

@@ -14,6 +14,7 @@ pub mod sync;
 pub mod term;
 pub mod tls;
 mod update;
+pub mod worktree;
 pub mod zipstream;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

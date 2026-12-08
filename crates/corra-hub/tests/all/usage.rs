@@ -172,6 +172,7 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
+        worker: None,
     };
     hub.db.insert_thread(&t).unwrap();
 
