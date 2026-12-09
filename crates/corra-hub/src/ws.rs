@@ -1074,7 +1074,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
                 }
             }
             if (use_hub_claude.is_some() || apply_kit.is_some()) && m.provider == "existing" {
-                let mut prefs = hub.machine_prefs_for(machine, &m.provider);
+                let mut prefs = hub.machine_prefs(machine);
                 let kit_changed = apply_kit.is_some_and(|v| v != prefs.apply_kit);
                 if let Some(v) = use_hub_claude {
                     prefs.use_hub_claude = v;

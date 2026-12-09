@@ -339,6 +339,51 @@ async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
     corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000);
 }
 
+fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
+    hub.set_machine_prefs(
+        laptop.id,
+        corra_hub::hub::MachinePrefs {
+            use_hub_claude: true,
+            apply_kit: false,
+        },
+    )
+    .unwrap();
+    hub.ensure_personal_project(laptop.id).unwrap();
+    hub.save_project_setup_log(
+        p.id,
+        &SetupLog {
+            ok: true,
+            at: 1_764_000_004_000,
+            setup: Some("corra".into()),
+            log: "installed".into(),
+        },
+    );
+    let temporary = hub
+        .db
+        .insert_machine(NewMachine {
+            name: "temporary".into(),
+            provider: "modal".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "fixture-token-hash-3".into(),
+            provider_ref: Some("sb-temporary".into()),
+            status: MachineStatus::Connected,
+            kind: Some("vm".into()),
+        })
+        .unwrap();
+    hub.set_ephemeral(
+        temporary.id,
+        &corra_hub::hub::EphemeralMachine {
+            thread: lead.id,
+            expires_at: 4_102_444_800_000,
+        },
+    )
+    .unwrap();
+    hub.db
+        .set_machine_awake(temporary.id, Some(1_764_000_005_000))
+        .unwrap();
+}
+
 #[tokio::test]
 #[ignore]
 async fn make_the_schema_fixture() {
@@ -372,6 +417,7 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     fixture_thread_records(&hub, &lead, &worker).await;
+    fixture_machine_records(&hub, &p, &laptop, &lead);
 
     let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
     if out.exists() {
@@ -913,4 +959,95 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
     let cache = corra_hub::schedule::cache_use(&hub, lead).unwrap();
     assert_eq!((cache.tokens, cache.tried), (150_000, false));
     assert!(hub.holds_finish(worker));
+}
+
+#[tokio::test]
+async fn machine_and_project_records_move_into_their_rows() {
+    let dir = fixture_of("corra-v21.db");
+    let path = dir.path().join("corra.db");
+    let (laptop, sleeper, project, lead) = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let id = |sql: &str| -> uuid::Uuid {
+            c.query_row(sql, [], |r| r.get::<_, String>(0))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let laptop = id("SELECT id FROM machines WHERE name = 'laptop'");
+        let sleeper = id("SELECT id FROM machines WHERE name = 'sleeper'");
+        let project = id("SELECT id FROM projects WHERE name = 'fixture'");
+        let lead = id("SELECT id FROM threads WHERE title = 'lead the fixture work'");
+        c.execute_batch(
+            "ALTER TABLE projects ADD COLUMN rules TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE machines ADD COLUMN can_manage INTEGER NOT NULL DEFAULT 0;
+             UPDATE machines SET can_manage = 1;",
+        )
+        .unwrap();
+        let rows = [
+            (
+                format!("machine_prefs:{laptop}"),
+                json!({ "use_hub_claude": true }).to_string(),
+            ),
+            (
+                format!("ephemeral_machine:{sleeper}"),
+                json!({ "thread": lead, "expires_at": 4_102_444_800_000_i64 }).to_string(),
+            ),
+            (format!("awake_since:{sleeper}"), "1764000000000".into()),
+            (format!("starting_since:{sleeper}"), "1764000000000".into()),
+            (format!("personal_project:{laptop}"), project.to_string()),
+            (
+                format!("personal_project_owner:{project}"),
+                laptop.to_string(),
+            ),
+            (
+                format!("project:{project}:setup_log"),
+                json!({ "ok": false, "at": 5, "setup": "corra", "log": "boom" }).to_string(),
+            ),
+            (format!("setup_failed:{project}"), "the end of boom".into()),
+        ];
+        for (key, value) in rows {
+            c.execute(
+                "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+        (laptop, sleeper, project, lead)
+    };
+
+    let hub = migrate(dir.path());
+    let m = hub.db.machine(laptop).unwrap().unwrap();
+    assert_eq!((m.use_hub_claude, m.apply_kit), (true, false));
+    let fresh = hub.ephemeral_info(sleeper).unwrap();
+    assert_eq!((fresh.thread, fresh.expires_at), (lead, 4_102_444_800_000));
+    let since = hub.db.machine_since(sleeper).unwrap();
+    assert_eq!(
+        (since.starting, since.awake),
+        (None, None),
+        "an asleep machine is neither starting nor awake"
+    );
+    assert!(hub.db.project(project).unwrap().unwrap().personal);
+    assert_eq!(hub.ensure_personal_project(laptop).unwrap().id, project);
+    let log = hub.project_setup_log(project).unwrap();
+    assert_eq!(
+        (log.ok, log.at, log.setup.as_deref(), log.log.as_str()),
+        (false, 5, Some("corra"), "boom")
+    );
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let failed: Option<String> = c
+        .query_row(
+            "SELECT setup_failed FROM projects WHERE id = ?1",
+            [project.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(failed.as_deref(), Some("the end of boom"));
+    let left: Vec<String> = c
+        .prepare("SELECT name FROM pragma_table_info('machines') UNION ALL SELECT name FROM pragma_table_info('projects')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!left.iter().any(|c| c == "can_manage" || c == "rules"));
 }

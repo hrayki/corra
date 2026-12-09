@@ -127,7 +127,12 @@ CREATE INDEX usage_turns_by_thread ON usage_turns(thread, ts);
 
 const FIRST_VERSION: i64 = 18;
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, upgrade_sessions, thread_records];
+const MIGRATIONS: &[Migration] = &[
+    upgrade_tool_calls,
+    upgrade_sessions,
+    thread_records,
+    machine_and_project_records,
+];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -566,6 +571,95 @@ fn thread_records(tx: &Transaction) -> Result<()> {
     tx.execute_batch(THREAD_RECORDS)?;
     rewrite_table(tx, "events", EVENTS_WITH_THREAD)?;
     rewrite_table(tx, "thread_files", FILES_WITH_THREAD)?;
+    Ok(())
+}
+
+const MACHINE_AND_PROJECT_RECORDS: &str = r#"
+CREATE TABLE new_projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    repos TEXT NOT NULL DEFAULT '[]',
+    default_machine TEXT,
+    provider TEXT NOT NULL,
+    size TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    path TEXT,
+    setup TEXT,
+    env TEXT NOT NULL DEFAULT '[]',
+    allow_main INTEGER NOT NULL DEFAULT 0,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    kind TEXT,
+    personal_machine TEXT UNIQUE,
+    setup_ok INTEGER,
+    setup_at INTEGER,
+    setup_ran TEXT,
+    setup_log TEXT,
+    setup_failed TEXT
+);
+INSERT INTO new_projects (id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
+    allow_main, trusted, kind)
+  SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
+    allow_main, trusted, kind
+  FROM projects;
+UPDATE new_projects SET
+  personal_machine = (SELECT value FROM kv WHERE key = 'personal_project_owner:' || new_projects.id),
+  setup_ok = (SELECT json_extract(value, '$.ok') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_at = (SELECT json_extract(value, '$.at') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_ran = (SELECT json_extract(value, '$.setup') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_log = (SELECT json_extract(value, '$.log') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_failed = (SELECT value FROM kv WHERE key = 'setup_failed:' || new_projects.id);
+UPDATE new_projects SET personal_machine = NULL WHERE personal_machine NOT IN (SELECT id FROM machines);
+DROP TABLE projects;
+ALTER TABLE new_projects RENAME TO projects;
+CREATE TABLE new_machines (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    project TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    size TEXT NOT NULL,
+    info TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    provider_ref TEXT,
+    created_at INTEGER NOT NULL,
+    last_seen INTEGER,
+    install_id TEXT,
+    sleep_ref TEXT,
+    kind TEXT,
+    awake_since INTEGER,
+    starting_since INTEGER,
+    fresh_for TEXT,
+    expires_at INTEGER,
+    use_hub_claude INTEGER NOT NULL DEFAULT 0,
+    apply_kit INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO new_machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at,
+    last_seen, install_id, sleep_ref, kind)
+  SELECT id, name, provider, status, CASE WHEN project IN (SELECT id FROM projects) THEN project END, size, info,
+    token_hash, provider_ref, created_at, last_seen, install_id, sleep_ref, kind
+  FROM machines;
+UPDATE new_machines SET
+  awake_since = CASE WHEN status = 'connected'
+    THEN (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'awake_since:' || new_machines.id) END,
+  starting_since = CASE WHEN status IN ('creating', 'failed')
+    THEN (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'starting_since:' || new_machines.id) END,
+  fresh_for = CASE WHEN status != 'destroyed'
+    THEN (SELECT json_extract(value, '$.thread') FROM kv WHERE key = 'ephemeral_machine:' || new_machines.id) END,
+  expires_at = CASE WHEN status != 'destroyed'
+    THEN (SELECT json_extract(value, '$.expires_at') FROM kv WHERE key = 'ephemeral_machine:' || new_machines.id) END,
+  use_hub_claude = COALESCE((SELECT json_extract(value, '$.use_hub_claude') FROM kv WHERE key = 'machine_prefs:' || new_machines.id), 0),
+  apply_kit = COALESCE((SELECT json_extract(value, '$.apply_kit') FROM kv WHERE key = 'machine_prefs:' || new_machines.id), 0);
+DROP TABLE machines;
+ALTER TABLE new_machines RENAME TO machines;
+CREATE INDEX machines_by_project ON machines(project);
+DELETE FROM kv WHERE key LIKE 'awake_since:%' OR key LIKE 'starting_since:%' OR key LIKE 'ephemeral_machine:%'
+  OR key LIKE 'machine_prefs:%' OR key LIKE 'personal_project:%' OR key LIKE 'personal_project_owner:%'
+  OR key LIKE 'setup_failed:%' OR (key LIKE 'project:%' AND key LIKE '%:setup_log');
+"#;
+
+fn machine_and_project_records(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(MACHINE_AND_PROJECT_RECORDS)?;
     Ok(())
 }
 

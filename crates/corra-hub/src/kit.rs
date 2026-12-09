@@ -291,9 +291,9 @@ pub async fn prepare_with(
     if !ok {
         tracing::warn!(project = %p.name, "setup failed: {raw_log}");
         let tail = all_lines[all_lines.len().saturating_sub(30)..].join("\n");
-        hub.db.kv_set(&format!("setup_failed:{}", p.id), &tail)?;
+        hub.set_setup_failed(p.id, Some(&tail))?;
     } else {
-        let _ = hub.db.kv_delete(&format!("setup_failed:{}", p.id));
+        hub.set_setup_failed(p.id, None)?;
     }
     hub.save_project_setup_log(p.id, &entry);
     Ok(entry)

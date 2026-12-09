@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::*;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{Hub, NewProject, Outbound};
@@ -186,19 +187,68 @@ impl Hub {
     }
 
     pub fn project_setup_log(&self, project: ProjectId) -> Option<SetupLog> {
-        let raw = self
-            .db
-            .kv_get(&format!("project:{project}:setup_log"))
-            .ok()
-            .flatten()?;
-        serde_json::from_str(&raw).ok()
+        let found = self.db.with(|c| {
+            c.query_row(
+                "SELECT setup_ok, setup_at, setup_ran, setup_log FROM projects WHERE id = ?1 AND setup_at IS NOT NULL",
+                [project.to_string()],
+                |r| {
+                    Ok(SetupLog {
+                        ok: r.get(0)?,
+                        at: r.get(1)?,
+                        setup: r.get(2)?,
+                        log: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+        });
+        found.unwrap_or_else(|e| {
+            tracing::warn!(%project, "couldn't read the project's setup log: {e:#}");
+            None
+        })
     }
 
     pub fn save_project_setup_log(&self, project: ProjectId, log: &SetupLog) {
-        if let Ok(s) = serde_json::to_string(log) {
-            let _ = self.db.kv_set(&format!("project:{project}:setup_log"), &s);
+        let saved = self.db.with(|c| {
+            c.execute(
+                "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_ran = ?4, setup_log = ?5 WHERE id = ?1",
+                params![project.to_string(), log.ok, log.at, log.setup, log.log],
+            )
+        });
+        if let Err(e) = saved {
+            tracing::warn!(%project, "couldn't save the project's setup log: {e:#}");
         }
         self.publish_project_status(project);
+    }
+
+    pub(crate) fn set_setup_failed(&self, project: ProjectId, tail: Option<&str>) -> Result<()> {
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE projects SET setup_failed = ?2 WHERE id = ?1",
+                params![project.to_string(), tail],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub(crate) fn take_setup_failed(&self, project: ProjectId) -> Result<Option<String>> {
+        self.db.write(|tx| {
+            let tail: Option<String> = tx
+                .query_row(
+                    "SELECT setup_failed FROM projects WHERE id = ?1",
+                    [project.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if tail.is_some() {
+                tx.execute(
+                    "UPDATE projects SET setup_failed = NULL WHERE id = ?1",
+                    [project.to_string()],
+                )?;
+            }
+            Ok(tail)
+        })
     }
 
     pub fn publish_project_status(&self, project: ProjectId) {
@@ -328,12 +378,17 @@ impl Hub {
         ) {
             bail!("{} has been removed", m.name);
         }
-        let key = format!("personal_project:{machine}");
-        if let Ok(Some(raw)) = self.db.kv_get(&key)
-            && let Ok(pid) = raw.parse::<ProjectId>()
-            && let Ok(Some(mut existing)) = self.db.project(pid)
+        let existing: Option<String> = self.db.with(|c| {
+            c.query_row(
+                "SELECT id FROM projects WHERE personal_machine = ?1",
+                [machine.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+        })?;
+        if let Some(id) = existing
+            && let Some(existing) = self.db.project(crate::db::uuid(id))?
         {
-            existing.personal = true;
             return Ok(existing);
         }
         let sanitized: String = m
@@ -358,11 +413,12 @@ impl Hub {
             path: Some("~".into()),
             ..Default::default()
         })?;
-        self.db.kv_set(&key, &p.id.to_string())?;
-        self.db.kv_set(
-            &format!("personal_project_owner:{}", p.id),
-            &machine.to_string(),
-        )?;
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE projects SET personal_machine = ?2 WHERE id = ?1",
+                params![p.id.to_string(), machine.to_string()],
+            )
+        })?;
         p.personal = true;
         self.publish_project(&p);
         Ok(p)

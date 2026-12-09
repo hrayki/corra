@@ -261,3 +261,94 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         MachineStatus::Destroyed
     );
 }
+
+#[tokio::test]
+async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let fake = Arc::new(FakeCloud::default());
+    *fake.hub.lock().unwrap() = Some(hub.clone());
+    hub.providers.add(fake.clone());
+    let p = hub
+        .create_project(NewProject {
+            name: "cloudproj".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let token = corra_hub::hub::new_token("cm");
+    let cloud = hub
+        .db
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "cloud".into(),
+            provider: "fakecloud".into(),
+            project: Some(p.id),
+            size: "2x4".into(),
+            token_hash: corra_hub::hub::hash_token(&token),
+            provider_ref: Some("ref-cloud".into()),
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .unwrap();
+    hub.db
+        .set_machine_sleep_ref(cloud.id, Some("sleep-cloud"))
+        .unwrap();
+    hub.db.set_machine_awake(cloud.id, Some(now_ms())).unwrap();
+    hub.set_ephemeral(
+        cloud.id,
+        &EphemeralMachine {
+            thread: new_id(),
+            expires_at: now_ms() + 3_600_000,
+        },
+    )
+    .unwrap();
+
+    corra_hub::lifecycle::delete_machine(&hub, cloud.id)
+        .await
+        .unwrap();
+    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-cloud"]);
+    assert_eq!(*fake.forgotten.lock().unwrap(), ["sleep-cloud"]);
+    let m = hub.db.machine(cloud.id).unwrap().unwrap();
+    assert_eq!(m.status, MachineStatus::Destroyed);
+    assert!(!m.ephemeral && hub.ephemeral_info(cloud.id).is_none());
+    assert_eq!(hub.db.machine_sleep_ref(cloud.id).unwrap(), None);
+    assert_eq!(hub.db.machine_since(cloud.id).unwrap().awake, None);
+    assert!(hub.auth_machine_token(&token).unwrap().is_none());
+
+    let token = corra_hub::hub::new_token("cm");
+    let laptop = hub
+        .db
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: EXISTING_PROVIDER.into(),
+            token_hash: corra_hub::hub::hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .unwrap();
+    let removed = hub.subscribe_removed();
+    corra_hub::lifecycle::remove_paired(&hub, laptop.id)
+        .await
+        .unwrap();
+    assert!(removed.has_changed().unwrap());
+    assert_eq!(
+        hub.db.machine(laptop.id).unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    assert!(hub.auth_machine_token(&token).unwrap().is_none());
+    assert!(
+        corra_hub::lifecycle::remove_paired(&hub, laptop.id)
+            .await
+            .is_err()
+    );
+    assert_eq!(fake.destroyed.lock().unwrap().len(), 1);
+}

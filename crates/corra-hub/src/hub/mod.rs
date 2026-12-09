@@ -53,11 +53,9 @@ pub struct Delivery {
 type Pending = Mutex<HashMap<u64, (MachineId, oneshot::Sender<Result<Value, String>>)>>;
 pub type GitPendingMap = Mutex<HashMap<String, watch::Receiver<Option<Result<(), String>>>>>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MachinePrefs {
-    #[serde(default)]
     pub use_hub_claude: bool,
-    #[serde(default)]
     pub apply_kit: bool,
 }
 
@@ -74,7 +72,7 @@ pub struct Background {
     pub since: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EphemeralMachine {
     pub thread: ThreadId,
     pub expires_at: i64,
@@ -358,21 +356,19 @@ impl Hub {
         let want = crate::files::runner_build();
         m.update_pending = Self::machine_update_pending(m, want.as_deref());
         m.sleeping = self.going_to_sleep(m.id);
-        if let Some(eph) = self.ephemeral_info(m.id) {
-            m.ephemeral = true;
-            m.expires_at = Some(eph.expires_at);
-        }
-        let prefs = self.machine_prefs_for(m.id, &m.provider);
+        let prefs = Self::prefs_of(m);
         m.use_hub_claude = prefs.use_hub_claude;
         m.apply_kit = prefs.apply_kit;
     }
 
     pub fn ephemeral_info(&self, machine: MachineId) -> Option<EphemeralMachine> {
-        self.db
-            .kv_get(&format!("ephemeral_machine:{machine}"))
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
+        match self.db.machine_fresh_for(machine) {
+            Ok(fresh) => fresh.map(|(thread, expires_at)| EphemeralMachine { thread, expires_at }),
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't read whether a machine is temporary: {e:#}");
+                None
+            }
+        }
     }
 
     pub fn is_ephemeral(&self, machine: MachineId) -> bool {
@@ -380,14 +376,8 @@ impl Hub {
     }
 
     pub fn set_ephemeral(&self, machine: MachineId, info: &EphemeralMachine) -> Result<()> {
-        self.db.kv_set(
-            &format!("ephemeral_machine:{machine}"),
-            &serde_json::to_string(info)?,
-        )
-    }
-
-    pub fn clear_ephemeral(&self, machine: MachineId) {
-        let _ = self.db.kv_delete(&format!("ephemeral_machine:{machine}"));
+        self.db
+            .set_machine_fresh(machine, info.thread, info.expires_at)
     }
 
     pub fn ephemeral_caps() -> (usize, usize) {
@@ -404,48 +394,33 @@ impl Hub {
         (per_project, total)
     }
 
-    pub fn machine_prefs_for(&self, id: MachineId, provider: &str) -> MachinePrefs {
-        if provider != "existing" {
+    fn prefs_of(m: &Machine) -> MachinePrefs {
+        if m.provider != "existing" {
             return MachinePrefs {
                 use_hub_claude: true,
                 apply_kit: true,
             };
         }
-        self.db
-            .kv_get(&format!("machine_prefs:{id}"))
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(MachinePrefs {
-                use_hub_claude: false,
-                apply_kit: false,
-            })
+        MachinePrefs {
+            use_hub_claude: m.use_hub_claude,
+            apply_kit: m.apply_kit,
+        }
     }
 
     pub fn machine_prefs(&self, id: MachineId) -> MachinePrefs {
-        let provider = self
-            .db
-            .machine(id)
-            .ok()
-            .flatten()
-            .map(|m| m.provider)
-            .unwrap_or_else(|| "existing".into());
-        self.machine_prefs_for(id, &provider)
+        match self.db.machine(id) {
+            Ok(Some(m)) => Self::prefs_of(&m),
+            Ok(None) => MachinePrefs::default(),
+            Err(e) => {
+                tracing::warn!(machine = %id, "couldn't read the machine's settings: {e:#}");
+                MachinePrefs::default()
+            }
+        }
     }
 
     pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
-        self.db.kv_set(
-            &format!("machine_prefs:{id}"),
-            &serde_json::to_string(&prefs)?,
-        )
-    }
-
-    pub fn is_personal_project(&self, id: ProjectId) -> bool {
         self.db
-            .kv_get(&format!("personal_project_owner:{id}"))
-            .ok()
-            .flatten()
-            .is_some()
+            .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_kit)
     }
 
     pub fn create_machine_pairing_code(&self, name: Option<String>) -> (String, u64) {
@@ -555,17 +530,11 @@ impl Hub {
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut ps = self.db.projects()?;
-        for p in &mut ps {
-            p.personal = self.is_personal_project(p.id);
-        }
-        Ok(ps)
+        self.db.projects()
     }
 
     pub fn publish_project(&self, p: &Project) {
-        let mut project = p.clone();
-        project.personal = self.is_personal_project(p.id);
-        self.publish(Outbound::All(HubToApp::Project { project }));
+        self.publish(Outbound::All(HubToApp::Project { project: p.clone() }));
     }
 
     pub fn pick(&self, agent: AgentKind) -> Option<AgentPick> {

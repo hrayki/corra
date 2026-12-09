@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use corra_proto::*;
 
+use crate::db::Db;
 use crate::hub::{Hub, hash_token, new_token};
 
 fn idle_ms() -> i64 {
@@ -123,14 +124,17 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             let expired = eph.expires_at <= now;
             if done || expired {
                 tracing::info!(machine = %m.name, done, expired, "retiring temporary machine");
-                retire(
+                if let Err(e) = retire(
                     hub,
                     m.id,
                     expired.then_some(
                         "This temporary machine reached its time limit and was removed.",
                     ),
                 )
-                .await;
+                .await
+                {
+                    tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+                }
                 continue;
             }
         }
@@ -168,11 +172,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 hub.db.set_machine_status(m.id, MachineStatus::Offline)?;
             }
             MachineStatus::Connected => {
-                let since = hub
-                    .db
-                    .kv_get(&format!("awake_since:{}", m.id))?
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(m.created_at);
+                let since = hub.db.machine_since(m.id)?.awake.unwrap_or(m.created_at);
                 let age = Duration::from_millis((now - since).max(0) as u64);
                 let ends_within =
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
@@ -204,17 +204,15 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 if hub.providers.is_starting(m.id) {
                     continue;
                 }
-                let since = hub
-                    .db
-                    .kv_get(&crate::providers::starting_key(m.id))?
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(m.created_at);
+                let since = hub.db.machine_since(m.id)?.starting.unwrap_or(m.created_at);
                 if now - since > 15 * 60 * 1000 && !hub.runner_connected(m.id) {
                     lost(hub, &m).await;
                 }
             }
             MachineStatus::Destroying => {
-                retire(hub, m.id, None).await;
+                if let Err(e) = retire(hub, m.id, None).await {
+                    tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+                }
             }
             _ => {}
         }
@@ -276,13 +274,15 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
     let Some(provider) = hub.providers.get(&m.provider) else {
         return;
     };
-    if !provider.sleeps() {
-        retire(hub, m.id, notice).await;
-        return;
-    }
-    let Ok(Some(r)) = hub.db.machine_provider_ref(m.id) else {
-        retire(hub, m.id, notice).await;
-        return;
+    let r = match how_to_rest(&hub.db, provider.sleeps(), m) {
+        Rest::Sleep(r) => r,
+        Rest::Retire => {
+            if let Err(e) = retire(hub, m.id, notice).await {
+                tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+            }
+            return;
+        }
+        Rest::Stay => return,
     };
     if !hub.sleeping.lock().unwrap().insert(m.id) {
         return;
@@ -295,6 +295,26 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
     hub.publish_machine(m.id);
     sleep_now(hub, m, &provider, &r, notice).await;
     sleep_over(hub, m.id);
+}
+
+enum Rest {
+    Sleep(String),
+    Retire,
+    Stay,
+}
+
+fn how_to_rest(db: &Db, sleeps: bool, m: &Machine) -> Rest {
+    if !sleeps {
+        return Rest::Retire;
+    }
+    match db.machine_provider_ref(m.id) {
+        Ok(Some(r)) => Rest::Sleep(r),
+        Ok(None) => Rest::Retire,
+        Err(e) => {
+            tracing::warn!(machine = %m.name, "couldn't read the machine's provider id, so it stays as it is for now: {e:#}");
+            Rest::Stay
+        }
+    }
 }
 
 fn sleep_over(hub: &Arc<Hub>, machine: MachineId) {
@@ -322,7 +342,9 @@ async fn sleep_now(
                 );
             }
             let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
-            let _ = hub.db.kv_delete(&format!("awake_since:{}", m.id));
+            if let Err(e) = hub.db.set_machine_awake(m.id, None) {
+                tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
+            }
             hub.publish_machine(m.id);
             settle_threads(hub, m.id, notice);
             hub.activity.lock().unwrap().remove(&m.id);
@@ -364,38 +386,55 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
         hub.compact_woke.lock().unwrap().remove(&m.id);
         return;
     }
-    retire(
+    if let Err(e) = retire(
         hub,
         m.id,
         Some(
             "The machine running this thread stopped. Send a message to carry on on a new machine.",
         ),
     )
-    .await;
+    .await
+    {
+        tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+    }
 }
 
-async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
+pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
+    let m = hub
+        .db
+        .machine(machine)?
+        .ok_or_else(|| anyhow!("no such machine"))?;
     stop_sessions(hub, machine).await;
-    if let Err(e) = hub.providers.destroy_machine(hub, machine).await {
-        tracing::warn!(%machine, "couldn't destroy a machine, will try again: {e:#}");
-        return;
-    }
-    if let (Ok(Some(m)), Ok(Some(s))) = (hub.db.machine(machine), hub.db.machine_sleep_ref(machine))
+    if let Some(provider) = hub
+        .providers
+        .get(&m.provider)
+        .filter(|p| p.creates_machines())
     {
-        if let Some(provider) = hub.providers.get(&m.provider)
+        hub.db
+            .set_machine_status(machine, MachineStatus::Destroying)?;
+        hub.publish_machine(machine);
+        if let Some(r) = hub.db.machine_provider_ref(machine)?
+            && m.status != MachineStatus::Asleep
+        {
+            provider.destroy(hub, &r).await?;
+        }
+        if let Some(s) = hub.db.machine_sleep_ref(machine)?
             && let Err(e) = provider.forget(hub, &s).await
         {
-            tracing::warn!(%machine, "couldn't delete the machine's sleep: {e:#}");
+            tracing::warn!(machine = %m.name, "couldn't delete the machine's sleep: {e:#}");
         }
-        let _ = hub.db.set_machine_sleep_ref(machine, None);
     }
-    let _ = hub.secrets.delete(&format!("machine_token.{machine}"));
-    let _ = hub.db.kv_delete(&format!("awake_since:{machine}"));
-    let _ = hub.db.kv_delete(&crate::providers::starting_key(machine));
-    hub.clear_ephemeral(machine);
+    hub.db
+        .retire_machine(machine, &hash_token(&new_token("removed")))?;
+    if let Err(e) = hub.secrets.delete(&format!("machine_token.{machine}")) {
+        tracing::warn!(machine = %m.name, "couldn't delete the machine's token: {e:#}");
+    }
+    hub.kick_removed();
+    hub.publish_machine(machine);
     settle_threads(hub, machine, notice);
     hub.activity.lock().unwrap().remove(&machine);
     hub.compact_woke.lock().unwrap().remove(&machine);
+    Ok(())
 }
 
 pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
@@ -411,7 +450,9 @@ pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
         .map(|m| m.id)
         .collect();
     for id in ids {
-        retire(hub, id, None).await;
+        if let Err(e) = retire(hub, id, None).await {
+            tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+        }
     }
 }
 
@@ -433,21 +474,12 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     {
         anyhow::bail!("{} isn't a paired machine", m.name);
     }
-    stop_sessions(hub, machine).await;
-    hub.db
-        .set_machine_token(machine, &hash_token(&new_token("removed")))?;
-    hub.db
-        .set_machine_status(machine, MachineStatus::Destroyed)?;
-    let _ = hub.secrets.delete(&format!("machine_token.{machine}"));
-    hub.kick_removed();
-    hub.publish_machine(machine);
-    settle_threads(
+    retire(
         hub,
         machine,
         Some("Its machine was removed from corra, so the agent stopped."),
-    );
-    hub.activity.lock().unwrap().remove(&machine);
-    hub.compact_woke.lock().unwrap().remove(&machine);
+    )
+    .await?;
     tracing::info!(machine = %m.name, "removed a paired machine");
     Ok(())
 }
@@ -493,33 +525,14 @@ pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
         .db
         .machine(machine)?
         .ok_or_else(|| anyhow!("no such machine"))?;
-    let Some(provider) = hub.providers.get(&m.provider) else {
-        hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
-        hub.publish_machine(m.id);
-        return Ok(());
-    };
-    if !provider.creates_machines() {
+    if hub
+        .providers
+        .get(&m.provider)
+        .is_some_and(|p| !p.creates_machines())
+    {
         anyhow::bail!("{} is a paired machine; remove it instead", m.name);
     }
-    stop_sessions(hub, m.id).await;
-    if let Some(r) = hub.db.machine_provider_ref(m.id)?
-        && m.status != MachineStatus::Asleep
-    {
-        provider.destroy(hub, &r).await?;
-    }
-    if let Some(s) = hub.db.machine_sleep_ref(m.id)? {
-        provider.forget(hub, &s).await?;
-    }
-    hub.db.set_machine_sleep_ref(m.id, None)?;
-    hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
-    let _ = hub.secrets.delete(&format!("machine_token.{}", m.id));
-    let _ = hub.db.kv_delete(&format!("awake_since:{}", m.id));
-    let _ = hub.db.kv_delete(&crate::providers::starting_key(m.id));
-    hub.publish_machine(m.id);
-    settle_threads(hub, m.id, None);
-    hub.activity.lock().unwrap().remove(&m.id);
-    hub.compact_woke.lock().unwrap().remove(&m.id);
-    Ok(())
+    retire(hub, machine, None).await
 }
 
 pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
@@ -680,6 +693,5 @@ async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
             }
         }
     }
-    retire(hub, m.id, None).await;
-    Ok(())
+    retire(hub, m.id, None).await
 }

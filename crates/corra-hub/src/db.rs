@@ -53,6 +53,12 @@ pub struct NewMachine {
     pub kind: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MachineSince {
+    pub starting: Option<i64>,
+    pub awake: Option<i64>,
+}
+
 pub struct MachineAuth {
     pub id: MachineId,
     pub status: MachineStatus,
@@ -229,7 +235,7 @@ impl Db {
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects ORDER BY name",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind, personal_machine IS NOT NULL FROM projects ORDER BY name",
             )?;
             st.query_map([], row_project)?.collect()
         })
@@ -238,7 +244,7 @@ impl Db {
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects WHERE id = ?1",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind, personal_machine IS NOT NULL FROM projects WHERE id = ?1",
                 [id.to_string()],
                 row_project,
             )
@@ -298,7 +304,7 @@ impl Db {
     pub fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects WHERE name = ?1",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind, personal_machine IS NOT NULL FROM projects WHERE name = ?1",
                 [name],
                 row_project,
             )
@@ -308,14 +314,6 @@ impl Db {
 
     pub fn delete_project(&self, id: ProjectId) -> Result<()> {
         self.with(|c| {
-            c.execute(
-                "DELETE FROM kv WHERE key = ?1 OR (key >= ?2 AND key < ?3)",
-                params![
-                    format!("setup_failed:{id}"),
-                    format!("project:{id}:"),
-                    format!("project:{id}:\u{10FFFF}"),
-                ],
-            )?;
             c.execute("DELETE FROM projects WHERE id = ?1", [id.to_string()])
                 .map(|_| ())
         })
@@ -324,7 +322,7 @@ impl Db {
     pub fn machines(&self) -> Result<Vec<Machine>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind FROM machines WHERE status != 'destroyed' ORDER BY created_at",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_kit FROM machines WHERE status != 'destroyed' ORDER BY created_at",
             )?;
             st.query_map([], row_machine)?.collect()
         })
@@ -333,7 +331,7 @@ impl Db {
     pub fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind FROM machines WHERE id = ?1",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_kit FROM machines WHERE id = ?1",
                 [id.to_string()],
                 row_machine,
             )
@@ -422,7 +420,7 @@ impl Db {
     pub fn set_machine_connected(&self, id: MachineId) -> Result<bool> {
         self.with(|c| {
             c.execute(
-                "UPDATE machines SET status = ?2, last_seen = ?3 WHERE id = ?1 AND status NOT IN (?4, ?5)",
+                "UPDATE machines SET status = ?2, last_seen = ?3, starting_since = NULL WHERE id = ?1 AND status NOT IN (?4, ?5)",
                 params![
                     id.to_string(),
                     MachineStatus::Connected.as_str(),
@@ -502,6 +500,99 @@ impl Db {
             c.execute(
                 "UPDATE machines SET provider_ref = ?2 WHERE id = ?1",
                 params![id.to_string(), r],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_machine_starting(&self, id: MachineId, at: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET starting_since = ?2 WHERE id = ?1",
+                params![id.to_string(), at],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_machine_awake(&self, id: MachineId, at: Option<i64>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET awake_since = ?2 WHERE id = ?1",
+                params![id.to_string(), at],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn machine_since(&self, id: MachineId) -> Result<MachineSince> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT starting_since, awake_since FROM machines WHERE id = ?1",
+                [id.to_string()],
+                |r| {
+                    Ok(MachineSince {
+                        starting: r.get(0)?,
+                        awake: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+        })
+    }
+
+    pub fn set_machine_fresh(
+        &self,
+        id: MachineId,
+        thread: ThreadId,
+        expires_at: i64,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET fresh_for = ?2, expires_at = ?3 WHERE id = ?1",
+                params![id.to_string(), thread.to_string(), expires_at],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn machine_fresh_for(&self, id: MachineId) -> Result<Option<(ThreadId, i64)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT fresh_for, expires_at FROM machines WHERE id = ?1 AND fresh_for IS NOT NULL",
+                [id.to_string()],
+                |r| Ok((uuid(r.get(0)?), r.get(1)?)),
+            )
+            .optional()
+        })
+    }
+
+    pub fn set_machine_prefs(
+        &self,
+        id: MachineId,
+        use_hub_claude: bool,
+        apply_kit: bool,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET use_hub_claude = ?2, apply_kit = ?3 WHERE id = ?1",
+                params![id.to_string(), use_hub_claude, apply_kit],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn retire_machine(&self, id: MachineId, token_hash: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE machines SET status = ?2, last_seen = ?3, token_hash = ?4, sleep_ref = NULL, awake_since = NULL, starting_since = NULL, fresh_for = NULL, expires_at = NULL WHERE id = ?1",
+                params![
+                    id.to_string(),
+                    MachineStatus::Destroyed.as_str(),
+                    now_ms(),
+                    token_hash
+                ],
             )
             .map(|_| ())
         })
@@ -1252,7 +1343,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         env: parse(r.get(10)?),
         allow_main: r.get(11)?,
         trusted: r.get(12)?,
-        personal: false,
+        personal: r.get(14)?,
         kind: r.get(13)?,
         created_at: r.get(7)?,
     })
@@ -1273,10 +1364,10 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         kind: r.get(9)?,
         update_pending: false,
         sleeping: false,
-        ephemeral: false,
-        expires_at: None,
-        use_hub_claude: false,
-        apply_kit: false,
+        ephemeral: r.get(10)?,
+        expires_at: r.get(11)?,
+        use_hub_claude: r.get(12)?,
+        apply_kit: r.get(13)?,
     })
 }
 

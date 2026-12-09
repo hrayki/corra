@@ -128,7 +128,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
     let t1: Thread = serde_json::from_value(t1_val).unwrap();
     assert_eq!(t1.cwd, "/home/alex/code/my-app");
     assert_eq!(t1.machine, Some(machine_id));
-    assert!(hub.is_personal_project(t1.project));
+    assert!(hub.db.project(t1.project).unwrap().unwrap().personal);
 
     match next_msg(&hub, &mut rx).await {
         HubMsg::Prompt { spec, .. } => {

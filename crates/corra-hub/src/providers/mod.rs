@@ -218,10 +218,6 @@ impl Drop for Starting {
     }
 }
 
-pub fn starting_key(m: MachineId) -> String {
-    format!("starting_since:{m}")
-}
-
 const RUNNER_WAIT: Duration = Duration::from_secs(300);
 const STATUS_EVERY: Duration = Duration::from_secs(5);
 const STOPPED_GRACE: Duration = Duration::from_secs(60);
@@ -564,7 +560,7 @@ impl Providers {
                 format!("Starting {label} machine…")
             }),
         );
-        hub.db.kv_set(&starting_key(m.id), &now_ms().to_string())?;
+        hub.db.set_machine_starting(m.id, now_ms())?;
         if woke {
             hub.db.set_machine_kind_size(m.id, &kind, &p.size)?;
         }
@@ -597,8 +593,7 @@ impl Providers {
             }
         };
         hub.db.set_machine_provider_ref(m.id, &r)?;
-        hub.db
-            .kv_set(&format!("awake_since:{}", m.id), &now_ms().to_string())?;
+        hub.db.set_machine_awake(m.id, Some(now_ms()))?;
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
         let kit = hub.clone();
         tokio::spawn(async move {
@@ -683,7 +678,7 @@ impl Providers {
                 expires_at: now + i64::from(hours) * 3600 * 1000,
             },
         )?;
-        hub.db.kv_set(&starting_key(m.id), &now.to_string())?;
+        hub.db.set_machine_starting(m.id, now)?;
         hub.publish_machine(m.id);
         Ok(m)
     }
@@ -779,7 +774,7 @@ impl Providers {
                         format!("Starting temporary {label} machine…")
                     }),
                 );
-                hub.db.kv_set(&starting_key(m.id), &now_ms().to_string())?;
+                hub.db.set_machine_starting(m.id, now_ms())?;
                 hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
                 hub.publish_machine(m.id);
                 let req = CreateRequest {
@@ -809,8 +804,7 @@ impl Providers {
                     }
                 };
                 hub.db.set_machine_provider_ref(m.id, &r)?;
-                hub.db
-                    .kv_set(&format!("awake_since:{}", m.id), &now_ms().to_string())?;
+                hub.db.set_machine_awake(m.id, Some(now_ms()))?;
                 hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
                 let kit = hub.clone();
                 tokio::spawn(async move {
@@ -881,40 +875,6 @@ impl Providers {
             }
             let _ = tokio::time::timeout(poll, up).await;
         }
-    }
-
-    pub async fn destroy_machine(&self, hub: &Hub, id: MachineId) -> Result<()> {
-        let m = hub
-            .db
-            .machine(id)?
-            .ok_or_else(|| anyhow!("no such machine"))?;
-        let Some(provider) = self.get(&m.provider) else {
-            hub.clear_ephemeral(id);
-            hub.db.set_machine_status(id, MachineStatus::Destroyed)?;
-            hub.publish_machine(id);
-            return Ok(());
-        };
-        if !provider.creates_machines() {
-            bail!(
-                "{} is an existing machine; corra doesn't destroy those",
-                m.name
-            );
-        }
-        hub.db.set_machine_status(id, MachineStatus::Destroying)?;
-        hub.publish_machine(id);
-        if let Some(r) = hub.db.machine_provider_ref(id)?
-            && m.status != MachineStatus::Asleep
-        {
-            provider.destroy(hub, &r).await?;
-        }
-        if let Some(s) = hub.db.machine_sleep_ref(id)? {
-            let _ = provider.forget(hub, &s).await;
-            let _ = hub.db.set_machine_sleep_ref(id, None);
-        }
-        hub.clear_ephemeral(id);
-        hub.db.set_machine_status(id, MachineStatus::Destroyed)?;
-        hub.publish_machine(id);
-        Ok(())
     }
 }
 

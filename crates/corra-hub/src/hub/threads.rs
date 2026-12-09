@@ -437,7 +437,7 @@ impl Hub {
             Cwd::Picked(c) if !c.trim().is_empty() => {
                 bail!("custom folders are only supported on paired computers")
             }
-            Cwd::Picked(_) | Cwd::Project if self.is_personal_project(p.id) => "~".into(),
+            Cwd::Picked(_) | Cwd::Project if p.personal => "~".into(),
             Cwd::Picked(_) | Cwd::Project => Self::project_cwd(&p),
         };
         let mut s = match self.pick(agent) {
@@ -482,9 +482,13 @@ impl Hub {
             worker: None,
         };
         if let Err(e) = self.db.insert_thread(&t) {
-            if fresh && let Some(m) = resolved_machine {
-                let _ = self.db.set_machine_status(m, MachineStatus::Destroyed);
-                self.clear_ephemeral(m);
+            if fresh
+                && let Some(m) = resolved_machine
+                && let Err(e) = self
+                    .db
+                    .retire_machine(m, &super::hash_token(&super::new_token("removed")))
+            {
+                tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
             }
             return Err(e);
         }
@@ -527,7 +531,7 @@ impl Hub {
         };
         let local_claude = matches!(
             self.db.machine(machine),
-            Ok(Some(m)) if m.provider == "existing" && !self.machine_prefs_for(machine, &m.provider).use_hub_claude
+            Ok(Some(m)) if m.provider == "existing" && !m.use_hub_claude
         );
         let env = match self.agent_env_for_machine(AgentKind::Claude, machine) {
             Ok(env) if !env.is_empty() || local_claude => env,
@@ -820,9 +824,7 @@ impl Hub {
         }
         let machine = self.ensure_machine(&mut t).await?;
         self.touch_machine(machine);
-        let failed_key = format!("setup_failed:{}", t.project);
-        if let Ok(Some(log)) = self.db.kv_get(&failed_key) {
-            let _ = self.db.kv_delete(&failed_key);
+        if let Some(log) = self.take_setup_failed(t.project)? {
             self.hub_notice(
                 thread,
                 NoticeLevel::Warning,
