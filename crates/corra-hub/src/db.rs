@@ -102,6 +102,26 @@ pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
     }
 }
 
+fn write_thread(c: &Connection, t: &Thread) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE threads SET title = ?2, machine = ?3, session_id = ?4, cwd = ?5, settings = ?6, status = ?7, updated_at = ?8, pinned_at = ?9, settled_at = ?10, hidden_at = ?11 WHERE id = ?1",
+        params![
+            t.id.to_string(),
+            t.title,
+            t.machine.map(|m| m.to_string()),
+            t.session_id,
+            t.cwd,
+            json(&t.settings),
+            t.status.as_str(),
+            t.updated_at,
+            t.pinned_at,
+            t.settled_at,
+            t.hidden_at
+        ],
+    )
+    .map(|_| ())
+}
+
 pub struct NewMachine {
     pub name: String,
     pub provider: String,
@@ -898,24 +918,30 @@ impl Db {
     }
 
     pub fn update_thread(&self, t: &Thread) -> Result<()> {
+        self.with(|c| write_thread(c, t))
+    }
+
+    pub fn modify_thread(
+        &self,
+        id: ThreadId,
+        change: impl FnOnce(&mut Thread) -> bool,
+    ) -> Result<Option<Thread>> {
         self.with(|c| {
-            c.execute(
-                "UPDATE threads SET title = ?2, machine = ?3, session_id = ?4, cwd = ?5, settings = ?6, status = ?7, updated_at = ?8, pinned_at = ?9, settled_at = ?10, hidden_at = ?11 WHERE id = ?1",
-                params![
-                    t.id.to_string(),
-                    t.title,
-                    t.machine.map(|m| m.to_string()),
-                    t.session_id,
-                    t.cwd,
-                    json(&t.settings),
-                    t.status.as_str(),
-                    t.updated_at,
-                    t.pinned_at,
-                    t.settled_at,
-                    t.hidden_at
-                ],
-            )
-            .map(|_| ())
+            let Some(mut t) = c
+                .query_row(
+                    &format!("{THREAD_SELECT} WHERE id = ?1"),
+                    [id.to_string()],
+                    row_thread,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            if !change(&mut t) {
+                return Ok(None);
+            }
+            write_thread(c, &t)?;
+            Ok(Some(t))
         })
     }
 

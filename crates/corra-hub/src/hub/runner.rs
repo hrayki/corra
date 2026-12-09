@@ -146,66 +146,52 @@ impl Hub {
         {
             self.touch_machine(m);
         }
-        let mut changed = false;
+        let settled = if matches!(&event, Event::RequestResolved { .. }) {
+            Some(self.settled_status(thread)?)
+        } else {
+            None
+        };
+        let replied = matches!(
+            &event,
+            Event::TurnCompleted {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        ) && !crate::schedule::is_quiet_turn(self, thread);
+        if replied {
+            self.db.note_reply(thread, stored.seq)?;
+        }
         let mut drain = false;
-        if let Some(mut t) = self.db.thread(thread)? {
-            match &event {
-                Event::Session {
-                    session_id, model, ..
-                } => {
-                    t.session_id = Some(session_id.clone());
-                    if t.settings.model.is_none() {
-                        t.settings.model = model.clone();
-                    }
-                    changed = true;
+        let changed = self.db.modify_thread(thread, |t| {
+            if let Event::Session {
+                session_id, model, ..
+            } = &event
+            {
+                t.session_id = Some(session_id.clone());
+                if t.settings.model.is_none() {
+                    t.settings.model = model.clone();
                 }
-                Event::SettingsChanged { settings } => {
-                    t.settings.merge(settings);
-                    changed = true;
-                }
-                Event::TurnStarted { .. } => {
-                    t.status = ThreadStatus::Running;
-                    t.settled_at = None;
-                    changed = true;
-                }
-                Event::Request { .. } => {
-                    t.status = ThreadStatus::Waiting;
-                    changed = true;
-                }
-                Event::RequestResolved { .. } => {
-                    let (settled, outcome) = self.settled_status(thread)?;
-                    drain = settled == ThreadStatus::Idle
-                        && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting)
-                        && outcome != Some(TurnOutcome::Failed);
-                    if t.status != ThreadStatus::Starting
-                        || !matches!(settled, ThreadStatus::Idle | ThreadStatus::Error)
-                    {
-                        t.status = settled;
-                    }
-                    changed = true;
-                }
-                Event::TurnCompleted { outcome, .. } => {
-                    t.status = if *outcome == TurnOutcome::Failed {
-                        ThreadStatus::Error
-                    } else {
-                        ThreadStatus::Idle
-                    };
-                    if *outcome == TurnOutcome::Completed
-                        && !crate::schedule::is_quiet_turn(self, thread)
-                    {
-                        self.db.note_reply(thread, stored.seq)?;
-                        t.last_reply_seq = stored.seq;
-                    }
-                    changed = true;
-                }
-                _ => {}
+            } else if let Event::SettingsChanged { settings } = &event {
+                t.settings.merge(settings);
+            } else if matches!(&event, Event::TurnStarted { .. }) {
+                t.settled_at = None;
+            } else if replied {
+                t.last_reply_seq = stored.seq;
             }
-            if changed {
-                t.last_seq = stored.seq;
-                t.updated_at = now_ms();
-                self.db.update_thread(&t)?;
-                self.publish_thread(&t);
-            }
+            let Some(next) = status_after(t.status, &event, settled) else {
+                return matches!(
+                    &event,
+                    Event::Session { .. } | Event::SettingsChanged { .. }
+                );
+            };
+            drain = next.drain;
+            t.status = next.status;
+            t.last_seq = stored.seq;
+            t.updated_at = now_ms();
+            true
+        })?;
+        if let Some(t) = changed {
+            self.publish_thread(&t);
         }
         self.publish(Outbound::Thread(
             thread,
@@ -1194,8 +1180,122 @@ impl Hub {
     }
 }
 
+pub(crate) struct NextStatus {
+    status: ThreadStatus,
+    drain: bool,
+}
+
+pub(crate) fn status_after(
+    now: ThreadStatus,
+    event: &Event,
+    settled: Option<(ThreadStatus, Option<TurnOutcome>)>,
+) -> Option<NextStatus> {
+    let status = if matches!(event, Event::TurnStarted { .. }) {
+        ThreadStatus::Running
+    } else if matches!(event, Event::Request { .. }) {
+        ThreadStatus::Waiting
+    } else if let Event::TurnCompleted { outcome, .. } = event {
+        match outcome {
+            TurnOutcome::Failed => ThreadStatus::Error,
+            TurnOutcome::Completed | TurnOutcome::Interrupted => ThreadStatus::Idle,
+        }
+    } else if matches!(event, Event::RequestResolved { .. }) {
+        let (settled, outcome) = settled?;
+        let drain = settled == ThreadStatus::Idle
+            && matches!(now, ThreadStatus::Running | ThreadStatus::Waiting)
+            && outcome != Some(TurnOutcome::Failed);
+        let keep_starting = now == ThreadStatus::Starting
+            && matches!(settled, ThreadStatus::Idle | ThreadStatus::Error);
+        return Some(NextStatus {
+            status: if keep_starting { now } else { settled },
+            drain,
+        });
+    } else {
+        return None;
+    };
+    Some(NextStatus {
+        status,
+        drain: false,
+    })
+}
+
 pub(crate) fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
     if tx.send(msg).is_err() {
         tracing::debug!("a runner went away before the hub's answer reached it");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed(outcome: TurnOutcome) -> Event {
+        Event::TurnCompleted {
+            turn: "t".into(),
+            outcome,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+        }
+    }
+
+    fn resolved() -> Event {
+        Event::RequestResolved {
+            id: "r".into(),
+            response: RequestResponse::Cancelled,
+        }
+    }
+
+    #[test]
+    fn a_thread_moves_through_its_turns_by_its_events() {
+        let next =
+            |now, e: &Event, settled| status_after(now, e, settled).map(|n| (n.status, n.drain));
+        let started = Event::TurnStarted {
+            turn: "t".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        assert_eq!(
+            next(ThreadStatus::Starting, &started, None),
+            Some((ThreadStatus::Running, false))
+        );
+        assert_eq!(
+            next(ThreadStatus::Running, &completed(TurnOutcome::Failed), None),
+            Some((ThreadStatus::Error, false))
+        );
+        assert_eq!(
+            next(
+                ThreadStatus::Running,
+                &completed(TurnOutcome::Interrupted),
+                None
+            ),
+            Some((ThreadStatus::Idle, false))
+        );
+        let idle = Some((ThreadStatus::Idle, Some(TurnOutcome::Completed)));
+        assert_eq!(
+            next(ThreadStatus::Waiting, &resolved(), idle),
+            Some((ThreadStatus::Idle, true))
+        );
+        assert_eq!(
+            next(ThreadStatus::Starting, &resolved(), idle),
+            Some((ThreadStatus::Starting, false))
+        );
+        let failed = Some((ThreadStatus::Idle, Some(TurnOutcome::Failed)));
+        assert_eq!(
+            next(ThreadStatus::Waiting, &resolved(), failed),
+            Some((ThreadStatus::Idle, false))
+        );
+        let waiting = Some((ThreadStatus::Waiting, None));
+        assert_eq!(
+            next(ThreadStatus::Waiting, &resolved(), waiting),
+            Some((ThreadStatus::Waiting, false))
+        );
+        let notice = Event::Notice {
+            level: NoticeLevel::Info,
+            text: "hi".into(),
+        };
+        assert_eq!(next(ThreadStatus::Running, &notice, None), None);
     }
 }

@@ -304,12 +304,15 @@ impl Hub {
     }
 
     pub fn set_thread_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
-        if let Some(mut t) = self.db.thread(thread)?
-            && t.status != status
-        {
+        let changed = self.db.modify_thread(thread, |t| {
+            if t.status == status {
+                return false;
+            }
             t.status = status;
             t.updated_at = now_ms();
-            self.db.update_thread(&t)?;
+            true
+        })?;
+        if let Some(t) = changed {
             self.publish_thread(&t);
         }
         Ok(())
@@ -550,14 +553,14 @@ impl Hub {
         if title.is_empty() || title.chars().count() > 80 {
             return;
         }
-        let Ok(Some(mut t)) = self.db.thread(id) else {
-            return;
-        };
-        if t.title != seed {
-            return;
-        }
-        t.title = title;
-        if self.db.update_thread(&t).is_ok() {
+        let named = self.db.modify_thread(id, |t| {
+            if t.title != seed {
+                return false;
+            }
+            t.title = title;
+            true
+        });
+        if let Ok(Some(t)) = named {
             self.publish_thread(&t);
         }
     }
@@ -783,23 +786,23 @@ impl Hub {
         settings: Option<AgentSettings>,
         delivery: Option<String>,
     ) -> Result<()> {
-        let mut t = self
-            .db
-            .thread(thread)?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let mut dirty = false;
-        if t.settled_at.is_some() {
-            t.settled_at = None;
-            dirty = true;
-        }
-        if let Some(s) = &settings {
-            t.settings.merge(s);
-            dirty = true;
-        }
-        if dirty {
-            self.db.update_thread(&t)?;
-            self.publish_thread(&t);
-        }
+        let changed = self.db.modify_thread(thread, |t| {
+            let unsettled = t.settled_at.take().is_some();
+            if let Some(s) = &settings {
+                t.settings.merge(s);
+            }
+            unsettled || settings.is_some()
+        })?;
+        let mut t = match changed {
+            Some(t) => {
+                self.publish_thread(&t);
+                t
+            }
+            None => self
+                .db
+                .thread(thread)?
+                .ok_or_else(|| anyhow!("no such thread"))?,
+        };
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
         {
@@ -922,27 +925,28 @@ impl Hub {
     }
 
     pub fn change_thread(self: &Arc<Self>, thread: ThreadId, c: super::ThreadChange) -> Result<()> {
-        let mut t = self
-            .db
-            .thread(thread)?
-            .ok_or_else(|| anyhow!("no such thread"))?;
         let now = now_ms();
-        if let Some(title) = c.title {
-            t.title = title;
+        let t = self
+            .db
+            .modify_thread(thread, |t| {
+                if let Some(title) = c.title {
+                    t.title = title;
+                }
+                if let Some(p) = c.pinned {
+                    t.pinned_at = p.then_some(now);
+                }
+                if let Some(s) = c.settled {
+                    t.settled_at = s.then_some(now);
+                }
+                if let Some(h) = c.hidden {
+                    t.hidden_at = h.then_some(now);
+                }
+                true
+            })?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        if c.hidden == Some(true) {
+            crate::reminders::clear_thread(self, thread);
         }
-        if let Some(p) = c.pinned {
-            t.pinned_at = p.then_some(now);
-        }
-        if let Some(s) = c.settled {
-            t.settled_at = s.then_some(now);
-        }
-        if let Some(h) = c.hidden {
-            t.hidden_at = h.then_some(now);
-            if h {
-                crate::reminders::clear_thread(self, thread);
-            }
-        }
-        self.db.update_thread(&t)?;
         self.publish_thread(&t);
         if c.settled == Some(true) || c.hidden == Some(true) {
             let hub = self.clone();
@@ -957,12 +961,13 @@ impl Hub {
     }
 
     pub fn update_settings(&self, thread: ThreadId, settings: AgentSettings) -> Result<()> {
-        let mut t = self
+        let t = self
             .db
-            .thread(thread)?
+            .modify_thread(thread, |t| {
+                t.settings.merge(&settings);
+                true
+            })?
             .ok_or_else(|| anyhow!("no such thread"))?;
-        t.settings.merge(&settings);
-        self.db.update_thread(&t)?;
         self.publish_thread(&t);
         if let Some(m) = t.machine {
             let live = self.live_on(m, thread).unwrap_or(false);
@@ -1087,7 +1092,7 @@ impl Hub {
         };
         let cutoff = days * 86_400_000;
         let mut n = 0;
-        for mut t in self.db.threads()? {
+        for t in self.db.threads()? {
             if t.hidden_at.is_some()
                 || t.settled_at.is_some()
                 || t.pinned_at.is_some()
@@ -1097,9 +1102,15 @@ impl Hub {
             {
                 continue;
             }
-            if now - t.updated_at >= cutoff {
-                t.settled_at = Some(now);
-                self.db.update_thread(&t)?;
+            if now - t.updated_at >= cutoff
+                && let Some(t) = self.db.modify_thread(t.id, |t| {
+                    let idle = t.settled_at.is_none() && t.status == ThreadStatus::Idle;
+                    if idle {
+                        t.settled_at = Some(now);
+                    }
+                    idle
+                })?
+            {
                 self.publish_thread(&t);
                 n += 1;
             }
@@ -1297,12 +1308,8 @@ impl Hub {
         match anchor {
             Some(a) => self.set_resume_at(thread, &a)?,
             None => {
-                let mut t2 = self
-                    .db
-                    .thread(thread)?
-                    .ok_or_else(|| anyhow!("no such thread"))?;
-                t2.session_id = None;
-                self.db.update_thread(&t2)?;
+                self.db
+                    .modify_thread(thread, |t| t.session_id.take().is_some())?;
             }
         }
         if let Some(t2) = self.db.thread(thread)? {

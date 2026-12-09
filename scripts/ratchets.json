@@ -26,7 +26,6 @@
   },
   "clippy::cognitive_complexity": {
     "crates/corra-hub/src/github.rs": 1,
-    "crates/corra-hub/src/hub/runner.rs": 1,
     "crates/corra-hub/src/lifecycle.rs": 3,
     "crates/corra-hub/src/main.rs": 1,
     "crates/corra-hub/src/storage.rs": 1,
@@ -150,7 +149,7 @@
     "crates/corra-hub/src/gitproxy.rs": 1,
     "crates/corra-hub/src/hub/approvals.rs": 1,
     "crates/corra-hub/src/hub/mod.rs": 2,
-    "crates/corra-hub/src/hub/runner.rs": 3,
+    "crates/corra-hub/src/hub/runner.rs": 2,
     "crates/corra-hub/src/hub/threads.rs": 9,
     "crates/corra-hub/src/lifecycle.rs": 1,
     "crates/corra-hub/src/manage.rs": 2,
