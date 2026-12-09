@@ -96,8 +96,11 @@ impl Api {
     ) -> Result<Reply> {
         let mut tries = 1;
         loop {
-            match self.once(build(self.client(shared))).await {
-                Err(e) if matches!(status_of(&e), Some(502 | 503)) && tries < TRIES => {
+            let (client, req) = build(self.client(shared)).build_split();
+            let req = req?;
+            let again = req.method().is_idempotent() && tries < TRIES;
+            match self.once(&client, req).await {
+                Err(e) if again && matches!(status_of(&e), Some(502 | 503)) => {
                     tries += 1;
                     tokio::time::sleep(self.retry_every).await;
                 }
@@ -114,8 +117,8 @@ impl Api {
         Ok(self.send(shared, build).await?.body)
     }
 
-    async fn once(&self, rb: reqwest::RequestBuilder) -> Result<Reply> {
-        let r = rb.send().await?;
+    async fn once(&self, client: &reqwest::Client, req: reqwest::Request) -> Result<Reply> {
+        let r = client.execute(req).await?;
         let status = r.status();
         let headers = r.headers().clone();
         let text = r.text().await?;

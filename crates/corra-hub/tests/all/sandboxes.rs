@@ -1165,3 +1165,17 @@ async fn every_cloud_tries_again_when_its_gateway_is_down_and_stops_after_a_few_
     );
     assert_eq!(take(&log).len(), 6);
 }
+
+#[tokio::test]
+async fn a_cloud_create_that_meets_a_gateway_error_is_not_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
+    let (url, log) = fake(|_| status(502, json!({ "message": "bad gateway" }))).await;
+    let p = E2b::with_api(&url, &url);
+    let err = p
+        .create(&hub, req("corra-web-a1b2c3", "4x8"))
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("bad gateway"), "{err:#}");
+    assert_eq!(lines(&take(&log)), ["POST /v2/sandboxes"]);
+}
