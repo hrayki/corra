@@ -239,4 +239,23 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     let after = hub.db().thread(tid).unwrap().unwrap();
     assert_eq!(after.machine, Some(machine_a.id));
     assert_eq!(after.title, "Offline refactor");
+
+    let stray = RunnerMsg::Event {
+        thread: tid,
+        seq: 4,
+        ts: now + 4,
+        event: Event::Notice {
+            level: NoticeLevel::Info,
+            text: "from a machine that doesn't own the thread".into(),
+        },
+    };
+    ws_b.send(Message::Text(serde_json::to_string(&stray).unwrap().into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_ack(&mut ws_b).await,
+        (tid, 4),
+        "a runner keeps resending an event the hub never acks"
+    );
+    assert_eq!(hub.db().events_between(tid, 0, i64::MAX).unwrap().len(), 3);
 }

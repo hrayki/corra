@@ -1104,10 +1104,9 @@ impl Hub {
             RunnerMsg::Status { thread, status } if self.owns(machine, thread) => {
                 self.set_live_status(thread, status);
             }
-            RunnerMsg::Event { .. }
-            | RunnerMsg::Delta { .. }
-            | RunnerMsg::ThreadStatus { .. }
-            | RunnerMsg::Status { .. } => {}
+            RunnerMsg::Event { thread, seq, .. } => tell(tx, HubMsg::Ack { thread, seq }),
+            RunnerMsg::Delta { .. } | RunnerMsg::ThreadStatus { .. } | RunnerMsg::Status { .. } => {
+            }
             RunnerMsg::Agents { agents } => self.runner_agents(machine, agents)?,
             RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data),
             RunnerMsg::TermExit { term } => self.term_exit(machine, term),
