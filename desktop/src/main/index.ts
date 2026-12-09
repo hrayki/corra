@@ -275,11 +275,8 @@ if (gotLock) {
     localSocket.start();
     tray.init(windows.appIconPath());
     tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
-    windows.createMain();
     const initial = parseCliTrigger(process.argv);
-    if (initial.kind === "navigate") {
-      windows.navigate(initial.hash);
-    }
+    windows.createMain(initial.kind === "navigate" ? initial.hash : undefined);
     if (currentVersion !== "dev" || process.env.CORRA_CHECK_UPDATES === "1") {
       void updater.check();
       setInterval(

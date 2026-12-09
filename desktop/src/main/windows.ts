@@ -152,7 +152,7 @@ export class WindowManager {
     void win.loadURL(target);
   }
 
-  createMain(): BrowserWindow {
+  createMain(hash?: string): BrowserWindow {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       return this.mainWindow;
     }
@@ -202,12 +202,12 @@ export class WindowManager {
       if (this.mainWindow === win) this.mainWindow = null;
     });
     this.mainWindow = win;
-    this.loadTarget(win);
+    this.loadTarget(win, hash);
     return win;
   }
 
-  showOrFocus(): BrowserWindow {
-    const win = this.createMain();
+  showOrFocus(hash?: string): BrowserWindow {
+    const win = this.createMain(hash);
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -228,7 +228,15 @@ export class WindowManager {
   }
 
   navigate(hash: string): void {
-    const win = this.showOrFocus();
+    const opening = !this.mainWindow || this.mainWindow.isDestroyed();
+    const win = this.showOrFocus(hash);
+    if (opening) return;
+    if (win.webContents.isLoading()) {
+      win.webContents.once("did-finish-load", () =>
+        win.webContents.send("corra:navigate", hash),
+      );
+      return;
+    }
     win.webContents.send("corra:navigate", hash);
   }
 
