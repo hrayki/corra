@@ -1,5 +1,6 @@
 pub mod app;
 pub mod event;
+pub mod launcher;
 pub mod runner;
 
 pub use event::*;
@@ -922,6 +923,8 @@ pub struct HubFailure {
     pub at: i64,
     #[serde(default)]
     pub log: Vec<String>,
+    #[serde(default)]
+    pub newer_database: bool,
 }
 
 #[cfg(test)]

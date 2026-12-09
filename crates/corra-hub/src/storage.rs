@@ -171,55 +171,28 @@ pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
 }
 
 pub fn from_env() -> Result<Option<Arc<Storage>>> {
-    let get = |k: &str| {
-        std::env::var(k)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-    };
-    let names = [
-        "CORRA_STORAGE_ENDPOINT",
-        "CORRA_STORAGE_BUCKET",
-        "CORRA_STORAGE_ACCESS_KEY",
-        "CORRA_STORAGE_SECRET_KEY",
-    ];
-    let vals: Vec<Option<String>> = names.iter().map(|n| get(n)).collect();
-    if vals.iter().all(Option::is_none) {
+    let Some(env) = corra_proto::launcher::Storage::from_env().map_err(anyhow::Error::msg)? else {
         return Ok(None);
-    }
-    if vals.iter().any(Option::is_none) {
-        bail!(
-            "set all of {} for remote storage, or none",
-            names.join(", ")
-        );
-    }
+    };
     for k in ["CORRA_MASTER_KEY", "CORRA_ACCESS_KEY"] {
-        if get(k).is_none() {
+        if !std::env::var(k).is_ok_and(|v| !v.trim().is_empty()) {
             bail!("with remote storage, set {k}: the hub's disk doesn't last");
         }
     }
-    let endpoint = vals[0].clone().unwrap();
-    let endpoint = if endpoint.starts_with("http") {
-        endpoint
-    } else {
-        format!("https://{endpoint}")
-    };
-    let bucket_name = vals[1].clone().unwrap();
-    let region = get("CORRA_STORAGE_REGION").unwrap_or_else(|| "auto".into());
     let bucket = Bucket::new(
-        endpoint.parse()?,
+        env.endpoint.parse()?,
         UrlStyle::Path,
-        bucket_name.clone(),
-        region.clone(),
+        env.bucket.clone(),
+        env.region.clone(),
     )
     .map_err(|e| anyhow!("storage bucket: {e}"))?;
     Ok(Some(Arc::new(Storage {
-        endpoint,
-        bucket_name,
-        prefix: get("CORRA_STORAGE_PREFIX").unwrap_or_else(|| "corra".into()),
-        region,
+        endpoint: env.endpoint,
+        bucket_name: env.bucket,
+        prefix: env.prefix,
+        region: env.region,
         bucket,
-        creds: Credentials::new(vals[2].clone().unwrap(), vals[3].clone().unwrap()),
+        creds: Credentials::new(env.access_key, env.secret_key),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()?,

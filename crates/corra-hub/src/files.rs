@@ -187,11 +187,11 @@ async fn runner_sibling(s: AppState, headers: HeaderMap, name: &str) -> Response
 }
 
 pub async fn runner_sums(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    runner_sibling(s, headers, "SHA256SUMS").await
+    runner_sibling(s, headers, corra_sign::release::SUMS).await
 }
 
 pub async fn runner_sig(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    runner_sibling(s, headers, "SHA256SUMS.sig").await
+    runner_sibling(s, headers, corra_sign::release::SUMS_SIG).await
 }
 
 #[derive(Deserialize)]

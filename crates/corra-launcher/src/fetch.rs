@@ -1,24 +1,13 @@
-use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use sha2::{Digest, Sha256};
+use corra_sign::release::{Policy, SUMS, SUMS_SIG, valid_version};
 
-use crate::state::valid_version;
 use crate::store::{Blobs, Cond};
 
 pub const FILES: [&str; 3] = ["corra-hub", "corra-runner", "corra-modal"];
-pub const SUMS: &str = "SHA256SUMS";
-pub const SUMS_SIG: &str = "SHA256SUMS.sig";
 pub const VERSION_FILE: &str = "VERSION";
-
-#[derive(Clone, Debug)]
-pub enum VerifyPolicy {
-    None,
-    Enforce(corra_sign::PublicKeys),
-    AdoptOnFirstSigned(corra_sign::PublicKeys),
-}
 
 pub trait Releases: Send + Sync {
     fn newest(&self) -> Result<String>;
@@ -87,38 +76,6 @@ impl Releases for Http {
     }
 }
 
-pub fn parse_sums(text: &str) -> Result<HashMap<String, String>> {
-    let mut out = HashMap::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let (hash, name) = line
-            .split_once(char::is_whitespace)
-            .ok_or_else(|| anyhow!("{SUMS} has a line that isn't a checksum: {line:?}"))?;
-        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            bail!("{SUMS} has a line that isn't a checksum: {line:?}");
-        }
-        let name = name.trim().trim_start_matches('*');
-        out.insert(name.to_string(), hash.to_ascii_lowercase());
-    }
-    Ok(out)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-pub fn check(sums: &HashMap<String, String>, name: &str, bytes: &[u8]) -> Result<()> {
-    let want = sums
-        .get(name)
-        .ok_or_else(|| anyhow!("{SUMS} doesn't list {name}"))?;
-    if *want != hex(bytes) {
-        bail!("{name} doesn't match its checksum in {SUMS}");
-    }
-    Ok(())
-}
-
 pub struct Files {
     sums: Vec<u8>,
     sig: Option<Vec<u8>>,
@@ -126,42 +83,22 @@ pub struct Files {
     files: Vec<(&'static str, Vec<u8>)>,
 }
 
-fn check_signature(policy: &VerifyPolicy, sums: &[u8], sig: Option<&[u8]>) -> Result<bool> {
-    match policy {
-        VerifyPolicy::None => Ok(false),
-        VerifyPolicy::Enforce(keys) => {
-            let Some(sig) = sig else {
-                bail!("release is missing {SUMS_SIG}");
-            };
-            corra_sign::verify(keys, sums, sig)?;
-            Ok(true)
-        }
-        VerifyPolicy::AdoptOnFirstSigned(keys) => match sig {
-            Some(sig) => {
-                corra_sign::verify(keys, sums, sig)?;
-                Ok(true)
-            }
-            None => Ok(false),
-        },
-    }
-}
-
 fn verified(
     sums: Vec<u8>,
     sig: Option<Vec<u8>>,
-    policy: &VerifyPolicy,
+    policy: &Policy,
     get: impl Fn(&str) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Files>> {
-    let signed = check_signature(policy, &sums, sig.as_deref())?;
-    let table = parse_sums(&String::from_utf8_lossy(&sums))?;
+    policy.verify(&sums, sig.as_deref(), &[])?;
     let mut files = Vec::new();
     for name in FILES {
         let Some(bytes) = get(name)? else {
             return Ok(None);
         };
-        check(&table, name, &bytes)?;
         files.push((name, bytes));
     }
+    let named: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    let signed = policy.verify(&sums, sig.as_deref(), &named)?;
     Ok(Some(Files {
         sums,
         sig,
@@ -170,7 +107,7 @@ fn verified(
     }))
 }
 
-fn from_blobs(b: &dyn Blobs, version: &str, policy: &VerifyPolicy) -> Result<Option<Files>> {
+fn from_blobs(b: &dyn Blobs, version: &str, policy: &Policy) -> Result<Option<Files>> {
     let Some((sums, _)) = b.get(&format!("releases/{version}/{SUMS}"))? else {
         return Ok(None);
     };
@@ -183,7 +120,7 @@ fn from_blobs(b: &dyn Blobs, version: &str, policy: &VerifyPolicy) -> Result<Opt
     })
 }
 
-fn from_releases(r: &dyn Releases, version: &str, policy: &VerifyPolicy) -> Result<Files> {
+fn from_releases(r: &dyn Releases, version: &str, policy: &Policy) -> Result<Files> {
     let sums = r.get(version, SUMS)?;
     let sig = r.get_optional(version, SUMS_SIG)?;
     verified(sums, sig, policy, |name| r.get(version, name).map(Some))?
@@ -205,7 +142,7 @@ pub fn local_dir(local: &Path, version: &str) -> PathBuf {
     local.join("releases").join(version)
 }
 
-fn verify_dir(dir: &Path, policy: &VerifyPolicy) -> Result<bool> {
+fn verify_dir(dir: &Path, policy: &Policy) -> Result<bool> {
     let sums = std::fs::read(dir.join(SUMS))?;
     let sig = match std::fs::read(dir.join(SUMS_SIG)) {
         Ok(bytes) => Some(bytes),
@@ -257,7 +194,7 @@ pub fn ensure(
     local: &Path,
     bucket: Option<&dyn Blobs>,
     releases: &dyn Releases,
-    policy: &VerifyPolicy,
+    policy: &Policy,
 ) -> Result<Ensured> {
     if !valid_version(version) {
         bail!("{version:?} isn't a version");
@@ -336,6 +273,10 @@ pub mod testing {
     use super::*;
     use std::sync::Mutex;
 
+    pub fn unsigned() -> Policy {
+        Policy::new(corra_sign::generate().unwrap().public, false)
+    }
+
     pub struct Fake {
         dir: PathBuf,
         calls: Mutex<Vec<String>>,
@@ -364,7 +305,10 @@ pub mod testing {
             let mut sums = String::new();
             for name in FILES {
                 let body = format!("#!/bin/sh\necho {name} {version}\n");
-                sums.push_str(&format!("{}  {name}\n", hex(body.as_bytes())));
+                sums.push_str(&format!(
+                    "{}  {name}\n",
+                    corra_sign::release::sha256_hex(body.as_bytes())
+                ));
                 let body = if tamper == Some(name) {
                     format!("{body}tampered\n")
                 } else {
@@ -480,7 +424,7 @@ mod tests {
             &d.local,
             Some(&d.bucket),
             &d.releases,
-            &VerifyPolicy::None,
+            &testing::unsigned(),
         )
         .unwrap();
         assert_eq!(got.from, From::Release);
@@ -507,7 +451,7 @@ mod tests {
             &d.local,
             Some(&d.bucket),
             &d.releases,
-            &VerifyPolicy::None,
+            &testing::unsigned(),
         )
         .unwrap();
         let before = d.releases.calls().len();
@@ -517,7 +461,7 @@ mod tests {
                 &d.local,
                 Some(&d.bucket),
                 &d.releases,
-                &VerifyPolicy::None
+                &testing::unsigned()
             )
             .unwrap()
             .from,
@@ -530,7 +474,7 @@ mod tests {
                 &d.local,
                 Some(&d.bucket),
                 &d.releases,
-                &VerifyPolicy::None
+                &testing::unsigned()
             )
             .unwrap()
             .from,
@@ -543,10 +487,10 @@ mod tests {
     fn without_a_bucket_the_data_folder_is_the_cache() {
         let d = dirs();
         d.releases.publish("v1", None);
-        ensure("v1", &d.local, None, &d.releases, &VerifyPolicy::None).unwrap();
+        ensure("v1", &d.local, None, &d.releases, &testing::unsigned()).unwrap();
         let before = d.releases.calls().len();
         assert_eq!(
-            ensure("v1", &d.local, None, &d.releases, &VerifyPolicy::None)
+            ensure("v1", &d.local, None, &d.releases, &testing::unsigned())
                 .unwrap()
                 .from,
             From::Disk
@@ -563,7 +507,7 @@ mod tests {
             &d.local,
             Some(&d.bucket),
             &d.releases,
-            &VerifyPolicy::None,
+            &testing::unsigned(),
         )
         .unwrap_err();
         assert!(
@@ -575,16 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_missing_from_the_sums_is_refused() {
-        let sums = parse_sums(
-            "0000000000000000000000000000000000000000000000000000000000000000  corra-hub\n",
-        )
-        .unwrap();
-        assert!(check(&sums, "corra-runner", b"x").is_err());
-        assert!(parse_sums("not a checksum line\n").is_err());
-    }
-
-    #[test]
     fn a_damaged_copy_on_disk_or_in_the_bucket_is_fetched_again() {
         let d = dirs();
         d.releases.publish("v1", None);
@@ -593,7 +527,7 @@ mod tests {
             &d.local,
             Some(&d.bucket),
             &d.releases,
-            &VerifyPolicy::None,
+            &testing::unsigned(),
         )
         .unwrap();
         std::fs::write(got.dir.join("corra-hub"), b"half a file").unwrap();
@@ -605,7 +539,7 @@ mod tests {
             &d.local,
             Some(&d.bucket),
             &d.releases,
-            &VerifyPolicy::None,
+            &testing::unsigned(),
         )
         .unwrap();
         assert_eq!(got.from, From::Release);
@@ -628,7 +562,7 @@ mod tests {
                 &d.local,
                 Some(&d.bucket),
                 &d.releases,
-                &VerifyPolicy::None,
+                &testing::unsigned(),
             )
             .unwrap();
         }
@@ -662,7 +596,7 @@ mod tests {
                 &d.local,
                 None,
                 &d.releases,
-                &VerifyPolicy::None
+                &testing::unsigned()
             )
             .is_err()
         );
@@ -673,8 +607,8 @@ mod tests {
     fn signed_release_verifies_caches_and_rejects_tampering_or_unsigned() {
         let d = dirs();
         let keys = corra_sign::generate().unwrap();
-        let enforce = VerifyPolicy::Enforce(keys.public.clone());
-        let adopt = VerifyPolicy::AdoptOnFirstSigned(keys.public.clone());
+        let enforce = Policy::new(keys.public.clone(), true);
+        let adopt = Policy::new(keys.public.clone(), false);
 
         d.releases.publish("v0", None);
         assert!(ensure("v0", &d.local, Some(&d.bucket), &d.releases, &enforce).is_err());

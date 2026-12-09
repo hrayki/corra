@@ -6,9 +6,7 @@ use corra_proto::app::{HubSettings, SettingChange};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-pub use crate::schema::{
-    NEWER_DATABASE, NewerDatabase, SCHEMA_VERSION, is_newer_database, schema_of,
-};
+pub use crate::schema::{NewerDatabase, SCHEMA_VERSION, is_newer_database, schema_of};
 use crate::swarm::wake::{Member, Outcome, Step, Wake};
 use crate::swarm::{Stepped, Worker};
 

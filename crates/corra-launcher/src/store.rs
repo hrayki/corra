@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use corra_proto::launcher::Storage;
 use rusty_s3::actions::ListObjectsV2;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
@@ -36,24 +37,10 @@ pub struct S3 {
     agent: ureq::Agent,
 }
 
-pub struct BucketEnv {
-    pub endpoint: String,
-    pub bucket: String,
-    pub access_key: String,
-    pub secret_key: String,
-    pub region: String,
-    pub prefix: String,
-}
-
 impl S3 {
-    pub fn new(e: &BucketEnv) -> Result<S3> {
-        let endpoint = if e.endpoint.starts_with("http") {
-            e.endpoint.clone()
-        } else {
-            format!("https://{}", e.endpoint)
-        };
+    pub fn new(e: &Storage) -> Result<S3> {
         let bucket = Bucket::new(
-            endpoint.parse().context("CORRA_STORAGE_ENDPOINT")?,
+            e.endpoint.parse().context("CORRA_STORAGE_ENDPOINT")?,
             UrlStyle::Path,
             e.bucket.clone(),
             e.region.clone(),
@@ -251,6 +238,7 @@ pub fn update<T>(b: &dyn Blobs, f: impl Fn(&mut State) -> T) -> Result<(State, T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Transitions;
 
     #[test]
     fn a_folder_with_no_state_starts_empty() {

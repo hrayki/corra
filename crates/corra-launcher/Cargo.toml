@@ -8,6 +8,7 @@ description = "Corra's container entry point: it fetches the hub release it's to
 
 [dependencies]
 anyhow = { workspace = true }
+corra-proto = { workspace = true }
 corra-sign = { workspace = true }
 libc = { workspace = true }
 rustls = { workspace = true }

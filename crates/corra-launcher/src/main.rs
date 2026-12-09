@@ -13,13 +13,15 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use anyhow::{Context, Result};
 
-use control::{Ask, Event};
+use control::{Answer, Ask, Event};
+use corra_proto::launcher::Storage;
+use corra_proto::launcher::{NEWER_DATABASE, SCHEMA_HEADER, VERSION_HEADER};
+use corra_sign::release::{Policy, valid_version};
 use fetch::{Http, Releases};
-use state::{Run, State, Verdict, valid_version};
-use store::{Blobs, BucketEnv, Disk, S3};
+use state::{Run, State, Transitions, Verdict};
+use store::{Blobs, Disk, S3};
 
 #[macro_export]
 macro_rules! log {
@@ -31,7 +33,6 @@ const STOP_WAIT: Duration = Duration::from_secs(45);
 const TICK: Duration = Duration::from_millis(200);
 const TAIL: usize = 40;
 const FETCH_WITHIN: Duration = Duration::from_secs(600);
-const NEWER_DATABASE: i32 = 65;
 const TOO_OLD: &str = "its database was changed by a newer version, and the hub can't roll back past a database change";
 
 pub fn http_agent() -> ureq::Agent {
@@ -49,7 +50,7 @@ struct Config {
     data: PathBuf,
     local: PathBuf,
     releases: String,
-    bucket: Option<BucketEnv>,
+    bucket: Option<Storage>,
     probe: SocketAddr,
     socket: PathBuf,
     litestream: Option<PathBuf>,
@@ -88,31 +89,7 @@ impl Config {
         let data = PathBuf::from(env("CORRA_DATA").unwrap_or_else(|| "./data".into()));
         std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
         let data = data.canonicalize()?;
-        let names = [
-            "CORRA_STORAGE_ENDPOINT",
-            "CORRA_STORAGE_BUCKET",
-            "CORRA_STORAGE_ACCESS_KEY",
-            "CORRA_STORAGE_SECRET_KEY",
-        ];
-        let vals: Vec<Option<String>> = names.iter().map(|n| env(n)).collect();
-        let bucket = if vals.iter().all(Option::is_none) {
-            None
-        } else if vals.iter().any(Option::is_none) {
-            bail!(
-                "set all of {} for remote storage, or none",
-                names.join(", ")
-            );
-        } else {
-            let v: Vec<String> = vals.into_iter().flatten().collect();
-            Some(BucketEnv {
-                endpoint: v[0].clone(),
-                bucket: v[1].clone(),
-                access_key: v[2].clone(),
-                secret_key: v[3].clone(),
-                region: env("CORRA_STORAGE_REGION").unwrap_or_else(|| "auto".into()),
-                prefix: env("CORRA_STORAGE_PREFIX").unwrap_or_else(|| "corra".into()),
-            })
-        };
+        let bucket = Storage::from_env().map_err(anyhow::Error::msg)?;
         let litestream = env("CORRA_LITESTREAM").map(PathBuf::from).or_else(|| {
             let beside = std::env::current_exe().ok()?.parent()?.join("litestream");
             beside.exists().then_some(beside)
@@ -265,9 +242,9 @@ fn parse_health(text: &str) -> Option<Health> {
             continue;
         };
         let (k, v) = (k.trim(), v.trim());
-        if k.eq_ignore_ascii_case("x-corra-version") {
+        if k.eq_ignore_ascii_case(VERSION_HEADER) {
             h.version = Some(v.to_string());
-        } else if k.eq_ignore_ascii_case("x-corra-schema") {
+        } else if k.eq_ignore_ascii_case(SCHEMA_HEADER) {
             h.schema = v.parse().ok();
         }
     }
@@ -290,7 +267,7 @@ fn lines(tail: &Tail) -> Vec<String> {
 struct Fetch {
     version: String,
     since: Instant,
-    waiting: Vec<Sender<Value>>,
+    waiting: Vec<Sender<Answer>>,
     late: bool,
 }
 
@@ -298,11 +275,11 @@ impl Fetch {
     fn overdue(&mut self, now: Instant) -> bool {
         if !self.late && now.duration_since(self.since) >= FETCH_WITHIN {
             self.late = true;
-            let msg = json!({ "error": format!(
+            let msg = Answer::refused(format!(
                 "{} took more than {} minutes to download, so the hub didn't switch",
                 self.version,
                 FETCH_WITHIN.as_secs() / 60
-            ) });
+            ));
             for w in self.waiting.drain(..) {
                 let _ = w.send(msg.clone());
             }
@@ -335,8 +312,7 @@ struct Launcher {
     bucket: Option<Arc<dyn Blobs>>,
     state: Arc<dyn Blobs>,
     st: State,
-    keys: Option<corra_sign::PublicKeys>,
-    require_signed: bool,
+    policy: Policy,
     term: bool,
     exits: VecDeque<(i32, i32)>,
     fetching: Option<Fetch>,
@@ -378,8 +354,11 @@ impl Launcher {
         }
     }
 
-    fn status(&self, running: Option<&str>) -> Value {
-        json!({ "running": running, "state": self.st })
+    fn status(&self, running: Option<&str>) -> Answer {
+        Answer::Status {
+            running: running.map(str::to_string),
+            state: self.st.clone(),
+        }
     }
 
     fn refuse(&mut self, e: Event, why: &str) {
@@ -388,7 +367,7 @@ impl Launcher {
                 let _ = reply.send(self.status(None));
             }
             Event::Ask(Ask::Switch { .. }, reply) => {
-                let _ = reply.send(json!({ "error": why }));
+                let _ = reply.send(Answer::refused(why));
             }
             Event::Fetched(v, r) => {
                 self.fetched(v, r, false);
@@ -463,7 +442,7 @@ impl Launcher {
             .env("CORRA_DATA", &self.cfg.data)
             .env("CORRA_RUNNER_BIN", dir.join("corra-runner"))
             .env("CORRA_MODAL_HELPER", dir.join("corra-modal"))
-            .env("CORRA_LAUNCHER", &self.cfg.socket)
+            .env(corra_proto::launcher::SOCKET_ENV, &self.cfg.socket)
             .env("CORRA_RELEASES", &self.cfg.releases)
             .env_remove("CORRA_STORAGE_CHILD")
             .env_remove("CORRA_STORAGE_HOLDER")
@@ -517,14 +496,8 @@ impl Launcher {
         }
     }
 
-    fn verify_policy(&self) -> fetch::VerifyPolicy {
-        match &self.keys {
-            None => fetch::VerifyPolicy::None,
-            Some(k) if self.require_signed || self.st.signed_only => {
-                fetch::VerifyPolicy::Enforce(k.clone())
-            }
-            Some(k) => fetch::VerifyPolicy::AdoptOnFirstSigned(k.clone()),
-        }
+    fn verify_policy(&self) -> Policy {
+        self.policy.latched(self.st.signed_only)
     }
 
     fn fetched(
@@ -558,8 +531,8 @@ impl Launcher {
         };
         let ok = answer.is_ok();
         let msg = match answer {
-            Ok(()) => json!({ "ok": true }),
-            Err(e) => json!({ "error": e }),
+            Ok(()) => Answer::Done { ok: true },
+            Err(e) => Answer::refused(e),
         };
         for w in f.waiting {
             let _ = w.send(msg.clone());
@@ -591,19 +564,19 @@ impl Launcher {
         }
     }
 
-    fn ask_switch(&mut self, version: String, running: &str, reply: Sender<Value>) {
+    fn ask_switch(&mut self, version: String, running: &str, reply: Sender<Answer>) {
         if !valid_version(&version) {
-            let _ = reply.send(json!({ "error": format!("{version:?} isn't a version") }));
+            let _ = reply.send(Answer::refused(format!("{version:?} isn't a version")));
             return;
         }
         if version == running {
-            let _ = reply.send(json!({ "error": format!("the hub already runs {version}") }));
+            let _ = reply.send(Answer::refused(format!("the hub already runs {version}")));
             return;
         }
         if let Some((theirs, ours)) = self.st.crosses_schema(running, &version) {
-            let _ = reply.send(json!({ "error": format!(
+            let _ = reply.send(Answer::refused(format!(
                 "the hub can't roll back to {version}: {running} changed the database to schema {ours}, and {version} only knows schema {theirs}"
-            ) }));
+            )));
             return;
         }
         match &mut self.fetching {
@@ -616,8 +589,10 @@ impl Launcher {
                 return;
             }
             Some(f) => {
-                let _ = reply
-                    .send(json!({ "error": format!("the hub is already getting {}", f.version) }));
+                let _ = reply.send(Answer::refused(format!(
+                    "the hub is already getting {}",
+                    f.version
+                )));
                 return;
             }
             None => {}
@@ -683,7 +658,7 @@ impl Launcher {
                 }
                 Got::Event(Event::Ask(Ask::Switch { version: to }, reply)) => {
                     if switch_at.is_some() {
-                        let _ = reply.send(json!({ "error": "the hub is already switching" }));
+                        let _ = reply.send(Answer::refused("the hub is already switching"));
                     } else {
                         self.ask_switch(to, version, reply);
                     }
@@ -918,13 +893,12 @@ fn run_cli(args: &[String]) -> Result<bool> {
                 .get(3)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(format!("{}.sig", path.display())));
-            let keys = corra_sign::release_public_keys()?
-                .ok_or_else(|| anyhow::anyhow!("no release public key is configured"))?;
+            let policy = Policy::from_env()?.latched(true);
             let sums =
                 std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let sig = std::fs::read(&sig_path)
                 .with_context(|| format!("reading {}", sig_path.display()))?;
-            corra_sign::verify(&keys, &sums, &sig)?;
+            policy.verify(&sums, Some(&sig), &[])?;
             println!("ok");
             Ok(true)
         }
@@ -945,14 +919,13 @@ fn main() {
     }
     let sigs = block_signals();
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-    let keys = match corra_sign::release_public_keys() {
+    let policy = match Policy::from_env() {
         Ok(k) => k,
         Err(e) => {
             log!("{e:#}");
             std::process::exit(2);
         }
     };
-    let require_signed = corra_sign::require_signed_env();
     let cfg = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -993,8 +966,7 @@ fn main() {
         bucket,
         state,
         st: State::default(),
-        keys,
-        require_signed,
+        policy,
         term: false,
         exits: VecDeque::new(),
         fetching: None,
@@ -1080,11 +1052,19 @@ mod tests {
             bucket,
             state: Arc::new(Disk::new(&local)),
             st: State::default(),
-            keys: None,
-            require_signed: false,
+            policy: fetch::testing::unsigned(),
             term: false,
             exits: VecDeque::new(),
             fetching: None,
+        }
+    }
+
+    fn refusal(a: &Answer) -> &str {
+        match a {
+            Answer::Refused { error } => error,
+            other @ (Answer::Status { .. } | Answer::Done { .. }) => {
+                panic!("not a refusal: {other:?}")
+            }
         }
     }
 
@@ -1121,7 +1101,7 @@ mod tests {
                 &l.cfg.local,
                 l.bucket.as_deref(),
                 &*releases,
-                &fetch::VerifyPolicy::None,
+                &fetch::testing::unsigned(),
             )
             .unwrap();
         }
@@ -1138,11 +1118,14 @@ mod tests {
         assert!(fetched(&mut l));
         assert_eq!(
             answer.recv_timeout(Duration::from_secs(5)).unwrap(),
-            json!({ "ok": true })
+            Answer::Done { ok: true }
         );
         assert_eq!(l.st.current.as_deref(), Some("c"));
         let bucket = Disk::new(&t.path().join("bucket"));
-        for name in fetch::FILES.iter().chain([fetch::SUMS].iter()) {
+        for name in fetch::FILES
+            .iter()
+            .chain([corra_sign::release::SUMS].iter())
+        {
             assert!(
                 bucket.get(&format!("releases/c/{name}")).unwrap().is_some(),
                 "{name}"
@@ -1155,7 +1138,7 @@ mod tests {
             &l.cfg.local,
             None,
             &*releases,
-            &fetch::VerifyPolicy::None,
+            &fetch::testing::unsigned(),
         )
         .unwrap();
         assert_eq!(got.from, fetch::From::Disk);
@@ -1173,7 +1156,7 @@ mod tests {
             Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
         );
         let mut l = launcher(t.path(), None, releases);
-        l.keys = Some(keys.public.clone());
+        l.policy = Policy::new(keys.public.clone(), false);
         set(&mut l, |s| {
             s.start_with("v1");
             s.confirm("v1");
@@ -1185,7 +1168,7 @@ mod tests {
         assert!(fetched(&mut l));
         assert_eq!(
             answer.recv_timeout(Duration::from_secs(5)).unwrap(),
-            json!({ "ok": true })
+            Answer::Done { ok: true }
         );
         assert!(l.st.signed_only);
         assert!(store::load(&*l.state).unwrap().0.signed_only);
@@ -1194,13 +1177,7 @@ mod tests {
         l.ask_switch("v1".into(), "v2", reply);
         assert!(!fetched(&mut l));
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            told["error"]
-                .as_str()
-                .unwrap()
-                .contains("missing SHA256SUMS.sig"),
-            "{told}"
-        );
+        assert!(refusal(&told).contains("isn't signed"), "{told:?}");
     }
 
     #[test]
@@ -1220,10 +1197,7 @@ mod tests {
             .unwrap()
             .overdue(Instant::now() + FETCH_WITHIN);
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            told["error"].as_str().unwrap().contains("didn't switch"),
-            "{told}"
-        );
+        assert!(refusal(&told).contains("didn't switch"), "{told:?}");
         assert!(!fetched(&mut l));
         assert!(l.fetching.is_none());
         assert_eq!(
@@ -1248,13 +1222,7 @@ mod tests {
         let (reply, answer) = std::sync::mpsc::channel();
         l.ask_switch("a".into(), "b", reply);
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            told["error"]
-                .as_str()
-                .unwrap()
-                .contains("can't roll back to a"),
-            "{told}"
-        );
+        assert!(refusal(&told).contains("can't roll back to a"), "{told:?}");
         assert!(l.fetching.is_none());
         assert!(releases.calls().is_empty());
     }

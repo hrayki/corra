@@ -1,48 +1,25 @@
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-
-use serde::{Deserialize, Serialize};
 
 pub const UP_WITHIN: Duration = Duration::from_secs(180);
 pub const STAY_UP: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct State {
-    #[serde(default)]
-    pub current: Option<String>,
-    #[serde(default)]
-    pub previous: Option<String>,
-    #[serde(default)]
-    pub trial: bool,
-    #[serde(default)]
-    pub failed: Option<Failure>,
-    #[serde(default)]
-    pub schemas: BTreeMap<String, i64>,
-    #[serde(default)]
-    pub signed_only: bool,
+pub use corra_proto::HubFailure as Failure;
+pub use corra_proto::launcher::State;
+
+pub trait Transitions {
+    fn start_with(&mut self, newest: &str);
+    fn switch(&mut self, to: &str);
+    fn confirm(&mut self, version: &str) -> bool;
+    fn fail(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool;
+    fn refused(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool;
+    fn saw_schema(&mut self, version: &str, schema: i64);
+    fn crosses_schema(&self, from: &str, to: &str) -> Option<(i64, i64)>;
+    fn mark_signed(&mut self) -> bool;
+    fn keep(&self) -> Vec<String>;
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Failure {
-    pub version: String,
-    pub reason: String,
-    pub at: i64,
-    #[serde(default)]
-    pub log: Vec<String>,
-    #[serde(default)]
-    pub newer_database: bool,
-}
-
-pub fn valid_version(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 64
-        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-}
-
-impl State {
-    pub fn start_with(&mut self, newest: &str) {
+impl Transitions for State {
+    fn start_with(&mut self, newest: &str) {
         if self.current.is_none() {
             self.current = Some(newest.to_string());
             self.previous = None;
@@ -50,7 +27,7 @@ impl State {
         }
     }
 
-    pub fn switch(&mut self, to: &str) {
+    fn switch(&mut self, to: &str) {
         let from = self.current.take();
         if !self.trial || self.previous.is_none() {
             self.previous = from;
@@ -62,7 +39,7 @@ impl State {
         }
     }
 
-    pub fn confirm(&mut self, version: &str) -> bool {
+    fn confirm(&mut self, version: &str) -> bool {
         if self.current.as_deref() != Some(version) || !self.trial {
             return false;
         }
@@ -71,7 +48,7 @@ impl State {
         true
     }
 
-    pub fn fail(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
+    fn fail(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
         if self.current.as_deref() != Some(version) || !self.trial {
             return false;
         }
@@ -89,7 +66,7 @@ impl State {
         true
     }
 
-    pub fn refused(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
+    fn refused(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
         if self.current.as_deref() != Some(version) {
             return false;
         }
@@ -121,20 +98,20 @@ impl State {
         }
     }
 
-    pub fn saw_schema(&mut self, version: &str, schema: i64) {
+    fn saw_schema(&mut self, version: &str, schema: i64) {
         self.schemas.insert(version.to_string(), schema);
         let keep = self.keep();
         self.schemas.retain(|v, _| keep.contains(v));
     }
 
-    pub fn crosses_schema(&self, from: &str, to: &str) -> Option<(i64, i64)> {
+    fn crosses_schema(&self, from: &str, to: &str) -> Option<(i64, i64)> {
         match (self.schemas.get(to), self.schemas.get(from)) {
             (Some(&a), Some(&b)) if a < b => Some((a, b)),
             _ => None,
         }
     }
 
-    pub fn mark_signed(&mut self) -> bool {
+    fn mark_signed(&mut self) -> bool {
         if self.signed_only {
             return false;
         }
@@ -142,7 +119,7 @@ impl State {
         true
     }
 
-    pub fn keep(&self) -> Vec<String> {
+    fn keep(&self) -> Vec<String> {
         self.current
             .iter()
             .chain(self.previous.iter())
@@ -363,14 +340,6 @@ mod tests {
         assert_eq!(s, State::default());
         let s: State = serde_json::from_str(r#"{"current":"a","extra":1}"#).unwrap();
         assert_eq!(s.current.as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn versions_are_plain_names() {
-        assert!(valid_version("2026.11.26-1432-6793d3e"));
-        for bad in ["", "../x", ".hidden", "a/b", "a b", &"x".repeat(65)] {
-            assert!(!valid_version(bad), "{bad}");
-        }
     }
 
     #[test]

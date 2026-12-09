@@ -23,9 +23,11 @@
   Settings stops the offline runner and starts the hub-connected runner as a user service on the same socket and data,
   so threads started offline sync to the hub. It also handles multi-hub switching, system tray, Wayland flags, pop-out
   thread windows and signed self-updates.
-- `crates/corra-proto` holds the types everything shares (the app's are generated from them), `crates/corra-sign` signs
-  and verifies releases with hybrid ML-DSA-87 and P-384 keys, `helpers/modal` is a small Go helper since Modal's SDK
-  has no Rust version, and `machines` holds the base image's Dockerfile.
+- `crates/corra-proto` holds the types everything shares (the app's are generated from them), including the launcher's
+  contract with the hub: its socket requests and answers, exit code, health headers and bucket settings.
+  `crates/corra-sign` signs releases with hybrid ML-DSA-87 and P-384 keys and holds the one check of a release, its
+  version name, `SHA256SUMS` and signature, that the launcher, hub and runner use. `helpers/modal` is a small Go helper
+  since Modal's SDK has no Rust version, and `machines` holds the base image's Dockerfile.
 
 The harnesses and sandboxes corra supports, and what's particular to each, are in [providers.md](providers.md).
 

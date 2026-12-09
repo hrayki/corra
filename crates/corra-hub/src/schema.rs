@@ -139,7 +139,6 @@ const MIGRATIONS: &[Migration] = &[
     session_lists,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
-pub const NEWER_DATABASE: i32 = 65;
 
 #[derive(Debug)]
 pub struct NewerDatabase(pub i64);

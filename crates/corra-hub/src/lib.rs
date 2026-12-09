@@ -104,8 +104,14 @@ pub fn build(opts: Options) -> Result<Built> {
                 (
                     [
                         ("access-control-allow-origin", "*".to_string()),
-                        ("x-corra-version", update::VERSION.to_string()),
-                        ("x-corra-schema", db::SCHEMA_VERSION.to_string()),
+                        (
+                            corra_proto::launcher::VERSION_HEADER,
+                            update::VERSION.to_string(),
+                        ),
+                        (
+                            corra_proto::launcher::SCHEMA_HEADER,
+                            db::SCHEMA_VERSION.to_string(),
+                        ),
                     ],
                     "ok",
                 )

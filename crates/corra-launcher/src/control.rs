@@ -6,18 +6,10 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
-use serde_json::{Value, json};
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum Ask {
-    Status,
-    Switch { version: String },
-}
+pub use corra_proto::launcher::{Answer, Ask};
 
 pub enum Event {
-    Ask(Ask, Sender<Value>),
+    Ask(Ask, Sender<Answer>),
     Fetched(String, std::result::Result<bool, String>),
 }
 
@@ -46,17 +38,19 @@ fn answer(conn: UnixStream, tx: Sender<Event>) {
         return;
     }
     let reply = match serde_json::from_str::<Ask>(line.trim()) {
-        Err(e) => json!({ "error": format!("not a request: {e}") }),
+        Err(e) => Answer::refused(format!("not a request: {e}")),
         Ok(ask) => {
             let (rtx, rrx) = mpsc::channel();
             if tx.send(Event::Ask(ask, rtx)).is_err() {
                 return;
             }
             rrx.recv_timeout(Duration::from_secs(900))
-                .unwrap_or_else(|_| json!({ "error": "the launcher didn't answer" }))
+                .unwrap_or_else(|_| Answer::refused("the launcher didn't answer"))
         }
     };
     let mut conn = conn;
     let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
-    let _ = writeln!(conn, "{reply}");
+    if let Ok(line) = serde_json::to_string(&reply) {
+        let _ = writeln!(conn, "{line}");
+    }
 }

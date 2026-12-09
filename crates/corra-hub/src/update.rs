@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::{HubFailure, HubVersion, now_ms};
-use serde_json::{Value, json};
+use corra_proto::launcher::{Answer, Ask, SOCKET_ENV};
+use corra_proto::{HubVersion, now_ms};
+use corra_sign::release::valid_version;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::hub::{Hub, HubRef, Outbound};
@@ -37,7 +38,7 @@ static LATEST: Mutex<Latest> = Mutex::new(Latest {
 static TOLD: Mutex<Option<HubToApp>> = Mutex::new(None);
 
 fn launcher() -> Option<PathBuf> {
-    std::env::var_os("CORRA_LAUNCHER")
+    std::env::var_os(SOCKET_ENV)
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
 }
@@ -48,14 +49,6 @@ fn releases() -> String {
         .map(|v| v.trim().trim_end_matches('/').to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| RELEASES.into())
-}
-
-pub fn valid_version(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 64
-        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 fn built_at(version: &str) -> Option<(u32, u32, u32, u32)> {
@@ -153,10 +146,10 @@ async fn tell(hub: &Hub) {
     }
     let latest = LATEST.lock().unwrap().version.clone();
     let failed = match latest.as_deref().filter(|v| newer(v, VERSION)) {
-        Some(_) => ask(json!({ "op": "status" }), Duration::from_secs(10))
-            .await
-            .ok()
-            .and_then(|v| v["state"]["failed"]["version"].as_str().map(str::to_string)),
+        Some(_) => match ask(Ask::Status, Duration::from_secs(10)).await {
+            Ok(Answer::Status { state, .. }) => state.failed.map(|f| f.version),
+            _ => None,
+        },
         None => None,
     };
     let version = offer(latest.as_deref(), failed.as_deref());
@@ -170,8 +163,9 @@ async fn tell(hub: &Hub) {
     hub.publish(Outbound::All(msg));
 }
 
-async fn ask(req: Value, wait: Duration) -> Result<Value> {
+async fn ask(req: Ask, wait: Duration) -> Result<Answer> {
     let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by corra's launcher"))?;
+    let req = serde_json::to_string(&req)?;
     let talk = async {
         let mut s = tokio::net::UnixStream::connect(&path).await?;
         s.write_all(format!("{req}\n").as_bytes()).await?;
@@ -182,12 +176,11 @@ async fn ask(req: Value, wait: Duration) -> Result<Value> {
     let line = tokio::time::timeout(wait, talk)
         .await
         .map_err(|_| anyhow!("the launcher didn't answer"))??;
-    let v: Value = serde_json::from_str(line.trim())
-        .map_err(|_| anyhow!("the launcher's answer wasn't readable"))?;
-    if let Some(e) = v["error"].as_str() {
-        bail!("{e}");
+    match serde_json::from_str(line.trim()) {
+        Ok(Answer::Refused { error }) => bail!("{error}"),
+        Ok(answer) => Ok(answer),
+        Err(_) => bail!("the launcher's answer wasn't readable"),
     }
-    Ok(v)
 }
 
 fn commit(version: &str) -> Option<&str> {
@@ -254,18 +247,19 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
             .as_deref()
             .and_then(|to| changes(&releases(), VERSION, to));
     }
-    match ask(json!({ "op": "status" }), Duration::from_secs(10)).await {
-        Ok(v) => {
-            let st = &v["state"];
-            out.previous = st["previous"].as_str().map(str::to_string);
-            out.previous_too_old = out
+    match ask(Ask::Status, Duration::from_secs(10)).await {
+        Ok(Answer::Status { state, .. }) => {
+            out.previous_too_old = state
                 .previous
-                .as_deref()
-                .and_then(|p| st["schemas"][p].as_i64())
-                .is_some_and(|s| s < crate::db::SCHEMA_VERSION);
-            out.trial =
-                st["trial"].as_bool().unwrap_or(false) && st["current"].as_str() == Some(VERSION);
-            out.failed = serde_json::from_value::<HubFailure>(st["failed"].clone()).ok();
+                .as_ref()
+                .and_then(|p| state.schemas.get(p))
+                .is_some_and(|s| *s < crate::db::SCHEMA_VERSION);
+            out.previous = state.previous;
+            out.trial = state.trial && state.current.as_deref() == Some(VERSION);
+            out.failed = state.failed;
+        }
+        Ok(other) => {
+            out.launcher_error = Some(format!("the launcher answered {other:?} to a status"))
         }
         Err(e) => out.launcher_error = Some(format!("{e:#}")),
     }
@@ -282,7 +276,9 @@ pub async fn switch(version: &str) -> Result<()> {
     }
     tracing::info!("switching the hub to {version}");
     ask(
-        json!({ "op": "switch", "version": version }),
+        Ask::Switch {
+            version: version.to_string(),
+        },
         Duration::from_secs(900),
     )
     .await?;
@@ -369,12 +365,5 @@ mod tests {
             Some(next)
         );
         assert_eq!(offer(None, None), None);
-    }
-
-    #[test]
-    fn versions_are_plain_names() {
-        assert!(valid_version("2026.11.26-1432-6793d3e"));
-        assert!(!valid_version("../x"));
-        assert!(!valid_version(""));
     }
 }
