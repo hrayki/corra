@@ -153,14 +153,28 @@ pub fn clear_thread(hub: &Hub, thread: ThreadId) {
     publish(hub, thread);
 }
 
+fn take(hub: &Hub, r: &Reminder) -> Option<Thread> {
+    let removed = hub
+        .db
+        .thread(r.thread)
+        .and_then(|t| hub.db.kv_delete(&key(r.thread, &r.id)).map(|_| t));
+    match removed {
+        Ok(t) => {
+            publish(hub, r.thread);
+            t.filter(|t| t.hidden_at.is_none())
+        }
+        Err(e) => {
+            tracing::warn!(thread = %r.thread, reminder = %r.id, "couldn't take a due reminder off the list, so it waits for the next check: {e:#}");
+            None
+        }
+    }
+}
+
 pub async fn fire_due(hub: &HubRef, now: i64) -> Result<usize> {
     let due: Vec<Reminder> = all(hub)?.into_iter().filter(|r| r.at <= now).collect();
     let mut fired = 0;
     for r in due {
-        let thread = hub.db.thread(r.thread)?;
-        hub.db.kv_delete(&key(r.thread, &r.id))?;
-        publish(hub, r.thread);
-        let Some(t) = thread.filter(|t| t.hidden_at.is_none()) else {
+        let Some(t) = take(hub, &r) else {
             continue;
         };
         let text = format!("[corra] Reminder: {}", r.message);

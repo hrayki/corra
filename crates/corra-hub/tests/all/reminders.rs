@@ -212,35 +212,52 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     )
     .await
     .unwrap();
-    let third_at = third["at"].as_i64().unwrap();
-    let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
-    side.execute_batch(
-        "CREATE TRIGGER keep_reminders BEFORE DELETE ON kv WHEN old.key LIKE 'reminder:%' \
-         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    let fourth = corra_hub::tools::call(
+        &hub,
+        machine.id,
+        thread.id,
+        "t1",
+        "reminders.set",
+        json!({ "in_minutes": 5, "message": "and the deploy" }),
     )
+    .await
     .unwrap();
-    for _ in 0..2 {
-        assert!(
-            corra_hub::reminders::fire_due(&hub, third_at)
-                .await
-                .is_err()
+    let due_at = fourth["at"].as_i64().unwrap();
+    let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    side.execute_batch(&format!(
+        "CREATE TRIGGER keep_reminders BEFORE DELETE ON kv WHEN old.key LIKE '%:{}' \
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+        third["id"].as_str().unwrap()
+    ))
+    .unwrap();
+    for expected in [1, 0] {
+        assert_eq!(
+            corra_hub::reminders::fire_due(&hub, due_at).await.unwrap(),
+            expected
         );
     }
     side.execute_batch("DROP TRIGGER keep_reminders").unwrap();
     assert_eq!(
-        corra_hub::reminders::fire_due(&hub, third_at)
-            .await
-            .unwrap(),
+        corra_hub::reminders::fire_due(&hub, due_at).await.unwrap(),
         1
     );
-    let mut sent = 0;
-    while tokio::time::timeout(Duration::from_millis(500), rx.recv())
-        .await
-        .is_ok_and(|m| matches!(m, Some(HubMsg::Prompt { .. })))
+    let mut sent = vec![];
+    while let Ok(Some(HubMsg::Prompt { input, .. })) =
+        tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
     {
-        sent += 1;
+        sent.extend(input);
     }
-    assert_eq!(sent, 1);
+    assert_eq!(
+        sent,
+        [
+            InputPart::Text {
+                text: "[corra] Reminder: and the deploy".into()
+            },
+            InputPart::Text {
+                text: "[corra] Reminder: look at the logs".into()
+            }
+        ]
+    );
 }
 
 #[tokio::test]
