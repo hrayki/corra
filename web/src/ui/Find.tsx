@@ -250,6 +250,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     setOpen(false)
     setResult(null)
     setIndex(-1)
+    setFindTarget(null)
     clear()
   }
 

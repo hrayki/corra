@@ -1,4 +1,4 @@
-import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import Check from 'lucide-solid/icons/check'
 import RotateCcw from 'lucide-solid/icons/rotate-ccw'
@@ -269,10 +269,11 @@ const liftedIn = (es: Entry[], live: boolean) =>
 function Fold(props: { thread: string; label: string; steps: number; entries: Entry[]; render: (e: Entry) => JSX.Element }) {
   const [open, setOpen] = createSignal(false)
   const lifted = createMemo(() => liftedIn(props.entries, false))
-  createEffect(() => {
-    const t = findTarget()
-    if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
-  })
+  createEffect(
+    on(findTarget, (t) => {
+      if (t && t.thread === props.thread && holds(props.entries, t.item)) setOpen(true)
+    }),
+  )
   return (
     <div>
       <button
