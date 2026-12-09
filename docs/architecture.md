@@ -31,6 +31,14 @@
 
 The harnesses and sandboxes corra supports, and what's particular to each, are in [providers.md](providers.md).
 
+## Inside the hub
+
+`ws.rs` only carries messages over the app's and the runners' WebSockets. `calls.rs` routes each app call, and each tool
+call a runner makes, to a method of the hub, which keeps its state private behind those methods; nothing inside the hub
+calls back into `calls.rs`. A machine's status moves only along its lifecycle (`machine_states_before` in `db.rs`), and
+how an event moves a thread's status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders,
+the machine sweep, compaction, housekeeping) runs as its own task, so a slow one holds up none of the others.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its
