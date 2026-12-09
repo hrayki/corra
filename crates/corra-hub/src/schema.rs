@@ -679,7 +679,7 @@ CREATE TABLE new_machines (
 INSERT INTO new_machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at,
     last_seen, install_id, sleep_ref, kind)
   SELECT id, name, provider, status, CASE WHEN project IN (SELECT id FROM projects) THEN project END, size, info,
-    token_hash, provider_ref, created_at, last_seen, install_id, sleep_ref, kind
+    token_hash, CASE WHEN status != 'destroyed' THEN provider_ref END, created_at, last_seen, install_id, sleep_ref, kind
   FROM machines;
 UPDATE new_machines SET
   awake_since = CASE WHEN status NOT IN ('asleep', 'destroyed')

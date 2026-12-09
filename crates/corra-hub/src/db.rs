@@ -619,7 +619,7 @@ impl Db {
     pub fn retire_machine(&self, id: MachineId, token_hash: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE machines SET status = ?2, last_seen = ?3, token_hash = ?4, sleep_ref = NULL, awake_since = NULL, starting_since = NULL, fresh_for = NULL, expires_at = NULL WHERE id = ?1",
+                "UPDATE machines SET status = ?2, last_seen = ?3, token_hash = ?4, provider_ref = NULL, sleep_ref = NULL, awake_since = NULL, starting_since = NULL, fresh_for = NULL, expires_at = NULL WHERE id = ?1",
                 params![
                     id.to_string(),
                     MachineStatus::Destroyed.as_str(),

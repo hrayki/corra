@@ -319,7 +319,11 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
     assert!(!m.ephemeral && hub.ephemeral_info(cloud.id).is_none());
     assert_eq!(hub.db.machine_sleep_ref(cloud.id).unwrap(), None);
     assert_eq!(hub.db.machine_since(cloud.id).unwrap().awake, None);
+    assert_eq!(hub.db.machine_provider_ref(cloud.id).unwrap(), None);
     assert!(hub.auth_machine_token(&token).unwrap().is_none());
+    let again = corra_hub::lifecycle::delete_machine(&hub, cloud.id).await;
+    assert!(again.is_err(), "deleted a removed machine again");
+    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-cloud"]);
 
     let token = corra_hub::hub::new_token("cm");
     let laptop = hub

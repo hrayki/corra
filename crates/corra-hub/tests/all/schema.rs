@@ -1056,12 +1056,21 @@ fn the_tables_rewritten_in_place_are_checked_first() {
     assert_eq!(ok, "ok");
 }
 
+fn old_cloud_machine(c: &rusqlite::Connection, name: &str, status: &str) -> MachineId {
+    let id = new_id();
+    c.execute(
+        "INSERT INTO machines (id, name, provider, status, size, token_hash, provider_ref, created_at, last_seen) VALUES (?1, ?2, 'modal', ?3, '4x8', 'fixture-token-hash-' || ?2, 'sb-' || ?2, 1764000000000, 1764000009000)",
+        rusqlite::params![id.to_string(), name, status],
+    )
+    .unwrap();
+    id
+}
+
 #[tokio::test]
 async fn machine_and_project_records_move_into_their_rows() {
     let dir = fixture_of("corra-v21.db");
     let path = dir.path().join("corra.db");
-    let busy = new_id();
-    let (laptop, sleeper, project, lead) = {
+    let (busy, gone, laptop, sleeper, project, lead) = {
         let c = rusqlite::Connection::open(&path).unwrap();
         let id = |sql: &str| -> uuid::Uuid {
             c.query_row(sql, [], |r| r.get::<_, String>(0))
@@ -1069,11 +1078,8 @@ async fn machine_and_project_records_move_into_their_rows() {
                 .parse()
                 .unwrap()
         };
-        c.execute(
-            "INSERT INTO machines (id, name, provider, status, size, token_hash, provider_ref, created_at, last_seen) VALUES (?1, 'busy', 'modal', 'offline', '4x8', 'fixture-token-hash-busy', 'sb-busy', 1764000000000, 1764000009000)",
-            [busy.to_string()],
-        )
-        .unwrap();
+        let busy = old_cloud_machine(&c, "busy", "offline");
+        let gone = old_cloud_machine(&c, "gone", "destroyed");
         let laptop = id("SELECT id FROM machines WHERE name = 'laptop'");
         let sleeper = id("SELECT id FROM machines WHERE name = 'sleeper'");
         let project = id("SELECT id FROM projects WHERE name = 'fixture'");
@@ -1114,7 +1120,7 @@ async fn machine_and_project_records_move_into_their_rows() {
             )
             .unwrap();
         }
-        (laptop, sleeper, project, lead)
+        (busy, gone, laptop, sleeper, project, lead)
     };
 
     let hub = migrate(dir.path());
@@ -1132,6 +1138,11 @@ async fn machine_and_project_records_move_into_their_rows() {
         hub.db.machine_since(busy).unwrap().awake,
         Some(1_764_000_005_000),
         "a machine the old hub marked offline as it stopped stays awake since it woke"
+    );
+    assert_eq!(hub.db.machine_provider_ref(gone).unwrap(), None);
+    assert_eq!(
+        hub.db.machine_provider_ref(busy).unwrap().as_deref(),
+        Some("sb-busy")
     );
     assert!(hub.db.project(project).unwrap().unwrap().personal);
     assert_eq!(hub.ensure_personal_project(laptop).unwrap().id, project);

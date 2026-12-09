@@ -531,6 +531,9 @@ pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
         .db
         .machine(machine)?
         .ok_or_else(|| anyhow!("no such machine"))?;
+    if m.status == MachineStatus::Destroyed {
+        anyhow::bail!("{} is already removed", m.name);
+    }
     if hub
         .providers
         .get(&m.provider)
