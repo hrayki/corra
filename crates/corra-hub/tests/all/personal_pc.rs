@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use corra_hub::calls::exec_call;
-use corra_hub::hub::{HubRef, NewProject, RunnerConn};
+use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::app::AppCall;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
@@ -14,15 +14,7 @@ fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<H
     hub.db
         .set_machine_status(machine, MachineStatus::Connected)
         .unwrap();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: HashSet::new(),
-            prepared: HashSet::new(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, HashSet::new());
     rx
 }
 

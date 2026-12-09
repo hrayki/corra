@@ -1,5 +1,5 @@
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -69,15 +69,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
     hub.db.insert_thread(&thread).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default());
 
     let client = reqwest::Client::new();
     let up_url = format!("{base}/upload/{}?name=report.pdf", thread.id);

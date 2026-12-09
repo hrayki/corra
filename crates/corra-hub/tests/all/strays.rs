@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use corra_hub::hub::{HubRef, RunnerConn};
+use corra_hub::hub::HubRef;
 use corra_proto::*;
 
 fn text(s: &str) -> Vec<InputPart> {
@@ -55,15 +55,7 @@ fn connect(
     live: &[ThreadId],
 ) -> tokio::sync::mpsc::UnboundedReceiver<corra_proto::runner::HubMsg> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: live.iter().copied().collect(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, live.iter().copied().collect());
     rx
 }
 

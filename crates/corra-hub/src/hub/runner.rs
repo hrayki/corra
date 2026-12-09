@@ -1,11 +1,14 @@
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::runner::{HubMsg, RunnerRequest, RunningThread};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest, RunningThread, WaitingCall};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use super::requests::RequestId;
 use super::{Hub, Outbound};
@@ -26,10 +29,6 @@ pub struct LocalThreadSync {
 }
 
 impl Hub {
-    pub fn runner_connected(&self, machine: MachineId) -> bool {
-        self.runners.lock().unwrap().contains_key(&machine)
-    }
-
     pub fn sync_local_thread(&self, machine: MachineId, s: LocalThreadSync) -> Result<i64> {
         let m = self
             .db
@@ -92,12 +91,10 @@ impl Hub {
 
     pub(crate) fn send_runner(&self, machine: MachineId, msg: HubMsg) -> Result<()> {
         let runners = self.runners.lock().unwrap();
-        let conn = runners
+        runners
             .get(&machine)
-            .ok_or_else(|| anyhow!("machine is not connected"))?;
-        conn.tx
+            .ok_or_else(|| anyhow!("machine is not connected"))?
             .send(msg)
-            .map_err(|_| anyhow!("machine connection closed"))
     }
 
     pub async fn runner_request(&self, machine: MachineId, body: RunnerRequest) -> Result<Value> {
@@ -789,12 +786,7 @@ impl Hub {
     }
 
     pub async fn stop_session(&self, machine: MachineId, thread: ThreadId) {
-        let was_live = self
-            .runners
-            .lock()
-            .unwrap()
-            .get_mut(&machine)
-            .map(|c| c.live.remove(&thread));
+        let was_live = self.no_longer_live(machine, thread);
         if was_live.is_none() {
             return;
         }
@@ -809,13 +801,7 @@ impl Hub {
 
     pub fn stop_live(&self, t: &Thread) {
         if let Some(m) = t.machine {
-            let live = self
-                .runners
-                .lock()
-                .unwrap()
-                .get_mut(&m)
-                .map(|c| c.live.remove(&t.id))
-                .unwrap_or(false);
+            let live = self.no_longer_live(m, t.id).unwrap_or(false);
             if live {
                 let _ = self.send_runner(m, HubMsg::Stop { thread: t.id });
             }
@@ -829,5 +815,387 @@ fn working_message(thread: ThreadId, b: &super::Background) -> HubToApp {
         agents: b.agents,
         commands: b.commands,
         since: b.since,
+    }
+}
+
+pub struct RunnerConn {
+    tx: mpsc::UnboundedSender<HubMsg>,
+    live: HashSet<ThreadId>,
+    prepared: HashSet<ProjectId>,
+    conn_id: u64,
+    ready: bool,
+}
+
+impl RunnerConn {
+    pub(super) fn send(&self, msg: HubMsg) -> Result<()> {
+        self.tx
+            .send(msg)
+            .map_err(|_| anyhow!("machine connection closed"))
+    }
+
+    fn open(&self) -> bool {
+        !self.tx.is_closed()
+    }
+}
+
+impl Hub {
+    pub fn runner_connected(&self, machine: MachineId) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.ready)
+    }
+
+    pub fn runner_attached(&self, machine: MachineId) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(RunnerConn::open)
+    }
+
+    pub fn attach_runner(
+        &self,
+        machine: MachineId,
+        tx: mpsc::UnboundedSender<HubMsg>,
+        live: HashSet<ThreadId>,
+    ) -> u64 {
+        let conn_id = self.next_id();
+        self.runners.lock().unwrap().insert(
+            machine,
+            RunnerConn {
+                tx,
+                live,
+                prepared: HashSet::new(),
+                conn_id,
+                ready: true,
+            },
+        );
+        conn_id
+    }
+
+    pub fn mark_prepared(&self, machine: MachineId, project: ProjectId) {
+        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
+            c.prepared.insert(project);
+        }
+    }
+
+    pub(super) fn prepared(&self, machine: MachineId, project: ProjectId) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.prepared.contains(&project))
+    }
+
+    pub(super) fn forget_prepared(&self, machine: MachineId) {
+        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
+            c.prepared.clear();
+        }
+    }
+
+    pub(super) fn now_live(&self, machine: MachineId, thread: ThreadId) {
+        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
+            c.live.insert(thread);
+        }
+    }
+
+    pub(super) fn live_on(&self, machine: MachineId, thread: ThreadId) -> Option<bool> {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .map(|c| c.live.contains(&thread))
+    }
+
+    pub(super) fn no_longer_live(&self, machine: MachineId, thread: ThreadId) -> Option<bool> {
+        self.runners
+            .lock()
+            .unwrap()
+            .get_mut(&machine)
+            .map(|c| c.live.remove(&thread))
+    }
+
+    pub fn detach_runner(&self, machine: MachineId) {
+        self.runners.lock().unwrap().remove(&machine);
+    }
+
+    fn claim_runner(
+        &self,
+        machine: MachineId,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+    ) -> bool {
+        let mut runners = self.runners.lock().unwrap();
+        if runners.get(&machine).is_some_and(RunnerConn::open) {
+            return false;
+        }
+        runners.insert(
+            machine,
+            RunnerConn {
+                tx: tx.clone(),
+                live: HashSet::new(),
+                prepared: HashSet::new(),
+                conn_id,
+                ready: false,
+            },
+        );
+        true
+    }
+
+    fn owns(&self, machine: MachineId, thread: ThreadId) -> bool {
+        matches!(self.db.thread(thread), Ok(Some(t)) if t.machine == Some(machine))
+    }
+
+    pub fn runner_hello(
+        self: &Arc<Self>,
+        machine: MachineId,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        hello: RunnerMsg,
+    ) -> Result<()> {
+        let RunnerMsg::Hello {
+            protocol,
+            info,
+            threads,
+            waiting,
+        } = hello
+        else {
+            bail!("expected hello");
+        };
+        if protocol != PROTOCOL_VERSION {
+            bail!("runner speaks protocol {protocol}, hub {PROTOCOL_VERSION}");
+        }
+        if !self.claim_runner(machine, conn_id, tx) {
+            bail!("this machine is already connected");
+        }
+        let welcomed = self.welcome(machine, conn_id, tx, info, threads, waiting);
+        if welcomed.is_err() {
+            self.release_runner(machine, conn_id);
+        }
+        welcomed
+    }
+
+    fn welcome(
+        self: &Arc<Self>,
+        machine: MachineId,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        info: MachineInfo,
+        threads: Vec<RunningThread>,
+        waiting: Vec<WaitingCall>,
+    ) -> Result<()> {
+        if !self.db.set_machine_connected(machine)? {
+            bail!("the machine was removed");
+        }
+        self.db.set_machine_info(machine, &info)?;
+        let threads: Vec<_> = threads
+            .into_iter()
+            .filter(|t| self.owns(machine, t.thread))
+            .collect();
+        let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
+        let mut acks = vec![];
+        for t in &threads {
+            acks.push((t.thread, self.db.runner_seq(t.thread)?));
+        }
+        for t in self.db.threads_on_machine(machine)? {
+            if live.contains(&t.id) {
+                continue;
+            }
+            self.background_gone(t.id);
+            if matches!(
+                t.status,
+                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+            ) && !self.start_pending(&t)?
+            {
+                self.hub_notice(
+                    t.id,
+                    NoticeLevel::Warning,
+                    "The machine restarted; the agent stopped mid-turn.",
+                );
+                if !self.close_open_turn(t.id)? {
+                    self.tell_follower_text(t.id, "stopped mid-turn because its machine restarted");
+                }
+                self.set_thread_status(t.id, ThreadStatus::Idle)?;
+            }
+        }
+        self.restore_background(&threads);
+        self.resume_calls(machine, waiting, tx)?;
+        tx.send(HubMsg::Welcome {
+            machine,
+            acks,
+            runner: crate::files::runner_build(),
+            git_token: self.git_token(machine),
+            managed: self.makes_machine(machine),
+        })
+        .map_err(|_| anyhow!("the runner went away before it was welcomed"))?;
+        if let Some(c) = self
+            .runners
+            .lock()
+            .unwrap()
+            .get_mut(&machine)
+            .filter(|c| c.conn_id == conn_id)
+        {
+            c.live = live;
+            c.ready = true;
+        }
+        self.runner_up.notify_waiters();
+        self.redeliver_to(machine);
+        self.touch_machine(machine);
+        self.publish_machine(machine);
+        Ok(())
+    }
+
+    fn release_runner(&self, machine: MachineId, conn_id: u64) -> bool {
+        let mut runners = self.runners.lock().unwrap();
+        if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
+            runners.remove(&machine);
+            return true;
+        }
+        false
+    }
+
+    pub fn runner_gone(&self, machine: MachineId, conn_id: u64) {
+        self.release_runner(machine, conn_id);
+        if self.runner_connected(machine) {
+            return;
+        }
+        let offline = match self.db.machine(machine) {
+            Ok(Some(m)) if m.status == MachineStatus::Connected => {
+                self.db.set_machine_status(machine, MachineStatus::Offline)
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = offline {
+            tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}");
+        }
+        self.publish_machine(machine);
+    }
+
+    pub fn from_runner(
+        self: &Arc<Self>,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        msg: RunnerMsg,
+    ) -> Result<()> {
+        match msg {
+            RunnerMsg::Hello { .. } => {}
+            RunnerMsg::SyncLocalThread {
+                thread,
+                title,
+                agent,
+                cwd,
+                settings,
+                session_id,
+                created_at,
+                updated_at,
+            } => {
+                let sync = LocalThreadSync {
+                    thread,
+                    title,
+                    agent,
+                    cwd,
+                    settings,
+                    session_id,
+                    created_at,
+                    updated_at,
+                };
+                match self.sync_local_thread(machine, sync) {
+                    Ok(seq) => tell(tx, HubMsg::Ack { thread, seq }),
+                    Err(e) => tracing::warn!(%machine, %thread, "local thread sync refused: {e:#}"),
+                }
+            }
+            RunnerMsg::Event {
+                thread,
+                seq,
+                ts,
+                event,
+            } if self.owns(machine, thread) => {
+                self.append(thread, Some(seq), ts, event)?;
+                tell(tx, HubMsg::Ack { thread, seq });
+            }
+            RunnerMsg::Delta {
+                thread,
+                turn,
+                item,
+                parent,
+                delta,
+            } if self.owns(machine, thread) => {
+                let delta = LiveDelta {
+                    thread,
+                    turn,
+                    item,
+                    parent,
+                    delta,
+                };
+                self.publish(Outbound::Thread(thread, HubToApp::Delta { delta }));
+            }
+            RunnerMsg::ThreadStatus { thread, status } if self.owns(machine, thread) => {
+                self.runner_status(thread, status)?;
+            }
+            RunnerMsg::Status { thread, status } if self.owns(machine, thread) => {
+                self.set_live_status(thread, status);
+            }
+            RunnerMsg::Event { .. }
+            | RunnerMsg::Delta { .. }
+            | RunnerMsg::ThreadStatus { .. }
+            | RunnerMsg::Status { .. } => {}
+            RunnerMsg::Agents { agents } => self.runner_agents(machine, agents)?,
+            RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data),
+            RunnerMsg::TermExit { term } => self.term_exit(machine, term),
+            RunnerMsg::Took { delivery } => self.took(&delivery),
+            RunnerMsg::ThreadEnded { thread, error } => {
+                self.no_longer_live(machine, thread);
+                if self.owns(machine, thread) {
+                    let status = match error {
+                        Some(_) => ThreadStatus::Error,
+                        None => ThreadStatus::Idle,
+                    };
+                    self.runner_status(thread, status)?;
+                }
+            }
+            RunnerMsg::Reply { id, ok, err } => {
+                let answer = match err {
+                    Some(e) => Err(e),
+                    None => Ok(ok.unwrap_or(Value::Null)),
+                };
+                self.resolve_pending(machine, id, answer);
+            }
+            RunnerMsg::AgentUsage { .. } | RunnerMsg::Call { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn term_output(&self, machine: MachineId, term: String, data: String) {
+        let owner = self.terms.lock().unwrap().get(&term).copied();
+        if let Some((thread, m)) = owner
+            && m == machine
+        {
+            self.touch_machine(machine);
+            self.publish(Outbound::Thread(
+                thread,
+                HubToApp::TermOutput { thread, term, data },
+            ));
+        }
+    }
+
+    fn term_exit(&self, machine: MachineId, term: String) {
+        let owner = self.terms.lock().unwrap().remove(&term);
+        if let Some((thread, m)) = owner
+            && m == machine
+        {
+            self.publish(Outbound::Thread(
+                thread,
+                HubToApp::TermExit { thread, term },
+            ));
+        }
+    }
+}
+
+pub(crate) fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
+    if tx.send(msg).is_err() {
+        tracing::debug!("a runner went away before the hub's answer reached it");
     }
 }

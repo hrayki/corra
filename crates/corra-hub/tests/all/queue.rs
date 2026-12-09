@@ -142,7 +142,6 @@ async fn a_failed_turn_holds_the_queue_until_a_turn_completes() {
 
 #[tokio::test]
 async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
-    use corra_hub::hub::RunnerConn;
     use corra_proto::runner::HubMsg;
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
@@ -151,15 +150,7 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     t.machine = Some(machine);
     hub.db.update_thread(&t).unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, Default::default());
 
     turn(&hub, thread, "a", None);
     hub.send(thread, text("first"), None, true).await.unwrap();

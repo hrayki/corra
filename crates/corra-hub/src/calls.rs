@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use corra_proto::app::AppCall;
-use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -11,6 +11,68 @@ use std::future::ready;
 use crate::hub::HubRef;
 
 const EARLIER_TURNS: i64 = 6;
+
+pub fn from_runner(
+    hub: &HubRef,
+    machine: MachineId,
+    tx: &tokio::sync::mpsc::UnboundedSender<HubMsg>,
+    msg: RunnerMsg,
+) -> Result<()> {
+    match msg {
+        RunnerMsg::AgentUsage { usage } => {
+            crate::usage::ingest_usage(hub, usage);
+            Ok(())
+        }
+        RunnerMsg::Call {
+            id,
+            thread,
+            turn,
+            action,
+            input,
+        } => {
+            if !hub.machine_of(thread).is_some_and(|m| m == machine) {
+                crate::hub::tell(
+                    tx,
+                    HubMsg::CallResult {
+                        id,
+                        ok: None,
+                        err: Some("not your thread".into()),
+                    },
+                );
+                return Ok(());
+            }
+            let hub = hub.clone();
+            let route = crate::hub::CallRoute::new(machine, id, tx.clone());
+            tokio::spawn(async move {
+                let r = crate::tools::call_routed(
+                    &hub,
+                    machine,
+                    Some(&route),
+                    thread,
+                    &turn,
+                    &action,
+                    input,
+                )
+                .await;
+                route.reply(r);
+                hub.forget_route(&route);
+            });
+            Ok(())
+        }
+        msg @ (RunnerMsg::Hello { .. }
+        | RunnerMsg::SyncLocalThread { .. }
+        | RunnerMsg::Event { .. }
+        | RunnerMsg::Delta { .. }
+        | RunnerMsg::ThreadStatus { .. }
+        | RunnerMsg::Status { .. }
+        | RunnerMsg::Agents { .. }
+        | RunnerMsg::TermOutput { .. }
+        | RunnerMsg::TermExit { .. }
+        | RunnerMsg::Took { .. }
+        | RunnerMsg::ThreadEnded { .. }
+        | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg),
+    }
+}
 
 fn value<T: serde::Serialize>(v: T) -> Result<Value> {
     Ok(serde_json::to_value(v)?)
@@ -537,7 +599,7 @@ async fn import_session(hub: &HubRef, call: AppCall) -> Result<Value> {
     else {
         return Err(misrouted());
     };
-    Ok(crate::import::session(hub, machine, &session, project).await?)
+    crate::import::session(hub, machine, &session, project).await
 }
 
 async fn update_machine(hub: &HubRef, call: AppCall) -> Result<Value> {

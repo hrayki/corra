@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{HubRef, NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest, RunningThread, WaitingCall};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -165,15 +165,7 @@ async fn an_approval_left_open_while_the_runner_reported_running_is_closed_too()
 
     let machine = new_id();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, Default::default());
     let mut t = hub.db.thread(thread).unwrap().unwrap();
     t.machine = Some(machine);
     hub.db.update_thread(&t).unwrap();

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{HubRef, RunnerConn};
+use corra_hub::hub::HubRef;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::json;
@@ -48,15 +48,7 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
     )
     .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        m.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(m.id, tx, Default::default());
     (p.id, m.id, rx)
 }
 

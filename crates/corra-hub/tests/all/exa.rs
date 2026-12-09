@@ -190,7 +190,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     })
     .unwrap();
     let hub = built.state.hub.clone();
-    *hub.exa_url.lock().unwrap() = format!("http://{addr}/mcp");
+    hub.set_exa_url(format!("http://{addr}/mcp"));
 
     let machine = hub
         .db
@@ -361,8 +361,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     let _refetched = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 2);
 
-    hub.secrets.delete(corra_hub::exa::SECRET_NAME).unwrap();
-    hub.exa.invalidate();
+    hub.delete_credential(corra_hub::exa::SECRET_NAME).unwrap();
     let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
     assert!(
         !defs_after_delete

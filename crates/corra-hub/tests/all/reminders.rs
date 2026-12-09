@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::app::AppCall;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
@@ -41,15 +41,8 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         })
         .unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: [project.id].into_iter().collect(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default());
+    hub.mark_prepared(machine.id, project.id);
     let thread = Thread {
         id: new_id(),
         project: project.id,
@@ -293,15 +286,8 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         })
         .unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: [project.id].into_iter().collect(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default());
+    hub.mark_prepared(machine.id, project.id);
     let thread = Thread {
         id: new_id(),
         project: project.id,

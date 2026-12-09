@@ -363,7 +363,7 @@ pub fn defs_for(hub: &HubRef, _project: &Project, machine: MachineId) -> Vec<Too
 
 pub async fn defs_for_async(hub: &HubRef, project: &Project, machine: MachineId) -> Vec<ToolDef> {
     let mut defs = defs_for(hub, project, machine);
-    defs.extend(crate::exa::defs(hub).await);
+    defs.extend(hub.exa_tools().await);
     defs
 }
 
@@ -403,7 +403,7 @@ pub async fn call_routed(
         .project(t.project)?
         .ok_or_else(|| anyhow!("no such project"))?;
     if let Some(exa_tool) = action.strip_prefix("exa.") {
-        return crate::exa::call(hub, exa_tool, input).await;
+        return hub.exa_call(exa_tool, input).await;
     }
     if !TOOL_ACTIONS.contains(&action) {
         bail!("unknown tool {action}");

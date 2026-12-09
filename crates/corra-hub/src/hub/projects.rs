@@ -472,9 +472,7 @@ impl Hub {
         self.compact_woke.lock().unwrap().remove(&m);
         self.touch_machine(m);
         let log = crate::kit::prepare_with(self, &p, m, true).await?;
-        if let Some(c) = self.runners.lock().unwrap().get_mut(&m) {
-            c.prepared.insert(p.id);
-        }
+        self.mark_prepared(m, p.id);
         Ok(log)
     }
 

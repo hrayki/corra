@@ -91,3 +91,48 @@ async fn writes_wait_while_the_backup_process_holds_the_write_lock() {
         Some(&b"c"[..])
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_runners_with_one_token_never_both_connect() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let m = hub
+        .db
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: EXISTING_PROVIDER.into(),
+            token_hash: "h".into(),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .unwrap();
+    let hello = || corra_proto::runner::RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo::default(),
+        threads: vec![],
+        waiting: vec![],
+    };
+    let tries: Vec<_> = (0..8)
+        .map(|i| {
+            let hub = hub.clone();
+            let hello = hello();
+            tokio::task::spawn_blocking(move || {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                let ok = hub.runner_hello(m.id, 100 + i, &tx, hello).is_ok();
+                (ok, tx, rx)
+            })
+        })
+        .collect();
+    let mut connected = 0;
+    let mut keep = vec![];
+    for t in tries {
+        let (ok, tx, rx) = t.await.unwrap();
+        connected += usize::from(ok);
+        keep.push((tx, rx));
+    }
+    assert_eq!(connected, 1);
+    assert!(hub.runner_connected(m.id));
+}

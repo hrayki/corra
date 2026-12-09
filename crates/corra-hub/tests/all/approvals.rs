@@ -1,4 +1,4 @@
-use corra_hub::hub::{HubRef, RunnerConn};
+use corra_hub::hub::HubRef;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -47,15 +47,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
 
 fn connect(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, Default::default());
     rx
 }
 
@@ -121,7 +113,7 @@ async fn an_answer_goes_once_and_only_to_a_request_still_waiting() {
     assert_eq!(late.to_string(), "That request is no longer waiting.");
     assert_eq!(forwarded(&mut runner), 0);
 
-    hub.runners.lock().unwrap().remove(&machine);
+    hub.detach_runner(machine);
     ask(&hub, thread, "perm-3");
     assert!(hub.respond(thread, "perm-3".into(), allow()).is_err());
     let mut runner = connect(&hub, machine);

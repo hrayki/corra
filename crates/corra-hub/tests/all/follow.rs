@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -83,15 +83,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
             })
             .unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
-        hub.runners.lock().unwrap().insert(
-            m.id,
-            RunnerConn {
-                tx,
-                live: Default::default(),
-                prepared: Default::default(),
-                conn_id: 1,
-            },
-        );
+        hub.attach_runner(m.id, tx, Default::default());
         (m, rx)
     };
 
@@ -115,19 +107,8 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
             ..Default::default()
         })
         .unwrap();
-    {
-        let mut runners = hub.runners.lock().unwrap();
-        runners
-            .get_mut(&m_mgr.id)
-            .unwrap()
-            .prepared
-            .insert(mgr_proj.id);
-        runners
-            .get_mut(&m_work.id)
-            .unwrap()
-            .prepared
-            .insert(work_proj.id);
-    }
+    hub.mark_prepared(m_mgr.id, mgr_proj.id);
+    hub.mark_prepared(m_work.id, work_proj.id);
 
     let manager = make_thread(mgr_proj.id, m_mgr.id, "manager");
     let worker = make_thread(work_proj.id, m_work.id, "build task");

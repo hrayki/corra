@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{HubRef, NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -38,15 +38,7 @@ fn setup() -> Setup {
         })
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        m.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(m.id, tx, Default::default());
     let p = hub
         .create_project(NewProject {
             name: "app".into(),
@@ -55,13 +47,7 @@ fn setup() -> Setup {
             ..Default::default()
         })
         .unwrap();
-    hub.runners
-        .lock()
-        .unwrap()
-        .get_mut(&m.id)
-        .unwrap()
-        .prepared
-        .insert(p.id);
+    hub.mark_prepared(m.id, p.id);
     let coordinator = Thread {
         id: new_id(),
         project: p.id,
@@ -815,7 +801,7 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     .await
     .unwrap();
     let api = thread_of(&out, "api");
-    s.hub.runners.lock().unwrap().remove(&s.machine);
+    s.hub.detach_runner(s.machine);
     let mut lead = s.hub.db.thread(s.coordinator.id).unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
     s.hub.db.update_thread(&lead).unwrap();
@@ -953,15 +939,7 @@ fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::Unbounded
     .state
     .hub;
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 2,
-        },
-    );
+    hub.attach_runner(machine, tx, Default::default());
     (hub, rx)
 }
 

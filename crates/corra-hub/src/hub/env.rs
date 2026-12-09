@@ -90,6 +90,38 @@ impl Hub {
             .collect())
     }
 
+    fn exa_key(&self) -> Result<Option<String>> {
+        Ok(self
+            .secrets
+            .get(crate::exa::SECRET_NAME)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
+    pub async fn exa_tools(&self) -> Vec<ToolDef> {
+        match self.exa_key() {
+            Ok(Some(key)) => self.exa.defs(&self.http, key).await,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::warn!("couldn't read {}: {e:#}", crate::exa::SECRET_NAME);
+                Vec::new()
+            }
+        }
+    }
+
+    pub async fn exa_call(
+        &self,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let key = self.exa_key()?;
+        self.exa.call(&self.http, key, tool, input).await
+    }
+
+    pub fn set_exa_url(&self, url: String) {
+        self.exa.set_url(url);
+    }
+
     fn credential_changed(&self, name: &str) {
         if name == "claude.token" {
             self.usage.reset(AgentKind::Claude);

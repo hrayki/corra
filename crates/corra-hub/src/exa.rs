@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::ToolDef;
 use serde_json::{Value, json};
 
-use crate::hub::{HubRef, hash_token};
+use crate::hub::hash_token;
 
 pub const DEFAULT_MCP_URL: &str =
     "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_run";
@@ -22,23 +22,20 @@ struct CachedTools {
     defs: Vec<ToolDef>,
 }
 
-#[derive(Default)]
-pub struct ExaCache {
-    inner: Mutex<Option<CachedTools>>,
+pub struct Exa {
+    url: Mutex<String>,
+    tools: Mutex<Option<CachedTools>>,
 }
 
-impl ExaCache {
-    pub fn invalidate(&self) {
-        *self.inner.lock().unwrap() = None;
+impl Default for Exa {
+    fn default() -> Exa {
+        Exa {
+            url: Mutex::new(
+                std::env::var("CORRA_EXA_MCP_URL").unwrap_or_else(|_| DEFAULT_MCP_URL.to_string()),
+            ),
+            tools: Mutex::new(None),
+        }
     }
-}
-
-fn api_key(hub: &HubRef) -> Result<Option<String>> {
-    Ok(hub
-        .secrets
-        .get(SECRET_NAME)?
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty()))
 }
 
 fn valid_tool_name(name: &str) -> bool {
@@ -190,44 +187,6 @@ fn parse_tool_defs(result: &Value) -> Vec<ToolDef> {
         .collect()
 }
 
-pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
-    let key = match api_key(hub) {
-        Ok(Some(k)) => k,
-        Ok(None) => return Vec::new(),
-        Err(e) => {
-            tracing::warn!("couldn't read {SECRET_NAME}: {e:#}");
-            return Vec::new();
-        }
-    };
-    let key_hash = hash_token(&key);
-    let url = hub.exa_url.lock().unwrap().clone();
-    if let Some(cached) = hub.exa.inner.lock().unwrap().as_ref()
-        && cached.fetched.elapsed() < TOOLS_CACHE_TTL
-        && cached.key_hash == key_hash
-        && cached.url == url
-    {
-        return cached.defs.clone();
-    }
-    match post_rpc(&hub.http, &url, &key, "tools/list", json!({}), LIST_TIMEOUT).await {
-        Ok(result) => {
-            let defs = parse_tool_defs(&result);
-            if !defs.is_empty() {
-                *hub.exa.inner.lock().unwrap() = Some(CachedTools {
-                    fetched: Instant::now(),
-                    key_hash,
-                    url,
-                    defs: defs.clone(),
-                });
-            }
-            defs
-        }
-        Err(e) => {
-            tracing::warn!("couldn't fetch Exa MCP tools: {e:#}");
-            Vec::new()
-        }
-    }
-}
-
 fn extract_call_text(result: &Value) -> String {
     if let Some(items) = result["content"].as_array() {
         let parts: Vec<String> = items
@@ -250,26 +209,73 @@ fn extract_call_text(result: &Value) -> String {
     }
 }
 
-pub async fn call(hub: &HubRef, tool: &str, input: Value) -> Result<Value> {
-    if !valid_tool_name(tool) {
-        bail!("unknown Exa tool {tool}");
+impl Exa {
+    pub fn invalidate(&self) {
+        *self.tools.lock().unwrap() = None;
     }
-    let key = api_key(hub)?
-        .ok_or_else(|| anyhow!("the hub has no Exa API key yet; add {SECRET_NAME} in Settings"))?;
-    let url = hub.exa_url.lock().unwrap().clone();
-    let args = if input.is_null() { json!({}) } else { input };
-    let result = post_rpc(
-        &hub.http,
-        &url,
-        &key,
-        "tools/call",
-        json!({ "name": tool, "arguments": args }),
-        CALL_TIMEOUT,
-    )
-    .await?;
-    let text = extract_call_text(&result);
-    if result["isError"].as_bool() == Some(true) {
-        bail!("{text}");
+
+    pub fn set_url(&self, url: String) {
+        *self.url.lock().unwrap() = url;
     }
-    Ok(Value::String(text))
+
+    pub async fn defs(&self, http: &reqwest::Client, key: String) -> Vec<ToolDef> {
+        let key_hash = hash_token(&key);
+        let url = self.url.lock().unwrap().clone();
+        if let Some(cached) = self.tools.lock().unwrap().as_ref()
+            && cached.fetched.elapsed() < TOOLS_CACHE_TTL
+            && cached.key_hash == key_hash
+            && cached.url == url
+        {
+            return cached.defs.clone();
+        }
+        match post_rpc(http, &url, &key, "tools/list", json!({}), LIST_TIMEOUT).await {
+            Ok(result) => {
+                let defs = parse_tool_defs(&result);
+                if !defs.is_empty() {
+                    *self.tools.lock().unwrap() = Some(CachedTools {
+                        fetched: Instant::now(),
+                        key_hash,
+                        url,
+                        defs: defs.clone(),
+                    });
+                }
+                defs
+            }
+            Err(e) => {
+                tracing::warn!("couldn't fetch Exa MCP tools: {e:#}");
+                Vec::new()
+            }
+        }
+    }
+
+    pub async fn call(
+        &self,
+        http: &reqwest::Client,
+        key: Option<String>,
+        tool: &str,
+        input: Value,
+    ) -> Result<Value> {
+        if !valid_tool_name(tool) {
+            bail!("unknown Exa tool {tool}");
+        }
+        let key = key.ok_or_else(|| {
+            anyhow!("the hub has no Exa API key yet; add {SECRET_NAME} in Settings")
+        })?;
+        let url = self.url.lock().unwrap().clone();
+        let args = if input.is_null() { json!({}) } else { input };
+        let result = post_rpc(
+            http,
+            &url,
+            &key,
+            "tools/call",
+            json!({ "name": tool, "arguments": args }),
+            CALL_TIMEOUT,
+        )
+        .await?;
+        let text = extract_call_text(&result);
+        if result["isError"].as_bool() == Some(true) {
+            bail!("{text}");
+        }
+        Ok(Value::String(text))
+    }
 }

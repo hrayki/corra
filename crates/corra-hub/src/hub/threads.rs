@@ -281,13 +281,7 @@ impl Hub {
             }
             match t.status {
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting => {
-                    let live = t.machine.and_then(|m| {
-                        self.runners
-                            .lock()
-                            .unwrap()
-                            .get(&m)
-                            .map(|c| c.live.contains(&t.id))
-                    });
+                    let live = t.machine.and_then(|m| self.live_on(m, t.id));
                     let gone = match live {
                         Some(live) => !live,
                         None => t.status == ThreadStatus::Starting,
@@ -862,9 +856,7 @@ impl Hub {
                 delivery,
             },
         )?;
-        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-            c.live.insert(thread);
-        }
+        self.now_live(machine, thread);
         Ok(())
     }
 
@@ -913,17 +905,10 @@ impl Hub {
             return Ok(());
         }
         if !self.machine_prefs(machine).apply_kit {
-            if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-                c.prepared.insert(project);
-            }
+            self.mark_prepared(machine, project);
             return Ok(());
         }
-        let done = self
-            .runners
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .is_some_and(|c| c.prepared.contains(&project));
+        let done = self.prepared(machine, project);
         if done {
             return Ok(());
         }
@@ -932,9 +917,7 @@ impl Hub {
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
         crate::kit::prepare(self, &p, machine).await?;
-        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-            c.prepared.insert(project);
-        }
+        self.mark_prepared(machine, project);
         Ok(())
     }
 
@@ -982,13 +965,7 @@ impl Hub {
         self.db.update_thread(&t)?;
         self.publish_thread(&t);
         if let Some(m) = t.machine {
-            let live = self
-                .runners
-                .lock()
-                .unwrap()
-                .get(&m)
-                .map(|c| c.live.contains(&thread))
-                .unwrap_or(false);
+            let live = self.live_on(m, thread).unwrap_or(false);
             if live {
                 self.send_runner(m, HubMsg::Settings { thread, settings })?;
             }

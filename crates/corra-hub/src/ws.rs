@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::auth::AppState;
-use crate::hub::{HubRef, Outbound, RunnerConn};
+use crate::hub::{HubRef, Outbound};
 
 pub async fn runner_ws(
     State(AppState { hub, .. }): State<AppState>,
@@ -25,13 +25,7 @@ pub async fn runner_ws(
     let Some(machine) = hub.auth_machine_bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if hub
-        .runners
-        .lock()
-        .unwrap()
-        .get(&machine)
-        .is_some_and(|c| !c.tx.is_closed())
-    {
+    if hub.runner_attached(machine) {
         tracing::warn!(%machine, "refused a second connection with a token that's already connected");
         return (StatusCode::CONFLICT, "this machine is already connected").into_response();
     }
@@ -82,81 +76,12 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     let Some(Ok(Message::Text(text))) = first else {
         return Err(anyhow!("expected hello"));
     };
-    let RunnerMsg::Hello {
-        protocol,
-        info,
-        threads,
-        waiting,
-    } = serde_json::from_str(&text)?
-    else {
-        return Err(anyhow!("expected hello"));
-    };
-    if protocol != PROTOCOL_VERSION {
-        return Err(anyhow!(
-            "runner speaks protocol {protocol}, hub {PROTOCOL_VERSION}"
-        ));
-    }
-    if !hub.db.set_machine_connected(machine)? {
+    let hello: RunnerMsg = serde_json::from_str(&text)?;
+    if let Err(e) = hub.runner_hello(machine, conn_id, &tx, hello) {
         writer.abort();
-        return Err(anyhow!("the machine was removed"));
+        return Err(e);
     }
-    hub.db.set_machine_info(machine, &info)?;
-
-    let threads: Vec<_> = threads
-        .into_iter()
-        .filter(|t| owns(&hub, machine, t.thread))
-        .collect();
-    let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
-    let mut acks = vec![];
-    for t in &threads {
-        acks.push((t.thread, hub.db.runner_seq(t.thread)?));
-    }
-    for t in hub.db.threads_on_machine(machine)? {
-        if !live.contains(&t.id) {
-            hub.background_gone(t.id);
-        }
-        if !live.contains(&t.id)
-            && matches!(
-                t.status,
-                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-            )
-            && !hub.start_pending(&t)?
-        {
-            hub.hub_notice(
-                t.id,
-                NoticeLevel::Warning,
-                "The machine restarted; the agent stopped mid-turn.",
-            );
-            if !hub.close_open_turn(t.id)? {
-                hub.tell_follower_text(t.id, "stopped mid-turn because its machine restarted");
-            }
-            hub.set_thread_status(t.id, ThreadStatus::Idle)?;
-        }
-    }
-    hub.restore_background(&threads);
-    hub.resume_calls(machine, waiting, &tx)?;
-    let old = hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx: tx.clone(),
-            live,
-            prepared: HashSet::new(),
-            conn_id,
-        },
-    );
-    drop(old);
-    let _ = tx.send(HubMsg::Welcome {
-        machine,
-        acks,
-        runner: crate::files::runner_build(),
-        git_token: hub.git_token(machine),
-        managed: hub.makes_machine(machine),
-    });
-    hub.runner_up.notify_waiters();
-    hub.redeliver_to(machine);
-    hub.touch_machine(machine);
-    hub.publish_machine(machine);
-    tracing::info!(%machine, host = %info.hostname, "runner connected");
+    tracing::info!(%machine, "runner connected");
 
     let result: Result<()> = async {
         loop {
@@ -189,205 +114,16 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                     continue;
                 }
             };
-            handle_runner_msg(&hub, machine, &tx, msg).await?;
+            crate::calls::from_runner(&hub, machine, &tx, msg)?;
         }
         Ok(())
     }
     .await;
 
-    {
-        let mut runners = hub.runners.lock().unwrap();
-        if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
-            runners.remove(&machine);
-        }
-    }
-    if !hub.runner_connected(machine) {
-        if let Ok(Some(m)) = hub.db.machine(machine)
-            && m.status == MachineStatus::Connected
-        {
-            hub.db.set_machine_status(machine, MachineStatus::Offline)?;
-        }
-        hub.publish_machine(machine);
-    }
+    hub.runner_gone(machine, conn_id);
     writer.abort();
     tracing::info!(%machine, "runner disconnected");
     result
-}
-
-fn owns(hub: &HubRef, machine: MachineId, thread: ThreadId) -> bool {
-    matches!(hub.db.thread(thread), Ok(Some(t)) if t.machine == Some(machine))
-}
-
-async fn handle_runner_msg(
-    hub: &HubRef,
-    machine: MachineId,
-    tx: &mpsc::UnboundedSender<HubMsg>,
-    msg: RunnerMsg,
-) -> Result<()> {
-    match msg {
-        RunnerMsg::Hello { .. } => {}
-        RunnerMsg::SyncLocalThread {
-            thread,
-            title,
-            agent,
-            cwd,
-            settings,
-            session_id,
-            created_at,
-            updated_at,
-        } => {
-            match hub.sync_local_thread(
-                machine,
-                crate::hub::LocalThreadSync {
-                    thread,
-                    title,
-                    agent,
-                    cwd,
-                    settings,
-                    session_id,
-                    created_at,
-                    updated_at,
-                },
-            ) {
-                Ok(seq) => {
-                    let _ = tx.send(HubMsg::Ack { thread, seq });
-                }
-                Err(e) => {
-                    tracing::warn!(%machine, %thread, "local thread sync refused: {e:#}");
-                }
-            }
-        }
-        RunnerMsg::Event {
-            thread,
-            seq,
-            ts,
-            event,
-        } => {
-            if !owns(hub, machine, thread) {
-                return Ok(());
-            }
-            hub.append(thread, Some(seq), ts, event)?;
-            let _ = tx.send(HubMsg::Ack { thread, seq });
-        }
-        RunnerMsg::Delta {
-            thread,
-            turn,
-            item,
-            parent,
-            delta,
-        } => {
-            if !owns(hub, machine, thread) {
-                return Ok(());
-            }
-            hub.publish(Outbound::Thread(
-                thread,
-                HubToApp::Delta {
-                    delta: LiveDelta {
-                        thread,
-                        turn,
-                        item,
-                        parent,
-                        delta,
-                    },
-                },
-            ));
-        }
-        RunnerMsg::ThreadStatus { thread, status } => {
-            if !owns(hub, machine, thread) {
-                return Ok(());
-            }
-            hub.runner_status(thread, status)?;
-        }
-        RunnerMsg::Status { thread, status } => {
-            if owns(hub, machine, thread) {
-                hub.set_live_status(thread, status);
-            }
-        }
-        RunnerMsg::AgentUsage { usage } => {
-            crate::usage::ingest_usage(hub, usage);
-        }
-        RunnerMsg::Agents { agents } => hub.runner_agents(machine, agents)?,
-        RunnerMsg::TermOutput { term, data } => {
-            let owner = hub.terms.lock().unwrap().get(&term).copied();
-            if let Some((thread, m)) = owner
-                && m == machine
-            {
-                hub.touch_machine(machine);
-                hub.publish(Outbound::Thread(
-                    thread,
-                    HubToApp::TermOutput { thread, term, data },
-                ));
-            }
-        }
-        RunnerMsg::TermExit { term } => {
-            let owner = hub.terms.lock().unwrap().remove(&term);
-            if let Some((thread, m)) = owner
-                && m == machine
-            {
-                hub.publish(Outbound::Thread(
-                    thread,
-                    HubToApp::TermExit { thread, term },
-                ));
-            }
-        }
-        RunnerMsg::Took { delivery } => hub.took(&delivery),
-        RunnerMsg::ThreadEnded { thread, error } => {
-            if let Some(c) = hub.runners.lock().unwrap().get_mut(&machine) {
-                c.live.remove(&thread);
-            }
-            if owns(hub, machine, thread) {
-                let status = if error.is_some() {
-                    ThreadStatus::Error
-                } else {
-                    ThreadStatus::Idle
-                };
-                hub.runner_status(thread, status)?;
-            }
-        }
-        RunnerMsg::Reply { id, ok, err } => {
-            hub.resolve_pending(
-                machine,
-                id,
-                match err {
-                    Some(e) => Err(e),
-                    None => Ok(ok.unwrap_or(Value::Null)),
-                },
-            );
-        }
-        RunnerMsg::Call {
-            id,
-            thread,
-            turn,
-            action,
-            input,
-        } => {
-            if !owns(hub, machine, thread) {
-                let _ = tx.send(HubMsg::CallResult {
-                    id,
-                    ok: None,
-                    err: Some("not your thread".into()),
-                });
-                return Ok(());
-            }
-            let hub = hub.clone();
-            let route = crate::hub::CallRoute::new(machine, id, tx.clone());
-            tokio::spawn(async move {
-                let r = crate::tools::call_routed(
-                    &hub,
-                    machine,
-                    Some(&route),
-                    thread,
-                    &turn,
-                    &action,
-                    input,
-                )
-                .await;
-                route.reply(r);
-                hub.forget_route(&route);
-            });
-        }
-    }
-    Ok(())
 }
 
 #[derive(serde::Deserialize)]

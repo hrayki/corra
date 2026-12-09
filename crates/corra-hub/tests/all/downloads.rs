@@ -1,5 +1,5 @@
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::app::AppCall;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
@@ -70,15 +70,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     hub.db.insert_thread(&thread).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default());
 
     let prepared = corra_hub::calls::exec_call(
         &hub,
@@ -206,15 +198,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
     hub.db.insert_thread(&thread).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default());
 
     let hub_bg = hub.clone();
     let runner_task = tokio::spawn(async move {

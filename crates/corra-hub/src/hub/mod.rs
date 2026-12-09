@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use axum::http::HeaderMap;
 use corra_proto::app::HubToApp;
-use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, watch};
 
 pub use approvals::Approval;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
+pub(crate) use runner::tell;
 pub use threads::Cwd;
 
 use crate::db::{Db, MachineAuth, Readable};
@@ -32,13 +32,6 @@ pub enum Outbound {
     Thread(ThreadId, HubToApp),
     Session(String, HubToApp),
     SignedOut(String),
-}
-
-pub struct RunnerConn {
-    pub tx: mpsc::UnboundedSender<HubMsg>,
-    pub live: HashSet<ThreadId>,
-    pub prepared: HashSet<ProjectId>,
-    pub conn_id: u64,
 }
 
 #[derive(Clone)]
@@ -77,7 +70,7 @@ pub struct EphemeralMachine {
 pub struct Hub {
     pub data: std::path::PathBuf,
     pub db: Db,
-    pub runners: Mutex<HashMap<MachineId, RunnerConn>>,
+    runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     pub apps: broadcast::Sender<Arc<Outbound>>,
     pub providers: Providers,
     pub secrets: crate::secrets::Secrets,
@@ -101,8 +94,7 @@ pub struct Hub {
     pub devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
-    pub exa_url: Mutex<String>,
-    pub exa: crate::exa::ExaCache,
+    exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     kit_cache: crate::kit::KitCache,
@@ -210,11 +202,7 @@ impl Hub {
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
-            exa_url: Mutex::new(
-                std::env::var("CORRA_EXA_MCP_URL")
-                    .unwrap_or_else(|_| crate::exa::DEFAULT_MCP_URL.to_string()),
-            ),
-            exa: crate::exa::ExaCache::default(),
+            exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
             kit_cache: crate::kit::KitCache::default(),
@@ -490,8 +478,8 @@ impl Hub {
                 prefs.apply_kit = v;
             }
             self.set_machine_prefs(machine, prefs)?;
-            if kit_changed && let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-                c.prepared.clear();
+            if kit_changed {
+                self.forget_prepared(machine);
             }
         }
         self.publish_machine(machine);

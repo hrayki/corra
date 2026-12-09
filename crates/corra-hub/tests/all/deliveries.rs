@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use corra_hub::hub::{HubRef, RunnerConn};
+use corra_hub::hub::HubRef;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -53,15 +53,7 @@ fn open(dir: &std::path::Path) -> HubRef {
 
 fn connect(hub: &HubRef, machine: MachineId, live: &[ThreadId]) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: live.iter().copied().collect(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, live.iter().copied().collect());
     rx
 }
 
@@ -131,15 +123,7 @@ async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
     hub.set_moved_from(thread, "~/old").unwrap();
     hub.set_resume_at(thread, "msg-1").unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: [thread].into_iter().collect(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, [thread].into_iter().collect());
     let notes = |m: &HubMsg| match m {
         HubMsg::Prompt { spec, delivery, .. } => (
             spec.moved_from.clone(),
@@ -173,15 +157,7 @@ async fn stop_session_awaits_runner_stop_request_without_sleeping() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine) = setup(dir.path());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine,
-        RunnerConn {
-            tx,
-            live: [thread].into_iter().collect(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine, tx, [thread].into_iter().collect());
     let hub2 = hub.clone();
     let responder = tokio::spawn(async move {
         if let Some(HubMsg::Request {

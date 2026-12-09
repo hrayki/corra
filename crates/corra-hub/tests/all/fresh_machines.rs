@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use corra_hub::hub::{EphemeralMachine, Hub, NewProject, RunnerConn};
+use corra_hub::hub::{EphemeralMachine, Hub, NewProject};
 use corra_hub::providers::{CreateRequest, Description, Provider};
 use corra_proto::app::AppCall;
 use corra_proto::runner::HubMsg;
@@ -48,15 +48,7 @@ impl Provider for FakeCloud {
         let id = req.machine;
         let hub_arc = self.hub.lock().unwrap().clone().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        hub.runners.lock().unwrap().insert(
-            id,
-            RunnerConn {
-                tx,
-                live: Default::default(),
-                prepared: Default::default(),
-                conn_id: 1,
-            },
-        );
+        hub.attach_runner(id, tx, Default::default());
         let _ = hub.db.set_machine_status(id, MachineStatus::Connected);
         hub.runner_up.notify_waiters();
         tokio::spawn(async move {
@@ -194,7 +186,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         .unwrap_err();
     assert!(over_cap.to_string().contains("limit"));
 
-    hub.runners.lock().unwrap().remove(&m1);
+    hub.detach_runner(m1);
     hub.db.set_machine_sleep_ref(m1, Some("snap-m1")).unwrap();
     hub.db
         .set_machine_status(m1, MachineStatus::Asleep)

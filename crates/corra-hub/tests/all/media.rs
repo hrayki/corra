@@ -1,6 +1,6 @@
 use base64::Engine;
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -97,15 +97,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
     assert_eq!(offline.status(), 503);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default());
 
     let png_bytes = vec![137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0];
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
