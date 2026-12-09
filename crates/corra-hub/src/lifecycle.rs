@@ -24,91 +24,124 @@ const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 pub fn spawn(hub: Arc<Hub>) {
     if let Ok(machines) = hub.db.machines() {
         for m in machines {
-            if m.status == MachineStatus::Connected && !hub.runner_connected(m.id) {
-                let _ = hub.db.set_machine_status(m.id, MachineStatus::Offline);
+            if m.status == MachineStatus::Connected
+                && !hub.runner_connected(m.id)
+                && let Err(e) = hub.db.set_machine_status(m.id, MachineStatus::Offline)
+            {
+                tracing::warn!(machine = %m.name, "couldn't mark a machine offline: {e:#}");
             }
         }
     }
+    let soon = Duration::from_secs(30);
+    every(
+        &hub,
+        Duration::ZERO,
+        Duration::from_secs(10),
+        |hub| async move {
+            if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
+                tracing::warn!("firing reminders failed: {e:#}");
+            }
+        },
+    );
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = sweep(&hub).await {
+            tracing::warn!("machine sweep failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = hub.settle_strays(now_ms()) {
+            tracing::warn!("settling stray threads failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = crate::schedule::continue_limited(&hub, now_ms()).await {
+            tracing::warn!("continuing limited threads failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = crate::schedule::compact_idle(&hub, now_ms()).await {
+            tracing::warn!("compacting idle threads failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        crate::usage::check_antigravity(&hub, true);
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        crate::github_auth::keep_fresh(&hub).await;
+    });
+    once(&hub, soon, |hub| async move { hub.redeliver_unconnected() });
+    every(&hub, soon, Duration::from_secs(600), |hub| async move {
+        orphans(&hub).await;
+        let now = now_ms();
+        if let Err(e) = hub.auto_settle(now) {
+            tracing::warn!("auto-settling idle threads failed: {e:#}");
+        }
+        if let Err(e) = hub.db.forget_stale_records(now) {
+            tracing::warn!("forgetting stale records failed: {e:#}");
+        }
+        hub.forget_deliveries_before(now - 24 * 3600 * 1000);
+        if let Err(e) = empty_trash(&hub, now).await {
+            tracing::warn!("couldn't empty the trash: {e:#}");
+        }
+    });
+}
+
+fn every<F, Job>(hub: &Arc<Hub>, first: Duration, period: Duration, job: F)
+where
+    F: Fn(Arc<Hub>) -> Job + Send + 'static,
+    Job: std::future::Future<Output = ()> + Send,
+{
+    let hub = hub.clone();
     let mut shutdown = hub.subscribe_shutdown();
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(30));
-        let mut reminder_tick = tokio::time::interval(Duration::from_secs(10));
-        let mut rounds: u64 = 0;
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + first, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
-                _ = reminder_tick.tick() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                    if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
-                        tracing::warn!("firing reminders failed: {e:#}");
-                    }
-                    continue;
-                }
                 _ = tick.tick() => {}
             }
             if *shutdown.borrow() {
                 break;
             }
-            if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
-                tracing::warn!("firing reminders failed: {e:#}");
-            }
-            if let Err(e) = sweep(&hub).await {
-                tracing::warn!("machine sweep failed: {e:#}");
-            }
-            if let Err(e) = hub.settle_strays(now_ms()) {
-                tracing::warn!("settling stray threads failed: {e:#}");
-            }
-            if let Err(e) = crate::schedule::continue_limited(&hub, now_ms()).await {
-                tracing::warn!("continuing limited threads failed: {e:#}");
-            }
-            if let Err(e) = crate::schedule::compact_idle(&hub, now_ms()).await {
-                tracing::warn!("compacting idle threads failed: {e:#}");
-            }
-            crate::usage::check_antigravity(&hub, true);
-            crate::github_auth::keep_fresh(&hub).await;
-            if rounds == 1 {
-                hub.redeliver_unconnected();
-            }
-            if rounds % 20 == 1 {
-                orphans(&hub).await;
-                let now = now_ms();
-                if let Err(e) = hub.auto_settle(now) {
-                    tracing::warn!("auto-settling idle threads failed: {e:#}");
-                }
-                if let Err(e) = hub.db.forget_stale_records(now) {
-                    tracing::warn!("forgetting stale records failed: {e:#}");
-                }
-                hub.forget_deliveries_before(now - 24 * 3600 * 1000);
-                let swept = hub
-                    .db
-                    .with(|c| c.query_row("SELECT retention_last FROM hub", [], |r| r.get(0)))
-                    .ok()
-                    .flatten()
-                    .unwrap_or(0);
-                if now - swept > 86_400_000 {
-                    match hub.sweep_hidden(now).await {
-                        Ok(n) => {
-                            if n > 0 {
-                                tracing::info!(
-                                    "deleted {n} threads hidden longer than the retention setting"
-                                );
-                            }
-                            if let Err(e) = hub
-                                .db
-                                .with(|c| c.execute("UPDATE hub SET retention_last = ?1", [now]))
-                            {
-                                tracing::warn!("couldn't record when the trash was emptied: {e:#}");
-                            }
-                        }
-                        Err(e) => tracing::warn!("couldn't delete old hidden threads: {e:#}"),
-                    }
-                }
-            }
-            rounds += 1;
+            job(hub.clone()).await;
         }
     });
+}
+
+fn once<F, Job>(hub: &Arc<Hub>, after: Duration, job: F)
+where
+    F: FnOnce(Arc<Hub>) -> Job + Send + 'static,
+    Job: std::future::Future<Output = ()> + Send,
+{
+    let hub = hub.clone();
+    let mut shutdown = hub.subscribe_shutdown();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown.changed() => {}
+            _ = tokio::time::sleep(after) => {
+                if !*shutdown.borrow() {
+                    job(hub).await;
+                }
+            }
+        }
+    });
+}
+
+async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
+    let swept: Option<i64> = hub
+        .db
+        .with(|c| c.query_row("SELECT retention_last FROM hub", [], |r| r.get(0)))?;
+    if now - swept.unwrap_or(0) <= 86_400_000 {
+        return Ok(());
+    }
+    let n = hub.sweep_hidden(now).await?;
+    if n > 0 {
+        tracing::info!("deleted {n} threads hidden longer than the retention setting");
+    }
+    hub.db
+        .with(|c| c.execute("UPDATE hub SET retention_last = ?1", [now]))?;
+    Ok(())
 }
 
 pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {

@@ -46,7 +46,7 @@
     "crates/corra-hub/src/hub/runner.rs": 3,
     "crates/corra-hub/src/hub/threads.rs": 8,
     "crates/corra-hub/src/lib.rs": 2,
-    "crates/corra-hub/src/lifecycle.rs": 6,
+    "crates/corra-hub/src/lifecycle.rs": 5,
     "crates/corra-hub/src/main.rs": 6,
     "crates/corra-hub/src/notify.rs": 1,
     "crates/corra-hub/src/providers/mod.rs": 4,
