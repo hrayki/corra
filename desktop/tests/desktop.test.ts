@@ -177,6 +177,20 @@ test("a config file that can't be read is kept aside, not overwritten", () => {
     box.set("hub-token:a", "t1");
     assert.equal(fs.readFileSync(`${secrets}.unreadable`, "utf8"), "[]");
     assert.equal(new SecretBox(dir).get("hub-token:a"), "t1");
+
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
+    try {
+      fs.mkdirSync(path.join(other, "config.json"));
+      const fresh = new ConfigStore(other);
+      assert.deepEqual(fresh.listHubs(), []);
+      fresh.addHub({ name: "Home", url: "https://home.example.test" });
+      assert.ok(
+        fs.statSync(path.join(other, "config.json.unreadable")).isDirectory(),
+      );
+      assert.equal(new ConfigStore(other).listHubs()[0]?.name, "Home");
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

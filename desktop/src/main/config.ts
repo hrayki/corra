@@ -56,13 +56,21 @@ function readJsonObject(file: string): Record<string, unknown> {
   try {
     raw = fs.readFileSync(file, "utf8");
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw e;
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") setAside(file);
+    return {};
   }
   const parsed = parseObject(raw);
   if (parsed) return parsed;
-  fs.renameSync(file, `${file}.unreadable`);
+  setAside(file);
   return {};
+}
+
+function setAside(file: string): void {
+  try {
+    fs.renameSync(file, `${file}.unreadable`);
+  } catch (e) {
+    process.emitWarning(`couldn't move ${file} aside: ${(e as Error).message}`);
+  }
 }
 
 function parseObject(raw: string): Record<string, unknown> | null {
