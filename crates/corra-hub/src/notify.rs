@@ -55,7 +55,7 @@ pub struct Device {
 
 impl Device {
     pub fn new(client: Option<&str>, mobile: Option<&str>, user_agent: Option<&str>) -> Device {
-        let ua = user_agent.map(crate::auth::parse_ua).unwrap_or_default();
+        let ua = user_agent.map(crate::ua::parse_ua).unwrap_or_default();
         let form = match (ua.form, mobile) {
             (Some("desktop"), Some("1")) => Some("tablet"),
             (form, _) => form,

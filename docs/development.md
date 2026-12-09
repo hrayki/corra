@@ -76,8 +76,8 @@ in that script.
 
 A test that runs past 10 seconds fails (`.config/nextest.toml`).
 
-A new hub database starts at schema version 18 (`SCHEMA` in `crates/corra-hub/src/db.rs`), and each later version is a
-function in `MIGRATIONS` there that moves the stored data forward and stays. A schema bump needs
+A new hub database starts at schema version 18 (`SCHEMA` in `crates/corra-hub/src/schema.rs`), and each later version
+is a function in `MIGRATIONS` there that moves the stored data forward and stays. A schema bump needs
 `crates/corra-hub/tests/old/corra-v{N}.db`: make it with `cargo test -p corra-hub --test all make_the_schema_fixture --
 --ignored`, after adding rows for what the new version stores.
 
