@@ -3,13 +3,18 @@ import { ago } from './format.ts'
 
 const NAMED = /^(\d{4})\.(\d{2})\.(\d{2})-(\d{2})(\d{2})(\d{2})-([0-9a-f]{7,40})$/
 
-export function versionName(v: string, now = Date.now(), timeZone?: string): { when?: string; id?: string } {
+export function versionName(
+  v: string,
+  now = Date.now(),
+  timeZone?: string,
+  locale: Intl.LocalesArgument = [],
+): { when?: string; id?: string } {
   const m = NAMED.exec(v)
   if (!m) return {}
   const [, y, mo, d, h, mi, s, id] = m
   const at = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s))
   const sameYear = new Date(now).getUTCFullYear() === at.getUTCFullYear()
-  const when = at.toLocaleString([], {
+  const when = at.toLocaleString(locale, {
     day: 'numeric',
     month: 'short',
     ...(sameYear ? {} : { year: 'numeric' }),

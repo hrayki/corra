@@ -73,14 +73,14 @@ export function dayKey(ms: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-export function dayLabel(ms: number, now = Date.now()): string {
+export function dayLabel(ms: number, now = Date.now(), locale: Intl.LocalesArgument = []): string {
   const target = new Date(ms)
   const today = new Date(now)
   const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
   const diffDays = Math.round((startOf(today) - startOf(target)) / 86_400_000)
   if (diffDays === 0) return 'Today'
   if (diffDays === 1) return 'Yesterday'
-  return target.toLocaleDateString([], {
+  return target.toLocaleDateString(locale, {
     month: 'short',
     day: 'numeric',
     ...(target.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
