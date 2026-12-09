@@ -6,6 +6,7 @@ import { ago } from '../lib/format'
 import { personalMachineOf, threadFolderLabel } from '../lib/machines'
 import type { Thread } from '../proto/Thread'
 import { AgentIcon, StatusMark } from './bits'
+import { href } from '../lib/route'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false)
@@ -19,7 +20,7 @@ export function ThreadLine(props: { t: Thread; project?: boolean }) {
   }
   return (
     <a
-      href={`#/t/${props.t.id}`}
+      href={href({ kind: 'thread', id: props.t.id })}
       class="flex min-w-0 items-center gap-3 border-t border-line/60 px-3.5 py-2.5 first:border-t-0 hover:bg-ink/[0.03] max-md:py-3"
     >
       <Show when={props.project} fallback={<AgentIcon agent={props.t.agent} size={14} />}>

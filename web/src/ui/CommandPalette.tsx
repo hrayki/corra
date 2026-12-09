@@ -9,7 +9,7 @@ import SunMoon from 'lucide-solid/icons/sun-moon'
 import PanelLeft from 'lucide-solid/icons/panel-left'
 import { liveStatus, state } from '../lib/store'
 import { paletteOpen, setPaletteOpen } from '../lib/toast'
-import { route } from '../lib/route'
+import { go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
@@ -62,21 +62,21 @@ export function CommandPalette() {
         label: 'New thread',
         hint: 'Start a conversation',
         icon: 'new',
-        run: () => (location.hash = '#/new'),
+        run: () => go({ kind: 'new' }),
       },
       {
         id: 'act:new-project',
         section: 'Actions',
         label: 'New project',
         icon: 'project-new',
-        run: () => (location.hash = '#/new-project'),
+        run: () => go({ kind: 'new-project' }),
       },
       {
         id: 'act:settings',
         section: 'Actions',
         label: 'Settings',
         icon: 'settings',
-        run: () => (location.hash = '#/settings'),
+        run: () => go({ kind: 'settings' }),
       },
       {
         id: 'act:sidebar',
@@ -115,7 +115,7 @@ export function CommandPalette() {
         label: t.title,
         hint: [proj, word || ago(t.updated_at)].filter(Boolean).join(' · '),
         status: shown,
-        run: () => (location.hash = `#/t/${t.id}`),
+        run: () => go({ kind: 'thread', id: t.id }),
       })
       if (out.length >= 40) break
     }
@@ -129,7 +129,7 @@ export function CommandPalette() {
         label: p.name,
         hint: p.repos.length ? p.repos.map((r) => r.name).join(', ') : 'Project settings',
         icon: 'project',
-        run: () => (location.hash = `#/project/${p.id}`),
+        run: () => go({ kind: 'project', id: p.id }),
       })
     }
 

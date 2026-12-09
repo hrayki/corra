@@ -3,9 +3,11 @@ import { hubOrigin, pairDevice, signInWithKey } from '../lib/auth'
 import { desktop } from '../lib/bridge'
 import { localConnected } from '../lib/store'
 import { Btn, inputClass } from './bits'
+import { go, route } from '../lib/nav'
 
 function codeFromHash() {
-  return location.hash.match(/^#\/pair\/([A-Za-z0-9-]+)/)?.[1] ?? ''
+  const r = route()
+  return r.kind === 'pair' ? r.code : ''
 }
 
 export function Gate(props: { onDone: () => void; onOffline?: () => void; onChangeHub?: () => void }) {
@@ -19,7 +21,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
     setError('')
     try {
       await f()
-      if (location.hash.startsWith('#/pair/')) location.hash = '#/'
+      if (route().kind === 'pair') go({ kind: 'home' })
       props.onDone()
     } catch (e) {
       setError((e as Error).message)

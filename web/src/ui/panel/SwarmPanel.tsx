@@ -9,6 +9,7 @@ import { shownStatus, statusTone, statusWord, type Shown } from '../../lib/statu
 import { swarms, swarmTally } from '../../lib/swarm'
 import { EFFORTS } from '../../lib/choices'
 import { AgentIcon, StatusMark } from '../bits'
+import { href } from '../../lib/route'
 
 const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false)
 const wordOf = (s: Shown) => (s === 'idle' ? 'Finished' : statusWord(s))
@@ -47,7 +48,7 @@ function WorkerRow(props: { t: Thread }) {
   const machine = () => (props.t.machine ? state.machines[props.t.machine]?.name : undefined)
   return (
     <a
-      href={`#/t/${props.t.id}`}
+      href={href({ kind: 'thread', id: props.t.id })}
       class="flex min-w-0 flex-col gap-1 border-t border-line/60 px-3 py-2.5 first:border-t-0 hover:bg-ink/[0.03]"
     >
       <span class="flex min-w-0 items-center gap-2">

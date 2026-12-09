@@ -1,5 +1,5 @@
 import { createEffect, createSignal } from 'solid-js'
-import { route } from './route'
+import { route } from './nav'
 import { desktop, type DesktopUpdateState } from './bridge'
 import { localConnected, state } from './store'
 import { working } from './status'

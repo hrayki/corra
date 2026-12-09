@@ -259,26 +259,6 @@
     "crates/corra-hub/tests/all/titles.rs": 3,
     "crates/corra-hub/tests/all/uploads.rs": 3
   },
-  "hash-route": {
-    "web/src/App.tsx": 3,
-    "web/src/lib/notify.ts": 3,
-    "web/src/ui/Agents.tsx": 1,
-    "web/src/ui/CommandPalette.tsx": 5,
-    "web/src/ui/Gate.tsx": 2,
-    "web/src/ui/ImportSession.tsx": 2,
-    "web/src/ui/NewProject.tsx": 2,
-    "web/src/ui/NewThread.tsx": 7,
-    "web/src/ui/ProjectPage.tsx": 3,
-    "web/src/ui/Settings.tsx": 4,
-    "web/src/ui/Sidebar.tsx": 12,
-    "web/src/ui/ThreadLine.tsx": 1,
-    "web/src/ui/ThreadPane.tsx": 3,
-    "web/src/ui/Timeline.tsx": 1,
-    "web/src/ui/UsageStats.tsx": 2,
-    "web/src/ui/actions.ts": 3,
-    "web/src/ui/panel/SwarmPanel.tsx": 1,
-    "web/src/ui/settings/MachinesPage.tsx": 4
-  },
   "keydown-listener": {
     "web/src/lib/jump.ts": 1,
     "web/src/lib/layout.ts": 1,

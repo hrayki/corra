@@ -31,6 +31,8 @@ import type { Thread } from '../proto/Thread'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
 import { needsYou, toneText } from '../lib/status'
+import { href } from '../lib/route'
+import { go } from '../lib/nav'
 
 type Target =
   | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
@@ -206,7 +208,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
             ]
         addPending(thread.id, shown, false)
         input.clear(sent)
-        location.hash = `#/t/${thread.id}`
+        go({ kind: 'thread', id: thread.id })
         await call({
           op: 'send',
           thread: thread.id,
@@ -219,7 +221,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
         const thread = await call<Thread>(createOpts(parts))
         addPending(thread.id, parts, false)
         input.clear()
-        location.hash = `#/t/${thread.id}`
+        go({ kind: 'thread', id: thread.id })
       }
       rememberPick(used.agent, used.settings)
     } catch (e) {
@@ -255,9 +257,9 @@ export function NewThread(props: { project?: string; machine?: string }) {
     if (hasPaired())
       items.push(...(items.length ? (['sep'] as MenuItem[]) : []), {
         label: 'Bring in a Claude Code session…',
-        onSelect: () => (location.hash = '#/import'),
+        onSelect: () => go({ kind: 'import' }),
       })
-    items.push({ label: 'New project…', onSelect: () => (location.hash = '#/new-project') })
+    items.push({ label: 'New project…', onSelect: () => go({ kind: 'new-project' }) })
     return items
   })
   const pill =
@@ -300,7 +302,11 @@ export function NewThread(props: { project?: string; machine?: string }) {
   return (
     <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
       <div class="flex h-14 shrink-0 items-center gap-1 px-2 md:hidden">
-        <a href="#/" aria-label="Back to threads" class="flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5">
+        <a
+          href={href({ kind: 'home' })}
+          aria-label="Back to threads"
+          class="flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5"
+        >
           <ArrowLeft size={18} />
         </a>
         <h1 class="text-[16px] font-semibold">New thread</h1>
@@ -315,10 +321,10 @@ export function NewThread(props: { project?: string; machine?: string }) {
                 Make a project from a GitHub repo or pair a computer in Settings to start a thread.
               </p>
               <div class="mt-5 flex justify-center gap-5">
-                <a class="text-[13px] underline decoration-line underline-offset-4" href="#/new-project">
+                <a class="text-[13px] underline decoration-line underline-offset-4" href={href({ kind: 'new-project' })}>
                   New project
                 </a>
-                <a class="text-[13px] underline decoration-line underline-offset-4" href="#/settings/machines">
+                <a class="text-[13px] underline decoration-line underline-offset-4" href={href({ kind: 'settings', page: 'machines' })}>
                   Pair a computer
                 </a>
               </div>

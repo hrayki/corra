@@ -11,6 +11,8 @@ import { providerOf } from '../lib/catalog'
 import { Btn, Menu, inputClass } from './bits'
 import { envSecrets, freeLabel, saveEnv, savedEnv } from '../lib/envs'
 import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
+import { href } from '../lib/route'
+import { go } from '../lib/nav'
 
 type RepoRow = { full_name: string; private: boolean; description: string | null; pushed_at: string }
 
@@ -109,7 +111,7 @@ export function NewProject() {
         env,
         allow_main: allowMain(),
       })
-      location.hash = `#/new/${encodeURIComponent(made.name)}`
+      go({ kind: 'new', project: made.name })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -122,7 +124,7 @@ export function NewProject() {
       <div class="mx-auto max-w-2xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
         <div class="mb-6 flex items-center gap-2">
           <a
-            href="#/"
+            href={href({ kind: 'home' })}
             aria-label="Back"
             class="-ml-1 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
           >

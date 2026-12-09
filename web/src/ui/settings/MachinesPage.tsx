@@ -12,6 +12,8 @@ import type { Project } from '../../proto/Project'
 import { Btn, ProviderIcon } from '../bits'
 import { RepoPicker } from '../RepoPicker'
 import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle } from './shared'
+import { href } from '../../lib/route'
+import { go } from '../../lib/nav'
 
 const code = 'font-mono text-[12px]'
 
@@ -194,7 +196,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
                 {(p) => (
                   <>
                     {' · '}
-                    <a href={`#/project/${p().id}`} class="underline-offset-2 hover:text-ink hover:underline">
+                    <a href={href({ kind: 'project', id: p().id })} class="underline-offset-2 hover:text-ink hover:underline">
                       {p().name}
                     </a>
                   </>
@@ -305,7 +307,7 @@ function Projects() {
                 }
                 title={
                   <>
-                    <a href={`#/project/${p.id}`} class="min-w-0 truncate underline-offset-2 hover:underline">
+                    <a href={href({ kind: 'project', id: p.id })} class="min-w-0 truncate underline-offset-2 hover:underline">
                       {p.name}
                     </a>
                     <Show when={m()} fallback={<Dot tone="off" text="No machine yet" />}>
@@ -322,7 +324,7 @@ function Projects() {
                 }
               >
                 <a
-                  href={`#/project/${p.id}`}
+                  href={href({ kind: 'project', id: p.id })}
                   class="inline-flex h-7 items-center rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium hover:border-faint"
                 >
                   Settings
@@ -332,7 +334,7 @@ function Projects() {
           }}
         </For>
         <Show when={state.conn === 'open'}>
-          <AddRow label="New project" onClick={() => (location.hash = '#/new-project')} />
+          <AddRow label="New project" onClick={() => go({ kind: 'new-project' })} />
         </Show>
       </Card>
     </Section>

@@ -27,6 +27,7 @@ import { paired } from '../lib/catalog'
 import { FindBar, createFind } from './Find'
 import { ThreadUsage } from './ThreadUsage'
 import { statusWord, toneText } from '../lib/status'
+import { href } from '../lib/route'
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -211,7 +212,7 @@ export function ThreadPane(props: { id: string }) {
         <div class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': !!panel() }}>
           <header class="flex h-[52px] shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
             <a
-              href="#/"
+              href={href({ kind: 'home' })}
               aria-label="Back to threads"
               class="-ml-1 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
             >
@@ -355,7 +356,7 @@ export function ThreadPane(props: { id: string }) {
           </Show>
           <Show when={state.projectStatus[thread()!.project]?.setup?.ok === false}>
             <a
-              href={`#/project/${thread()!.project}`}
+              href={href({ kind: 'project', id: thread()!.project })}
               class="flex items-center justify-between border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px] text-warn hover:bg-warn/15"
             >
               <span>Project setup failed — some tools or repos may be missing.</span>
@@ -486,7 +487,7 @@ function Missing(props: { id: string }) {
       <Show when={loaded()} fallback="Loading">
         <div class="text-center">
           <div>This thread isn't here.</div>
-          <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href="#/">
+          <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href={href({ kind: 'home' })}>
             Start a new one
           </a>
           <span class="hidden">{props.id}</span>

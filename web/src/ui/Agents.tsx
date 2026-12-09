@@ -14,6 +14,7 @@ import type { ItemView } from '../lib/timeline'
 import { toolSummary } from './tools'
 import { Btn, StatusMark } from './bits'
 import { statusWord } from '../lib/status'
+import { href } from '../lib/route'
 
 export function useLiveClock(active: () => boolean) {
   const [now, setNow] = createSignal(Date.now())
@@ -227,7 +228,7 @@ export function ThreadRow(props: { item: ItemView }) {
     return String(i?.prompt ?? '').split('\n')[0]
   }
   return (
-    <a href={`#/t/${id()}`} class="group flex w-full items-start gap-2.5 text-left" title="Open this thread">
+    <a href={href({ kind: 'thread', id: id() })} class="group flex w-full items-start gap-2.5 text-left" title="Open this thread">
       <span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-ink/[0.05] text-mute">
         <MessagesSquare size={13} />
       </span>

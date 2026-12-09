@@ -5,6 +5,7 @@ import type { MenuItem } from './bits'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { openRename } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
+import { go, route } from '../lib/nav'
 
 export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError((e as Error).message))
@@ -27,7 +28,7 @@ export function threadActions(t: Thread, onError: (message: string) => void): Me
     },
     {
       label: 'Fork',
-      onSelect: () => run(call<{ id: string }>({ op: 'fork_thread', thread: t.id }).then((n) => (location.hash = `#/t/${n.id}`))),
+      onSelect: () => run(call<{ id: string }>({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
     },
   ]
   if (state.conn === 'open') {
@@ -55,7 +56,8 @@ export function threadActions(t: Thread, onError: (message: string) => void): Me
     onSelect: () =>
       run(
         call({ op: 'update_thread', thread: t.id, hidden: true }).then(() => {
-          if (location.hash === `#/t/${t.id}`) location.hash = '#/'
+          const r = route()
+          if (r.kind === 'thread' && r.id === t.id) go({ kind: 'home' })
         }),
       ),
   })

@@ -7,6 +7,8 @@ import { claudeSessions, importSession, type ClaudeSession } from '../lib/machin
 import { ago } from '../lib/format'
 import { Menu } from './bits'
 import { paired } from '../lib/catalog'
+import { href } from '../lib/route'
+import { go } from '../lib/nav'
 
 const pill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
 
@@ -44,7 +46,7 @@ export function ImportSession(props: { machine?: string }) {
     setBusy(s.id)
     try {
       const r = await importSession(machine()!, s.id, into() ?? undefined)
-      location.hash = `#/t/${r.thread}`
+      go({ kind: 'thread', id: r.thread })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -57,7 +59,7 @@ export function ImportSession(props: { machine?: string }) {
       <div class="mx-auto max-w-2xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
         <div class="mb-2 flex items-center gap-2">
           <a
-            href="#/"
+            href={href({ kind: 'home' })}
             aria-label="Back"
             class="-ml-1 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
           >

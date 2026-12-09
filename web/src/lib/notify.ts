@@ -1,6 +1,8 @@
 import { createEffect, createRoot } from 'solid-js'
 import { desktop } from './bridge'
 import { call, listenNotices, state } from './store'
+import { href, parse } from './route'
+import { go } from './nav'
 
 const focused = () => document.visibilityState === 'visible' && document.hasFocus()
 let reported: boolean | null = null
@@ -166,7 +168,7 @@ export async function showNotice(n: Notice) {
   if (n.kind !== 'test' && focused()) return
   if (!(await firstToShow(JSON.stringify([n.kind, n.thread, n.title, n.body])))) return
   const thread = n.thread && n.kind !== 'test' ? n.thread : null
-  const hash = thread ? `#/t/${thread}` : '#/'
+  const hash = href(thread ? { kind: 'thread', id: thread } : { kind: 'home' })
   const title = n.title || 'Corra'
   const opts = {
     body: n.resets_at ? `${n.body ?? ''}. Continues at ${resetTime(n.resets_at)}.` : (n.body ?? ''),
@@ -189,6 +191,6 @@ listenNotices((n) => void showNotice(n as Notice).catch(() => {}))
 if (canServiceWorker()) {
   navigator.serviceWorker.addEventListener('message', (e) => {
     const open = (e.data as { open?: string } | null)?.open
-    if (open?.startsWith('#/')) location.hash = open
+    if (open) go(parse(open))
   })
 }

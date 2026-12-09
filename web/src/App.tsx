@@ -27,7 +27,7 @@ import {
 } from './lib/store'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
-import { route } from './lib/route'
+import { route } from './lib/nav'
 import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -38,6 +38,7 @@ const rail = 'flex size-8 items-center justify-center rounded-lg text-mute hover
 import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
+import { href } from './lib/route'
 
 export default function App() {
   onMount(() => {
@@ -100,15 +101,15 @@ function Main() {
       <Show when={sidebarCollapsed()}>
         <div class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-line bg-panel md:flex">
           <div class="flex flex-col items-center gap-1 py-2.5">
-            <a href="#/" aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
+            <a href={href({ kind: 'home' })} aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
               <img src="/favicon.svg" alt="" class="size-[22px]" />
             </a>
-            <a href="#/new" class={rail} aria-label="New thread" title="New thread">
+            <a href={href({ kind: 'new' })} class={rail} aria-label="New thread" title="New thread">
               <SquarePen size={16} />
             </a>
           </div>
           <div class="flex-1" />
-          <a href="#/settings" class={rail} aria-label="Settings" title="Settings">
+          <a href={href({ kind: 'settings' })} class={rail} aria-label="Settings" title="Settings">
             <SettingsIcon size={16} />
           </a>
           <div class="mt-1 flex h-[52px] w-full items-center justify-center border-t border-line">

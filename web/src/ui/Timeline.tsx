@@ -29,6 +29,7 @@ import { findTarget } from './Find'
 import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
 import { holdsTurn } from '../lib/status'
+import { go } from '../lib/nav'
 
 export { Markdown }
 
@@ -579,7 +580,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
 async function forkAt(thread: string, turn: string) {
   try {
     const t = await call<{ id: string }>({ op: 'fork_thread', thread, turn })
-    location.hash = `#/t/${t.id}`
+    go({ kind: 'thread', id: t.id })
   } catch (e) {
     pushToast((e as Error).message)
   }

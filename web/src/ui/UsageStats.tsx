@@ -11,6 +11,7 @@ import type { UsageTotals } from '../proto/UsageTotals'
 import type { ThreadUsage } from '../proto/ThreadUsage'
 import { AgentIcon } from './bits'
 import { Card, Section, Segmented } from './settings/shared'
+import { href } from '../lib/route'
 
 const RANGE_KEY = 'corra:usage-range'
 const SHOWN_THREADS = 12
@@ -50,7 +51,11 @@ export function UsageStats() {
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto max-w-3xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
         <div class="mb-3 flex items-center gap-2 md:hidden">
-          <a href="#/" aria-label="Back" class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5">
+          <a
+            href={href({ kind: 'home' })}
+            aria-label="Back"
+            class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5"
+          >
             <ArrowLeft size={18} />
           </a>
         </div>
@@ -242,7 +247,7 @@ function ThreadRow(props: { t: ThreadUsage }) {
   )
   return (
     <Show when={thread()} fallback={<div class="flex items-center gap-3 px-4 py-2.5">{body()}</div>}>
-      <a href={`#/t/${props.t.thread}`} class="flex items-center gap-3 px-4 py-2.5 hover:bg-ink/[0.03]">
+      <a href={href({ kind: 'thread', id: props.t.thread })} class="flex items-center gap-3 px-4 py-2.5 hover:bg-ink/[0.03]">
         {body()}
       </a>
     </Show>

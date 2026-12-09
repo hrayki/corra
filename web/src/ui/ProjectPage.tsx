@@ -22,6 +22,8 @@ import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
 import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
+import { href } from '../lib/route'
+import { go } from '../lib/nav'
 
 type RuntimeInfo = {
   stage?: string
@@ -81,7 +83,7 @@ export function ProjectPage(props: { id: string }) {
   const deleteProject = () =>
     run(async () => {
       await call({ op: 'delete_project', project: props.id })
-      location.hash = '#/'
+      go({ kind: 'home' })
     })
 
   const placeLabel = () => {
@@ -121,7 +123,7 @@ export function ProjectPage(props: { id: string }) {
         <Show when={p()} fallback={<p class="text-[13.5px] text-mute">This project isn't on the hub.</p>}>
           <div class="mb-5 flex items-center gap-2">
             <a
-              href="#/"
+              href={href({ kind: 'home' })}
               aria-label="Back"
               class="-ml-1 flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
             >
@@ -138,7 +140,7 @@ export function ProjectPage(props: { id: string }) {
               </span>
             </Show>
             <a
-              href={`#/new/${encodeURIComponent(p()!.name)}`}
+              href={href({ kind: 'new', project: p()!.name })}
               class="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-ink px-3 text-[13px] font-medium text-bg hover:opacity-90 max-md:h-10"
             >
               <Plus size={15} />

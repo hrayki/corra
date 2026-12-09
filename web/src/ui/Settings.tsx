@@ -5,11 +5,12 @@ import KeyRound from 'lucide-solid/icons/key-round'
 import Cpu from 'lucide-solid/icons/cpu'
 import Server from 'lucide-solid/icons/server'
 import { state } from '../lib/store'
-import { route } from '../lib/route'
+import { replaceRoute, route } from '../lib/nav'
 import { GeneralPage } from './settings/GeneralPage'
 import { KeysPage } from './settings/KeysPage'
 import { MachinesPage } from './settings/MachinesPage'
 import { HubPage } from './settings/HubPage'
+import { href } from '../lib/route'
 
 type PageKey = 'general' | 'keys' | 'machines' | 'hub'
 
@@ -43,7 +44,7 @@ export function Settings() {
     const r = route()
     if (r.kind === 'settings' && r.page && PAGES[r.page]) localStorage.setItem(SAVED, PAGES[r.page])
   })
-  const go = (k: PageKey) => location.replace(`#/settings/${k}`)
+  const go = (k: PageKey) => replaceRoute({ kind: 'settings', page: k })
   const link = (k: PageKey) => (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
     e.preventDefault()
@@ -58,7 +59,7 @@ export function Settings() {
             <For each={pages()}>
               {(p) => (
                 <a
-                  href={`#/settings/${p.key}`}
+                  href={href({ kind: 'settings', page: p.key })}
                   class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13.5px]"
                   classList={{
                     'bg-ink/[0.06] font-medium text-ink': on() === p.key,
@@ -81,7 +82,11 @@ export function Settings() {
         </nav>
         <div class="min-w-0 flex-1 md:max-w-2xl">
           <div class="mb-3 flex items-center gap-2 md:hidden">
-            <a href="#/" aria-label="Back" class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5">
+            <a
+              href={href({ kind: 'home' })}
+              aria-label="Back"
+              class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5"
+            >
               <ArrowLeft size={18} />
             </a>
             <span class="text-[15px] font-semibold tracking-tight">Settings</span>
@@ -90,7 +95,7 @@ export function Settings() {
             <For each={pages()}>
               {(p) => (
                 <a
-                  href={`#/settings/${p.key}`}
+                  href={href({ kind: 'settings', page: p.key })}
                   class="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[13px] whitespace-nowrap"
                   classList={{ 'bg-ink/[0.07] font-medium text-ink': on() === p.key, 'text-mute': on() !== p.key }}
                   aria-current={on() === p.key ? 'page' : undefined}

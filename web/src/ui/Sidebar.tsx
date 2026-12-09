@@ -21,7 +21,7 @@ import { UsageMeter } from './UsagePopover'
 import { UpdateButton } from './UpdateButton'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
-import { route } from '../lib/route'
+import { go, route } from '../lib/nav'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
@@ -32,6 +32,7 @@ import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
 import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
+import { href } from '../lib/route'
 
 const FOLDED = 'corra:sidebar-folded'
 const SWARMS = 'corra:sidebar-swarms'
@@ -131,18 +132,18 @@ export function Sidebar() {
     [...pinned(), ...groups().flatMap((g) => (folded()[g.foldKey] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
   )
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
-  onCleanup(jumpKeys(order, (id) => (location.hash = `#/t/${id}`)))
+  onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
   return (
     <aside class="flex h-full w-full flex-col bg-panel">
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
-        <a href="#/" aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
+        <a href={href({ kind: 'home' })} aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
           <img src="/favicon.svg" alt="" class="size-6" />
         </a>
         <UsageMeter />
         <a
-          href="#/usage"
+          href={href({ kind: 'usage' })}
           aria-label="Usage stats"
           title="Usage stats"
           class={headBtn}
@@ -152,10 +153,10 @@ export function Sidebar() {
           <ChartColumn size={17} />
         </a>
         <div class="flex-1" />
-        <a href="#/new-project" aria-label="New project" title="New project" class={headBtn}>
+        <a href={href({ kind: 'new-project' })} aria-label="New project" title="New project" class={headBtn}>
           <FolderPlus size={17} />
         </a>
-        <a href="#/new" aria-label="New thread" title="New thread" class={headBtn}>
+        <a href={href({ kind: 'new' })} aria-label="New thread" title="New thread" class={headBtn}>
           <SquarePen size={17} />
         </a>
       </div>
@@ -198,7 +199,7 @@ export function Sidebar() {
             const machine = () =>
               g.kind === 'machine' && g.machineId ? state.machines[g.machineId] : p() ? projectMachine(p()!) : undefined
             const newHref = () =>
-              g.kind === 'machine' && g.machineId ? `#/new-machine/${g.machineId}` : `#/new/${encodeURIComponent(g.name)}`
+              href(g.kind === 'machine' && g.machineId ? { kind: 'new', machine: g.machineId } : { kind: 'new', project: g.name })
             const onProjectPage = () => {
               const r = route()
               return r.kind === 'project' && r.id === p()?.id
@@ -212,7 +213,7 @@ export function Sidebar() {
                 flag={open() ? undefined : g.flag}
                 onFold={() => setFolded((f) => ({ ...f, [g.foldKey]: !f[g.foldKey] }))}
                 newHref={newHref()}
-                settingsHref={p() ? `#/project/${p()!.id}` : undefined}
+                settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
                 trusted={!!p()?.trusted}
                 side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={g.kind === 'machine'} />}</Show>}
               >
@@ -304,7 +305,7 @@ export function Sidebar() {
           <UpdateButton />
           <HubBadge />
           <a
-            href="#/settings"
+            href={href({ kind: 'settings' })}
             aria-label="Settings"
             title="Settings"
             class={headBtn}
@@ -325,7 +326,10 @@ function HubBadge() {
         when={localConnected()}
         fallback={
           <Show when={hubConfigured()}>
-            <a href="#/settings" class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute">
+            <a
+              href={href({ kind: 'settings' })}
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute"
+            >
               <span class="size-1.5 rounded-full bg-warn" />
               Reconnecting
             </a>
@@ -333,7 +337,7 @@ function HubBadge() {
         }
       >
         <a
-          href="#/settings"
+          href={href({ kind: 'settings' })}
           title={hubConfigured() ? 'Hub offline · local computer active' : 'Local computer active'}
           class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:text-ink"
         >
@@ -489,7 +493,7 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
   const strong = () => shown() === 'waiting' || shown() === 'done'
   return (
     <a
-      href={`#/t/${props.t.id}`}
+      href={href({ kind: 'thread', id: props.t.id })}
       onContextMenu={(e) =>
         openContextMenu(
           e,
