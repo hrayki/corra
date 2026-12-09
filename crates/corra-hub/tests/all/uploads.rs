@@ -25,7 +25,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
 
     let machine_token = new_token("cm");
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -66,7 +66,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default());
@@ -76,7 +76,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
     let unauth = client.post(&up_url).body("secret").send().await.unwrap();
     assert_eq!(unauth.status(), 401);
 
-    let session_tok = corra_hub::auth::create_device_session(&hub.db, "test").unwrap();
+    let session_tok = corra_hub::auth::create_device_session(hub.db(), "test").unwrap();
     let payload: Vec<u8> = (0..(5 << 20)).map(|i| (i % 241) as u8).collect();
     let expected = payload.clone();
     let hub_bg = hub.clone();

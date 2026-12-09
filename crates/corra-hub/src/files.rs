@@ -21,20 +21,20 @@ fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
     let Some(m) = machine_of(s, headers) else {
         return false;
     };
-    matches!(s.hub.db.thread(thread), Ok(Some(t)) if t.machine == Some(m))
+    matches!(s.hub.db().thread(thread), Ok(Some(t)) if t.machine == Some(m))
 }
 
 fn may_read(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
     let Some(m) = machine_of(s, headers) else {
         return false;
     };
-    let Ok(Some(t)) = s.hub.db.thread(thread) else {
+    let Ok(Some(t)) = s.hub.db().thread(thread) else {
         return false;
     };
     if t.machine == Some(m) {
         return true;
     }
-    matches!(s.hub.db.machine(m), Ok(Some(mm)) if mm.project == Some(t.project))
+    matches!(s.hub.db().machine(m), Ok(Some(mm)) if mm.project == Some(t.project))
 }
 
 fn safe_rel(p: &str) -> Option<PathBuf> {
@@ -58,7 +58,7 @@ pub async fn list(
     if !may_read(&s, &headers, thread) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(files) = s.hub.db.file_sizes(thread) else {
+    let Ok(files) = s.hub.db().file_sizes(thread) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     Json(json!(
@@ -94,12 +94,12 @@ pub async fn put(
     };
     let rel = rel.to_string_lossy().to_string();
     if q.replace {
-        return match s.hub.db.file_replace(thread, &rel, &body) {
+        return match s.hub.db().file_replace(thread, &rel, &body) {
             Ok(()) => Json(json!({ "size": body.len() })).into_response(),
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
     }
-    match s.hub.db.file_append(thread, &rel, q.offset, &body) {
+    match s.hub.db().file_append(thread, &rel, q.offset, &body) {
         Ok(Ok(size)) => Json(json!({ "size": size })).into_response(),
         Ok(Err(size)) => (StatusCode::CONFLICT, Json(json!({ "size": size }))).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -118,7 +118,7 @@ pub async fn get(
     let Some(rel) = safe_rel(&q.path) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match s.hub.db.file_read(thread, &rel.to_string_lossy()) {
+    match s.hub.db().file_read(thread, &rel.to_string_lossy()) {
         Ok(Some(b)) => b.into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -235,12 +235,12 @@ pub async fn media(
     let Some(mime) = image_mime(&q.path) else {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     };
-    let Ok(Some(t)) = s.hub.db.thread(thread) else {
+    let Ok(Some(t)) = s.hub.db().thread(thread) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let machine = t.machine.or_else(|| {
         s.hub
-            .db
+            .db()
             .machines()
             .ok()?
             .into_iter()

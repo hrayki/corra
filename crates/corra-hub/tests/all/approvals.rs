@@ -41,7 +41,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     (hub, t.id, machine)
 }
 
@@ -146,7 +146,7 @@ async fn pushes_waiting_on_the_same_yes_share_one_card() {
         pushes.push(t.await.unwrap().unwrap());
     }
     let cards: Vec<String> = hub
-        .db
+        .db()
         .open_requests(thread)
         .unwrap()
         .into_iter()

@@ -97,8 +97,8 @@ fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
     .state
     .hub;
     let fake = Arc::new(fake);
-    hub.providers.add(fake.clone());
-    hub.providers
+    hub.providers().add(fake.clone());
+    hub.providers()
         .set_status_every(std::time::Duration::from_millis(50));
     (hub, fake)
 }
@@ -154,7 +154,7 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
         .unwrap();
     for kind in [None, Some("big")] {
         let m = hub
-            .db
+            .db()
             .insert_machine(NewMachine {
                 name: format!("old-{kind:?}"),
                 provider: "fake".into(),
@@ -166,16 +166,16 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
                 kind: kind.map(String::from),
             })
             .unwrap();
-        hub.db.set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+        hub.db().set_machine_sleep_ref(m.id, Some("snap")).unwrap();
     }
-    let _ = hub.providers.start_for_project(&hub, &p).await;
+    let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["create small"]);
 
     let mut p = p;
     hub.place_project(&mut p, None, Some("big".into()), None)
         .unwrap();
     fake.calls.lock().unwrap().clear();
-    let _ = hub.providers.start_for_project(&hub, &p).await;
+    let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["wake snap big 4x8"]);
 }
 
@@ -229,9 +229,9 @@ async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
         .unwrap();
     p.kind = None;
     p.size = "4x8".into();
-    hub.db.update_project(&p).unwrap();
-    let p = hub.db.project(p.id).unwrap().unwrap();
-    let kind = hub.providers.kind_name(&p.provider, p.kind.as_deref());
+    hub.db().update_project(&p).unwrap();
+    let p = hub.db().project(p.id).unwrap().unwrap();
+    let kind = hub.providers().kind_name(&p.provider, p.kind.as_deref());
     assert_eq!(kind, "vm");
     let req = CreateRequest {
         name: "m".into(),
@@ -280,7 +280,7 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
         })
         .unwrap();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "m".into(),
             provider: "fake".into(),
@@ -292,24 +292,24 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             kind: Some("big".into()),
         })
         .unwrap();
-    hub.db.set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+    hub.db().set_machine_sleep_ref(m.id, Some("snap")).unwrap();
     p.default_machine = Some(m.id);
-    hub.db.update_project(&p).unwrap();
+    hub.db().update_project(&p).unwrap();
 
     hub.place_project(&mut p, None, Some("small".into()), Some("2x4".into()))
         .unwrap();
-    hub.db.update_project(&p).unwrap();
+    hub.db().update_project(&p).unwrap();
     assert_eq!(p.default_machine, Some(m.id));
     corra_hub::lifecycle::retire_moved(&hub, p.id);
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(
-        hub.db.machine(m.id).unwrap().unwrap().status,
+        hub.db().machine(m.id).unwrap().unwrap().status,
         MachineStatus::Asleep
     );
 
-    let _ = hub.providers.start_for_project(&hub, &p).await;
+    let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["wake snap small 2x4"]);
-    let after = hub.db.machine(m.id).unwrap().unwrap();
+    let after = hub.db().machine(m.id).unwrap().unwrap();
     assert_eq!(
         (after.kind.as_deref(), after.size.as_str()),
         (Some("small"), "2x4")

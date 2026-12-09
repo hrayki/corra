@@ -81,7 +81,7 @@ impl Daytona {
     ) -> Result<Value> {
         let key = secret(hub, "daytona.api_key")?;
         self.http
-            .call(&hub.http, |c| {
+            .call(hub.http(), |c| {
                 with_body(
                     c.request(method.clone(), url)
                         .bearer_auth(&key)
@@ -325,11 +325,11 @@ impl Provider for Daytona {
             self.base(hub)?,
             crate::hub::hash_token(BASE_DOCKERFILE)
         );
-        if let Some(id) = super::saved_base_image(&hub.db, "daytona", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe)? {
             return Ok(id);
         }
         let _guard = self.building.lock().await;
-        if let Some(id) = super::saved_base_image(&hub.db, "daytona", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe)? {
             return Ok(id);
         }
         let op = self
@@ -372,7 +372,7 @@ impl Provider for Daytona {
             }
             tokio::time::sleep(self.waits.poll).await;
         }
-        super::save_base_image(&hub.db, "daytona", &recipe, &id)?;
+        super::save_base_image(hub.db(), "daytona", &recipe, &id)?;
         Ok(id)
     }
 

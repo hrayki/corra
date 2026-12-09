@@ -165,7 +165,7 @@ async fn a_paired_machine_serving_two_projects_gets_both_setups() {
     .unwrap();
     let hub = built.state.hub;
     let machine = |name: &str| {
-        hub.db
+        hub.db()
             .insert_machine(NewMachine {
                 name: name.into(),
                 provider: "existing".into(),

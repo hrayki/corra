@@ -115,26 +115,26 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }
         assert_eq!(
-            hub.db.projects().unwrap().len() as i64,
+            hub.db().projects().unwrap().len() as i64,
             after["projects"],
             "{name}"
         );
-        let threads = hub.db.threads().unwrap();
+        let threads = hub.db().threads().unwrap();
         assert_eq!(threads.len() as i64, after["threads"], "{name}");
         let events: usize = threads
             .iter()
-            .map(|t| hub.db.events_after(t.id, 0, i64::MAX).unwrap().len())
+            .map(|t| hub.db().events_after(t.id, 0, i64::MAX).unwrap().len())
             .sum();
         assert_eq!(events as i64, after["events"], "{name}");
         for id in machine_ids(&path) {
             assert!(
-                hub.db.machine(id).unwrap().is_some(),
+                hub.db().machine(id).unwrap().is_some(),
                 "{name}: machine {id}"
             );
         }
-        for secret in hub.secrets.names().unwrap() {
+        for secret in hub.secrets().names().unwrap() {
             assert!(
-                hub.secrets.get(&secret).unwrap().is_some(),
+                hub.secrets().get(&secret).unwrap().is_some(),
                 "{name}: secret {secret}"
             );
         }
@@ -166,15 +166,15 @@ fn thread(hub: &HubRef, project: ProjectId, machine: Option<MachineId>, title: &
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     t
 }
 
 fn fixture_project(hub: &HubRef) -> Project {
-    hub.secrets
+    hub.secrets()
         .set("github.token", "fixture-github-token")
         .unwrap();
-    hub.secrets.set("env.FOO", "bar").unwrap();
+    hub.secrets().set("env.FOO", "bar").unwrap();
     hub.set_pick(
         AgentKind::Claude,
         &AgentSettings {
@@ -202,7 +202,7 @@ fn fixture_project(hub: &HubRef) -> Project {
 
 fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
     let laptop = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "laptop".into(),
             provider: EXISTING_PROVIDER.into(),
@@ -215,7 +215,7 @@ fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
         })
         .unwrap();
     let sleeper = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "sleeper".into(),
             provider: "modal".into(),
@@ -227,20 +227,20 @@ fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
             kind: Some("vm".into()),
         })
         .unwrap();
-    hub.db
+    hub.db()
         .set_machine_sleep_ref(sleeper.id, Some("im-fixture"))
         .unwrap();
     (laptop, sleeper)
 }
 
 fn fixture_swarm(hub: &HubRef, lead: &Thread, worker: &Thread) {
-    hub.db.set_started_by(worker.id, lead.id).unwrap();
-    hub.db.set_follower(worker.id, Some(lead.id)).unwrap();
+    hub.db().set_started_by(worker.id, lead.id).unwrap();
+    hub.db().set_follower(worker.id, Some(lead.id)).unwrap();
     let swarm = hub
-        .db
+        .db()
         .open_or_start_swarm(lead.id, "swarm-fixture", 1_764_000_000_000)
         .unwrap();
-    hub.db
+    hub.db()
         .insert_worker(
             &Worker {
                 thread: worker.id,
@@ -359,7 +359,7 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
         },
     );
     let temporary = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "temporary".into(),
             provider: "modal".into(),
@@ -379,13 +379,13 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
         },
     )
     .unwrap();
-    hub.db
+    hub.db()
         .set_machine_awake(temporary.id, Some(1_764_000_005_000))
         .unwrap();
 }
 
 fn fixture_hub_records(hub: &HubRef) {
-    let token = corra_hub::auth::create_device_session(&hub.db, "fixture phone").unwrap();
+    let token = corra_hub::auth::create_device_session(hub.db(), "fixture phone").unwrap();
     corra_hub::notify::subscribe(
         hub,
         &corra_hub::hub::hash_token(&token),
@@ -423,10 +423,10 @@ async fn make_the_schema_fixture() {
     let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread");
     done.settled_at = Some(1_764_000_100_000);
     done.pinned_at = Some(1_764_000_050_000);
-    hub.db.update_thread(&done).unwrap();
+    hub.db().update_thread(&done).unwrap();
     fixture_swarm(&hub, &lead, &worker);
     fixture_turns(&hub, &lead, &worker);
-    hub.db.file_replace(lead.id, "s.jsonl", b"{}\n").unwrap();
+    hub.db().file_replace(lead.id, "s.jsonl", b"{}\n").unwrap();
     drop(hub.push_answer("fixture-push", "main", || {
         Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
     }));
@@ -470,7 +470,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     let dir = fixture_of("corra-v18.db");
     let hub = migrate(dir.path());
 
-    let p = hub.db.project_by_name("fixture").unwrap().unwrap();
+    let p = hub.db().project_by_name("fixture").unwrap().unwrap();
     assert_eq!(p.provider, "modal");
     assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
     assert_eq!(p.repos[0].github.as_deref(), Some("o/r"));
@@ -481,7 +481,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert!(p.allow_main && p.trusted);
     assert_eq!(p.settings.permission_mode.as_deref(), Some("acceptEdits"));
 
-    let machines = hub.db.machines().unwrap();
+    let machines = hub.db().machines().unwrap();
     let laptop = machines.iter().find(|m| m.name == "laptop").unwrap();
     assert_eq!(laptop.provider, EXISTING_PROVIDER);
     let sleeper = machines.iter().find(|m| m.name == "sleeper").unwrap();
@@ -490,11 +490,11 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
         (MachineStatus::Asleep, Some("vm"))
     );
     assert_eq!(
-        hub.db.machine_sleep_ref(sleeper.id).unwrap().as_deref(),
+        hub.db().machine_sleep_ref(sleeper.id).unwrap().as_deref(),
         Some("im-fixture")
     );
 
-    let threads = hub.db.threads().unwrap();
+    let threads = hub.db().threads().unwrap();
     let by_title = |title: &str| threads.iter().find(|t| t.title == title).unwrap().clone();
     let lead = by_title("lead the fixture work");
     let worker = by_title("build the fixture");
@@ -503,14 +503,14 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!(worker.started_by, Some(lead.id));
     assert_eq!(hub.follower(worker.id), Some(lead.id));
     assert_eq!(
-        hub.db.open_swarm(lead.id).unwrap().as_deref(),
+        hub.db().open_swarm(lead.id).unwrap().as_deref(),
         Some("swarm-fixture")
     );
-    let w = hub.db.worker(worker.id).unwrap().unwrap();
+    let w = hub.db().worker(worker.id).unwrap().unwrap();
     assert_eq!((w.info.role.as_str(), w.wake), ("builder", Wake::Batch));
     assert_eq!(lead.last_reply_seq, 3);
 
-    let events = hub.db.events_after(lead.id, 0, 100).unwrap();
+    let events = hub.db().events_after(lead.id, 0, 100).unwrap();
     let asked = events
         .iter()
         .find_map(|e| {
@@ -530,7 +530,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!(reminders.len(), 1);
     assert_eq!(reminders[0].message, "check on the builder");
     assert_eq!(
-        hub.db.file_read(lead.id, "s.jsonl").unwrap().as_deref(),
+        hub.db().file_read(lead.id, "s.jsonl").unwrap().as_deref(),
         Some(&b"{}\n"[..])
     );
     let tokens: i64 = rusqlite::Connection::open(dir.path().join("corra.db"))
@@ -542,7 +542,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!(tokens, 1_200);
     assert_eq!(hub.picks()[0].settings.effort.as_deref(), Some("high"));
     assert_eq!(
-        hub.secrets.get("github.token").unwrap().as_deref(),
+        hub.secrets().get("github.token").unwrap().as_deref(),
         Some("fixture-github-token")
     );
     drop(hub);
@@ -758,7 +758,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
     let mut names = vec![];
     let mut subagents = vec![];
     let mut early = vec![];
-    for e in hub.db.events_after(thread, 0, 10_000).unwrap() {
+    for e in hub.db().events_after(thread, 0, 10_000).unwrap() {
         if let Event::ItemStarted {
             item:
                 Item {
@@ -1120,27 +1120,27 @@ async fn machine_and_project_records_move_into_their_rows() {
     };
 
     let hub = migrate(dir.path());
-    let m = hub.db.machine(laptop).unwrap().unwrap();
+    let m = hub.db().machine(laptop).unwrap().unwrap();
     assert_eq!((m.use_hub_claude, m.apply_kit), (true, false));
     let fresh = hub.ephemeral_info(sleeper).unwrap();
     assert_eq!((fresh.thread, fresh.expires_at), (lead, 4_102_444_800_000));
-    let since = hub.db.machine_since(sleeper).unwrap();
+    let since = hub.db().machine_since(sleeper).unwrap();
     assert_eq!(
         (since.starting, since.awake),
         (None, None),
         "an asleep machine is neither starting nor awake"
     );
     assert_eq!(
-        hub.db.machine_since(busy).unwrap().awake,
+        hub.db().machine_since(busy).unwrap().awake,
         Some(1_764_000_005_000),
         "a machine the old hub marked offline as it stopped stays awake since it woke"
     );
-    assert_eq!(hub.db.machine_provider_ref(gone).unwrap(), None);
+    assert_eq!(hub.db().machine_provider_ref(gone).unwrap(), None);
     assert_eq!(
-        hub.db.machine_provider_ref(busy).unwrap().as_deref(),
+        hub.db().machine_provider_ref(busy).unwrap().as_deref(),
         Some("sb-busy")
     );
-    assert!(hub.db.project(project).unwrap().unwrap().personal);
+    assert!(hub.db().project(project).unwrap().unwrap().personal);
     assert_eq!(hub.ensure_personal_project(laptop).unwrap().id, project);
     let log = hub.project_setup_log(project).unwrap();
     assert_eq!(
@@ -1368,7 +1368,7 @@ async fn session_events_saved_before_their_choice_lists_read_with_empty_lists() 
     };
     let hub = migrate(dir.path());
     let read: Vec<_> = hub
-        .db
+        .db()
         .events_after(thread, 0, 10_000)
         .unwrap()
         .into_iter()

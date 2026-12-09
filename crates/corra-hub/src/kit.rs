@@ -79,7 +79,7 @@ pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
     }
     let token = crate::github_auth::token(hub).await?;
     let gh = |url: String| {
-        hub.http
+        hub.http()
             .get(url)
             .bearer_auth(&token)
             .header("user-agent", "corra")
@@ -177,13 +177,13 @@ pub fn extract(tarball: &[u8]) -> Result<(Vec<u8>, Vec<SetupInfo>)> {
 
 pub fn machine_setups(hub: &Hub, machine: MachineId) -> Vec<String> {
     let project = hub
-        .db
+        .db()
         .machine(machine)
         .ok()
         .flatten()
         .and_then(|m| m.project);
     let mut names: Vec<String> = hub
-        .db
+        .db()
         .projects()
         .unwrap_or_default()
         .into_iter()

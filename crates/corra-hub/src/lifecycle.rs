@@ -22,11 +22,11 @@ const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 
 pub fn spawn(hub: Arc<Hub>) {
-    if let Ok(machines) = hub.db.machines() {
+    if let Ok(machines) = hub.db().machines() {
         for m in machines {
             if m.status == MachineStatus::Connected
                 && !hub.runner_connected(m.id)
-                && let Err(e) = hub.db.set_machine_status(m.id, MachineStatus::Offline)
+                && let Err(e) = hub.db().set_machine_status(m.id, MachineStatus::Offline)
             {
                 tracing::warn!(machine = %m.name, "couldn't mark a machine offline: {e:#}");
             }
@@ -76,7 +76,7 @@ pub fn spawn(hub: Arc<Hub>) {
         if let Err(e) = hub.auto_settle(now) {
             tracing::warn!("auto-settling idle threads failed: {e:#}");
         }
-        if let Err(e) = hub.db.forget_stale_records(now) {
+        if let Err(e) = hub.db().forget_stale_records(now) {
             tracing::warn!("forgetting stale records failed: {e:#}");
         }
         hub.forget_deliveries_before(now - 24 * 3600 * 1000);
@@ -130,7 +130,7 @@ where
 
 async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
     let swept: Option<i64> = hub
-        .db
+        .db()
         .with(|c| c.query_row("SELECT retention_last FROM hub", [], |r| r.get(0)))?;
     if now - swept.unwrap_or(0) <= 86_400_000 {
         return Ok(());
@@ -139,16 +139,16 @@ async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
     if n > 0 {
         tracing::info!("deleted {n} threads hidden longer than the retention setting");
     }
-    hub.db
+    hub.db()
         .with(|c| c.execute("UPDATE hub SET retention_last = ?1", [now]))?;
     Ok(())
 }
 
 pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     let now = now_ms();
-    let threads = hub.db.threads()?;
-    for m in hub.db.machines()? {
-        let Some(provider) = hub.providers.get(&m.provider) else {
+    let threads = hub.db().threads()?;
+    for m in hub.db().machines()? {
+        let Some(provider) = hub.providers().get(&m.provider) else {
             continue;
         };
         if !provider.creates_machines() {
@@ -156,7 +156,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         }
         if let Some(eph) = hub.ephemeral_info(m.id)
             && !matches!(m.status, MachineStatus::Destroyed)
-            && !hub.providers.is_starting(m.id)
+            && !hub.providers().is_starting(m.id)
         {
             let owner = threads.iter().find(|t| t.id == eph.thread);
             let done = owner.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some());
@@ -182,23 +182,12 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
             .iter()
             .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
         let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
-        let watched = {
-            let w = hub.watching.lock().unwrap();
-            on_machine
-                .iter()
-                .any(|t| w.get(&t.id).copied().unwrap_or(0) > 0)
-        };
+        let watched = hub.watched(&on_machine);
         if running {
             hub.touch_machine(m.id);
         }
-        let last = hub
-            .activity
-            .lock()
-            .unwrap()
-            .get(&m.id)
-            .copied()
-            .unwrap_or(m.created_at);
-        let compact_only = hub.compact_woke.lock().unwrap().contains(&m.id);
+        let last = hub.last_activity(m.id).unwrap_or(m.created_at);
+        let compact_only = hub.awake_only_to_compact(m.id);
         let limit = if watched || waiting {
             WATCHED_IDLE_MS
         } else if compact_only {
@@ -208,10 +197,10 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         };
         match m.status {
             MachineStatus::Connected if !hub.runner_connected(m.id) => {
-                hub.db.set_machine_status(m.id, MachineStatus::Offline)?;
+                hub.db().set_machine_status(m.id, MachineStatus::Offline)?;
             }
             MachineStatus::Connected => {
-                let since = hub.db.machine_since(m.id)?.awake.unwrap_or(m.created_at);
+                let since = hub.db().machine_since(m.id)?.awake.unwrap_or(m.created_at);
                 let age = Duration::from_millis((now - since).max(0) as u64);
                 let ends_within =
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
@@ -226,24 +215,28 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 }
             }
             MachineStatus::Offline => {
-                if hub.providers.is_starting(m.id)
+                if hub.providers().is_starting(m.id)
                     || now - m.last_seen.unwrap_or(m.created_at) < LOST_AFTER_MS
                 {
                     continue;
                 }
                 let gone = provider_gone(hub, provider.as_ref(), &m).await?;
                 if (gone || now - m.last_seen.unwrap_or(m.created_at) > DEAD_AFTER_MS)
-                    && !hub.providers.is_starting(m.id)
+                    && !hub.providers().is_starting(m.id)
                 {
                     tracing::warn!(machine = %m.name, "a machine was lost");
                     lost(hub, &m).await;
                 }
             }
             MachineStatus::Creating | MachineStatus::Failed => {
-                if hub.providers.is_starting(m.id) {
+                if hub.providers().is_starting(m.id) {
                     continue;
                 }
-                let since = hub.db.machine_since(m.id)?.starting.unwrap_or(m.created_at);
+                let since = hub
+                    .db()
+                    .machine_since(m.id)?
+                    .starting
+                    .unwrap_or(m.created_at);
                 if now - since > 15 * 60 * 1000 && !hub.runner_connected(m.id) {
                     lost(hub, &m).await;
                 }
@@ -264,10 +257,10 @@ pub(crate) async fn provider_gone(
     provider: &dyn crate::providers::Provider,
     m: &Machine,
 ) -> Result<bool> {
-    Ok(match hub.db.machine_provider_ref(m.id)? {
+    Ok(match hub.db().machine_provider_ref(m.id)? {
         Some(r) => match provider.status(hub, &r).await {
             Ok(crate::providers::ProviderStatus::Stopped) => {
-                let _ = hub.db.set_machine_sleep_ref(m.id, Some(&r));
+                let _ = hub.db().set_machine_sleep_ref(m.id, Some(&r));
                 true
             }
             Ok(crate::providers::ProviderStatus::Gone) => true,
@@ -281,7 +274,7 @@ async fn stop_sessions(hub: &Arc<Hub>, machine: MachineId) {
     if !hub.runner_connected(machine) {
         return;
     }
-    let Ok(threads) = hub.db.threads_on_machine(machine) else {
+    let Ok(threads) = hub.db().threads_on_machine(machine) else {
         return;
     };
     if threads.is_empty() {
@@ -291,7 +284,7 @@ async fn stop_sessions(hub: &Arc<Hub>, machine: MachineId) {
 }
 
 fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
-    if let Ok(threads) = hub.db.threads_on_machine(machine) {
+    if let Ok(threads) = hub.db().threads_on_machine(machine) {
         for t in threads {
             hub.background_gone(t.id);
             if matches!(
@@ -310,10 +303,10 @@ fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
 }
 
 async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
-    let Some(provider) = hub.providers.get(&m.provider) else {
+    let Some(provider) = hub.providers().get(&m.provider) else {
         return;
     };
-    let r = match how_to_rest(&hub.db, provider.sleeps(), m) {
+    let r = match how_to_rest(hub.db(), provider.sleeps(), m) {
         Rest::Sleep(r) => r,
         Rest::Retire => {
             if let Err(e) = retire(hub, m.id, notice).await {
@@ -323,7 +316,7 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
         }
         Rest::Stay => return,
     };
-    if !hub.sleeping.lock().unwrap().insert(m.id) {
+    if !hub.begin_sleep(m.id) {
         return;
     }
     if !force && hub.busy_machine(m.id) {
@@ -357,9 +350,7 @@ fn how_to_rest(db: &Db, sleeps: bool, m: &Machine) -> Rest {
 }
 
 fn sleep_over(hub: &Arc<Hub>, machine: MachineId) {
-    hub.sleeping.lock().unwrap().remove(&machine);
-    hub.publish_machine(machine);
-    hub.slept.notify_waiters();
+    hub.end_sleep(machine);
 }
 
 async fn sleep_now(
@@ -370,24 +361,23 @@ async fn sleep_now(
     notice: Option<&str>,
 ) {
     stop_sessions(hub, m.id).await;
-    let old = hub.db.machine_sleep_ref(m.id).ok().flatten();
+    let old = hub.db().machine_sleep_ref(m.id).ok().flatten();
     match provider.sleep(hub, r).await {
         Ok(new) => {
-            let recorded = hub.db.set_machine_sleep_ref(m.id, Some(&new));
+            let recorded = hub.db().set_machine_sleep_ref(m.id, Some(&new));
             if let Err(e) = &recorded {
                 tracing::error!(
                     machine = %m.name,
                     "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
                 );
             }
-            let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
-            if let Err(e) = hub.db.set_machine_awake(m.id, None) {
+            let _ = hub.db().set_machine_status(m.id, MachineStatus::Asleep);
+            if let Err(e) = hub.db().set_machine_awake(m.id, None) {
                 tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
             }
             hub.publish_machine(m.id);
             settle_threads(hub, m.id, notice);
-            hub.activity.lock().unwrap().remove(&m.id);
-            hub.compact_woke.lock().unwrap().remove(&m.id);
+            hub.forget_activity(m.id);
             if recorded.is_ok()
                 && let Some(old) = old.filter(|o| *o != new)
                 && let Err(e) = provider.forget(hub, &old).await
@@ -402,17 +392,17 @@ async fn sleep_now(
 }
 
 pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
-    let sleep_ref = hub.db.machine_sleep_ref(m.id).ok().flatten();
+    let sleep_ref = hub.db().machine_sleep_ref(m.id).ok().flatten();
     if let Some(s) = &sleep_ref {
         if let (Ok(Some(r)), Some(provider)) = (
-            hub.db.machine_provider_ref(m.id),
-            hub.providers.get(&m.provider),
+            hub.db().machine_provider_ref(m.id),
+            hub.providers().get(&m.provider),
         ) && r != *s
             && let Err(e) = provider.destroy(hub, &r).await
         {
             tracing::warn!(machine = %m.name, "couldn't delete what was left of a lost machine: {e:#}");
         }
-        let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
+        let _ = hub.db().set_machine_status(m.id, MachineStatus::Asleep);
         hub.publish_machine(m.id);
         settle_threads(
             hub,
@@ -421,8 +411,7 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
                 "The machine running this thread stopped. Send a message to wake it as it was when it last slept.",
             ),
         );
-        hub.activity.lock().unwrap().remove(&m.id);
-        hub.compact_woke.lock().unwrap().remove(&m.id);
+        hub.forget_activity(m.id);
         return;
     }
     if let Err(e) = retire(
@@ -440,45 +429,44 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
 
 pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
     let m = hub
-        .db
+        .db()
         .machine(machine)?
         .ok_or_else(|| anyhow!("no such machine"))?;
     stop_sessions(hub, machine).await;
     if let Some(provider) = hub
-        .providers
+        .providers()
         .get(&m.provider)
         .filter(|p| p.creates_machines())
     {
-        hub.db
+        hub.db()
             .set_machine_status(machine, MachineStatus::Destroying)?;
         hub.publish_machine(machine);
-        if let Some(r) = hub.db.machine_provider_ref(machine)?
+        if let Some(r) = hub.db().machine_provider_ref(machine)?
             && m.status != MachineStatus::Asleep
         {
             provider.destroy(hub, &r).await?;
         }
-        if let Some(s) = hub.db.machine_sleep_ref(machine)?
+        if let Some(s) = hub.db().machine_sleep_ref(machine)?
             && let Err(e) = provider.forget(hub, &s).await
         {
             tracing::warn!(machine = %m.name, "couldn't delete the machine's sleep: {e:#}");
         }
     }
-    hub.db
+    hub.db()
         .retire_machine(machine, &hash_token(&new_token("removed")))?;
-    if let Err(e) = hub.secrets.delete(&format!("machine_token.{machine}")) {
+    if let Err(e) = hub.secrets().delete(&format!("machine_token.{machine}")) {
         tracing::warn!(machine = %m.name, "couldn't delete the machine's token: {e:#}");
     }
     hub.kick_removed();
     hub.publish_machine(machine);
     settle_threads(hub, machine, notice);
-    hub.activity.lock().unwrap().remove(&machine);
-    hub.compact_woke.lock().unwrap().remove(&machine);
+    hub.forget_activity(machine);
     Ok(())
 }
 
 pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
     let ids: Vec<MachineId> = hub
-        .db
+        .db()
         .machines()
         .unwrap_or_default()
         .into_iter()
@@ -497,7 +485,7 @@ pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
 
 pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     let m = hub
-        .db
+        .db()
         .machine(machine)?
         .ok_or_else(|| anyhow!("no such machine"))?;
     if matches!(
@@ -507,7 +495,7 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
         anyhow::bail!("{} is already removed", m.name);
     }
     if !hub
-        .providers
+        .providers()
         .get(&m.provider)
         .is_some_and(|p| !p.creates_machines())
     {
@@ -525,7 +513,7 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
 
 pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     let m = hub
-        .db
+        .db()
         .machines()?
         .into_iter()
         .find(|m| {
@@ -535,7 +523,7 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         })
         .ok_or_else(|| anyhow!("this project has no awake machine"))?;
     let provider = hub
-        .providers
+        .providers()
         .get(&m.provider)
         .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
     if !provider.creates_machines() || !provider.sleeps() {
@@ -561,14 +549,14 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
 
 pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     let m = hub
-        .db
+        .db()
         .machine(machine)?
         .ok_or_else(|| anyhow!("no such machine"))?;
     if m.status == MachineStatus::Destroyed {
         anyhow::bail!("{} is already removed", m.name);
     }
     if hub
-        .providers
+        .providers()
         .get(&m.provider)
         .is_some_and(|p| !p.creates_machines())
     {
@@ -579,7 +567,7 @@ pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
 
 pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     let machines: Vec<Machine> = hub
-        .db
+        .db()
         .machines()?
         .into_iter()
         .filter(|m| {
@@ -589,7 +577,7 @@ pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         })
         .collect();
     for m in machines {
-        let Some(provider) = hub.providers.get(&m.provider) else {
+        let Some(provider) = hub.providers().get(&m.provider) else {
             continue;
         };
         if !provider.creates_machines() {
@@ -601,8 +589,8 @@ pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
 }
 
 pub async fn orphans(hub: &Arc<Hub>) {
-    for name in hub.providers.names() {
-        let Some(provider) = hub.providers.get(name) else {
+    for name in hub.providers().names() {
+        let Some(provider) = hub.providers().get(name) else {
             continue;
         };
         if !provider.creates_machines() {
@@ -612,7 +600,7 @@ pub async fn orphans(hub: &Arc<Hub>) {
             Ok(r) => r,
             Err(_) => continue,
         };
-        let Ok(machines) = hub.db.machines() else {
+        let Ok(machines) = hub.db().machines() else {
             return;
         };
         let mine: Vec<&Machine> = machines.iter().filter(|m| m.provider == name).collect();
@@ -624,10 +612,10 @@ pub async fn orphans(hub: &Arc<Hub>) {
             if m.status == MachineStatus::Destroyed {
                 continue;
             }
-            if let Ok(Some(r)) = hub.db.machine_provider_ref(m.id) {
+            if let Ok(Some(r)) = hub.db().machine_provider_ref(m.id) {
                 known.insert(r);
             }
-            if let Ok(Some(s)) = hub.db.machine_sleep_ref(m.id) {
+            if let Ok(Some(s)) = hub.db().machine_sleep_ref(m.id) {
                 known.insert(s);
             }
         }
@@ -644,12 +632,12 @@ pub async fn orphans(hub: &Arc<Hub>) {
 }
 
 pub fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
-    let Ok(Some(p)) = hub.db.project(project) else {
+    let Ok(Some(p)) = hub.db().project(project) else {
         return;
     };
-    let current = hub.providers.disk_kind(&p.provider, p.kind.as_deref());
+    let current = hub.providers().disk_kind(&p.provider, p.kind.as_deref());
     let old: Vec<Machine> = hub
-        .db
+        .db()
         .machines()
         .unwrap_or_default()
         .into_iter()
@@ -660,11 +648,11 @@ pub fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
                     MachineStatus::Destroyed | MachineStatus::Destroying
                 )
                 && hub
-                    .providers
+                    .providers()
                     .get(&m.provider)
                     .is_some_and(|x| x.creates_machines())
                 && (m.provider != p.provider
-                    || hub.providers.disk_kind(&m.provider, m.kind.as_deref()) != current)
+                    || hub.providers().disk_kind(&m.provider, m.kind.as_deref()) != current)
         })
         .collect();
     for m in old {
@@ -680,25 +668,25 @@ pub fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
 
 async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
     let provider = hub
-        .providers
+        .providers()
         .get(&m.provider)
         .ok_or_else(|| anyhow::anyhow!("unknown provider {}", m.provider))?;
-    let threads = hub.db.threads_on_machine(m.id)?;
+    let threads = hub.db().threads_on_machine(m.id)?;
     if !threads.is_empty() && !hub.runner_connected(m.id) {
-        let sleep_ref = hub.db.machine_sleep_ref(m.id)?.ok_or_else(|| {
+        let sleep_ref = hub.db().machine_sleep_ref(m.id)?.ok_or_else(|| {
             anyhow::anyhow!("the machine isn't running and has no sleep to wake from")
         })?;
         let req = crate::providers::CreateRequest {
             name: m.name.clone(),
             machine: m.id,
-            kind: hub.providers.kind_name(&m.provider, m.kind.as_deref()),
+            kind: hub.providers().kind_name(&m.provider, m.kind.as_deref()),
             size: crate::providers::Size::parse(&m.size),
-            env: hub.providers.machine_env(hub, m.id)?,
+            env: hub.providers().machine_env(hub, m.id)?,
         };
-        hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
+        hub.db().set_machine_status(m.id, MachineStatus::Creating)?;
         hub.publish_machine(m.id);
         let r = provider.wake(hub, &sleep_ref, req).await?;
-        hub.db.set_machine_provider_ref(m.id, &r)?;
+        hub.db().set_machine_provider_ref(m.id, &r)?;
         crate::providers::await_runner(hub, provider.as_ref(), m.id, &r)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -716,7 +704,7 @@ async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
             )
             .await?;
         }
-        if let Ok(Some(mut t)) = hub.db.thread(t.id) {
+        if let Ok(Some(mut t)) = hub.db().thread(t.id) {
             let from = t.cwd.clone();
             t.machine = None;
             if matches!(
@@ -727,8 +715,8 @@ async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
             }
             t.cwd = format!("~/projects/{}", p.name);
             t.updated_at = now_ms();
-            hub.db.reset_runner_seq(t.id)?;
-            hub.db.update_thread(&t)?;
+            hub.db().reset_runner_seq(t.id)?;
+            hub.db().update_thread(&t)?;
             hub.publish_thread(&t);
             if from != t.cwd {
                 hub.set_moved_from(t.id, &from)?;

@@ -25,7 +25,7 @@ fn setup() -> Setup {
     .unwrap();
     let hub = built.state.hub.clone();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -73,7 +73,7 @@ fn setup() -> Setup {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&coordinator).unwrap();
+    hub.db().insert_thread(&coordinator).unwrap();
     Setup {
         hub,
         machine: m.id,
@@ -182,7 +182,7 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
     let review = thread_of(&out, "review");
     let docs = thread_of(&out, "docs");
 
-    let r = s.hub.db.thread(review).unwrap().unwrap();
+    let r = s.hub.db().thread(review).unwrap().unwrap();
     assert_eq!(r.started_by, Some(s.coordinator.id));
     assert_eq!(r.cwd, "~/projects/app");
     assert_eq!(r.settings.model.as_deref(), Some("opus"));
@@ -191,7 +191,7 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
         (w.role.as_str(), w.workspace, w.finished),
         ("review", Workspace::Inherit, false)
     );
-    let d = s.hub.db.thread(docs).unwrap().unwrap();
+    let d = s.hub.db().thread(docs).unwrap().unwrap();
     assert_eq!(d.agent, AgentKind::Antigravity);
     assert_eq!(d.settings.model, None);
     assert_eq!(d.settings.effort.as_deref(), Some("low"));
@@ -272,7 +272,7 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
 
     let done = tool(&s, "swarm.finish", json!({})).await.unwrap();
     assert_eq!(done["finished"], true);
-    let d = s.hub.db.thread(docs).unwrap().unwrap();
+    let d = s.hub.db().thread(docs).unwrap().unwrap();
     assert!(d.settled_at.is_some());
     assert!(d.worker.unwrap().finished);
     finish_turn(&s.hub, review, "t2", "late", TurnOutcome::Completed);
@@ -431,7 +431,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
     assert_eq!(cwd, "~/projects/app");
     assert_eq!(dest, format!("~/.corra/worktrees/{swarm}/api"));
     assert_eq!(branch, format!("swarm/{swarm}/api"));
-    let t = s.hub.db.thread(api).unwrap().unwrap();
+    let t = s.hub.db().thread(api).unwrap().unwrap();
     assert_eq!(t.cwd, dest);
     assert_eq!(
         t.worker.as_ref().unwrap().branch.as_deref(),
@@ -450,7 +450,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
     assert_eq!(first["kept"][0]["role"], "api");
     assert!(
         s.hub
-            .db
+            .db()
             .thread(api)
             .unwrap()
             .unwrap()
@@ -478,7 +478,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
         panic!("no removal was asked for")
     };
     assert!(force);
-    let w = s.hub.db.thread(api).unwrap().unwrap().worker.unwrap();
+    let w = s.hub.db().thread(api).unwrap().unwrap().worker.unwrap();
     assert_eq!(w.worktree, None);
     assert_eq!(w.branch.as_deref(), Some(branch.as_str()));
     assert!(w.finished);
@@ -710,10 +710,10 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
         )
         .unwrap();
 
-    let mut lead = s.hub.db.thread(s.coordinator.id).unwrap().unwrap();
+    let mut lead = s.hub.db().thread(s.coordinator.id).unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
-    s.hub.db.update_thread(&lead).unwrap();
-    let mut apps = s.hub.apps.subscribe();
+    s.hub.db().update_thread(&lead).unwrap();
+    let mut apps = s.hub.subscribe();
     corra_hub::calls::exec_call(
         &s.hub,
         corra_proto::app::AppCall::DeleteThread {
@@ -757,10 +757,13 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
         "not every thread's uploads were cleaned up"
     );
     for t in [api, docs, s.coordinator.id] {
-        assert!(s.hub.db.thread(t).unwrap().is_none(), "{t} is still there");
+        assert!(
+            s.hub.db().thread(t).unwrap().is_none(),
+            "{t} is still there"
+        );
     }
-    assert!(s.hub.db.worker(api).unwrap().is_none());
-    assert!(s.hub.db.threads().unwrap().is_empty());
+    assert!(s.hub.db().worker(api).unwrap().is_none());
+    assert!(s.hub.db().threads().unwrap().is_empty());
     let mut gone = std::collections::HashSet::new();
     while let Ok(m) = apps.try_recv() {
         if let corra_hub::hub::Outbound::All(corra_proto::app::HubToApp::ThreadRemoved { thread }) =
@@ -802,9 +805,9 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     .unwrap();
     let api = thread_of(&out, "api");
     s.hub.detach_runner(s.machine);
-    let mut lead = s.hub.db.thread(s.coordinator.id).unwrap().unwrap();
+    let mut lead = s.hub.db().thread(s.coordinator.id).unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
-    s.hub.db.update_thread(&lead).unwrap();
+    s.hub.db().update_thread(&lead).unwrap();
     tokio::time::timeout(
         Duration::from_secs(2),
         s.hub.delete_thread(s.coordinator.id),
@@ -812,8 +815,8 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     .await
     .expect("deleting waited on the offline machine")
     .unwrap();
-    assert!(s.hub.db.thread(api).unwrap().is_none());
-    assert!(s.hub.db.thread(s.coordinator.id).unwrap().is_none());
+    assert!(s.hub.db().thread(api).unwrap().is_none());
+    assert!(s.hub.db().thread(s.coordinator.id).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -857,7 +860,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
     .unwrap();
     let fresh = s
         .hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "fresh".into(),
             provider: "retiredcloud".into(),
@@ -877,7 +880,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
         status: ThreadStatus::Idle,
         ..s.coordinator.clone()
     };
-    s.hub.db.insert_thread(&solo).unwrap();
+    s.hub.db().insert_thread(&solo).unwrap();
     s.hub
         .set_ephemeral(
             fresh,
@@ -921,11 +924,14 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
         "the fresh machine is still held"
     );
     assert_eq!(
-        s.hub.db.machine(fresh).unwrap().unwrap().status,
+        s.hub.db().machine(fresh).unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
     for t in [api, solo.id, s.coordinator.id] {
-        assert!(s.hub.db.thread(t).unwrap().is_none(), "{t} is still there");
+        assert!(
+            s.hub.db().thread(t).unwrap().is_none(),
+            "{t} is still there"
+        );
     }
 }
 
@@ -1030,7 +1036,7 @@ async fn a_finish_held_across_a_restart_waits_for_subagents_the_runner_still_rep
 #[tokio::test]
 async fn only_the_coordinator_tells_the_user_a_swarm_has_finished() {
     let s = setup();
-    let mut apps = s.hub.apps.subscribe();
+    let mut apps = s.hub.subscribe();
     let out = tool(
         &s,
         "swarm.spawn",

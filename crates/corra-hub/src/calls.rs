@@ -151,9 +151,9 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         }
         AppCall::GithubCancelSignIn => Box::pin(github_cancel_sign_in(hub)),
         AppCall::GithubSignOut => Box::pin(github_sign_out(hub)),
-        AppCall::ListProviders => Box::pin(ready(value(hub.providers.info(hub)))),
+        AppCall::ListProviders => Box::pin(ready(value(hub.providers().info(hub)))),
         AppCall::ListTools => Box::pin(ready(value(crate::tools::info(hub)))),
-        AppCall::DbStats => Box::pin(ready(Ok(json!({ "db_bytes": hub.db.size_bytes().ok() })))),
+        AppCall::DbStats => Box::pin(ready(Ok(json!({ "db_bytes": hub.db().size_bytes().ok() })))),
         call @ AppCall::HubVersion { .. } => Box::pin(hub_version(hub, call)),
         call @ AppCall::SwitchHub { .. } => Box::pin(switch_hub(call)),
         AppCall::Sessions => Box::pin(ready(crate::auth::list_sessions(hub, None))),
@@ -205,7 +205,7 @@ async fn event_detail(hub: &HubRef, call: AppCall) -> Result<Value> {
     };
     Ok({
         let hub = hub.clone();
-        let ev = tokio::task::spawn_blocking(move || hub.db.event_at(thread, seq)).await??;
+        let ev = tokio::task::spawn_blocking(move || hub.db().event_at(thread, seq)).await??;
         serde_json::to_value(ev.ok_or_else(|| anyhow!("no such event"))?)?
     })
 }
@@ -373,11 +373,11 @@ async fn thread_pr(hub: &HubRef, call: AppCall) -> Result<Value> {
     };
     Ok({
         let t = hub
-            .db
+            .db()
             .thread(thread)?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let p = hub
-            .db
+            .db()
             .project(t.project)?
             .ok_or_else(|| anyhow!("no such project"))?;
         crate::github::branch_pr(hub, &p, repo.as_deref(), &branch).await?
@@ -772,10 +772,10 @@ async fn prepare_download(hub: &HubRef, call: AppCall) -> Result<Value> {
     };
     Ok({
         let t = hub
-            .db
+            .db()
             .thread(thread)?
             .ok_or_else(|| anyhow!("no such thread"))?;
-        let ticket = hub.downloads.prepare(thread, resolve(&t.cwd, &path));
+        let ticket = hub.downloads().prepare(thread, resolve(&t.cwd, &path));
         json!({ "url": format!("/download/{ticket}") })
     })
 }
@@ -906,7 +906,7 @@ async fn usage_stats(hub: &HubRef, call: AppCall) -> Result<Value> {
     Ok({
         let hub = hub.clone();
         serde_json::to_value(
-            tokio::task::spawn_blocking(move || hub.db.usage_report(range, thread, now_ms()))
+            tokio::task::spawn_blocking(move || hub.db().usage_report(range, thread, now_ms()))
                 .await??,
         )?
     })

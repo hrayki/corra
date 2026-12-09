@@ -18,8 +18,8 @@ fn test_hub(dir: &std::path::Path) -> HubRef {
 async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path());
-    hub.secrets.set("env.FOO", "1").unwrap();
-    hub.secrets.set("github.token", "ghp_test").unwrap();
+    hub.secrets().set("env.FOO", "1").unwrap();
+    hub.secrets().set("github.token", "ghp_test").unwrap();
 
     let p = hub
         .create_project(NewProject {
@@ -46,7 +46,7 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
 
     let mut p_trusted = p.clone();
     p_trusted.trusted = true;
-    hub.db.update_project(&p_trusted).unwrap();
+    hub.db().update_project(&p_trusted).unwrap();
     let info2 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
         .await
         .unwrap();
@@ -68,7 +68,7 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     )
     .await
     .unwrap();
-    let after = hub.db.project(p.id).unwrap().unwrap();
+    let after = hub.db().project(p.id).unwrap().unwrap();
     assert_eq!(after.repos.len(), 1);
     assert_eq!(after.repos[0].name, "two");
     assert!(
@@ -104,14 +104,14 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
 
-    let mut rx = hub.apps.subscribe();
+    let mut rx = hub.subscribe();
     exec_call(&hub, AppCall::DeleteProject { project: p.id })
         .await
         .unwrap();
-    assert!(hub.db.project(p.id).unwrap().is_none());
-    assert!(hub.db.thread(t.id).unwrap().is_none());
+    assert!(hub.db().project(p.id).unwrap().is_none());
+    assert!(hub.db().thread(t.id).unwrap().is_none());
 
     let mut saw_thread_removed = false;
     let mut saw_project_removed = false;
@@ -144,7 +144,7 @@ async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
         })
         .unwrap();
 
-    let mut rx = hub.apps.subscribe();
+    let mut rx = hub.subscribe();
     hub.set_project_stage(p.id, Some("Waking Modal machine…".into()));
     let log = SetupLog {
         ok: false,

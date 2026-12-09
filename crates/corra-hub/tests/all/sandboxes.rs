@@ -103,7 +103,7 @@ fn hub(dir: &std::path::Path, secrets: &[(&str, &str)]) -> HubRef {
     .state
     .hub;
     for (k, v) in secrets {
-        hub.secrets.set(k, v).unwrap();
+        hub.secrets().set(k, v).unwrap();
     }
     hub
 }
@@ -454,7 +454,7 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     let base = Arc::new(Mutex::new(String::new()));
     let (url, log) = fake(daytona_cloud(builds.clone(), base.clone(), hub_tag(&hub))).await;
     *base.lock().unwrap() = url.clone();
-    hub.secrets.set("daytona.api_url", &url).unwrap();
+    hub.secrets().set("daytona.api_url", &url).unwrap();
     let p = Daytona::with_api("http://127.0.0.1:1", quick_waits());
 
     let r = req("corra-web-a1b2c3", "4x8");
@@ -936,7 +936,7 @@ async fn e2b_reaches_its_api_and_sandboxes_on_a_saved_domain() {
             "{bad}: {err}"
         );
     }
-    assert!(hub.secrets.get("e2b.domain").unwrap().is_none());
+    assert!(hub.secrets().get("e2b.domain").unwrap().is_none());
     assert_eq!(
         domain_of(" https://E2B.Corra.test/ ").as_deref(),
         Ok("e2b.corra.test")
@@ -1087,7 +1087,7 @@ async fn the_boot_script_fetches_the_runner_with_the_machine_token_and_runs_it()
 async fn provider_keys_are_checked_before_they_are_saved() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[]);
-    let check = |n: &str, v: &str| hub.providers.check_credential(n, v);
+    let check = |n: &str, v: &str| hub.providers().check_credential(n, v);
     assert!(check("e2b.api_key", "e2b_53ae1fed82754c17ad8077fbc8bcdd90").is_ok());
     let err = check("e2b.api_key", "53ae1fed-8275-4c17-ad80-77fbc8bcdd90")
         .unwrap_err()
@@ -1107,7 +1107,7 @@ async fn optional_keys_dont_hold_a_provider_back() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[]);
     let connected = |name: &str| {
-        hub.providers
+        hub.providers()
             .info(&hub)
             .into_iter()
             .find(|p| p.name == name)
@@ -1116,10 +1116,10 @@ async fn optional_keys_dont_hold_a_provider_back() {
     };
     assert!(!connected("daytona"));
     assert_eq!(hub.default_provider(), "existing");
-    hub.secrets.set("daytona.api_key", "k").unwrap();
+    hub.secrets().set("daytona.api_key", "k").unwrap();
     assert!(connected("daytona"));
     assert_eq!(hub.default_provider(), "daytona");
-    let info = hub.providers.info(&hub);
+    let info = hub.providers().info(&hub);
     let daytona = info.iter().find(|p| p.name == "daytona").unwrap();
     let url = daytona
         .credentials

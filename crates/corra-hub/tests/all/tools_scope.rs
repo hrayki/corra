@@ -41,7 +41,7 @@ fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str)
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     t
 }
 
@@ -65,7 +65,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
         })
         .unwrap();
     let m_alpha = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "m-alpha".into(),
             provider: "modal".into(),
@@ -78,7 +78,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
         })
         .unwrap();
     let m_beta = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "m-beta".into(),
             provider: "modal".into(),

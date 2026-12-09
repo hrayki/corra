@@ -115,11 +115,11 @@ impl Modal {
 
     async fn call<T: DeserializeOwned>(&self, hub: &Hub, req: &Request) -> Result<T> {
         let id = hub
-            .secrets
+            .secrets()
             .get("modal.token_id")?
             .ok_or_else(|| anyhow!("add modal.token_id in Settings → Credentials"))?;
         let secret = hub
-            .secrets
+            .secrets()
             .get("modal.token_secret")?
             .ok_or_else(|| anyhow!("add modal.token_secret in Settings → Credentials"))?;
         let mut child = tokio::process::Command::new(&self.helper)
@@ -286,11 +286,11 @@ impl Provider for Modal {
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
         let recipe = crate::hub::hash_token(BASE_DOCKERFILE);
-        if let Some(id) = super::saved_base_image(&hub.db, "modal", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe)? {
             return Ok(id);
         }
         let _guard = self.base_image_lock.lock().await;
-        if let Some(id) = super::saved_base_image(&hub.db, "modal", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe)? {
             return Ok(id);
         }
         let v: ImageReply = self
@@ -303,7 +303,7 @@ impl Provider for Modal {
             )
             .await?;
         let id = v.image_id;
-        super::save_base_image(&hub.db, "modal", &recipe, &id)?;
+        super::save_base_image(hub.db(), "modal", &recipe, &id)?;
         Ok(id)
     }
 

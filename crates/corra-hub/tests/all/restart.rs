@@ -41,7 +41,7 @@ fn request(id: &str) -> Event {
 }
 
 fn cancelled(hub: &HubRef, thread: ThreadId) -> Vec<String> {
-    hub.db
+    hub.db()
         .events_after(thread, 0, 1000)
         .unwrap()
         .into_iter()
@@ -56,7 +56,7 @@ fn cancelled(hub: &HubRef, thread: ThreadId) -> Vec<String> {
 }
 
 fn notices(hub: &HubRef, thread: ThreadId) -> Vec<String> {
-    hub.db
+    hub.db()
         .events_after(thread, 0, 1000)
         .unwrap()
         .into_iter()
@@ -68,7 +68,7 @@ fn notices(hub: &HubRef, thread: ThreadId) -> Vec<String> {
 }
 
 fn open_hub_requests(hub: &HubRef, thread: ThreadId) -> Vec<String> {
-    hub.db
+    hub.db()
         .open_requests(thread)
         .unwrap()
         .into_iter()
@@ -109,7 +109,7 @@ fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> Thread
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     for e in [
         request(ANSWERED),
         Event::RequestResolved {
@@ -122,12 +122,12 @@ fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> Thread
         hub.append(t.id, None, now_ms(), e).unwrap();
     }
     assert_eq!(
-        hub.db.thread(t.id).unwrap().unwrap().status,
+        hub.db().thread(t.id).unwrap().unwrap().status,
         ThreadStatus::Waiting
     );
     if let Some(s) = runner_said {
         hub.runner_status(t.id, s).unwrap();
-        assert_eq!(hub.db.thread(t.id).unwrap().unwrap().status, s);
+        assert_eq!(hub.db().thread(t.id).unwrap().unwrap().status, s);
     }
     hub.begin_shutdown();
     t.id
@@ -166,9 +166,9 @@ async fn an_approval_left_open_while_the_runner_reported_running_is_closed_too()
     let machine = new_id();
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, Default::default());
-    let mut t = hub.db.thread(thread).unwrap().unwrap();
+    let mut t = hub.db().thread(thread).unwrap().unwrap();
     t.machine = Some(machine);
-    hub.db.update_thread(&t).unwrap();
+    hub.db().update_thread(&t).unwrap();
     let late = hub.respond(
         thread,
         OPEN.into(),
@@ -258,9 +258,9 @@ async fn rig() -> (Rig, String, HubRef) {
         thread: new_id(),
     };
     let (url, hub) = serve(&rig).await;
-    hub.secrets.set("github.token", "fake").unwrap();
+    hub.secrets().set("github.token", "fake").unwrap();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -281,7 +281,7 @@ async fn rig() -> (Rig, String, HubRef) {
             ..Default::default()
         })
         .unwrap();
-    hub.db
+    hub.db()
         .insert_thread(&Thread {
             id: rig.thread,
             project: p.id,
@@ -699,7 +699,7 @@ async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
     assert!(said.contains("not before the release"), "{said}");
     assert_eq!(push_grant(&rig), None);
     let asked: usize = hub
-        .db
+        .db()
         .events_after(rig.thread, 0, 1000)
         .unwrap()
         .iter()
@@ -711,11 +711,11 @@ async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
 #[tokio::test]
 async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_minutes() {
     let (rig, url, hub) = rig().await;
-    let mut t = hub.db.thread(rig.thread).unwrap().unwrap();
+    let mut t = hub.db().thread(rig.thread).unwrap().unwrap();
     t.id = new_id();
     t.agent = AgentKind::Antigravity;
     t.status = ThreadStatus::Running;
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     let (mut ws, _) = connect(&rig, &url, vec![]).await;
     corra_hub::usage::check_antigravity(&hub, true);
     hub.set_thread_status(t.id, ThreadStatus::Running).unwrap();

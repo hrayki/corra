@@ -44,7 +44,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     (hub, t.id)
 }
 
@@ -69,7 +69,7 @@ fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) 
 }
 
 fn status(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
-    hub.db.thread(thread).unwrap().unwrap().status
+    hub.db().thread(thread).unwrap().unwrap().status
 }
 
 fn ask(
@@ -90,7 +90,7 @@ fn ask(
 async fn open(hub: &HubRef, thread: ThreadId, n: usize) -> Vec<String> {
     for _ in 0..100 {
         let ids: Vec<String> = hub
-            .db
+            .db()
             .open_requests(thread)
             .unwrap()
             .into_iter()
@@ -113,7 +113,7 @@ fn allow() -> RequestResponse {
 
 async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
     tokio::time::sleep(Duration::from_millis(100)).await;
-    hub.db
+    hub.db()
         .events_after(thread, 0, 1000)
         .unwrap()
         .iter()
@@ -222,7 +222,7 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
     let machine = |name: &str, provider: &str, status: MachineStatus| {
-        hub.db
+        hub.db()
             .insert_machine(NewMachine {
                 name: name.into(),
                 provider: provider.into(),
@@ -237,9 +237,9 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
             .id
     };
     let place = |m: Option<MachineId>| {
-        let mut t = hub.db.thread(thread).unwrap().unwrap();
+        let mut t = hub.db().thread(thread).unwrap().unwrap();
         t.machine = m;
-        hub.db.update_thread(&t).unwrap();
+        hub.db().update_thread(&t).unwrap();
     };
     let said = |call: AppCall| async {
         corra_hub::calls::exec_call(&hub, call)

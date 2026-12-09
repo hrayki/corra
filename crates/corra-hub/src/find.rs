@@ -140,11 +140,11 @@ impl Hub {
         if needle.is_empty() {
             return Ok(Found::default());
         }
-        let last = self.db.thread(thread)?.map(|t| t.last_seq).unwrap_or(0);
+        let last = self.db().thread(thread)?.map(|t| t.last_seq).unwrap_or(0);
         let mut messages = Messages::default();
         let mut after = 0;
         while after < last {
-            for e in self.db.messages_between(thread, after, after + CHUNK)? {
+            for e in self.db().messages_between(thread, after, after + CHUNK)? {
                 messages.add(e);
             }
             after += CHUNK;
@@ -153,20 +153,20 @@ impl Hub {
     }
 
     pub fn turns_down_to(&self, thread: ThreadId, before: i64, to: i64) -> Result<i64> {
-        let held = self.db.event_at(thread, to)?;
+        let held = self.db().event_at(thread, to)?;
         let start = match held.as_ref().and_then(|e| turn_of(&e.event)) {
-            Some(turn) => self.db.turn_start(thread, turn, to)?,
+            Some(turn) => self.db().turn_start(thread, turn, to)?,
             None => None,
         };
         let start = match start {
             Some(s) => s,
             None => self
-                .db
+                .db()
                 .turn_starts_before(thread, to + 1, 1)?
                 .first()
                 .copied()
                 .unwrap_or(0),
         };
-        self.db.turns_between(thread, start, before)
+        self.db().turns_between(thread, start, before)
     }
 }

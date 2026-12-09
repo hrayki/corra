@@ -175,7 +175,7 @@ pub async fn serve(
     if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some((thread, path)) = s.hub.downloads.lookup(&ticket) else {
+    let Some((thread, path)) = s.hub.downloads().lookup(&ticket) else {
         return (
             StatusCode::NOT_FOUND,
             "that download link expired; try again",
@@ -186,7 +186,7 @@ pub async fn serve(
         Ok(pair) => pair,
         Err(e) => return (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
     };
-    let (transfer, meta_rx, chunk_rx) = s.hub.downloads.open(machine);
+    let (transfer, meta_rx, chunk_rx) = s.hub.downloads().open(machine);
     let hub: HubRef = s.hub.clone();
     let transfer_bg = transfer.clone();
     tokio::spawn(async move {
@@ -198,7 +198,7 @@ pub async fn serve(
             .runner_request_timeout(machine, req, Duration::from_secs(30))
             .await
         {
-            hub.downloads.fail(&transfer_bg, format!("{e:#}"));
+            hub.downloads().fail(&transfer_bg, format!("{e:#}"));
         }
     });
 
@@ -213,7 +213,7 @@ pub async fn serve(
                 .into_response();
         }
         Err(_) => {
-            s.hub.downloads.fail(&transfer, "timed out".into());
+            s.hub.downloads().fail(&transfer, "timed out".into());
             return (
                 StatusCode::GATEWAY_TIMEOUT,
                 "the machine didn't start sending the file in time",
@@ -250,7 +250,7 @@ pub async fn receive(
     let Some(machine) = s.hub.auth_machine_bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(slot) = s.hub.downloads.take(&transfer, machine) else {
+    let Some(slot) = s.hub.downloads().take(&transfer, machine) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let filename = headers

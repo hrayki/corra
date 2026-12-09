@@ -45,7 +45,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     (hub, t.id, machine)
 }
 
@@ -75,7 +75,7 @@ fn started(hub: &HubRef, thread: ThreadId, turn: &str) {
 }
 
 fn status(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
-    hub.db.thread(thread).unwrap().unwrap().status
+    hub.db().thread(thread).unwrap().unwrap().status
 }
 
 fn later() -> i64 {
@@ -83,11 +83,11 @@ fn later() -> i64 {
 }
 
 fn last_outcome(hub: &HubRef, thread: ThreadId) -> Option<TurnOutcome> {
-    hub.db.last_outcome(thread).unwrap()
+    hub.db().last_outcome(thread).unwrap()
 }
 
 fn notices(hub: &HubRef, thread: ThreadId) -> usize {
-    hub.db
+    hub.db()
         .events_after(thread, 0, 1000)
         .unwrap()
         .iter()
@@ -123,7 +123,7 @@ async fn a_live_session_keeps_its_turn_however_quiet() {
     started(&hub, thread, "a");
     hub.settle_strays(later()).unwrap();
     assert_eq!(status(&hub, thread), ThreadStatus::Running);
-    assert!(hub.db.open_turn(thread).unwrap().is_some());
+    assert!(hub.db().open_turn(thread).unwrap().is_some());
 }
 
 #[tokio::test]
@@ -160,7 +160,7 @@ async fn a_push_waiting_between_turns_keeps_the_thread_waiting() {
     hub.settle_strays(later()).unwrap();
     hub.runner_status(thread, ThreadStatus::Idle).unwrap();
     assert_eq!(status(&hub, thread), ThreadStatus::Waiting);
-    assert_eq!(hub.db.open_requests(thread).unwrap().len(), 1);
+    assert_eq!(hub.db().open_requests(thread).unwrap().len(), 1);
     assert!(!asking.is_finished());
     assert_eq!(notices(&hub, thread), 0);
 }
@@ -189,8 +189,8 @@ async fn a_runner_that_says_idle_ends_a_turn_the_hub_still_shows_open() {
     .unwrap();
     hub.runner_status(thread, ThreadStatus::Idle).unwrap();
     assert_eq!(status(&hub, thread), ThreadStatus::Idle);
-    assert!(hub.db.open_turn(thread).unwrap().is_none());
-    assert!(hub.db.open_requests(thread).unwrap().is_empty());
+    assert!(hub.db().open_turn(thread).unwrap().is_none());
+    assert!(hub.db().open_requests(thread).unwrap().is_empty());
     assert_eq!(notices(&hub, thread), 1);
 }
 

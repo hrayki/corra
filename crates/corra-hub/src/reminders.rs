@@ -34,7 +34,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Reminder> {
 }
 
 pub fn list(hub: &Hub, thread: ThreadId) -> Result<Vec<Reminder>> {
-    hub.db.with(|c| {
+    hub.db().with(|c| {
         c.prepare(&format!("{COLUMNS} WHERE thread = ?1 ORDER BY at, id"))?
             .query_map([thread.to_string()], row)?
             .readable("the reminders")
@@ -42,7 +42,7 @@ pub fn list(hub: &Hub, thread: ThreadId) -> Result<Vec<Reminder>> {
 }
 
 pub fn all(hub: &Hub) -> Result<Vec<Reminder>> {
-    hub.db.with(|c| {
+    hub.db().with(|c| {
         c.prepare(&format!("{COLUMNS} ORDER BY at, id"))?
             .query_map([], row)?
             .readable("the reminders")
@@ -50,7 +50,7 @@ pub fn all(hub: &Hub) -> Result<Vec<Reminder>> {
 }
 
 fn due(hub: &Hub, now: i64) -> Result<Vec<Reminder>> {
-    hub.db.with(|c| {
+    hub.db().with(|c| {
         c.prepare(&format!("{COLUMNS} WHERE at <= ?1 ORDER BY at, id"))?
             .query_map([now], row)?
             .readable("the reminders")
@@ -58,7 +58,7 @@ fn due(hub: &Hub, now: i64) -> Result<Vec<Reminder>> {
 }
 
 fn remove(hub: &Hub, id: &str) -> Result<bool> {
-    hub.db
+    hub.db()
         .with(|c| c.execute("DELETE FROM reminders WHERE id = ?1", [id]))
         .map(|n| n > 0)
 }
@@ -92,7 +92,7 @@ pub fn schedule(hub: &Hub, thread: ThreadId, at: i64, message: &str, now: i64) -
         message: message.to_string(),
         created_at: now,
     };
-    hub.db.with(|c| {
+    hub.db().with(|c| {
         c.execute(
             "INSERT INTO reminders (id, thread, at, message, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -150,7 +150,7 @@ pub fn cancel(hub: &Hub, thread: ThreadId, id: &str) -> Result<bool> {
     if id.is_empty() {
         bail!("id is required");
     }
-    let existed = hub.db.with(|c| {
+    let existed = hub.db().with(|c| {
         c.execute(
             "DELETE FROM reminders WHERE thread = ?1 AND id = ?2",
             params![thread.to_string(), id],
@@ -163,7 +163,7 @@ pub fn cancel(hub: &Hub, thread: ThreadId, id: &str) -> Result<bool> {
 }
 
 pub fn clear_thread(hub: &Hub, thread: ThreadId) {
-    match hub.db.with(|c| {
+    match hub.db().with(|c| {
         c.execute(
             "DELETE FROM reminders WHERE thread = ?1",
             [thread.to_string()],
@@ -177,7 +177,7 @@ pub fn clear_thread(hub: &Hub, thread: ThreadId) {
 
 fn take(hub: &Hub, r: &Reminder) -> Option<Thread> {
     let removed = hub
-        .db
+        .db()
         .thread(r.thread)
         .and_then(|t| Ok(remove(hub, &r.id)?.then_some(t).flatten()));
     match removed {

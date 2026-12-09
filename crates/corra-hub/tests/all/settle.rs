@@ -55,7 +55,7 @@ fn test_hub() -> (tempfile::TempDir, HubRef, Arc<Cloud>) {
         dir.path().to_path_buf(),
     );
     let cloud = Arc::new(Cloud::default());
-    hub.providers.add(cloud.clone());
+    hub.providers().add(cloud.clone());
     (dir, hub, cloud)
 }
 
@@ -70,7 +70,7 @@ fn project(hub: &HubRef, name: &str, trusted: bool) -> Project {
 }
 
 fn machine(hub: &HubRef, name: &str, project: ProjectId, provider_ref: Option<&str>) -> MachineId {
-    hub.db
+    hub.db()
         .insert_machine(NewMachine {
             name: name.into(),
             provider: "settlecloud".into(),
@@ -108,7 +108,7 @@ fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str) -> 
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     t
 }
 
@@ -127,7 +127,7 @@ async fn settle(
 }
 
 fn settled_at(hub: &HubRef, t: ThreadId) -> Option<i64> {
-    hub.db.thread(t).unwrap().unwrap().settled_at
+    hub.db().thread(t).unwrap().unwrap().settled_at
 }
 
 #[tokio::test]
@@ -160,7 +160,7 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
     assert_eq!(hub.follower(peer.id), None);
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while hub.db.machine(m_fresh).unwrap().unwrap().status != MachineStatus::Destroyed {
+    while hub.db().machine(m_fresh).unwrap().unwrap().status != MachineStatus::Destroyed {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the fresh machine was never retired"
@@ -170,7 +170,7 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
     assert_eq!(*cloud.destroyed.lock().unwrap(), vec!["ref-fresh"]);
     assert!(!hub.is_ephemeral(m_fresh));
     assert_eq!(
-        hub.db.machine(m_alpha).unwrap().unwrap().status,
+        hub.db().machine(m_alpha).unwrap().unwrap().status,
         MachineStatus::Connected
     );
 

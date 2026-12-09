@@ -70,7 +70,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
 
     let add_machine = |name: &str| {
         let m = hub
-            .db
+            .db()
             .insert_machine(NewMachine {
                 name: name.into(),
                 provider: "existing".into(),
@@ -114,10 +114,10 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     let worker = make_thread(work_proj.id, m_work.id, "build task");
     let peer = make_thread(work_proj.id, m_work.id, "peer");
     for t in [&manager, &worker, &peer] {
-        hub.db.insert_thread(t).unwrap();
+        hub.db().insert_thread(t).unwrap();
     }
 
-    hub.db
+    hub.db()
         .append_event(
             worker.id,
             None,

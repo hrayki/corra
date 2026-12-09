@@ -84,7 +84,7 @@ pub async fn upload(
                 .into_response();
         }
     };
-    let (transfer, chunk_tx) = s.hub.uploads.open(machine);
+    let (transfer, chunk_tx) = s.hub.uploads().open(machine);
     let pump = tokio::spawn(async move {
         let mut stream = body.into_data_stream();
         while let Some(next) = stream.next().await {
@@ -117,7 +117,7 @@ pub async fn upload(
             UPLOAD_TIMEOUT,
         )
         .await;
-    s.hub.uploads.cancel(&transfer);
+    s.hub.uploads().cancel(&transfer);
     pump.abort();
 
     match res {
@@ -138,7 +138,7 @@ pub async fn serve_to_runner(
     let Some(machine) = s.hub.auth_machine_bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(slot) = s.hub.uploads.take(&transfer, machine) else {
+    let Some(slot) = s.hub.uploads().take(&transfer, machine) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let body = Body::from_stream(futures_util::stream::unfold(

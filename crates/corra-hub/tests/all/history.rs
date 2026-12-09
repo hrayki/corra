@@ -34,7 +34,7 @@ fn long_thread(hub: &HubRef) -> Thread {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     let add = |e: Event| hub.append(t.id, None, 1, e).unwrap();
     for i in 1..=4 {
         let turn = format!("t{i}");
@@ -59,7 +59,7 @@ fn long_thread(hub: &HubRef) -> Thread {
             }
         }
     }
-    hub.db.thread(t.id).unwrap().unwrap()
+    hub.db().thread(t.id).unwrap().unwrap()
 }
 
 fn hub(dir: &std::path::Path) -> HubRef {
@@ -74,7 +74,7 @@ fn hub(dir: &std::path::Path) -> HubRef {
 }
 
 fn completed_turn(hub: &HubRef, t: ThreadId) -> Option<String> {
-    let all = hub.db.events_after(t, 0, i64::MAX).unwrap();
+    let all = hub.db().events_after(t, 0, i64::MAX).unwrap();
     match &all.last()?.event {
         Event::TurnCompleted { turn, .. } => Some(turn.clone()),
         _ => None,
@@ -104,7 +104,7 @@ async fn a_rewind_cuts_before_its_turn_and_names_every_turn_after() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let t = long_thread(&hub);
-    let all = hub.db.events_after(t.id, 0, i64::MAX).unwrap();
+    let all = hub.db().events_after(t.id, 0, i64::MAX).unwrap();
     let start = |name: &str| {
         all.iter()
             .find(|e| matches!(&e.event, Event::TurnStarted { turn, .. } if turn == name))
@@ -146,7 +146,7 @@ async fn reading_a_thread_gives_its_last_turns_and_a_push_finds_the_newest() {
     assert!(turns[1].get("outcome").is_none());
     assert_eq!(turns[0]["steps"].as_array().unwrap().len(), 400);
 
-    let newest = hub.db.last_turns_started(t.id, 1).unwrap();
+    let newest = hub.db().last_turns_started(t.id, 1).unwrap();
     assert!(
         matches!(&newest[..], [e] if matches!(&e.event, Event::TurnStarted { turn, .. } if turn == "t4"))
     );
@@ -157,7 +157,7 @@ async fn a_thread_an_agent_starts_knows_which_thread_started_it() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let parent = long_thread(&hub);
-    let project = hub.db.project(parent.project).unwrap().unwrap();
+    let project = hub.db().project(parent.project).unwrap().unwrap();
     let started = corra_hub::manage::run(
         &hub,
         &parent,
@@ -168,18 +168,21 @@ async fn a_thread_an_agent_starts_knows_which_thread_started_it() {
     .unwrap();
     let child: ThreadId = started["thread"].as_str().unwrap().parse().unwrap();
     assert_eq!(
-        hub.db.thread(child).unwrap().unwrap().started_by,
+        hub.db().thread(child).unwrap().unwrap().started_by,
         Some(parent.id)
     );
     assert!(
-        hub.db
+        hub.db()
             .threads()
             .unwrap()
             .iter()
             .any(|t| t.id == child && t.started_by == Some(parent.id)),
         "the thread list lost which thread started it"
     );
-    assert_eq!(hub.db.thread(parent.id).unwrap().unwrap().started_by, None);
+    assert_eq!(
+        hub.db().thread(parent.id).unwrap().unwrap().started_by,
+        None
+    );
 }
 
 #[tokio::test]
@@ -213,7 +216,7 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_agent_and_thread_start_
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     let big_text = "x".repeat(4000);
     let big_content = "y".repeat(4000);
     hub.append(
@@ -269,7 +272,7 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_agent_and_thread_start_
         .unwrap();
     }
 
-    let mut events = hub.db.events_after(t.id, 0, 10).unwrap();
+    let mut events = hub.db().events_after(t.id, 0, 10).unwrap();
     corra_hub::hub::threads::slim_events(&mut events);
 
     match &events[0].event {
@@ -358,13 +361,13 @@ fn settle_thread(
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
-    hub.db.update_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
+    hub.db().update_thread(&t).unwrap();
     t.id
 }
 
 fn settled(hub: &HubRef, t: ThreadId) -> bool {
-    hub.db.thread(t).unwrap().unwrap().settled_at.is_some()
+    hub.db().thread(t).unwrap().unwrap().settled_at.is_some()
 }
 
 #[tokio::test]

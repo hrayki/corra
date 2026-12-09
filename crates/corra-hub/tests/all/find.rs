@@ -49,7 +49,7 @@ impl<'a> Log<'a> {
             started_by: None,
             worker: None,
         };
-        hub.db.insert_thread(&t).unwrap();
+        hub.db().insert_thread(&t).unwrap();
         let log = Log {
             hub,
             thread: t.id,
@@ -62,7 +62,7 @@ impl<'a> Log<'a> {
     fn add(&self, e: Value) -> i64 {
         let e: Event = serde_json::from_value(e).unwrap();
         self.hub.append(self.thread, None, 1, e).unwrap();
-        self.hub.db.thread(self.thread).unwrap().unwrap().last_seq
+        self.hub.db().thread(self.thread).unwrap().unwrap().last_seq
     }
 
     fn id(&mut self, prefix: &str) -> String {
@@ -443,7 +443,7 @@ async fn find_reads_a_long_log_in_chunks_without_losing_or_repeating_a_match() {
     let mut said = vec![log.ask(&turn, "watch the okapi")];
     let notice = json!({ "kind": "notice", "level": "info", "text": "okapi notice" });
     for edge in [2000, 2001, 4000, 4001] {
-        let mut at = hub.db.thread(log.thread).unwrap().unwrap().last_seq;
+        let mut at = hub.db().thread(log.thread).unwrap().unwrap().last_seq;
         while at < edge - 1 {
             at = log.add(notice.clone());
         }

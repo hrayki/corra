@@ -68,40 +68,39 @@ pub struct EphemeralMachine {
 }
 
 pub struct Hub {
-    pub data: std::path::PathBuf,
-    pub db: Db,
+    data: std::path::PathBuf,
+    db: Db,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
-    pub apps: broadcast::Sender<Arc<Outbound>>,
-    pub providers: Providers,
-    pub secrets: crate::secrets::Secrets,
-    pub http: reqwest::Client,
-    pub live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
-    pub working: Mutex<HashMap<ThreadId, Background>>,
+    apps: broadcast::Sender<Arc<Outbound>>,
+    providers: Providers,
+    secrets: crate::secrets::Secrets,
+    http: reqwest::Client,
+    live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
+    working: Mutex<HashMap<ThreadId, Background>>,
     requests: requests::Requests,
-    pub quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
+    quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
     context_seen: Mutex<HashMap<ThreadId, (u64, i64)>>,
-    pub starting: Mutex<HashMap<ProjectId, Arc<tokio::sync::Notify>>>,
-    pub runner_up: tokio::sync::Notify,
-    pub activity: Mutex<HashMap<MachineId, i64>>,
-    pub compact_woke: Mutex<HashSet<MachineId>>,
-    pub sleeping: Mutex<HashSet<MachineId>>,
-    pub slept: tokio::sync::Notify,
-    pub watching: Mutex<HashMap<ThreadId, usize>>,
-    pub terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
-    pub quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
-    pub delivering: Mutex<HashMap<ThreadId, usize>>,
-    pub presence: Mutex<HashMap<u64, Instant>>,
-    pub devices: Mutex<HashMap<u64, crate::notify::Device>>,
+    runner_up: tokio::sync::Notify,
+    activity: Mutex<HashMap<MachineId, i64>>,
+    compact_woke: Mutex<HashSet<MachineId>>,
+    sleeping: Mutex<HashSet<MachineId>>,
+    slept: tokio::sync::Notify,
+    watching: Mutex<HashMap<ThreadId, usize>>,
+    terms: Mutex<HashMap<String, (ThreadId, MachineId)>>,
+    quiet_stops: Mutex<HashMap<ThreadId, Instant>>,
+    delivering: Mutex<HashMap<ThreadId, usize>>,
+    presence: Mutex<HashMap<u64, Instant>>,
+    devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     kit_cache: crate::kit::KitCache,
-    pub project_stages: Mutex<HashMap<ProjectId, String>>,
-    pub downloads: crate::downloads::Downloads,
-    pub uploads: crate::uploads::Uploads,
-    pub machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
+    project_stages: Mutex<HashMap<ProjectId, String>>,
+    downloads: crate::downloads::Downloads,
+    uploads: crate::uploads::Uploads,
+    machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
     shutdown: watch::Sender<bool>,
     removed: watch::Sender<u64>,
     me: Weak<Hub>,
@@ -227,7 +226,6 @@ impl Hub {
             requests: requests::Requests::default(),
             quiet_turns: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(HashMap::new()),
-            starting: Mutex::new(HashMap::new()),
             runner_up: tokio::sync::Notify::new(),
             activity: Mutex::new(HashMap::new()),
             compact_woke: Mutex::new(HashSet::new()),
@@ -416,6 +414,34 @@ impl Hub {
     pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
             .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_kit)
+    }
+
+    pub fn data(&self) -> &std::path::Path {
+        &self.data
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    pub fn providers(&self) -> &Providers {
+        &self.providers
+    }
+
+    pub fn secrets(&self) -> &crate::secrets::Secrets {
+        &self.secrets
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub(crate) fn downloads(&self) -> &crate::downloads::Downloads {
+        &self.downloads
+    }
+
+    pub(crate) fn uploads(&self) -> &crate::uploads::Uploads {
+        &self.uploads
     }
 
     pub fn github_api(&self) -> String {
@@ -721,7 +747,111 @@ impl Hub {
     }
 
     pub fn touch_machine(&self, machine: MachineId) {
-        self.activity.lock().unwrap().insert(machine, now_ms());
+        self.touch_machine_at(machine, now_ms());
+    }
+
+    pub fn touch_machine_at(&self, machine: MachineId, at: i64) {
+        self.activity.lock().unwrap().insert(machine, at);
+    }
+
+    pub(crate) fn last_activity(&self, machine: MachineId) -> Option<i64> {
+        self.activity.lock().unwrap().get(&machine).copied()
+    }
+
+    pub(crate) fn forget_activity(&self, machine: MachineId) {
+        self.activity.lock().unwrap().remove(&machine);
+        self.compact_woke.lock().unwrap().remove(&machine);
+    }
+
+    pub(crate) fn woke_to_compact(&self, machine: MachineId) {
+        self.compact_woke.lock().unwrap().insert(machine);
+    }
+
+    pub(crate) fn used_beyond_compacting(&self, machine: MachineId) {
+        self.compact_woke.lock().unwrap().remove(&machine);
+    }
+
+    pub fn awake_only_to_compact(&self, machine: MachineId) -> bool {
+        self.compact_woke.lock().unwrap().contains(&machine)
+    }
+
+    pub(crate) fn begin_sleep(&self, machine: MachineId) -> bool {
+        self.sleeping.lock().unwrap().insert(machine)
+    }
+
+    pub(crate) fn end_sleep(&self, machine: MachineId) {
+        self.sleeping.lock().unwrap().remove(&machine);
+        self.publish_machine(machine);
+        self.slept.notify_waiters();
+    }
+
+    pub(crate) fn watched(&self, threads: &[&Thread]) -> bool {
+        let w = self.watching.lock().unwrap();
+        threads
+            .iter()
+            .any(|t| w.get(&t.id).copied().unwrap_or(0) > 0)
+    }
+
+    pub(crate) fn runner_up(&self) -> tokio::sync::futures::Notified<'_> {
+        self.runner_up.notified()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Outbound>> {
+        self.apps.subscribe()
+    }
+
+    pub(crate) fn client_connected(&self, conn: u64, device: crate::notify::Device) {
+        self.devices.lock().unwrap().insert(conn, device);
+    }
+
+    pub(crate) fn client_gone(&self, conn: u64) {
+        self.devices.lock().unwrap().remove(&conn);
+        self.presence.lock().unwrap().remove(&conn);
+    }
+
+    pub(crate) fn desktop_os(&self) -> HashSet<String> {
+        crate::notify::desktop_os(self.devices.lock().unwrap().values())
+    }
+
+    pub(crate) fn set_looking(&self, conn: u64, focused: bool) {
+        let mut p = self.presence.lock().unwrap();
+        if focused {
+            p.insert(conn, Instant::now());
+        } else {
+            p.remove(&conn);
+        }
+    }
+
+    pub(crate) fn someone_looking(&self, within: Duration) -> bool {
+        let mut p = self.presence.lock().unwrap();
+        p.retain(|_, at| at.elapsed() < within);
+        !p.is_empty()
+    }
+
+    pub(crate) fn mark_quiet_turn(&self, thread: ThreadId) {
+        self.quiet_turns
+            .lock()
+            .unwrap()
+            .insert(thread, Instant::now());
+    }
+
+    pub(crate) fn quiet_turn(&self, thread: ThreadId, within: Duration, take: bool) -> bool {
+        let mut q = self.quiet_turns.lock().unwrap();
+        let at = if take {
+            q.remove(&thread)
+        } else {
+            q.get(&thread).copied()
+        };
+        at.is_some_and(|at| at.elapsed() < within)
+    }
+
+    pub(crate) fn mark_quiet_stop(&self, thread: ThreadId, on: bool) {
+        let mut q = self.quiet_stops.lock().unwrap();
+        if on {
+            q.insert(thread, Instant::now());
+        } else {
+            q.remove(&thread);
+        }
     }
 
     pub fn watch(&self, thread: ThreadId, on: bool) {

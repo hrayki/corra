@@ -22,9 +22,11 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
     let stripe = hub
         .save_env(None, "Stripe test", "STRIPE_KEY", Some("sk_test_value_1"))
         .unwrap();
-    hub.secrets.set("github.token", "ghp_value_2").unwrap();
-    hub.secrets.set("modal.token_id", "ak-value-3").unwrap();
-    hub.secrets.set("modal.token_secret", "as-value-4").unwrap();
+    hub.secrets().set("github.token", "ghp_value_2").unwrap();
+    hub.secrets().set("modal.token_id", "ak-value-3").unwrap();
+    hub.secrets()
+        .set("modal.token_secret", "as-value-4")
+        .unwrap();
     let web = hub
         .create_project(NewProject {
             name: "web".into(),

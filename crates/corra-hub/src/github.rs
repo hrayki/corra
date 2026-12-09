@@ -34,7 +34,7 @@ impl<'a> Api<'a> {
         let build = |token: &str| {
             let rb = self
                 .hub
-                .http
+                .http()
                 .request(method.clone(), self.url(path))
                 .bearer_auth(token)
                 .header("user-agent", "corra")

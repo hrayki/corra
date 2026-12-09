@@ -26,7 +26,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
 
     let machine_token = new_token("cm");
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -67,7 +67,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default());
@@ -88,7 +88,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     let unauth = client.get(&dl_url).send().await.unwrap();
     assert_eq!(unauth.status(), 401);
 
-    let session_tok = corra_hub::auth::create_device_session(&hub.db, "test").unwrap();
+    let session_tok = corra_hub::auth::create_device_session(hub.db(), "test").unwrap();
 
     let payload: Vec<u8> = (0..(6 << 20)).map(|i| (i % 251) as u8).collect();
     let payload_send = payload.clone();
@@ -154,7 +154,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
     let hub = built.state.hub.clone();
 
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -195,7 +195,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default());
@@ -237,7 +237,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
     assert_eq!(out["size"], 4096);
     runner_task.await.unwrap();
 
-    let events = hub.db.events_after(thread.id, 0, 50).unwrap();
+    let events = hub.db().events_after(thread.id, 0, 50).unwrap();
     assert!(events.iter().any(|e| matches!(
         &e.event,
         Event::ItemCompleted {

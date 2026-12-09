@@ -42,7 +42,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     (hub, t.id)
 }
 
@@ -58,7 +58,7 @@ fn ask(hub: &HubRef, thread: ThreadId) -> tokio::task::JoinHandle<Option<String>
 async fn open_request(hub: &HubRef, thread: ThreadId, nth: usize) -> String {
     for _ in 0..100 {
         let ids: Vec<String> = hub
-            .db
+            .db()
             .events_after(thread, 0, 1000)
             .unwrap()
             .into_iter()
@@ -90,7 +90,7 @@ async fn a_secret_reaches_the_asker_and_is_never_stored() {
     assert_eq!(asked.await.unwrap().as_deref(), Some(VALUE));
     assert!(hub.answer_secret(thread, id, VALUE.into()).is_err());
 
-    let events = hub.db.events_after(thread, 0, 1000).unwrap();
+    let events = hub.db().events_after(thread, 0, 1000).unwrap();
     assert!(matches!(
         &events[0].event,
         Event::Request { request: AgentRequest::HubAction { action, input }, .. }
@@ -133,7 +133,12 @@ async fn declining_or_an_old_apps_allow_gives_the_agent_nothing() {
     hub.respond(thread, id, RequestResponse::Allow { always: false })
         .unwrap();
     assert_eq!(asked.await.unwrap(), None);
-    let last = hub.db.events_after(thread, 0, 1000).unwrap().pop().unwrap();
+    let last = hub
+        .db()
+        .events_after(thread, 0, 1000)
+        .unwrap()
+        .pop()
+        .unwrap();
     assert!(matches!(
         last.event,
         Event::RequestResolved {
@@ -149,9 +154,9 @@ async fn hub_internal_keys_are_out_of_reach_of_credential_calls() {
     use corra_proto::app::AppCall;
     let dir = tempfile::tempdir().unwrap();
     let (hub, _) = setup(dir.path());
-    hub.secrets.set("push.vapid", "k").unwrap();
-    hub.secrets.set("machine_token.abc", "t").unwrap();
-    hub.secrets.set("github.token", "g").unwrap();
+    hub.secrets().set("push.vapid", "k").unwrap();
+    hub.secrets().set("machine_token.abc", "t").unwrap();
+    hub.secrets().set("github.token", "g").unwrap();
     let listed = exec_call(&hub, AppCall::ListSecrets).await.unwrap();
     let listed: Vec<String> = serde_json::from_value(listed).unwrap();
     assert!(listed.contains(&"github.token".to_string()));
@@ -180,9 +185,12 @@ async fn hub_internal_keys_are_out_of_reach_of_credential_calls() {
             "{name} could be set"
         );
     }
-    assert_eq!(hub.secrets.get("push.vapid").unwrap().as_deref(), Some("k"));
     assert_eq!(
-        hub.secrets.get("machine_token.abc").unwrap().as_deref(),
+        hub.secrets().get("push.vapid").unwrap().as_deref(),
+        Some("k")
+    );
+    assert_eq!(
+        hub.secrets().get("machine_token.abc").unwrap().as_deref(),
         Some("t")
     );
 }

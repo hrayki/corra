@@ -41,7 +41,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
 
     let runner_token = new_token("cm");
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -63,7 +63,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
         })
         .unwrap();
     let thread = new_id();
-    hub.db
+    hub.db()
         .insert_thread(&Thread {
             id: thread,
             project: p.id,
@@ -140,7 +140,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
 
     // Rotating the machine's token immediately invalidates old cg_ tokens
     let new_runner_token = new_token("cm");
-    hub.db
+    hub.db()
         .set_machine_token(m.id, &hash_token(&new_runner_token))
         .unwrap();
     assert!(hub.verify_git_token(&git_token).unwrap().is_none());
@@ -152,7 +152,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
     );
 
     // Destroying the machine invalidates cg_ tokens
-    hub.db
+    hub.db()
         .set_machine_status(m.id, MachineStatus::Destroyed)
         .unwrap();
     assert!(hub.verify_git_token(&rotated_git).unwrap().is_none());
@@ -176,7 +176,7 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
 
     let mk_thread = |machine: MachineId, updated: i64, turn: &str| -> ThreadId {
         let id = new_id();
-        hub.db
+        hub.db()
             .insert_thread(&Thread {
                 id,
                 project: p.id,
@@ -320,7 +320,7 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
     assert!(!corra_hub::notify::subscribed(&state.hub, &sid));
 
     // Rotating CORRA_ACCESS_KEY signs every session out and drops their push subscriptions
-    corra_hub::auth::create_device_session(&state.hub.db, "phone").unwrap();
+    corra_hub::auth::create_device_session(state.hub.db(), "phone").unwrap();
     let phone = signed_in(&state.hub).pop().unwrap();
     subscribe(&state.hub, &phone);
     {
@@ -382,7 +382,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     // /dist/runner streams binary without gzip re-compression even with Accept-Encoding: gzip
     let runner_token = new_token("cm");
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -428,7 +428,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     );
 
     // Streaming git-receive-pack rejects bad gzip cleanly via the HTTP route
-    hub.secrets.set("github.token", "ghp_fake").unwrap();
+    hub.secrets().set("github.token", "ghp_fake").unwrap();
     let git_token = hub.git_token(m.id).unwrap();
     let bad_gz = client
         .post(format!("{url}/git/acme/app.git/git-receive-pack"))

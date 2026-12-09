@@ -200,7 +200,7 @@ async fn app_loop(
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<()>();
-    let mut sub = hub.apps.subscribe();
+    let mut sub = hub.subscribe();
     let subs: Arc<std::sync::Mutex<HashSet<ThreadId>>> = Default::default();
 
     let mut writer = tokio::spawn(async move {
@@ -443,7 +443,7 @@ async fn handle_app_call(
             let tx_bg = tx.clone();
             let after = tokio::task::spawn_blocking(move || -> Result<i64> {
                 let mut after = after_seq;
-                let last = hub_bg.db.thread(thread)?.map(|t| t.last_seq).unwrap_or(0);
+                let last = hub_bg.db().thread(thread)?.map(|t| t.last_seq).unwrap_or(0);
                 if after > last {
                     send_json(&tx_bg, &HubToApp::Reset { thread });
                     after = 0;
@@ -467,7 +467,7 @@ async fn handle_app_call(
                 }
                 if after < last {
                     loop {
-                        let mut events = hub_bg.db.events_after(thread, after, 500)?;
+                        let mut events = hub_bg.db().events_after(thread, after, 500)?;
                         let n = events.len();
                         if let Some(last_ev) = events.last() {
                             after = last_ev.seq;

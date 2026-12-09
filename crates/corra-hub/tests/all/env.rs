@@ -25,7 +25,7 @@ fn project(hub: &HubRef, name: &str, env: &[&str]) -> Project {
 }
 
 fn env_of(hub: &HubRef, p: &Project) -> Vec<(String, String)> {
-    let p = hub.db.project(p.id).unwrap().unwrap();
+    let p = hub.db().project(p.id).unwrap().unwrap();
     hub.project_env(&p)
 }
 
@@ -84,7 +84,7 @@ async fn deleting_a_secret_takes_it_off_every_project() {
     exec_call(&hub, AppCall::DeleteEnv { key: s.key.clone() })
         .await
         .unwrap();
-    assert!(hub.db.project(p.id).unwrap().unwrap().env.is_empty());
+    assert!(hub.db().project(p.id).unwrap().unwrap().env.is_empty());
     assert!(hub.env_secrets().unwrap().is_empty());
     assert!(env_of(&hub, &p).is_empty());
 }

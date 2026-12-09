@@ -116,7 +116,7 @@ pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
 }
 
 pub fn hub_id(hub: &Hub) -> String {
-    hub.db
+    hub.db()
         .with(|c| c.query_row("SELECT hub_id FROM hub", [], |r| r.get(0)))
         .expect("the hub row is made with the schema")
 }
@@ -230,11 +230,71 @@ pub trait Provider: Send + Sync {
     }
 }
 
+struct OneAtATime<K>(Arc<Mutex<HashMap<K, Arc<tokio::sync::Notify>>>>);
+
+impl<K> Default for OneAtATime<K> {
+    fn default() -> Self {
+        OneAtATime(Arc::default())
+    }
+}
+
+enum Turn<K: std::hash::Hash + Eq + Copy> {
+    Ready(MachineId),
+    Lead(Leading<K>),
+    Follow(Arc<tokio::sync::Notify>),
+}
+
+struct Leading<K: std::hash::Hash + Eq + Copy>(Arc<Mutex<HashMap<K, Arc<tokio::sync::Notify>>>>, K);
+
+impl<K: std::hash::Hash + Eq + Copy> Drop for Leading<K> {
+    fn drop(&mut self) {
+        if let Some(n) = self.0.lock().unwrap().remove(&self.1) {
+            n.notify_waiters();
+        }
+    }
+}
+
+impl<K: std::hash::Hash + Eq + Copy> OneAtATime<K> {
+    fn turn(&self, key: K, ready: impl FnOnce() -> Result<Option<MachineId>>) -> Result<Turn<K>> {
+        let mut going = self.0.lock().unwrap();
+        if let Some(m) = ready()? {
+            return Ok(Turn::Ready(m));
+        }
+        Ok(match going.get(&key) {
+            Some(n) => Turn::Follow(n.clone()),
+            None => {
+                going.insert(key, Arc::new(tokio::sync::Notify::new()));
+                Turn::Lead(Leading(self.0.clone(), key))
+            }
+        })
+    }
+
+    async fn follow(&self, key: K, n: Arc<tokio::sync::Notify>) {
+        let done = n.notified();
+        tokio::pin!(done);
+        done.as_mut().enable();
+        let still = self
+            .0
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|x| Arc::ptr_eq(x, &n));
+        if still
+            && tokio::time::timeout(Duration::from_secs(900), done)
+                .await
+                .is_err()
+        {
+            tracing::warn!("gave up waiting for a machine another request was starting");
+        }
+    }
+}
+
 pub struct Providers {
     by_name: RwLock<HashMap<&'static str, Arc<dyn Provider>>>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
     ephemeral_lock: Mutex<()>,
-    ephemeral_starting: Mutex<HashMap<MachineId, Arc<tokio::sync::Notify>>>,
+    project_starts: OneAtATime<ProjectId>,
+    temporary_starts: OneAtATime<MachineId>,
     status_every_ms: AtomicU64,
     pub hub_url: String,
 }
@@ -259,10 +319,10 @@ pub async fn await_runner(
 ) -> std::result::Result<(), &'static str> {
     let began = tokio::time::Instant::now();
     let mut checked = began;
-    let every = hub.providers.status_every();
+    let every = hub.providers().status_every();
     let poll = Duration::from_millis(250).min(every);
     loop {
-        let up = hub.runner_up.notified();
+        let up = hub.runner_up();
         tokio::pin!(up);
         up.as_mut().enable();
         if hub.runner_connected(machine) {
@@ -354,7 +414,8 @@ impl Providers {
             by_name: RwLock::new(by_name),
             starting: Arc::default(),
             ephemeral_lock: Mutex::new(()),
-            ephemeral_starting: Mutex::new(HashMap::new()),
+            project_starts: OneAtATime::default(),
+            temporary_starts: OneAtATime::default(),
             status_every_ms: AtomicU64::new(STATUS_EVERY.as_millis() as u64),
             hub_url,
         }
@@ -428,7 +489,7 @@ impl Providers {
     }
 
     pub fn info(&self, hub: &Hub) -> Vec<ProviderInfo> {
-        let has = |k: &str| hub.secrets.get(k).ok().flatten().is_some();
+        let has = |k: &str| hub.secrets().get(k).ok().flatten().is_some();
         let mut all: Vec<_> = self.by_name.read().unwrap().values().cloned().collect();
         all.sort_by_key(|p| p.name());
         all.into_iter()
@@ -470,7 +531,7 @@ impl Providers {
             return Ok(Some(m));
         }
         Ok(hub
-            .db
+            .db()
             .machines()?
             .into_iter()
             .find(|m| m.project == Some(p.id) && !hub.is_ephemeral(m.id) && up(m.id))
@@ -478,51 +539,24 @@ impl Providers {
     }
 
     pub async fn start_for_project(&self, hub: &Arc<Hub>, p: &Project) -> Result<MachineId> {
-        let starting = {
-            let mut s = hub.starting.lock().unwrap();
-            if let Some(m) = self.ready(hub, p)? {
-                return Ok(m);
+        match self.project_starts.turn(p.id, || self.ready(hub, p))? {
+            Turn::Ready(m) => Ok(m),
+            Turn::Follow(n) => {
+                self.project_starts.follow(p.id, n).await;
+                self.ready(hub, p)?
+                    .ok_or_else(|| anyhow!("the project's machine didn't start"))
             }
-            match s.get(&p.id) {
-                Some(n) => Some(n.clone()),
-                None => {
-                    let n = Arc::new(tokio::sync::Notify::new());
-                    s.insert(p.id, n);
-                    None
-                }
-            }
-        };
-        if let Some(n) = starting {
-            let started = n.notified();
-            tokio::pin!(started);
-            started.as_mut().enable();
-            let still = hub
-                .starting
-                .lock()
-                .unwrap()
-                .get(&p.id)
-                .is_some_and(|x| Arc::ptr_eq(x, &n));
-            if still {
-                let _ = tokio::time::timeout(Duration::from_secs(900), started).await;
-            }
-            return self
-                .ready(hub, p)?
-                .ok_or_else(|| anyhow!("the project's machine didn't start"));
+            Turn::Lead(_leading) => self.wake_or_create(hub, p).await,
         }
-        let result = self.wake_or_create(hub, p).await;
-        if let Some(n) = hub.starting.lock().unwrap().remove(&p.id) {
-            n.notify_waiters();
-        }
-        result
     }
 
     pub fn machine_env(&self, hub: &Hub, machine: MachineId) -> Result<Vec<(String, String)>> {
-        let token = match hub.secrets.get(&format!("machine_token.{machine}"))? {
+        let token = match hub.secrets().get(&format!("machine_token.{machine}"))? {
             Some(t) => t,
             None => {
                 let t = new_token("cm");
-                hub.db.set_machine_token(machine, &hash_token(&t))?;
-                hub.secrets.set(&format!("machine_token.{machine}"), &t)?;
+                hub.db().set_machine_token(machine, &hash_token(&t))?;
+                hub.secrets().set(&format!("machine_token.{machine}"), &t)?;
                 t
             }
         };
@@ -550,21 +584,21 @@ impl Providers {
                 && m.provider == p.provider
                 && self.disk_kind(&m.provider, m.kind.as_deref()) == disk
         };
-        if let Some(m) = hub.db.machines()?.into_iter().find(|m| {
+        if let Some(m) = hub.db().machines()?.into_iter().find(|m| {
             ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
         }) && self.await_offline(hub, provider.as_ref(), p, m.id).await?
         {
             return Ok(m.id);
         }
         let asleep = hub
-            .db
+            .db()
             .machines()?
             .into_iter()
             .find(|m| ours(m) && m.status == MachineStatus::Asleep);
         let (m, woke) = match asleep {
             Some(m) => (m, true),
             None => {
-                let m = hub.db.insert_machine(NewMachine {
+                let m = hub.db().insert_machine(NewMachine {
                     name: format!("corra-{}-{}", p.name, &new_id().simple().to_string()[26..]),
                     provider: p.provider.clone(),
                     project: Some(p.id),
@@ -578,7 +612,7 @@ impl Providers {
             }
         };
         let m = if woke {
-            hub.db.set_machine_kind_size(m.id, &kind, &p.size)?;
+            hub.db().set_machine_kind_size(m.id, &kind, &p.size)?;
             Machine {
                 kind: Some(kind),
                 size: p.size.clone(),
@@ -613,8 +647,8 @@ impl Providers {
                 format!("Starting {what}{label} machine…")
             }),
         );
-        hub.db.set_machine_starting(m.id, now_ms())?;
-        hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
+        hub.db().set_machine_starting(m.id, now_ms())?;
+        hub.db().set_machine_status(m.id, MachineStatus::Creating)?;
         hub.publish_machine(m.id);
         let req = CreateRequest {
             name: m.name.clone(),
@@ -623,14 +657,14 @@ impl Providers {
             size: Size::parse(&m.size),
             env: self.machine_env(hub, m.id)?,
         };
-        let started = match (woke, hub.db.machine_sleep_ref(m.id)?) {
+        let started = match (woke, hub.db().machine_sleep_ref(m.id)?) {
             (true, Some(sleep_ref)) => provider.wake(hub, &sleep_ref, req).await,
             _ => provider.create(hub, req).await,
         };
         let r = match started {
             Ok(r) => r,
             Err(e) => {
-                hub.db.set_machine_status(
+                hub.db().set_machine_status(
                     m.id,
                     if woke {
                         MachineStatus::Asleep
@@ -642,8 +676,8 @@ impl Providers {
                 return Err(e);
             }
         };
-        hub.db.set_machine_provider_ref(m.id, &r)?;
-        hub.db.set_machine_awake(m.id, Some(now_ms()))?;
+        hub.db().set_machine_provider_ref(m.id, &r)?;
+        hub.db().set_machine_awake(m.id, Some(now_ms()))?;
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
         let kit = hub.clone();
         tokio::spawn(async move {
@@ -652,7 +686,7 @@ impl Providers {
             }
         });
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
-            hub.db.set_machine_status(m.id, MachineStatus::Failed)?;
+            hub.db().set_machine_status(m.id, MachineStatus::Failed)?;
             hub.publish_machine(m.id);
             provider.destroy_unstarted(hub, &r).await;
             bail!(failure);
@@ -682,7 +716,7 @@ impl Providers {
         let (cap_project, cap_total) = Hub::ephemeral_caps();
         let _guard = self.ephemeral_lock.lock().unwrap();
         let active: Vec<Machine> = hub
-            .db
+            .db()
             .machines()?
             .into_iter()
             .filter(|m| {
@@ -708,7 +742,7 @@ impl Providers {
                 active.len()
             );
         }
-        let m = hub.db.insert_machine(NewMachine {
+        let m = hub.db().insert_machine(NewMachine {
             name: format!(
                 "corra-{}-tmp-{}",
                 p.name,
@@ -730,7 +764,7 @@ impl Providers {
                 expires_at: now + i64::from(hours) * 3600 * 1000,
             },
         )?;
-        hub.db.set_machine_starting(m.id, now)?;
+        hub.db().set_machine_starting(m.id, now)?;
         hub.publish_machine(m.id);
         Ok(m)
     }
@@ -741,43 +775,16 @@ impl Providers {
         p: &Project,
         machine: MachineId,
     ) -> Result<MachineId> {
-        let waiting = {
-            let mut s = self.ephemeral_starting.lock().unwrap();
-            if hub.runner_connected(machine) && !self.is_starting(machine) {
-                return Ok(machine);
+        let up =
+            || Ok((hub.runner_connected(machine) && !self.is_starting(machine)).then_some(machine));
+        match self.temporary_starts.turn(machine, up)? {
+            Turn::Ready(m) => Ok(m),
+            Turn::Follow(n) => {
+                self.temporary_starts.follow(machine, n).await;
+                up()?.ok_or_else(|| anyhow!("this thread's temporary machine didn't start"))
             }
-            match s.get(&machine) {
-                Some(n) => Some(n.clone()),
-                None => {
-                    let n = Arc::new(tokio::sync::Notify::new());
-                    s.insert(machine, n);
-                    None
-                }
-            }
-        };
-        if let Some(n) = waiting {
-            let done = n.notified();
-            tokio::pin!(done);
-            done.as_mut().enable();
-            let still = self
-                .ephemeral_starting
-                .lock()
-                .unwrap()
-                .get(&machine)
-                .is_some_and(|x| Arc::ptr_eq(x, &n));
-            if still {
-                let _ = tokio::time::timeout(Duration::from_secs(900), done).await;
-            }
-            if hub.runner_connected(machine) && !self.is_starting(machine) {
-                return Ok(machine);
-            }
-            bail!("this thread's temporary machine didn't start");
+            Turn::Lead(_leading) => self.boot_or_wake_ephemeral(hub, p, machine).await,
         }
-        let result = self.boot_or_wake_ephemeral(hub, p, machine).await;
-        if let Some(n) = self.ephemeral_starting.lock().unwrap().remove(&machine) {
-            n.notify_waiters();
-        }
-        result
     }
 
     async fn boot_or_wake_ephemeral(
@@ -793,7 +800,7 @@ impl Providers {
             bail!("this thread's temporary machine reached its time limit");
         }
         let m = hub
-            .db
+            .db()
             .machine(machine)?
             .ok_or_else(|| anyhow!("this thread's temporary machine is no longer available"))?;
         let provider = self
@@ -836,13 +843,13 @@ impl Providers {
         let every = self.status_every();
         let poll = Duration::from_millis(250).min(every);
         loop {
-            let up = hub.runner_up.notified();
+            let up = hub.runner_up();
             tokio::pin!(up);
             up.as_mut().enable();
             if hub.runner_connected(m) {
                 return Ok(true);
             }
-            let Some(cur) = hub.db.machine(m)? else {
+            let Some(cur) = hub.db().machine(m)? else {
                 return Ok(false);
             };
             match cur.status {
@@ -854,7 +861,7 @@ impl Providers {
                         checked = Some(tokio::time::Instant::now());
                         let gone = crate::lifecycle::provider_gone(hub, provider, &cur).await?;
                         let still = hub
-                            .db
+                            .db()
                             .machine(m)?
                             .is_some_and(|x| x.status == MachineStatus::Offline);
                         if (gone || quiet >= crate::lifecycle::DEAD_AFTER_MS)

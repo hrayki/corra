@@ -41,7 +41,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     );
     assert!(usage::load(&hub, AgentKind::Claude, now).is_none());
 
-    let mut rx = hub.apps.subscribe();
+    let mut rx = hub.subscribe();
     let ingested = usage::ingest_usage(
         &hub,
         AgentUsage {
@@ -152,7 +152,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
 
     hub.append(
         t.id,

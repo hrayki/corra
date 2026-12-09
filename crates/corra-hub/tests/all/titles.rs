@@ -27,7 +27,7 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
         })
         .unwrap();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "laptop".into(),
             provider: "existing".into(),
@@ -75,13 +75,13 @@ async fn title_asked(
 
 async fn title_of(hub: &HubRef, thread: ThreadId, want: &str) -> String {
     for _ in 0..50 {
-        let t = hub.db.thread(thread).unwrap().unwrap().title;
+        let t = hub.db().thread(thread).unwrap().unwrap().title;
         if t == want {
             return t;
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    hub.db.thread(thread).unwrap().unwrap().title
+    hub.db().thread(thread).unwrap().unwrap().title
 }
 
 fn text(s: &str) -> Vec<InputPart> {
@@ -93,7 +93,7 @@ async fn claude_titles_a_new_thread_of_either_agent_from_its_first_message() {
     for agent in [AgentKind::Claude, AgentKind::Antigravity] {
         let dir = tempfile::tempdir().unwrap();
         let hub = open(dir.path());
-        hub.secrets.set("claude.token", "oauth-token").unwrap();
+        hub.secrets().set("claude.token", "oauth-token").unwrap();
         let (project, machine, mut rx) = setup(&hub);
         let first =
             "Split the session store into a reader and a writer, and keep one cache for both.";
@@ -130,7 +130,7 @@ async fn claude_titles_a_new_thread_of_either_agent_from_its_first_message() {
 async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
     let dir = tempfile::tempdir().unwrap();
     let hub = open(dir.path());
-    hub.secrets.set("claude.token", "oauth-token").unwrap();
+    hub.secrets().set("claude.token", "oauth-token").unwrap();
     let (project, machine, mut rx) = setup(&hub);
     let t = hub
         .create_thread(
@@ -143,10 +143,10 @@ async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
         .await
         .unwrap();
     let (id, _, _) = title_asked(&hub, machine, &mut rx).await;
-    let mut renamed = hub.db.thread(t.id).unwrap().unwrap();
+    let mut renamed = hub.db().thread(t.id).unwrap().unwrap();
     renamed.title = "Login flake".into();
-    hub.db.update_thread(&renamed).unwrap();
+    hub.db().update_thread(&renamed).unwrap();
     hub.resolve_pending(machine, id, Ok(json!({ "title": "Fix flaky login test" })));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(hub.db.thread(t.id).unwrap().unwrap().title, "Login flake");
+    assert_eq!(hub.db().thread(t.id).unwrap().unwrap().title, "Login flake");
 }

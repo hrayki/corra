@@ -44,7 +44,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     (hub, t.id)
 }
 
@@ -80,7 +80,7 @@ fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
 
 async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
     tokio::time::sleep(Duration::from_millis(100)).await;
-    hub.db
+    hub.db()
         .events_after(thread, 0, 1000)
         .unwrap()
         .iter()
@@ -146,9 +146,9 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
     let machine = new_id();
-    let mut t = hub.db.thread(thread).unwrap().unwrap();
+    let mut t = hub.db().thread(thread).unwrap().unwrap();
     t.machine = Some(machine);
-    hub.db.update_thread(&t).unwrap();
+    hub.db().update_thread(&t).unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, Default::default());
 
@@ -220,7 +220,7 @@ async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
     .unwrap();
     assert!(hub.close_open_turn(thread).unwrap());
     assert!(!hub.close_open_turn(thread).unwrap(), "closed twice");
-    let events = hub.db.events_after(thread, 0, 100).unwrap();
+    let events = hub.db().events_after(thread, 0, 100).unwrap();
     let n = events.len();
     assert!(matches!(
         &events[n - 2].event,
@@ -231,7 +231,7 @@ async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
         Event::TurnCompleted { turn, outcome: TurnOutcome::Interrupted, .. } if turn == "a"
     ));
     assert_eq!(
-        hub.db.thread(thread).unwrap().unwrap().status,
+        hub.db().thread(thread).unwrap().unwrap().status,
         ThreadStatus::Idle
     );
     assert!(
@@ -344,9 +344,9 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
     hub.set_thread_status(thread, ThreadStatus::Error).unwrap();
 
     limited(&hub, thread, "d", reset);
-    let mut t = hub.db.thread(thread).unwrap().unwrap();
+    let mut t = hub.db().thread(thread).unwrap().unwrap();
     t.hidden_at = Some(now_ms());
-    hub.db.update_thread(&t).unwrap();
+    hub.db().update_thread(&t).unwrap();
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -354,7 +354,7 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
         "continued a trashed thread"
     );
     t.hidden_at = None;
-    hub.db.update_thread(&t).unwrap();
+    hub.db().update_thread(&t).unwrap();
 
     limited(&hub, thread, "e", reset);
     continue_limited(&hub, later).await.unwrap();
@@ -375,9 +375,9 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
     let small = {
-        let mut t = hub.db.thread(thread).unwrap().unwrap();
+        let mut t = hub.db().thread(thread).unwrap().unwrap();
         t.id = new_id();
-        hub.db.insert_thread(&t).unwrap();
+        hub.db().insert_thread(&t).unwrap();
         t.id
     };
     let minutes = |m: i64| now_ms() + m * 60 * 1000;
@@ -427,12 +427,14 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     );
 
     // 5-minute API-key TTL uses a 90s lead window (3m30s..4m45s) and marks offline machines compact_woke
-    hub.secrets.set("anthropic.api_key", "sk-ant-test").unwrap();
+    hub.secrets()
+        .set("anthropic.api_key", "sk-ant-test")
+        .unwrap();
     let offline_machine = new_id();
-    let mut t = hub.db.thread(thread).unwrap().unwrap();
+    let mut t = hub.db().thread(thread).unwrap().unwrap();
     t.machine = Some(offline_machine);
     t.status = ThreadStatus::Idle;
-    hub.db.update_thread(&t).unwrap();
+    hub.db().update_thread(&t).unwrap();
     let t0 = now_ms();
     note_cache_use(&hub, thread, 150_000, t0);
     compact_idle(&hub, t0 + 180_000).await.unwrap();
@@ -443,16 +445,16 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         2,
         "didn't compact inside 5m TTL 3m30s..4m45s window"
     );
-    assert!(hub.compact_woke.lock().unwrap().contains(&offline_machine));
+    assert!(hub.awake_only_to_compact(offline_machine));
     // Real user message clears compact_woke
     hub.send(thread, text("real prompt"), None, false)
         .await
         .unwrap();
-    assert!(!hub.compact_woke.lock().unwrap().contains(&offline_machine));
+    assert!(!hub.awake_only_to_compact(offline_machine));
 }
 
 fn told(hub: &HubRef, follower: ThreadId) -> usize {
-    hub.db
+    hub.db()
         .events_after(follower, 0, 1000)
         .unwrap()
         .iter()
@@ -467,9 +469,9 @@ async fn a_turn_that_leaves_subagents_running_is_reported_once_they_finish() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
     let follower = {
-        let mut t = hub.db.thread(thread).unwrap().unwrap();
+        let mut t = hub.db().thread(thread).unwrap().unwrap();
         t.id = new_id();
-        hub.db.insert_thread(&t).unwrap();
+        hub.db().insert_thread(&t).unwrap();
         t.id
     };
     hub.set_follower(thread, Some(follower));
@@ -638,7 +640,7 @@ async fn a_send_that_cant_be_delivered_tells_the_app_which_one() {
     use corra_hub::hub::Outbound;
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
-    let mut apps = hub.apps.subscribe();
+    let mut apps = hub.subscribe();
     hub.send_once(thread, text("hello"), None, false, Some("mine".into()))
         .await
         .unwrap();
@@ -671,7 +673,7 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
         })
     };
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let ask = hub.db.open_requests(thread).unwrap();
+    let ask = hub.db().open_requests(thread).unwrap();
     let Event::Request { id, .. } = &ask[0].event else {
         panic!()
     };
@@ -701,7 +703,7 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
         hub.close_open_turn(thread).unwrap(),
         "the turn was left open"
     );
-    assert!(hub.db.open_turn(thread).unwrap().is_none());
+    assert!(hub.db().open_turn(thread).unwrap().is_none());
 }
 
 #[tokio::test]

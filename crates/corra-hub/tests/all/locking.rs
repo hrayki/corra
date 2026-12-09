@@ -43,7 +43,7 @@ fn thread(hub: &HubRef) -> Thread {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     t
 }
 
@@ -70,7 +70,7 @@ async fn writes_wait_while_the_backup_process_holds_the_write_lock() {
 
     let held = hold_write_lock(dir.path(), 300);
     assert!(
-        hub.db
+        hub.db()
             .append_event(t.id, Some(1), 1, &event)
             .unwrap()
             .is_some()
@@ -78,16 +78,16 @@ async fn writes_wait_while_the_backup_process_holds_the_write_lock() {
     held.join().unwrap();
 
     let held = hold_write_lock(dir.path(), 300);
-    assert_eq!(hub.db.file_append(t.id, "log", 0, b"ab").unwrap(), Ok(2));
+    assert_eq!(hub.db().file_append(t.id, "log", 0, b"ab").unwrap(), Ok(2));
     held.join().unwrap();
 
     let held = hold_write_lock(dir.path(), 300);
-    hub.db.file_replace(t.id, "log", b"c").unwrap();
+    hub.db().file_replace(t.id, "log", b"c").unwrap();
     held.join().unwrap();
 
-    assert_eq!(hub.db.thread(t.id).unwrap().unwrap().last_seq, 1);
+    assert_eq!(hub.db().thread(t.id).unwrap().unwrap().last_seq, 1);
     assert_eq!(
-        hub.db.file_read(t.id, "log").unwrap().as_deref(),
+        hub.db().file_read(t.id, "log").unwrap().as_deref(),
         Some(&b"c"[..])
     );
 }
@@ -97,7 +97,7 @@ async fn two_runners_with_one_token_never_both_connect() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let m = hub
-        .db
+        .db()
         .insert_machine(corra_hub::db::NewMachine {
             name: "laptop".into(),
             provider: EXISTING_PROVIDER.into(),

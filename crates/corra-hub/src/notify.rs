@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use corra_proto::app::HubToApp;
@@ -88,11 +88,11 @@ pub fn covered(device: &Device, desktop_os: &HashSet<String>) -> bool {
 }
 
 pub fn connected(hub: &Hub, conn: u64, device: Device) {
-    hub.devices.lock().unwrap().insert(conn, device);
+    hub.client_connected(conn, device);
 }
 
 pub fn disconnected(hub: &Hub, conn: u64) {
-    hub.devices.lock().unwrap().remove(&conn);
+    hub.client_gone(conn);
 }
 
 pub fn desktop_os<'a>(devices: impl IntoIterator<Item = &'a Device>) -> HashSet<String> {
@@ -104,7 +104,7 @@ pub fn desktop_os<'a>(devices: impl IntoIterator<Item = &'a Device>) -> HashSet<
 }
 
 fn open_desktops(hub: &Hub) -> HashSet<String> {
-    desktop_os(hub.devices.lock().unwrap().values())
+    hub.desktop_os()
 }
 
 pub fn reaches(hub: &Hub, device: &Device) -> bool {
@@ -233,25 +233,18 @@ pub fn enabled(hub: &Hub, kind: &str) -> bool {
 }
 
 pub fn set_presence(hub: &Hub, conn: u64, focused: bool) {
-    let mut p = hub.presence.lock().unwrap();
-    if focused {
-        p.insert(conn, Instant::now());
-    } else {
-        p.remove(&conn);
-    }
+    hub.set_looking(conn, focused);
 }
 
 pub fn someone_looking(hub: &Hub) -> bool {
-    let mut p = hub.presence.lock().unwrap();
-    p.retain(|_, at| at.elapsed() < LOOKING_FOR);
-    !p.is_empty()
+    hub.someone_looking(LOOKING_FOR)
 }
 
 pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
     if !matches!(event, Event::Request { .. } | Event::TurnCompleted { .. }) {
         return;
     }
-    let Ok(Some(t)) = hub.db.thread(thread) else {
+    let Ok(Some(t)) = hub.db().thread(thread) else {
         return;
     };
     let last = match event {
@@ -260,7 +253,7 @@ pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
             outcome: TurnOutcome::Completed,
             ..
         } => hub
-            .db
+            .db()
             .events_tail(thread, 200)
             .ok()
             .and_then(|tail| crate::follow::last_message(&tail, turn)),
@@ -317,12 +310,12 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
 }
 
 fn vapid_key(hub: &Hub) -> Result<SecretKey> {
-    if let Some(saved) = hub.secrets.get(VAPID)? {
+    if let Some(saved) = hub.secrets().get(VAPID)? {
         return SecretKey::from_slice(&crate::webpush::unb64(&saved)?)
             .context("the saved push key is broken");
     }
     let key = crate::webpush::new_key();
-    hub.secrets
+    hub.secrets()
         .set(VAPID, &crate::webpush::b64(&key.to_bytes()))?;
     Ok(key)
 }
@@ -356,7 +349,7 @@ pub fn subscribe(
     if crate::webpush::unb64(p256dh)?.len() != 65 || crate::webpush::unb64(auth)?.len() != 16 {
         bail!("the browser's push keys have the wrong length");
     }
-    let saved = hub.db.with(|c| {
+    let saved = hub.db().with(|c| {
         c.execute(
             "INSERT INTO push_subscriptions (session, endpoint, p256dh, auth, client, os, form, at) SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1 ON CONFLICT(session) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth, client = excluded.client, os = excluded.os, form = excluded.form, at = excluded.at",
             params![
@@ -378,7 +371,7 @@ pub fn subscribe(
 }
 
 pub fn unsubscribe(hub: &Hub, session: &str) -> Result<()> {
-    hub.db.with(|c| {
+    hub.db().with(|c| {
         c.execute(
             "DELETE FROM push_subscriptions WHERE session = ?1",
             [session],
@@ -388,7 +381,7 @@ pub fn unsubscribe(hub: &Hub, session: &str) -> Result<()> {
 }
 
 pub fn subscribed(hub: &Hub, session: &str) -> bool {
-    subscribed_sessions(&hub.db).is_ok_and(|s| s.contains(session))
+    subscribed_sessions(hub.db()).is_ok_and(|s| s.contains(session))
 }
 
 pub fn subscribed_sessions(db: &crate::db::Db) -> Result<HashSet<String>> {
@@ -400,7 +393,7 @@ pub fn subscribed_sessions(db: &crate::db::Db) -> Result<HashSet<String>> {
 }
 
 fn subscriptions(hub: &Hub) -> Vec<Subscription> {
-    hub.db
+    hub.db()
         .with(|c| {
             c.prepare(
                 "SELECT session, endpoint, p256dh, auth, client, os, form FROM push_subscriptions",
@@ -444,10 +437,10 @@ async fn send(
         &crate::webpush::new_key(),
         rand::random(),
     )?;
-    let subject = hub.providers.hub_url.clone();
+    let subject = hub.providers().hub_url.clone();
     let auth_header = crate::webpush::vapid(&key, endpoint, &subject, now_ms() / 1000)?;
     let res = hub
-        .http
+        .http()
         .post(endpoint)
         .header("authorization", auth_header)
         .header("content-encoding", "aes128gcm")

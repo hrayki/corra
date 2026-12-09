@@ -10,14 +10,14 @@ fn same_folder(a: &str, b: &str) -> bool {
 }
 
 fn project_at(hub: &HubRef, machine: MachineId, cwd: &str) -> Option<Project> {
-    hub.db.projects().ok()?.into_iter().find(|p| {
+    hub.db().projects().ok()?.into_iter().find(|p| {
         p.default_machine == Some(machine) && p.path.as_deref().is_some_and(|x| same_folder(x, cwd))
     })
 }
 
 pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<Value> {
     let known: std::collections::HashSet<String> = hub
-        .db
+        .db()
         .threads()?
         .into_iter()
         .filter_map(|t| t.session_id)
@@ -61,7 +61,7 @@ pub async fn session(
 ) -> Result<Value> {
     let chosen = match project {
         Some(id) => Some(
-            hub.db
+            hub.db()
                 .project(id)?
                 .filter(|p| p.default_machine == Some(machine) && p.path.is_some())
                 .ok_or_else(|| anyhow!("that project has no folder on this machine"))?,
@@ -139,9 +139,9 @@ pub async fn session(
         started_by: None,
         worker: None,
     };
-    hub.db.upsert_imported_thread(&t)?;
-    hub.db.insert_imported_events(t.id, &events)?;
-    if let Some(stored) = hub.db.thread(t.id)? {
+    hub.db().upsert_imported_thread(&t)?;
+    hub.db().insert_imported_events(t.id, &events)?;
+    if let Some(stored) = hub.db().thread(t.id)? {
         hub.publish_thread(&stored);
     }
     Ok(json!({ "thread": t.id, "project": p.id }))

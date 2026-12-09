@@ -176,7 +176,7 @@ pub fn secret(hub: &Hub, name: &str) -> Result<String> {
 
 pub fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {
     Ok(hub
-        .secrets
+        .secrets()
         .get(name)?
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty()))

@@ -702,7 +702,7 @@ impl Hub {
         if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
             && let Some(m) = self.machine_of(thread)
         {
-            self.compact_woke.lock().unwrap().remove(&m);
+            self.used_beyond_compacting(m);
         }
         if queue && self.busy(thread) {
             self.enqueue(thread, input, client_id)?;

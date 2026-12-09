@@ -35,7 +35,7 @@ impl UsageTracker {
 
 fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
     let mut threads: Vec<_> = hub
-        .db
+        .db()
         .threads()
         .ok()?
         .into_iter()
@@ -55,7 +55,7 @@ fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
 
 pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
     let api_key = hub
-        .secrets
+        .secrets()
         .get("gemini.api_key")
         .ok()
         .flatten()
@@ -94,7 +94,7 @@ pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
 
 fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     let raw: String = hub
-        .db
+        .db()
         .with(|c| {
             c.query_row(
                 "SELECT reading FROM usage_readings WHERE agent = ?1",
@@ -113,7 +113,7 @@ fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
 
 fn save_stored(hub: &Hub, usage: &AgentUsage) {
     if let Ok(s) = serde_json::to_string(usage) {
-        let _ = hub.db.with(|c| {
+        let _ = hub.db().with(|c| {
             c.execute(
                 "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
                 [usage.agent.as_str(), &s],

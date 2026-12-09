@@ -20,7 +20,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     let hub = built.state.hub.clone();
 
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -64,7 +64,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     assert!(
         corra_hub::tools::call(
@@ -265,7 +265,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
     let hub = built.state.hub.clone();
 
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -309,7 +309,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     let now = now_ms();
     let r =

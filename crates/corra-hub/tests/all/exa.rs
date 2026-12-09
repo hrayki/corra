@@ -193,7 +193,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     hub.set_exa_url(format!("http://{addr}/mcp"));
 
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -234,7 +234,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
     assert!(
@@ -263,7 +263,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     .unwrap_err();
     assert!(err_no_key.to_string().contains("exa.api_key"));
 
-    hub.secrets
+    hub.secrets()
         .set(corra_hub::exa::SECRET_NAME, "exa-secret-1")
         .unwrap();
     assert!(
@@ -355,7 +355,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     .unwrap_err();
     assert!(bad_name.to_string().contains("unknown Exa tool"));
 
-    hub.secrets
+    hub.secrets()
         .set(corra_hub::exa::SECRET_NAME, "exa-secret-2")
         .unwrap();
     let _refetched = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;

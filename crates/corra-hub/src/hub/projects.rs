@@ -389,7 +389,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
         self.prepare_paired(p.id, m).await?;
-        self.compact_woke.lock().unwrap().remove(&m);
+        self.used_beyond_compacting(m);
         self.touch_machine(m);
         Ok(m)
     }
@@ -469,7 +469,7 @@ impl Hub {
                 "Cloud setup is off for this computer. Turn on \"Apply hub setup & kit\" in Settings › Machines."
             );
         }
-        self.compact_woke.lock().unwrap().remove(&m);
+        self.used_beyond_compacting(m);
         self.touch_machine(m);
         let log = crate::kit::prepare_with(self, &p, m, true).await?;
         self.mark_prepared(m, p.id);

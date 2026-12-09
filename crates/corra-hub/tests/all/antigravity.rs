@@ -41,7 +41,7 @@ fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     t
 }
 
@@ -93,7 +93,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         effort: Some("high".into()),
         permission_mode: Some("bypassPermissions".into()),
     };
-    hub.db.update_thread(&agy).unwrap();
+    hub.db().update_thread(&agy).unwrap();
     let claude = thread(&hub, AgentKind::Claude);
 
     let res = corra_hub::manage::run(
@@ -107,7 +107,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     assert_eq!(res["agent"], "claude");
     assert_eq!(res["following"], true);
     let spawned_id: ThreadId = res["thread"].as_str().unwrap().parse().unwrap();
-    let spawned = hub.db.thread(spawned_id).unwrap().unwrap();
+    let spawned = hub.db().thread(spawned_id).unwrap().unwrap();
     assert_eq!(spawned.agent, AgentKind::Claude);
     assert_eq!(spawned.started_by, Some(agy.id));
     assert_eq!(spawned.settings.model.as_deref(), Some("opus"));
@@ -127,7 +127,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     .await
     .unwrap();
     let spawned2_id: ThreadId = res2["thread"].as_str().unwrap().parse().unwrap();
-    let spawned2 = hub.db.thread(spawned2_id).unwrap().unwrap();
+    let spawned2 = hub.db().thread(spawned2_id).unwrap().unwrap();
     assert_eq!(spawned2.settings.model, None);
 
     let ok = corra_hub::manage::run(
@@ -157,7 +157,7 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
         effort: Some("high".into()),
         permission_mode: None,
     };
-    hub.db.update_project(&p).unwrap();
+    hub.db().update_project(&p).unwrap();
     let say = || vec![InputPart::Text { text: "hi".into() }];
     let claude = hub
         .create_thread(

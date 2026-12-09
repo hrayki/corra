@@ -245,7 +245,7 @@ impl Hub {
                 {
                     self.quiet_turns.lock().unwrap().remove(&thread);
                     if let Some(m) = self.machine_of(thread) {
-                        self.compact_woke.lock().unwrap().remove(&m);
+                        self.used_beyond_compacting(m);
                     }
                 }
             }
@@ -738,7 +738,7 @@ impl Hub {
 
     pub async fn open_term(&self, thread: ThreadId, cols: u16, rows: u16) -> Result<String> {
         let (t, m) = self.machine_for_thread(thread).await?;
-        self.compact_woke.lock().unwrap().remove(&m);
+        self.used_beyond_compacting(m);
         let term = format!("t{}", new_id().simple());
         self.terms.lock().unwrap().insert(term.clone(), (thread, m));
         let opened = self
@@ -872,6 +872,7 @@ impl Hub {
                 ready: true,
             },
         );
+        self.runner_up.notify_waiters();
         conn_id
     }
 

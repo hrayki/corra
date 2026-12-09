@@ -26,7 +26,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
 
     let machine_token = new_token("cm");
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -67,10 +67,10 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).unwrap();
 
     let client = reqwest::Client::new();
-    let session = corra_hub::auth::create_device_session(&hub.db, "test").unwrap();
+    let session = corra_hub::auth::create_device_session(hub.db(), "test").unwrap();
     let cookie = format!("corra_session={session}");
 
     let unauth = client

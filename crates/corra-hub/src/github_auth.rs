@@ -124,7 +124,7 @@ async fn post_form(hub: &Hub, path: &str, fields: &[(&str, &str)]) -> reqwest::R
     let body = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(fields)
         .finish();
-    hub.http
+    hub.http()
         .post(format!("{}{path}", web(hub)))
         .header("accept", "application/json")
         .header("user-agent", "corra")
@@ -150,7 +150,7 @@ fn web(hub: &Hub) -> String {
 }
 
 pub fn stored(hub: &Hub) -> Option<Tokens> {
-    hub.secrets
+    hub.secrets()
         .get(SECRET)
         .ok()
         .flatten()
@@ -158,7 +158,7 @@ pub fn stored(hub: &Hub) -> Option<Tokens> {
 }
 
 fn save(hub: &Hub, t: &Tokens) -> Result<()> {
-    hub.secrets.set(SECRET, &serde_json::to_string(t)?)
+    hub.secrets().set(SECRET, &serde_json::to_string(t)?)
 }
 
 fn sign_in_count(hub: &Hub) -> u64 {
@@ -185,7 +185,7 @@ fn retryable(error: &str) -> bool {
 }
 
 fn pat(hub: &Hub) -> Option<String> {
-    hub.secrets
+    hub.secrets()
         .get(PAT)
         .ok()
         .flatten()
@@ -430,7 +430,7 @@ pub fn sign_out(hub: &Hub) -> Result<()> {
     {
         let mut signed_in = hub.github_auth.signed_in.lock().unwrap();
         *signed_in += 1;
-        hub.secrets.delete(SECRET)?;
+        hub.secrets().delete(SECRET)?;
     }
     cancel(hub);
     Ok(())
@@ -511,7 +511,7 @@ async fn poll(
 
 async fn login(hub: &Hub, token: &str) -> Result<String> {
     let v: Value = hub
-        .http
+        .http()
         .get(format!("{}/user", hub.github_api()))
         .bearer_auth(token)
         .header("user-agent", "corra")

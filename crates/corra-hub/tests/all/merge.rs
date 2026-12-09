@@ -69,7 +69,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
     .unwrap();
     let hub = built.state.hub.clone();
     hub.set_github_api(format!("http://{addr}"));
-    hub.secrets.set("github.token", "fake").unwrap();
+    hub.secrets().set("github.token", "fake").unwrap();
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
@@ -99,13 +99,13 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     (dir, hub, fake, t)
 }
 
 async fn shown_request(hub: &HubRef, thread: ThreadId) -> (String, Value) {
     for _ in 0..100 {
-        for e in hub.db.events_after(thread, 0, 1000).unwrap() {
+        for e in hub.db().events_after(thread, 0, 1000).unwrap() {
             if let Event::Request {
                 id,
                 request: AgentRequest::HubAction { input, .. },

@@ -392,14 +392,14 @@ pub async fn call_routed(
     input: Value,
 ) -> Result<Value> {
     let t = hub
-        .db
+        .db()
         .thread(thread)?
         .ok_or_else(|| anyhow!("no such thread"))?;
     if crate::manage::is_manage(action) && is_manager(hub, machine) {
         return crate::manage::run(hub, &t, action, input).await;
     }
     let p = hub
-        .db
+        .db()
         .project(t.project)?
         .ok_or_else(|| anyhow!("no such project"))?;
     if let Some(exa_tool) = action.strip_prefix("exa.") {
@@ -456,11 +456,11 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
             }
             allowed(rx.await.map_err(|_| dropped())?)?;
             let t = hub
-                .db
+                .db()
                 .thread(a.thread)?
                 .ok_or_else(|| anyhow!("no such thread"))?;
             let p = hub
-                .db
+                .db()
                 .project(t.project)?
                 .ok_or_else(|| anyhow!("no such project"))?;
             run(hub, &t, &p, &a.action, a.input).await
@@ -539,7 +539,7 @@ async fn share_download(
     let dir = info["dir"].as_bool().unwrap_or(false);
     let size = info["size"].as_u64();
     let turn_id = if turn.is_empty() {
-        hub.db.open_turn(t.id)?.unwrap_or_default()
+        hub.db().open_turn(t.id)?.unwrap_or_default()
     } else {
         turn.to_string()
     };
@@ -604,7 +604,7 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
         "threads.list" => {
             let want_status = input["status"].as_str();
             let list: Vec<Value> = hub
-                .db
+                .db()
                 .threads()?
                 .into_iter()
                 .filter(|x| x.project == p.id && x.hidden_at.is_none())
@@ -729,7 +729,7 @@ pub fn info(hub: &Hub) -> Vec<ToolInfo> {
         if k == crate::github_auth::PAT {
             crate::github_auth::current(hub).is_some()
         } else {
-            hub.secrets.get(k).ok().flatten().is_some()
+            hub.secrets().get(k).ok().flatten().is_some()
         }
     };
     let tool = |name: &str, label: &str, about: &str, needs: &[&str], host: Option<&str>| {

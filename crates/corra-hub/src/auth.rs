@@ -127,10 +127,10 @@ pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Res
     };
     let hash = hash_token(&key);
     let known: Option<String> = hub
-        .db
+        .db()
         .with(|c| c.query_row("SELECT access_key FROM hub", [], |r| r.get(0)))?;
     if known.as_deref() != Some(hash.as_str()) {
-        hub.db.write(|c| {
+        hub.db().write(|c| {
             c.execute("DELETE FROM sessions", [])?;
             c.execute("UPDATE hub SET access_key = ?1", [&hash])
         })?;
@@ -170,7 +170,7 @@ fn row_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
 
 pub fn session_valid(hub: &HubRef, token: &str) -> bool {
     let id = hash_token(token);
-    hub.db
+    hub.db()
         .with(|c| {
             c.query_row(
                 "SELECT expires_at > ?2 FROM sessions WHERE id = ?1",
@@ -186,13 +186,13 @@ pub fn session_valid(hub: &HubRef, token: &str) -> bool {
 
 pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
     let now = now_ms();
-    let sessions: Vec<Session> = hub.db.write(|c| {
+    let sessions: Vec<Session> = hub.db().write(|c| {
         c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
         c.prepare("SELECT id, kind, method, name, browser, os, form, created_at, used_at, expires_at FROM sessions")?
             .query_map([], row_session)?
             .readable("the sign-ins")
     })?;
-    let pushed = crate::notify::subscribed_sessions(&hub.db)?;
+    let pushed = crate::notify::subscribed_sessions(hub.db())?;
     let mut out: Vec<Value> = sessions
         .iter()
         .map(|s| {
@@ -220,7 +220,7 @@ pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
 }
 
 pub fn session_exists(hub: &HubRef, id: &str) -> bool {
-    hub.db
+    hub.db()
         .with(|c| {
             c.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
                 .optional()
@@ -229,7 +229,7 @@ pub fn session_exists(hub: &HubRef, id: &str) -> bool {
 }
 
 pub fn touch_session(hub: &HubRef, id: &str) {
-    let _ = hub.db.with(|c| {
+    let _ = hub.db().with(|c| {
         c.execute(
             "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
             params![id, now_ms()],
@@ -238,7 +238,7 @@ pub fn touch_session(hub: &HubRef, id: &str) {
 }
 
 fn end_session(hub: &HubRef, id: &str) -> Result<()> {
-    hub.db
+    hub.db()
         .with(|c| c.execute("DELETE FROM sessions WHERE id = ?1", [id]))?;
     hub.publish(Outbound::SignedOut(id.to_string()));
     Ok(())
@@ -300,7 +300,7 @@ fn create_session(
     let device = ua.map(crate::ua::parse_ua).unwrap_or_default();
     let token = new_token("cs");
     insert_session(
-        &hub.db,
+        hub.db(),
         &Session {
             id: hash_token(&token),
             kind: kind.to_string(),
@@ -536,7 +536,7 @@ pub async fn pair_machine_start(
     Json(json!({
         "code": code,
         "expires_in": expires_in,
-        "hub_url": s.hub.providers.hub_url,
+        "hub_url": s.hub.providers().hub_url,
     }))
     .into_response()
 }
@@ -563,7 +563,7 @@ pub async fn pair_machine_finish(
             "machine_id": m.id,
             "name": m.name,
             "token": token,
-            "hub_url": s.hub.providers.hub_url,
+            "hub_url": s.hub.providers().hub_url,
         }))
         .into_response(),
         Ok(None) => {

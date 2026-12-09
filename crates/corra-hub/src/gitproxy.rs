@@ -217,13 +217,13 @@ async fn handle(
         return Ok(denied("unsupported git service"));
     }
 
-    let projects = s.hub.db.projects()?;
+    let projects = s.hub.db().projects()?;
     let machine_projects: Vec<_> = projects
         .iter()
         .filter(|p| {
             p.default_machine == Some(m.id)
                 || s.hub
-                    .db
+                    .db()
                     .machine(m.id)
                     .ok()
                     .flatten()
@@ -362,7 +362,7 @@ async fn handle(
             "https://github.com/{full}.git/{rest}{}",
             query.map(|q| format!("?{q}")).unwrap_or_default()
         );
-        let client = &s.hub.http;
+        let client = &s.hub.http();
         let build = |token: &str| {
             let mut req = client
                 .request(method.clone(), &url)
@@ -404,7 +404,7 @@ async fn handle(
         query.map(|q| format!("?{q}")).unwrap_or_default()
     );
     let gh = crate::github_auth::token(&s.hub).await.unwrap_or(gh);
-    let client = &s.hub.http;
+    let client = &s.hub.http();
     let file = tokio::fs::File::from_std(push.file);
     let mut req = client
         .request(method, &url)
@@ -490,7 +490,7 @@ fn rejected(refs: &[(String, String)], sideband: bool) -> Response {
 
 fn granted(s: &AppState, key: &str) -> bool {
     s.hub
-        .db
+        .db()
         .with(|c| {
             c.query_row(
                 "SELECT 1 FROM push_grants WHERE key = ?1 AND at > ?2",
@@ -533,7 +533,7 @@ pub fn asking_thread(
     headers: &HeaderMap,
 ) -> Option<(corra_proto::ThreadId, String)> {
     let turn_of = |tid: corra_proto::ThreadId| -> Option<String> {
-        let events = s.hub.db.last_turns_started(tid, 1).ok()?;
+        let events = s.hub.db().last_turns_started(tid, 1).ok()?;
         events.iter().find_map(|e| match &e.event {
             corra_proto::Event::TurnStarted { turn, .. } => Some(turn.clone()),
             _ => None,
@@ -543,7 +543,7 @@ pub fn asking_thread(
         .get("x-corra-thread")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<corra_proto::ThreadId>().ok())
-        && let Ok(Some(t)) = s.hub.db.thread(tid)
+        && let Ok(Some(t)) = s.hub.db().thread(tid)
         && t.machine == Some(machine)
         && t.hidden_at.is_none()
         && let Some(turn) = turn_of(t.id)
@@ -552,7 +552,7 @@ pub fn asking_thread(
     }
     let t = s
         .hub
-        .db
+        .db()
         .threads()
         .ok()?
         .into_iter()
@@ -606,7 +606,7 @@ pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
 }
 
 async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String> {
-    let cached: Option<String> = s.hub.db.with(|c| {
+    let cached: Option<String> = s.hub.db().with(|c| {
         c.query_row(
             "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
             rusqlite::params![full, corra_proto::now_ms() - 86_400_000],
@@ -619,7 +619,7 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
     }
     let v: serde_json::Value = s
         .hub
-        .http
+        .http()
         .get(format!("https://api.github.com/repos/{full}"))
         .bearer_auth(token)
         .header("user-agent", "corra")
@@ -633,7 +633,7 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
         .as_str()
         .ok_or_else(|| anyhow!("no default branch"))?
         .to_string();
-    s.hub.db.with(|c| {
+    s.hub.db().with(|c| {
         c.execute(
             "INSERT INTO default_branches (repo, branch, at) VALUES (?1, ?2, ?3) ON CONFLICT(repo) DO UPDATE SET branch = excluded.branch, at = excluded.at",
             rusqlite::params![full, b, corra_proto::now_ms()],

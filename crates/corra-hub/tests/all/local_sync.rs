@@ -80,7 +80,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
 
     let tok_a = new_token("cm");
     let machine_a = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "laptop-a".into(),
             provider: "existing".into(),
@@ -94,7 +94,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         .unwrap();
     let tok_b = new_token("cm");
     let _machine_b = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "laptop-b".into(),
             provider: "existing".into(),
@@ -109,7 +109,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
 
     let base_ws = format!("ws://{addr}");
     let mut ws_a = connect_runner(&base_ws, &tok_a).await;
-    let mut apps = hub.apps.subscribe();
+    let mut apps = hub.subscribe();
 
     let tid = new_id();
     let now = now_ms();
@@ -129,7 +129,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     .await
     .unwrap();
     assert_eq!(next_ack(&mut ws_a).await, (tid, 0));
-    let synced = hub.db.thread(tid).unwrap().unwrap();
+    let synced = hub.db().thread(tid).unwrap().unwrap();
     let mut last_published = None;
     while let Ok(msg) = apps.try_recv() {
         if let corra_hub::hub::Outbound::All(HubToApp::Project { project }) = &*msg
@@ -189,11 +189,11 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         assert_eq!(next_ack(&mut ws_a).await, (tid, *seq));
     }
 
-    let stored_t = hub.db.thread(tid).unwrap().expect("synced thread exists");
+    let stored_t = hub.db().thread(tid).unwrap().expect("synced thread exists");
     assert_eq!(stored_t.machine, Some(machine_a.id));
     assert_eq!(stored_t.cwd, "/home/alex/code/corra");
     assert_eq!(stored_t.title, "Offline refactor");
-    assert_eq!(hub.db.events_between(tid, 0, i64::MAX).unwrap().len(), 3);
+    assert_eq!(hub.db().events_between(tid, 0, i64::MAX).unwrap().len(), 3);
 
     ws_a.send(Message::Text(
         serde_json::to_string(&sync_msg).unwrap().into(),
@@ -214,7 +214,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         assert_eq!(next_ack(&mut ws_a).await, (tid, *seq));
     }
     assert_eq!(
-        hub.db.events_between(tid, 0, i64::MAX).unwrap().len(),
+        hub.db().events_between(tid, 0, i64::MAX).unwrap().len(),
         3,
         "replaying already-acked events must not duplicate rows"
     );
@@ -236,7 +236,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let after = hub.db.thread(tid).unwrap().unwrap();
+    let after = hub.db().thread(tid).unwrap().unwrap();
     assert_eq!(after.machine, Some(machine_a.id));
     assert_eq!(after.title, "Offline refactor");
 }

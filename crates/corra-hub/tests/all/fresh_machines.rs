@@ -49,8 +49,7 @@ impl Provider for FakeCloud {
         let hub_arc = self.hub.lock().unwrap().clone().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         hub.attach_runner(id, tx, Default::default());
-        let _ = hub.db.set_machine_status(id, MachineStatus::Connected);
-        hub.runner_up.notify_waiters();
+        let _ = hub.db().set_machine_status(id, MachineStatus::Connected);
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 if let HubMsg::Request { id: req_id, .. } = msg {
@@ -101,7 +100,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     let hub = built.state.hub.clone();
     let fake = Arc::new(FakeCloud::default());
     *fake.hub.lock().unwrap() = Some(hub.clone());
-    hub.providers.add(fake.clone());
+    hub.providers().add(fake.clone());
 
     let p = hub
         .create_project(NewProject {
@@ -135,7 +134,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let primary = hub.providers.start_for_project(&hub, &p).await.unwrap();
+    let primary = hub.providers().start_for_project(&hub, &p).await.unwrap();
     assert_ne!(primary, m1);
     assert!(!hub.is_ephemeral(primary));
 
@@ -187,11 +186,15 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     assert!(over_cap.to_string().contains("limit"));
 
     hub.detach_runner(m1);
-    hub.db.set_machine_sleep_ref(m1, Some("snap-m1")).unwrap();
-    hub.db
+    hub.db().set_machine_sleep_ref(m1, Some("snap-m1")).unwrap();
+    hub.db()
         .set_machine_status(m1, MachineStatus::Asleep)
         .unwrap();
-    let woken_id = hub.providers.ensure_ephemeral(&hub, &p, m1).await.unwrap();
+    let woken_id = hub
+        .providers()
+        .ensure_ephemeral(&hub, &p, m1)
+        .await
+        .unwrap();
     assert_eq!(woken_id, m1);
     assert!(fake.woken.lock().unwrap().contains(&m1));
 
@@ -210,7 +213,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
-        if hub.db.machine(m1).unwrap().unwrap().status == MachineStatus::Destroyed {
+        if hub.db().machine(m1).unwrap().unwrap().status == MachineStatus::Destroyed {
             break;
         }
         assert!(
@@ -237,7 +240,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        if !hub.providers.is_starting(m2) && !hub.providers.is_starting(m3) {
+        if !hub.providers().is_starting(m2) && !hub.providers().is_starting(m3) {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline);
@@ -245,11 +248,11 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     }
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(
-        hub.db.machine(m2).unwrap().unwrap().status,
+        hub.db().machine(m2).unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
     assert_ne!(
-        hub.db.machine(m3).unwrap().unwrap().status,
+        hub.db().machine(m3).unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
 }
@@ -266,7 +269,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
     let hub = built.state.hub.clone();
     let fake = Arc::new(FakeCloud::default());
     *fake.hub.lock().unwrap() = Some(hub.clone());
-    hub.providers.add(fake.clone());
+    hub.providers().add(fake.clone());
     let p = hub
         .create_project(NewProject {
             name: "cloudproj".into(),
@@ -276,7 +279,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
         .unwrap();
     let token = corra_hub::hub::new_token("cm");
     let cloud = hub
-        .db
+        .db()
         .insert_machine(corra_hub::db::NewMachine {
             name: "cloud".into(),
             provider: "fakecloud".into(),
@@ -288,10 +291,12 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
             kind: None,
         })
         .unwrap();
-    hub.db
+    hub.db()
         .set_machine_sleep_ref(cloud.id, Some("sleep-cloud"))
         .unwrap();
-    hub.db.set_machine_awake(cloud.id, Some(now_ms())).unwrap();
+    hub.db()
+        .set_machine_awake(cloud.id, Some(now_ms()))
+        .unwrap();
     hub.set_ephemeral(
         cloud.id,
         &EphemeralMachine {
@@ -306,12 +311,12 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
         .unwrap();
     assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-cloud"]);
     assert_eq!(*fake.forgotten.lock().unwrap(), ["sleep-cloud"]);
-    let m = hub.db.machine(cloud.id).unwrap().unwrap();
+    let m = hub.db().machine(cloud.id).unwrap().unwrap();
     assert_eq!(m.status, MachineStatus::Destroyed);
     assert!(!m.ephemeral && hub.ephemeral_info(cloud.id).is_none());
-    assert_eq!(hub.db.machine_sleep_ref(cloud.id).unwrap(), None);
-    assert_eq!(hub.db.machine_since(cloud.id).unwrap().awake, None);
-    assert_eq!(hub.db.machine_provider_ref(cloud.id).unwrap(), None);
+    assert_eq!(hub.db().machine_sleep_ref(cloud.id).unwrap(), None);
+    assert_eq!(hub.db().machine_since(cloud.id).unwrap().awake, None);
+    assert_eq!(hub.db().machine_provider_ref(cloud.id).unwrap(), None);
     assert!(hub.auth_machine_token(&token).unwrap().is_none());
     let again = corra_hub::lifecycle::delete_machine(&hub, cloud.id).await;
     assert!(again.is_err(), "deleted a removed machine again");
@@ -319,7 +324,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
 
     let token = corra_hub::hub::new_token("cm");
     let laptop = hub
-        .db
+        .db()
         .insert_machine(corra_hub::db::NewMachine {
             name: "laptop".into(),
             provider: EXISTING_PROVIDER.into(),
@@ -337,7 +342,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
         .unwrap();
     assert!(removed.has_changed().unwrap());
     assert_eq!(
-        hub.db.machine(laptop.id).unwrap().unwrap().status,
+        hub.db().machine(laptop.id).unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
     assert!(hub.auth_machine_token(&token).unwrap().is_none());

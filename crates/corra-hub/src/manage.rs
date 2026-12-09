@@ -65,7 +65,7 @@ fn size_line(providers: &[ProviderInfo]) -> String {
 }
 
 pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
-    let providers = hub.providers.info(hub);
+    let providers = hub.providers().info(hub);
     let makers: Vec<&str> = providers
         .iter()
         .filter(|p| p.creates_machines)
@@ -235,7 +235,7 @@ pub fn is_manage(action: &str) -> bool {
 
 pub fn find_thread_scoped(hub: &HubRef, key: &str, project: Option<ProjectId>) -> Result<Thread> {
     let threads: Vec<Thread> = hub
-        .db
+        .db()
         .threads()?
         .into_iter()
         .filter(|t| project.is_none_or(|p| t.project == p))
@@ -250,14 +250,14 @@ fn find_thread(hub: &HubRef, key: &str) -> Result<Thread> {
 }
 
 fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
-    hub.db
+    hub.db()
         .project_by_name(name.trim())?
         .ok_or_else(|| anyhow!("no project is named {name}"))
 }
 
 fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
     let name = name.trim();
-    let all = hub.db.machines()?;
+    let all = hub.db().machines()?;
     all.iter()
         .find(|m| m.id.to_string() == name)
         .or_else(|| {
@@ -364,11 +364,11 @@ pub fn read_thread(
     let t = find_thread_scoped(hub, key, project)?;
     let last = last.max(1);
     let from = hub
-        .db
+        .db()
         .last_turns_started(t.id, last as i64)?
         .last()
         .map_or(0, |e| e.seq - 1);
-    let events = hub.db.events_after(t.id, from, 1_000_000)?;
+    let events = hub.db().events_after(t.id, from, 1_000_000)?;
     Ok(json!({
         "id": t.id,
         "title": t.title,
@@ -464,15 +464,12 @@ pub async fn stop_thread(
     let quiet = hub.follower(t.id) == Some(caller.id)
         && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
     if quiet {
-        hub.quiet_stops
-            .lock()
-            .unwrap()
-            .insert(t.id, std::time::Instant::now());
+        hub.mark_quiet_stop(t.id, true);
     }
     let unsent = match hub.interrupt(t.id) {
         Ok(unsent) => unsent,
         Err(e) => {
-            hub.quiet_stops.lock().unwrap().remove(&t.id);
+            hub.mark_quiet_stop(t.id, false);
             return Err(e);
         }
     };
@@ -490,15 +487,15 @@ pub async fn stop_thread(
 pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> Result<Value> {
     match action {
         "threads.list" => {
-            let projects = hub.db.projects()?;
-            let machines = hub.db.machines()?;
+            let projects = hub.db().projects()?;
+            let machines = hub.db().machines()?;
             let want_project = match input["project"].as_str() {
                 Some(n) => Some(find_project(hub, n)?.id),
                 None => None,
             };
             let want_status = input["status"].as_str();
             let list: Vec<Value> = hub
-                .db
+                .db()
                 .threads()?
                 .into_iter()
                 .filter(|t| t.hidden_at.is_none())
@@ -607,20 +604,20 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             let moved = hub.move_thread(t.id, machine).await?;
             let name = moved
                 .machine
-                .and_then(|m| hub.db.machine(m).ok().flatten())
+                .and_then(|m| hub.db().machine(m).ok().flatten())
                 .map(|m| m.name);
             Ok(
                 json!({ "moved": moved.title, "to": name.unwrap_or_else(|| "the project's machine, made at its next message".into()) }),
             )
         }
         "projects.list" => {
-            let machines = hub.db.machines()?;
+            let machines = hub.db().machines()?;
             Ok(json!(hub
                 .projects()?
                 .into_iter()
                 .map(|p| json!({
                     "name": p.name,
-                    "runs_on": if !hub.providers.get(&p.provider).is_some_and(|x| x.creates_machines()) {
+                    "runs_on": if !hub.providers().get(&p.provider).is_some_and(|x| x.creates_machines()) {
                         p.default_machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()).unwrap_or_else(|| p.provider.clone())
                     } else {
                         p.provider.clone()
@@ -655,7 +652,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             update_project(hub, p, &input)
         }
         "machines.list" => Ok(json!(hub
-            .db
+            .db()
             .machines()?
             .into_iter()
             .map(|m| json!({
@@ -663,7 +660,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                 "provider": m.provider,
                 "status": m.status,
                 "size": m.size,
-                "project": m.project.and_then(|p| hub.db.project(p).ok().flatten()).map(|p| p.name),
+                "project": m.project.and_then(|p| hub.db().project(p).ok().flatten()).map(|p| p.name),
             }))
             .collect::<Vec<_>>())),
         "machines.destroy" => {
@@ -717,7 +714,7 @@ fn update_project(hub: &HubRef, mut p: Project, input: &Value) -> Result<Value> 
     if let Some(allow) = input["allow_main"].as_bool() {
         p.allow_main = allow;
     }
-    hub.db.update_project(&p)?;
+    hub.db().update_project(&p)?;
     crate::lifecycle::retire_moved(hub, moved);
     hub.publish_project(&p);
     Ok(json!({

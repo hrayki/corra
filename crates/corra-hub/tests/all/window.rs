@@ -34,7 +34,7 @@ fn thread(hub: &HubRef, turns: usize) -> ThreadId {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     let add = |e: Value| hub.append(t.id, None, 1, ev(e)).unwrap();
     add(
         json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }),
@@ -79,7 +79,7 @@ async fn a_long_thread_opens_on_its_last_turns_and_pages_back_to_its_first() {
     .state
     .hub;
     let id = thread(&hub, 20);
-    let all = hub.db.events_after(id, 0, 100_000).unwrap();
+    let all = hub.db().events_after(id, 0, 100_000).unwrap();
 
     let w = hub.history_before(id, i64::MAX, 4).unwrap();
     assert!(w.earlier);

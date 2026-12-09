@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.db
+    hub.db()
         .set_machine_status(machine, MachineStatus::Connected)
         .unwrap();
     hub.attach_runner(machine, tx, HashSet::new());
@@ -58,7 +58,9 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
         let _ = axum::serve(listener, built.router).await;
     });
 
-    hub.secrets.set("claude.token", "hub-oauth-secret").unwrap();
+    hub.secrets()
+        .set("claude.token", "hub-oauth-secret")
+        .unwrap();
 
     let created = exec_call(
         &hub,
@@ -95,7 +97,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
         .unwrap();
     assert_eq!(reuse.status(), 401);
 
-    let mut m = hub.db.machine(machine_id).unwrap().unwrap();
+    let mut m = hub.db().machine(machine_id).unwrap().unwrap();
     hub.decorate_machine(&mut m);
     assert!(!m.use_hub_claude);
     assert!(!m.apply_kit);
@@ -122,7 +124,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
     let t1: Thread = serde_json::from_value(t1_val).unwrap();
     assert_eq!(t1.cwd, "/home/alex/code/my-app");
     assert_eq!(t1.machine, Some(machine_id));
-    assert!(hub.db.project(t1.project).unwrap().unwrap().personal);
+    assert!(hub.db().project(t1.project).unwrap().unwrap().personal);
 
     match next_msg(&hub, machine_id, &mut rx).await {
         HubMsg::Prompt { spec, .. } => {
@@ -175,7 +177,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
     )
     .await
     .unwrap();
-    let mut m_updated = hub.db.machine(machine_id).unwrap().unwrap();
+    let mut m_updated = hub.db().machine(machine_id).unwrap().unwrap();
     hub.decorate_machine(&mut m_updated);
     assert!(m_updated.use_hub_claude);
     assert!(m_updated.apply_kit);

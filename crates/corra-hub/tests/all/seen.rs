@@ -42,13 +42,13 @@ fn new_thread(hub: &HubRef) -> ThreadId {
         started_by: None,
         worker: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).unwrap();
     t.id
 }
 
 fn add(hub: &HubRef, thread: ThreadId, event: Event) -> i64 {
     hub.append(thread, None, now_ms(), event).unwrap();
-    hub.db.thread(thread).unwrap().unwrap().last_seq
+    hub.db().thread(thread).unwrap().unwrap().last_seq
 }
 
 fn started(turn: &str, text: &str) -> Event {
@@ -72,7 +72,7 @@ fn ended(turn: &str, outcome: TurnOutcome) -> Event {
 }
 
 fn read_state(hub: &HubRef, thread: ThreadId) -> (i64, i64) {
-    let t = hub.db.thread(thread).unwrap().unwrap();
+    let t = hub.db().thread(thread).unwrap().unwrap();
     (t.last_reply_seq, t.seen_seq)
 }
 
@@ -131,7 +131,7 @@ async fn only_a_finished_reply_counts_and_what_was_seen_sticks() {
     assert!(last > reply + 8);
     assert_eq!(read_state(&hub, thread), (reply, 0));
 
-    let mut rx = hub.apps.subscribe();
+    let mut rx = hub.subscribe();
     hub.mark_seen(thread, reply).unwrap();
     assert_eq!(read_state(&hub, thread), (reply, reply));
     assert_eq!(published(&mut rx), [(reply, reply)]);

@@ -82,7 +82,7 @@ pub fn spawn(hub: HubRef) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
         loop {
-            check(&hub.http, &releases(), CHECK_WITHIN).await;
+            check(hub.http(), &releases(), CHECK_WITHIN).await;
             tell(&hub).await;
             tokio::time::sleep(EVERY).await;
         }
@@ -232,7 +232,7 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
     if stale() {
         let _one = CHECKING.lock().await;
         if stale() {
-            check(&hub.http, &releases(), CHECK_WITHIN).await;
+            check(hub.http(), &releases(), CHECK_WITHIN).await;
             tell(hub).await;
         }
     }
