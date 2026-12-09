@@ -748,6 +748,30 @@ impl Db {
         })
     }
 
+    pub fn follow(&self, thread: ThreadId, follower: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            let looped: bool = c.query_row(
+                "WITH RECURSIVE up(id, n) AS (
+                   SELECT ?2, 0
+                   UNION ALL
+                   SELECT t.follower, up.n + 1 FROM threads t JOIN up ON t.id = up.id
+                   WHERE t.follower IS NOT NULL AND up.n < 64
+                 )
+                 SELECT EXISTS (SELECT 1 FROM up WHERE id = ?1)",
+                params![thread.to_string(), follower.to_string()],
+                |r| r.get(0),
+            )?;
+            if looped {
+                return Ok(false);
+            }
+            c.execute(
+                "UPDATE threads SET follower = ?2 WHERE id = ?1",
+                params![thread.to_string(), follower.to_string()],
+            )?;
+            Ok(true)
+        })
+    }
+
     pub fn open_swarm(&self, coordinator: ThreadId) -> Result<Option<String>> {
         self.with(|c| {
             c.query_row(

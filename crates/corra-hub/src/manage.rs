@@ -393,14 +393,9 @@ pub fn follow_thread(
         bail!("that's this thread");
     }
     if follow {
-        let mut up = Some(caller.id);
-        for _ in 0..64 {
-            up = up.and_then(|id| hub.follower(id));
-            if up == Some(t.id) {
-                bail!("that thread follows this one, so the two would wake each other without end");
-            }
+        if !hub.db().follow(t.id, caller.id)? {
+            bail!("that thread follows this one, so the two would wake each other without end");
         }
-        hub.set_follower(t.id, Some(caller.id));
         Ok(json!({ "following": t.title, "status": t.status }))
     } else {
         if hub.follower(t.id) == Some(caller.id) {

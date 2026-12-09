@@ -172,3 +172,22 @@ fn a_machine_moves_only_along_its_lifecycle() {
         assert_eq!(status(), MachineStatus::Destroyed);
     }
 }
+
+#[tokio::test]
+async fn following_never_closes_a_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let a = thread(&hub);
+    let mut b = a.clone();
+    b.id = new_id();
+    hub.db().insert_thread(&b).unwrap();
+    let mut c = a.clone();
+    c.id = new_id();
+    hub.db().insert_thread(&c).unwrap();
+    assert!(hub.db().follow(b.id, a.id).unwrap());
+    assert!(!hub.db().follow(a.id, b.id).unwrap());
+    assert!(hub.db().follow(c.id, b.id).unwrap());
+    assert!(!hub.db().follow(a.id, c.id).unwrap());
+    assert_eq!(hub.follower(a.id), None);
+    assert_eq!(hub.follower(c.id), Some(b.id));
+}
