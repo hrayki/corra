@@ -28,7 +28,7 @@ gofmt_clean() {
 
 proto_matches() {
   git diff --exit-code -- web/src/proto && [[ -z $(git status --porcelain -- web/src/proto) ]] && return 0
-  echo "web/src/proto doesn't match the protocol: run rm -rf web/src/proto && cargo test -p corra-proto, and commit it" >&2
+  echo "web/src/proto doesn't match the protocol: run rm -rf web/src/proto && cargo test -p corra-proto --features ts, and commit it" >&2
   return 1
 }
 
@@ -76,7 +76,7 @@ rust_test() {
     failed+=("cargo nextest")
     return
   fi
-  run cargo nextest run --workspace
+  run cargo nextest run --workspace --features corra-proto/ts
   run cargo test --workspace --doc
   run proto_matches
 }

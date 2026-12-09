@@ -210,9 +210,6 @@
     "crates/corra-runner/src/update.rs": 1,
     "crates/corra-runner/tests/all/deliveries.rs": 1
   },
-  "dependency-split": {
-    "tokio-tungstenite": 2
-  },
   "deslop": {
     "rust field-leak corra_hub::auth::Auth::key_hash": 1,
     "rust field-leak corra_hub::hub::Hub::activity": 1,
@@ -389,7 +386,7 @@
     "crates/corra-hub/src/hub/projects.rs": 5,
     "crates/corra-hub/src/hub/runner.rs": 5,
     "crates/corra-hub/src/hub/threads.rs": 12,
-    "crates/corra-hub/src/kit.rs": 3,
+    "crates/corra-hub/src/kit.rs": 2,
     "crates/corra-hub/src/lifecycle.rs": 9,
     "crates/corra-hub/src/notify.rs": 5,
     "crates/corra-hub/src/providers/daytona.rs": 3,

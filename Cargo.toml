@@ -8,6 +8,52 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/hrayki/corra"
 
+[workspace.dependencies]
+aes-gcm = "0.11"
+anyhow = "1.0.104"
+async-trait = "0.1.92"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+axum = { version = "0.8.9", default-features = false }
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+clap = { version = "4.6.8", features = ["derive", "env"] }
+corra-proto = { path = "crates/corra-proto" }
+corra-sign = { path = "crates/corra-sign" }
+crc32fast = "1.5.5"
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+hkdf = "0.13"
+libc = "0.2.191"
+mime_guess = "2.0.5"
+p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+pty-process = { version = "0.5.4", features = ["async"] }
+rand = "0.10.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "query"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rust-embed = "8.14.0"
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+rustls-pki-types = "1.16.0"
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
+rusty-s3 = "0.12.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tar = "0.4.46"
+tempfile = "3"
+time = "0.3.55"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-tungstenite = "0.29.0"
+tokio-util = { version = "0.7.20", features = ["io"] }
+tower-http = { version = "0.7.1", features = ["compression-gzip", "compression-br", "set-header"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+ts-rs = { version = "12.0.1", features = ["serde-json-impl", "uuid-impl", "no-serde-warnings"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url = "2.5.8"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+webpki-roots = "1.0.12"
+
 [profile.dev]
 debug = "line-tables-only"
 

@@ -11,7 +11,7 @@ staged, without changing files, and pre-push runs `scripts/check`.
     cargo run -p corra-hub -- serve                     # a hub on 127.0.0.1:7810
     cd web && pnpm dev                                  # the app on :7820, against the hub at CORRA_HUB
     cargo test --workspace                              # the tests
-    rm -rf web/src/proto && cargo test -p corra-proto   # the app's types, after changing the protocol
+    rm -rf web/src/proto && cargo test -p corra-proto --features ts   # the app's types, after changing the protocol
 
 Before pushing, format and run what CI runs (the pre-push hook runs the second line):
 
