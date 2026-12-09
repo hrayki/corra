@@ -45,14 +45,6 @@ export function startedThread(it: ItemView): string | undefined {
 export const runningHere = (it: ItemView) =>
   isAgentCall(it) && (it.body as ToolBody).status === 'running' && subagentOf(it)?.background !== true
 
-export const isTaskCall = (it: ItemView) =>
-  isAgentCall(it) || (it.body.type === 'tool_call' && it.body.name === 'Bash' && field(it.body, 'run_in_background') === true)
-
-function field(b: ToolBody, k: string): unknown {
-  const i = b.input
-  return i && typeof i === 'object' && !Array.isArray(i) ? (i as Record<string, unknown>)[k] : undefined
-}
-
 export function runningWork(live: { work?: BackgroundWork[]; agents?: string[] } | undefined): BackgroundWork[] | undefined {
   if (!live) return undefined
   if (live.work) return live.work

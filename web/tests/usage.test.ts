@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, topUsagePct, windowPace } from '../src/lib/usage.ts'
+import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../src/lib/usage.ts'
 import type { AgentUsage } from '../src/proto/AgentUsage.ts'
 
 const now = 1_775_880_000_000
@@ -31,7 +31,6 @@ test('expired windows auto-reset instead of staying blocked or stale', () => {
   assert.equal(active[0].blocked, false)
   assert.equal(active[0].resets_at, undefined)
   assert.equal(limitedNow(usage, now), false)
-  assert.equal(topUsagePct(usage, now), 25)
 })
 
 test('a per-model window leaves once its week resets', () => {
@@ -56,7 +55,6 @@ test('limitedNow reflects only active blocked windows for that agent', () => {
     windows: [{ key: 'five_hour', label: '5-hour', used_pct: 100, resets_at: now + 600_000, blocked: true }],
   })
   assert.equal(limitedNow(blocked, now), true)
-  assert.equal(topUsagePct(blocked, now), 100)
   assert.equal(limitedNow(undefined, now), false)
 })
 

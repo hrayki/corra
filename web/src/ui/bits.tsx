@@ -528,18 +528,6 @@ export function Menu(props: {
   )
 }
 
-export function Field(props: { label: string; hint?: string; children: JSX.Element }) {
-  return (
-    <label class="block">
-      <div class="mb-1 text-[12.5px] font-medium">{props.label}</div>
-      {props.children}
-      <Show when={props.hint}>
-        <div class="mt-1 text-[12px] text-mute">{props.hint}</div>
-      </Show>
-    </label>
-  )
-}
-
 export const inputClass = 'h-8 min-w-0 rounded-lg border border-line bg-raised px-2.5 text-[13px] placeholder:text-faint focus:border-faint'
 
 const [viewing, setViewing] = createSignal<string | null>(null)

@@ -60,15 +60,6 @@ export function limitedNow(usage: AgentUsage | undefined, now = Date.now()): boo
   return activeWindows(usage, now).some((w) => w.blocked)
 }
 
-export function topUsagePct(usage: AgentUsage | undefined, now = Date.now()): number {
-  let top = 0
-  for (const w of activeWindows(usage, now)) {
-    const v = w.blocked ? 100 : Math.round(w.used_pct ?? 0)
-    if (v > top) top = v
-  }
-  return Math.min(100, Math.max(0, top))
-}
-
 export function formatReset(resetsAt: number, now = Date.now()): string {
   const diff = resetsAt - now
   if (diff <= 0) return 'Resetting'

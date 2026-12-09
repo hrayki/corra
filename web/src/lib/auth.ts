@@ -10,10 +10,6 @@ export function hubOrigin(): string {
   return activeHubOrigin
 }
 
-export function hubBase(): string {
-  return ''
-}
-
 function tokenKey(): string {
   return activeHubOrigin ? `corra_token:${activeHubOrigin}` : 'corra_token'
 }
@@ -31,7 +27,7 @@ function saveDeviceToken(token: string) {
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
-  const r = await fetch(hubBase() + path, {
+  const r = await fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(deviceToken() ? { authorization: `Bearer ${deviceToken()}` } : {}) },
     credentials: 'include',
@@ -44,7 +40,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 export async function authState(): Promise<{ local?: boolean; signed_in: boolean }> {
   const t = deviceToken()
-  const r = await fetch(hubBase() + '/auth/state', {
+  const r = await fetch('/auth/state', {
     credentials: 'include',
     headers: t ? { authorization: `Bearer ${t}` } : {},
   })

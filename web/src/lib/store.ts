@@ -48,7 +48,6 @@ export type LiveStatus = {
   continue_at?: number
   continue_off?: boolean
   reminders?: ReminderItem[]
-  rate_limit?: { rate_limit_info?: { unifiedWindows?: Record<string, { utilization: number; resetsAt: number; status: string }> } }
 }
 
 export type DraftRestore = {
