@@ -1132,3 +1132,36 @@ async fn optional_keys_dont_hold_a_provider_back() {
         Some("https://app.daytona.com/dashboard/keys")
     );
 }
+
+#[tokio::test]
+async fn every_cloud_tries_again_when_its_gateway_is_down_and_stops_after_a_few_tries() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]);
+    let calls = Arc::new(Mutex::new(0u32));
+    let seen = calls.clone();
+    let (url, _) = fake(move |_| {
+        let mut n = seen.lock().unwrap();
+        *n += 1;
+        match *n {
+            1 => status(502, json!({ "message": "bad gateway" })),
+            2 => status(503, json!({ "message": "unavailable" })),
+            _ => ok(json!({ "id": "sb1", "status": "running" })),
+        }
+    })
+    .await;
+    let p = Daytona::with_api(&url, quick_waits());
+    assert_eq!(
+        p.status(&hub, "sb1").await.unwrap(),
+        ProviderStatus::Running
+    );
+    assert_eq!(*calls.lock().unwrap(), 3);
+
+    let (url, log) = fake(|_| status(503, json!({ "message": "down for maintenance" }))).await;
+    let p = Daytona::with_api(&url, quick_waits());
+    let err = p.status(&hub, "sb1").await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains("down for maintenance"),
+        "{err:#}"
+    );
+    assert_eq!(take(&log).len(), 6);
+}

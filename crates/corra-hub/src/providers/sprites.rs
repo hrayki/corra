@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::http::{env_map, secret, send, status_of};
+use super::http::{Api, env_map, every_page, secret, unless_busy, unless_gone, with_body};
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
     dns_name, runner_label, with_sandbox_env,
@@ -18,7 +18,7 @@ const NAME: &str = "Sprites";
 
 pub struct Sprites {
     api: String,
-    retry_every: Duration,
+    http: Api,
 }
 
 impl Default for Sprites {
@@ -35,7 +35,7 @@ impl Sprites {
     pub fn with_api(api: &str, retry_every: Duration) -> Self {
         Sprites {
             api: api.trim_end_matches('/').to_string(),
-            retry_every,
+            http: Api::new(NAME, retry_every),
         }
     }
 
@@ -48,24 +48,17 @@ impl Sprites {
         body: Option<Value>,
     ) -> Result<Value> {
         let token = secret(hub, "sprites.token")?;
-        let mut tries = 0;
-        loop {
-            let mut rb = hub
-                .http
-                .request(method.clone(), format!("{}{path}", self.api))
-                .bearer_auth(&token)
-                .query(query);
-            if let Some(b) = &body {
-                rb = rb.json(b);
-            }
-            match send(NAME, rb).await {
-                Err(e) if matches!(status_of(&e), Some(502 | 503)) && tries < 5 => {
-                    tries += 1;
-                    tokio::time::sleep(self.retry_every).await;
-                }
-                r => return r,
-            }
-        }
+        let url = format!("{}{path}", self.api);
+        self.http
+            .call(&hub.http, |c| {
+                with_body(
+                    c.request(method.clone(), &url)
+                        .bearer_auth(&token)
+                        .query(query),
+                    body.as_ref(),
+                )
+            })
+            .await
     }
 
     async fn run_service(&self, hub: &Hub, name: &str, env: &[(String, String)]) -> Result<()> {
@@ -86,20 +79,16 @@ impl Sprites {
         if let Some(failure) = service_failure(&events) {
             bail!("the runner didn't start on the sprite: {failure}");
         }
-        match self
-            .call(
+        unless_busy(
+            self.call(
                 hub,
                 Method::POST,
                 &format!("{path}/start"),
                 &[("duration", "1s".into())],
                 None,
             )
-            .await
-        {
-            Err(e) if status_of(&e) == Some(409) => Ok(()),
-            Err(e) => Err(e),
-            Ok(_) => Ok(()),
-        }
+            .await,
+        )
     }
 }
 
@@ -228,7 +217,7 @@ impl Provider for Sprites {
             .await?;
         let name = made["name"].as_str().unwrap_or(&name).to_string();
         if let Err(e) = self.run_service(hub, &name, &req.env).await {
-            let _ = self.destroy(hub, &name).await;
+            self.destroy_unstarted(hub, &name).await;
             return Err(e);
         }
         Ok(name)
@@ -243,20 +232,16 @@ impl Provider for Sprites {
     }
 
     async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
-        match self
-            .call(
+        unless_busy(
+            self.call(
                 hub,
                 Method::POST,
                 &format!("/v1/sprites/{provider_ref}/services/{SERVICE}/stop"),
                 &[],
                 None,
             )
-            .await
-        {
-            Err(e) if status_of(&e) == Some(409) => {}
-            Err(e) => return Err(e),
-            Ok(_) => {}
-        }
+            .await,
+        )?;
         Ok(provider_ref.to_string())
     }
 
@@ -271,62 +256,57 @@ impl Provider for Sprites {
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
         let label = runner_label(hub);
-        let mut out = vec![];
-        let mut next: Option<String> = None;
-        loop {
-            let mut q = vec![
-                ("prefix", "corra-".to_string()),
-                ("max_results", "500".into()),
-            ];
-            if let Some(t) = &next {
-                q.push(("continuation_token", t.clone()));
-            }
-            let page = self.call(hub, Method::GET, "/v1/sprites", &q, None).await?;
-            out.extend(labelled(&page, &label));
-            next = page["next_continuation_token"]
-                .as_str()
-                .filter(|t| !t.is_empty() && page["has_more"] != false)
-                .map(String::from);
-            if next.is_none() {
-                return Ok(out);
-            }
-        }
+        let label = &label;
+        every_page(|next| {
+            Box::pin(async move {
+                let mut q = vec![
+                    ("prefix", "corra-".to_string()),
+                    ("max_results", "500".into()),
+                ];
+                q.extend(next.map(|t| ("continuation_token", t)));
+                let page = self.call(hub, Method::GET, "/v1/sprites", &q, None).await?;
+                let next = page["next_continuation_token"]
+                    .as_str()
+                    .filter(|_| page["has_more"] != false)
+                    .map(String::from);
+                Ok((labelled(&page, label), next))
+            })
+        })
+        .await
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {
-        match self
-            .call(
+        unless_gone(
+            self.call(
                 hub,
                 Method::DELETE,
                 &format!("/v1/sprites/{provider_ref}"),
                 &[],
                 None,
             )
-            .await
-        {
-            Err(e) if status_of(&e) == Some(404) => Ok(()),
-            r => r.map(|_| ()),
-        }
+            .await,
+        )?;
+        Ok(())
     }
 
     async fn status(&self, hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
-        match self
-            .call(
+        let found = unless_gone(
+            self.call(
                 hub,
                 Method::GET,
                 &format!("/v1/sprites/{provider_ref}"),
                 &[],
                 None,
             )
-            .await
-        {
-            Err(e) if status_of(&e) == Some(404) => Ok(ProviderStatus::Gone),
-            Err(e) => Err(e),
-            Ok(v) => {
-                Ok(status_from(v["status"].as_str().ok_or_else(|| {
-                    anyhow!("Sprites sent a sprite with no status")
-                })?))
-            }
-        }
+            .await,
+        )?;
+        Ok(match found {
+            None => ProviderStatus::Gone,
+            Some(v) => status_from(
+                v["status"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("Sprites sent a sprite with no status"))?,
+            ),
+        })
     }
 }

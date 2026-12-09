@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
@@ -56,17 +58,116 @@ pub fn code_of(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<ApiError>().and_then(|a| a.code.as_deref())
 }
 
-pub async fn send(provider: &'static str, rb: reqwest::RequestBuilder) -> Result<Value> {
-    let r = rb.send().await?;
-    let status = r.status();
-    let text = r.text().await?;
-    if !status.is_success() {
-        return Err(api_error(provider, status.as_u16(), &text).into());
+pub struct Reply {
+    pub body: Value,
+    pub headers: reqwest::header::HeaderMap,
+}
+
+pub struct Api {
+    provider: &'static str,
+    retry_every: Duration,
+    client: Option<reqwest::Client>,
+}
+
+const TRIES: u32 = 6;
+
+impl Api {
+    pub fn new(provider: &'static str, retry_every: Duration) -> Api {
+        Api {
+            provider,
+            retry_every,
+            client: None,
+        }
     }
-    if text.trim().is_empty() {
-        return Ok(Value::Null);
+
+    pub fn through(mut self, client: reqwest::Client) -> Api {
+        self.client = Some(client);
+        self
     }
-    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+
+    pub fn client<'a>(&'a self, shared: &'a reqwest::Client) -> &'a reqwest::Client {
+        self.client.as_ref().unwrap_or(shared)
+    }
+
+    pub async fn send(
+        &self,
+        shared: &reqwest::Client,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<Reply> {
+        let mut tries = 1;
+        loop {
+            match self.once(build(self.client(shared))).await {
+                Err(e) if matches!(status_of(&e), Some(502 | 503)) && tries < TRIES => {
+                    tries += 1;
+                    tokio::time::sleep(self.retry_every).await;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    pub async fn call(
+        &self,
+        shared: &reqwest::Client,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<Value> {
+        Ok(self.send(shared, build).await?.body)
+    }
+
+    async fn once(&self, rb: reqwest::RequestBuilder) -> Result<Reply> {
+        let r = rb.send().await?;
+        let status = r.status();
+        let headers = r.headers().clone();
+        let text = r.text().await?;
+        if !status.is_success() {
+            return Err(api_error(self.provider, status.as_u16(), &text).into());
+        }
+        let body = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::String(text))
+        };
+        Ok(Reply { body, headers })
+    }
+}
+
+pub fn with_body(rb: reqwest::RequestBuilder, body: Option<&Value>) -> reqwest::RequestBuilder {
+    match body {
+        Some(b) => rb.json(b),
+        None => rb,
+    }
+}
+
+pub fn unless_gone(r: Result<Value>) -> Result<Option<Value>> {
+    match r {
+        Err(e) if status_of(&e) == Some(404) => Ok(None),
+        r => r.map(Some),
+    }
+}
+
+pub fn unless_busy(r: Result<Value>) -> Result<()> {
+    match r {
+        Err(e) if status_of(&e) == Some(409) => Ok(()),
+        r => r.map(|_| ()),
+    }
+}
+
+pub type Page = (Vec<String>, Option<String>);
+
+pub async fn every_page<'a, F>(mut page: F) -> Result<Vec<String>>
+where
+    F: FnMut(Option<String>) -> futures_util::future::BoxFuture<'a, Result<Page>>,
+{
+    let mut out = vec![];
+    let mut next = None;
+    loop {
+        let (ids, after) = page(next).await?;
+        out.extend(ids);
+        match after.filter(|t| !t.is_empty()) {
+            Some(t) => next = Some(t),
+            None => return Ok(out),
+        }
+    }
 }
 
 pub fn secret(hub: &Hub, name: &str) -> Result<String> {

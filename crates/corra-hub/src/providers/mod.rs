@@ -216,6 +216,15 @@ pub trait Provider: Send + Sync {
     async fn destroy(&self, _hub: &Hub, _provider_ref: &str) -> Result<()> {
         Ok(())
     }
+    async fn destroy_unstarted(&self, hub: &Hub, made: &str) {
+        if let Err(e) = self.destroy(hub, made).await {
+            tracing::warn!(
+                provider = self.name(),
+                machine = made,
+                "couldn't delete a machine that didn't start: {e:#}"
+            );
+        }
+    }
     async fn status(&self, _hub: &Hub, _provider_ref: &str) -> Result<ProviderStatus> {
         Ok(ProviderStatus::Running)
     }
