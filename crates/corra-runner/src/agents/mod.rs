@@ -2,7 +2,6 @@ pub mod acp;
 pub mod antigravity;
 mod child;
 pub mod claude;
-pub mod claude_proxy;
 pub mod codex;
 pub mod import;
 pub mod mcp;

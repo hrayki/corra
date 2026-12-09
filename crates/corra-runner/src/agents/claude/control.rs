@@ -1,0 +1,195 @@
+use anyhow::Result;
+use corra_proto::*;
+use serde_json::{Value, json};
+
+use super::turns::current_turn;
+use super::{PendingPermission, Proc, State};
+use crate::agents::SessionCtx;
+use crate::agents::mcp::{self, Answer};
+
+pub(super) async fn on_control_request(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    msg: &Value,
+) -> Result<()> {
+    let id = msg["request_id"].as_str().unwrap_or_default().to_string();
+    let req = &msg["request"];
+    match req["subtype"].as_str().unwrap_or("") {
+        "can_use_tool" => {
+            let tool = req["tool_name"].as_str().unwrap_or_default().to_string();
+            let input = req["input"].clone();
+            let turn = current_turn(ctx, st);
+            let request = match tool.as_str() {
+                "AskUserQuestion" => AgentRequest::Question {
+                    questions: parse_questions(&input),
+                },
+                "ExitPlanMode" => AgentRequest::PlanApproval {
+                    plan: input["plan"].as_str().unwrap_or_default().to_string(),
+                },
+                _ => AgentRequest::ToolApproval {
+                    tool: canonical_tool_name(&tool),
+                    input: input.clone(),
+                    reason: req["decision_reason"]
+                        .as_str()
+                        .or(req["reason"].as_str())
+                        .map(String::from),
+                    tool_call: req["tool_use_id"].as_str().map(String::from),
+                },
+            };
+            st.permissions.ask(
+                &ctx.out,
+                id.clone(),
+                turn,
+                request,
+                PendingPermission {
+                    request_id: id,
+                    tool,
+                    input,
+                    suggestions: req["permission_suggestions"].clone(),
+                },
+            );
+        }
+        "mcp_message" if req["server_name"] == mcp::SERVER => {
+            on_mcp(st, proc, id, req["message"].clone()).await?;
+        }
+        other => {
+            proc.write(&json!({
+                "type": "control_response",
+                "response": { "subtype": "error", "request_id": id, "error": format!("corra doesn't handle {other}") }
+            }))
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn parse_questions(input: &Value) -> Vec<Question> {
+    input["questions"]
+        .as_array()
+        .map(|qs| {
+            qs.iter()
+                .map(|q| Question {
+                    question: q["question"].as_str().unwrap_or_default().to_string(),
+                    header: q["header"].as_str().map(String::from),
+                    options: q["options"]
+                        .as_array()
+                        .map(|os| {
+                            os.iter()
+                                .map(|o| QuestionOption {
+                                    label: o["label"].as_str().unwrap_or_default().to_string(),
+                                    description: o["description"].as_str().map(String::from),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) async fn resolve_permission(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    id: &str,
+    response: RequestResponse,
+) -> Result<()> {
+    let Some(p) = st.permissions.take(id) else {
+        return Ok(());
+    };
+    let body = match &response {
+        RequestResponse::Allow { .. } if p.tool == "ExitPlanMode" => json!({
+            "behavior": "allow",
+            "updatedInput": p.input,
+            "updatedPermissions": [{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }],
+        }),
+        RequestResponse::Allow { always } => {
+            let mut r = json!({ "behavior": "allow", "updatedInput": p.input });
+            if *always {
+                let rules: Vec<Value> = p
+                    .suggestions
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter(|x| x["type"] != "setMode")
+                            .map(|x| {
+                                let mut x = x.clone();
+                                x["destination"] = json!("session");
+                                x
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                r["updatedPermissions"] = if rules.is_empty() {
+                    json!([{ "type": "addRules", "rules": [{ "toolName": p.tool }], "behavior": "allow", "destination": "session" }])
+                } else {
+                    Value::Array(rules)
+                };
+            }
+            r
+        }
+        RequestResponse::Answers { answers } => {
+            let mut input = p.input.clone();
+            let mut map = serde_json::Map::new();
+            for (q, a) in parse_questions(&p.input).iter().zip(answers) {
+                map.insert(q.question.clone(), Value::String(a.join(", ")));
+            }
+            input["answers"] = Value::Object(map);
+            json!({ "behavior": "allow", "updatedInput": input })
+        }
+        RequestResponse::Deny { message } => json!({
+            "behavior": "deny",
+            "message": message.clone().unwrap_or_else(|| "The user declined this.".into()),
+        }),
+        RequestResponse::Cancelled => json!({
+            "behavior": "deny",
+            "message": "The request was cancelled.",
+            "interrupt": true,
+        }),
+    };
+    proc.write(&json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": p.request_id, "response": body }
+    }))
+    .await?;
+    st.permissions
+        .resolved(&ctx.out, id, response, st.turns.is_open());
+    Ok(())
+}
+
+pub(super) async fn on_mcp(
+    st: &mut State,
+    proc: &mut Proc,
+    request_id: String,
+    msg: Value,
+) -> Result<()> {
+    let wrap = move |answer: Value| {
+        json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": answer } }
+        })
+    };
+    match st
+        .mcp
+        .answer(&msg, || st.turns.open().cloned().unwrap_or_default())
+    {
+        Answer::Now(v) => proc.write(&wrap(v)).await?,
+        Answer::Nothing => {
+            proc.write(&wrap(json!({ "jsonrpc": "2.0", "id": 0, "result": {} })))
+                .await?
+        }
+        Answer::Later(answer) => {
+            let deferred = st.deferred.clone();
+            tokio::spawn(async move {
+                let v = wrap(answer.await);
+                if deferred.is_none_or(|d| d.send(v).is_err()) {
+                    tracing::debug!("Claude Code went away before a corra tool answered");
+                }
+            });
+        }
+    }
+    Ok(())
+}

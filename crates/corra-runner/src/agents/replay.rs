@@ -888,9 +888,9 @@ async fn an_exit_marks_a_message_claude_code_never_took_and_shows_it_once() {
     assert_eq!(shown(&out, "SECOND_DONE"), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_whose_result_never_comes_ends_when_claude_code_says_its_command_finished() {
-    let out = replay_without("mid_turn_message", 69, Duration::from_millis(500)).await;
+    let out = replay_without("mid_turn_message", 69, Duration::from_secs(10)).await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 1, "{turns:#?}");
     assert_eq!(turns[0].outcome, Some(TurnOutcome::Completed));

@@ -9,13 +9,13 @@ use axum::response::Response;
 use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
 use tokio::sync::oneshot;
 
-use super::session::Out;
+use crate::agents::session::Out;
 
 const DEFAULT_UPSTREAM: &str = "https://api.anthropic.com";
 
 pub struct ClaudeProxy {
     url: String,
-    stop: Option<oneshot::Sender<()>>,
+    _stop: oneshot::Sender<()>,
 }
 
 impl ClaudeProxy {
@@ -43,23 +43,16 @@ impl ClaudeProxy {
         let addr = listener.local_addr()?;
         let (tx, rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
-            let server = axum::serve(listener, app).with_graceful_shutdown(async {
-                let _ = rx.await;
-            });
-            let _ = server.await;
+            let stopped = async { rx.await.unwrap_or_default() };
+            let server = axum::serve(listener, app).with_graceful_shutdown(stopped);
+            if let Err(e) = server.await {
+                tracing::warn!("the Claude usage proxy stopped: {e}");
+            }
         });
         Ok(Self {
             url: format!("http://127.0.0.1:{}", addr.port()),
-            stop: Some(tx),
+            _stop: tx,
         })
-    }
-}
-
-impl Drop for ClaudeProxy {
-    fn drop(&mut self) {
-        if let Some(tx) = self.stop.take() {
-            let _ = tx.send(());
-        }
     }
 }
 
@@ -369,7 +362,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mock_addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, mock).await;
+            axum::serve(listener, mock).await.unwrap();
         });
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -393,22 +386,20 @@ mod tests {
         assert_eq!(resp.text().await.unwrap(), "data: hello\n\n");
 
         let msg = rx.recv().await.unwrap();
-        match msg {
-            super::super::AgentOut::Usage(u) => {
-                assert_eq!(u.agent, AgentKind::Claude);
-                assert_eq!(u.windows.len(), 3);
-                assert_eq!(u.windows[0].key, "five_hour");
-                assert_eq!(u.windows[0].used_pct, Some(34.0));
-                assert_eq!(u.windows[0].resets_at, Some(1_796_000_000_000));
-                assert!(!u.windows[0].blocked);
-                assert_eq!(u.windows[1].key, "seven_day");
-                assert_eq!(u.windows[1].used_pct, Some(77.0));
-                assert_eq!(u.windows[1].resets_at, Some(1_796_400_000_000));
-                assert_eq!(u.windows[2].key, "seven_day_sonnet");
-                assert_eq!(u.windows[2].label, "Weekly (Sonnet)");
-                assert_eq!(u.windows[2].used_pct, Some(45.0));
-            }
-            other => panic!("unexpected AgentOut: {other:?}"),
-        }
+        let crate::agents::AgentOut::Usage(u) = &msg else {
+            panic!("unexpected AgentOut: {msg:?}")
+        };
+        assert_eq!(u.agent, AgentKind::Claude);
+        assert_eq!(u.windows.len(), 3);
+        assert_eq!(u.windows[0].key, "five_hour");
+        assert_eq!(u.windows[0].used_pct, Some(34.0));
+        assert_eq!(u.windows[0].resets_at, Some(1_796_000_000_000));
+        assert!(!u.windows[0].blocked);
+        assert_eq!(u.windows[1].key, "seven_day");
+        assert_eq!(u.windows[1].used_pct, Some(77.0));
+        assert_eq!(u.windows[1].resets_at, Some(1_796_400_000_000));
+        assert_eq!(u.windows[2].key, "seven_day_sonnet");
+        assert_eq!(u.windows[2].label, "Weekly (Sonnet)");
+        assert_eq!(u.windows[2].used_pct, Some(45.0));
     }
 }
