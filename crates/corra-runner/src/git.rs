@@ -1027,9 +1027,12 @@ mod tests {
             }
         });
         let hub_url = format!("http://{hub_addr}");
-        let proxy = crate::git_proxy::GitProxy::start(hub_url.clone(), "cg_live".into())
-            .await
-            .unwrap();
+        let proxy = crate::git_proxy::GitProxy::start(
+            hub_url.clone(),
+            crate::git_proxy::Token::new("cg_live".to_string().into()),
+        )
+        .await
+        .unwrap();
 
         let repo_dir = tmp.path().join("app");
         init_repo_with_origin(&repo_dir, "https://dead-hub.invalid/git/acme/app.git");

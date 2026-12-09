@@ -194,6 +194,14 @@ impl LocalStore {
         })
     }
 
+    pub fn in_memory() -> Result<Self> {
+        let mut conn = Connection::open_in_memory()?;
+        migrate(&mut conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
     pub fn meta_get(&self, key: &str) -> Option<String> {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
@@ -219,12 +227,14 @@ impl LocalStore {
             return id;
         }
         let id = new_id();
-        let _ = self.meta_set("machine_id", &id.to_string());
+        self.set_machine_id(id);
         id
     }
 
     pub fn set_machine_id(&self, id: MachineId) {
-        let _ = self.meta_set("machine_id", &id.to_string());
+        if let Err(e) = self.meta_set("machine_id", &id.to_string()) {
+            tracing::warn!("couldn't save this computer's id in the local store: {e:#}");
+        }
     }
 
     pub fn project_id(&self) -> ProjectId {
@@ -234,7 +244,9 @@ impl LocalStore {
             return id;
         }
         let id = new_id();
-        let _ = self.meta_set("project_id", &id.to_string());
+        if let Err(e) = self.meta_set("project_id", &id.to_string()) {
+            tracing::warn!("couldn't save this computer's project id in the local store: {e:#}");
+        }
         id
     }
 
@@ -564,6 +576,15 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn forget_acked(&self, thread: ThreadId, up_to_seq: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM events WHERE thread_id = ?1 AND seq <= ?2",
+            params![thread.to_string(), up_to_seq],
+        )?;
+        Ok(())
+    }
+
     pub fn unsynced_threads(&self) -> Result<Vec<LocalThread>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -614,7 +635,11 @@ impl LocalStore {
         let mut stmt = conn.prepare(
             "SELECT t.id, t.last_seq FROM threads t
              WHERE t.synced_thread = 0
-                OR EXISTS (SELECT 1 FROM events e WHERE e.thread_id = t.id AND e.synced = 0)",
+                OR EXISTS (SELECT 1 FROM events e WHERE e.thread_id = t.id AND e.synced = 0)
+             UNION ALL
+             SELECT e.thread_id, MAX(e.seq) FROM events e
+             WHERE e.synced = 0 AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = e.thread_id)
+             GROUP BY e.thread_id",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         let mut out = vec![];

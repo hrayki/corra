@@ -21,8 +21,10 @@ pub enum LocalCommand {
 }
 
 pub fn send_app_msg(tx: &mpsc::UnboundedSender<String>, msg: &HubToApp) {
-    if let Ok(line) = serde_json::to_string(msg) {
-        let _ = tx.send(line);
+    if let Ok(line) = serde_json::to_string(msg)
+        && tx.send(line).is_err()
+    {
+        tracing::debug!("a local app left before its message went out");
     }
 }
 
@@ -36,10 +38,14 @@ pub fn spawn(
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        if let Err(e) = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)) {
+            tracing::warn!("couldn't make {} private: {e}", parent.display());
+        }
     }
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
+    if path.exists()
+        && let Err(e) = std::fs::remove_file(&path)
+    {
+        tracing::warn!("couldn't remove the old socket at {}: {e}", path.display());
     }
     let listener = tokio::net::UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -85,9 +91,14 @@ async fn handle_client(
         }
     });
 
-    let _ = cmd_tx.send(LocalCommand::Connected {
-        client_tx: out_tx.clone(),
-    });
+    if cmd_tx
+        .send(LocalCommand::Connected {
+            client_tx: out_tx.clone(),
+        })
+        .is_err()
+    {
+        tracing::debug!("the runner stopped before a local app connected");
+    }
 
     let subs_push = subs.clone();
     let out_push = out_tx.clone();

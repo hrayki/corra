@@ -29,6 +29,7 @@ async fn a_stop_for_a_thread_the_runner_doesnt_have_is_answered() {
     let home = tempfile::tempdir().unwrap();
     let mut env = crate::EnvGuard::lock().await;
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
@@ -78,6 +79,7 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
     let home = tempfile::tempdir().unwrap();
     let mut env = crate::EnvGuard::lock().await;
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let (gone, kept) = (new_id(), new_id());
     let uploads = home.path().join(".corra/uploads");
     for t in [gone, kept] {

@@ -542,7 +542,8 @@ async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_threa
     });
     let hub_url = format!("http://{hub_addr}");
 
-    let proxy = corra_runner::git_proxy::GitProxy::start(hub_url.clone(), "tok-initial".into())
+    let token = corra_runner::git_proxy::Token::new("tok-initial".to_string().into());
+    let proxy = corra_runner::git_proxy::GitProxy::start(hub_url.clone(), token.clone())
         .await
         .unwrap();
 
@@ -580,7 +581,7 @@ async fn git_clone_and_push_route_through_runner_proxy_with_live_token_and_threa
         "hi\n"
     );
 
-    proxy.set_token("tok-rotated".into());
+    *token.write().unwrap() = "tok-rotated".into();
     tokio::fs::write(cloned.join("hello.txt"), "updated\n")
         .await
         .unwrap();

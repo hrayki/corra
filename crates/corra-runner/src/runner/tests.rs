@@ -1,0 +1,189 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use corra_proto::app::{AppCall, HubToApp};
+use tokio::sync::{broadcast, mpsc};
+
+use super::log::EventLog;
+use super::upgrade::{AgentWatch, Upgrade};
+use super::*;
+use crate::agents::SessionCmd;
+
+#[test]
+fn a_session_with_background_work_never_counts_as_settled() {
+    let long_ago = std::time::Instant::now() - Duration::from_secs(3600);
+    let wait = Duration::from_secs(120);
+    assert!(settled((0, 0), Some(long_ago), wait));
+    assert!(
+        !settled((0, 1), Some(long_ago), wait),
+        "a background command"
+    );
+    assert!(!settled((1, 0), Some(long_ago), wait), "a background agent");
+    assert!(!settled((0, 0), Some(std::time::Instant::now()), wait));
+    assert!(!settled((0, 0), None, wait));
+}
+
+fn test_runner(dir: &std::path::Path) -> Runner {
+    runner_with(EventLog::at(&dir.join("local.db"), true).unwrap())
+}
+
+fn runner_with(log: EventLog) -> Runner {
+    let (agent_tx, _) = mpsc::unbounded_channel();
+    let (hub_tx, _) = mpsc::unbounded_channel();
+    let (bg_tx, _) = mpsc::unbounded_channel();
+    let (local_push, _) = broadcast::channel(16);
+    Runner {
+        sessions: HashMap::new(),
+        ended_while_offline: HashMap::new(),
+        stop_waiters: HashMap::new(),
+        agent_tx,
+        hub_tx,
+        calls: calls::Calls::default(),
+        sync: None,
+        hub_url: String::new(),
+        hub_token: String::new(),
+        git_token: None,
+        git_proxy: None,
+        git_cred: Default::default(),
+        agents: AgentWatch::new(false),
+        terms: term::Terms::default(),
+        bg_tx,
+        parked: HashMap::new(),
+        upgrade: Upgrade::new(false),
+        took: Default::default(),
+        hub_up: false,
+        log,
+        local_push,
+        local_terms: HashMap::new(),
+    }
+}
+
+fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) -> Session {
+    let spec = StartSpec {
+        thread,
+        agent: AgentKind::Claude,
+        cwd: "~".into(),
+        extra_dirs: vec![],
+        resume_session: None,
+        settings: AgentSettings::default(),
+        next_seq: 1,
+        tools: vec![],
+        repos: vec![],
+        agent_env: vec![],
+        moved_from: None,
+        fork_of: None,
+        resume_at: None,
+        context: None,
+    };
+    Session {
+        cmds,
+        status: ThreadStatus::Idle,
+        next_seq: 1,
+        agent: AgentKind::Claude,
+        cwd: PathBuf::from("/"),
+        session_id: Some("s1".into()),
+        baseline: Default::default(),
+        spec,
+        idle_since: None,
+        background: (0, 0),
+        parking: true,
+        stopping: false,
+        held: vec![],
+        restart: None,
+    }
+}
+
+#[tokio::test]
+async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    r.sessions.insert(thread, closing_session(thread, cmds));
+    r.upgrade.switch_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+    let (client_tx, mut replies) = mpsc::unbounded_channel();
+    r.handle_local_call(
+        7,
+        AppCall::Send {
+            thread,
+            input: vec![InputPart::Text {
+                text: "hello".into(),
+            }],
+            settings: None,
+            queue: false,
+            client_id: None,
+        },
+        client_tx,
+        Default::default(),
+        None,
+    );
+    assert!(
+        sent.try_recv().is_err(),
+        "the message went to a session that is shutting down"
+    );
+    assert_eq!(
+        r.sessions[&thread].held.len(),
+        1,
+        "the message wasn't kept for the restart"
+    );
+    assert!(
+        !r.upgrade.switching(),
+        "a runner update would still drop the kept message"
+    );
+    let reply: HubToApp = serde_json::from_str(&replies.try_recv().unwrap()).unwrap();
+    assert!(matches!(
+        reply,
+        HubToApp::Reply {
+            id: 7,
+            err: None,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_acked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.db");
+    let thread = new_id();
+    {
+        let mut r = runner_with(EventLog::at(&path, false).unwrap());
+        let (cmds, _sent) = mpsc::unbounded_channel();
+        r.sessions.insert(thread, closing_session(thread, cmds));
+        for text in ["first", "second"] {
+            let event = Event::Notice {
+                level: NoticeLevel::Info,
+                text: text.into(),
+            };
+            r.on_agent(thread, crate::agents::AgentOut::Event(event), None);
+        }
+        r.log.acked(thread, 1);
+    }
+    let r = runner_with(EventLog::at(&path, false).unwrap());
+    let unsent: Vec<(ThreadId, i64)> = r.log.unsent().iter().map(|(t, s, _, _)| (*t, *s)).collect();
+    assert_eq!(unsent, [(thread, 2)]);
+    assert!(
+        r.hello_threads()
+            .iter()
+            .any(|t| t.thread == thread && t.last_seq == 2),
+        "the hub must hear the restarted runner still has this thread's events"
+    );
+    r.log.acked(thread, 2);
+    assert!(r.log.unsent().is_empty());
+    assert_eq!(r.log.store().events_after(thread, 0).unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn the_desktop_keeps_events_the_hub_acked() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = test_runner(dir.path());
+    let thread = new_id();
+    let event = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "kept".into(),
+    };
+    r.log.append(thread, 1, now_ms(), &event);
+    r.log.acked(thread, 1);
+    assert!(r.log.unsent().is_empty());
+    assert_eq!(r.log.store().events_after(thread, 0).unwrap().len(), 1);
+}

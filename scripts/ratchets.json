@@ -28,7 +28,6 @@
     "crates/corra-hub/src/storage.rs": 1,
     "crates/corra-runner/src/agents/claude.rs": 1,
     "crates/corra-runner/src/agents/updates.rs": 1,
-    "crates/corra-runner/src/lib.rs": 4,
     "crates/corra-runner/src/sync.rs": 2
   },
   "clippy::let_underscore_must_use": {
@@ -74,9 +73,7 @@
     "crates/corra-runner/src/git.rs": 14,
     "crates/corra-runner/src/git_proxy.rs": 4,
     "crates/corra-runner/src/kit.rs": 8,
-    "crates/corra-runner/src/lib.rs": 38,
-    "crates/corra-runner/src/local/socket.rs": 4,
-    "crates/corra-runner/src/local/store.rs": 3,
+    "crates/corra-runner/src/lib.rs": 1,
     "crates/corra-runner/src/main.rs": 1,
     "crates/corra-runner/src/secrets.rs": 2,
     "crates/corra-runner/src/sync.rs": 2,
@@ -88,8 +85,7 @@
   "clippy::struct_excessive_bools": {
     "crates/corra-proto/src/lib.rs": 2,
     "crates/corra-runner/src/agents/acp.rs": 1,
-    "crates/corra-runner/src/agents/claude.rs": 1,
-    "crates/corra-runner/src/lib.rs": 1
+    "crates/corra-runner/src/agents/claude.rs": 1
   },
   "clippy::too_many_lines": {
     "crates/corra-hub/src/db.rs": 1,
@@ -121,7 +117,6 @@
     "crates/corra-runner/src/agents/import.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 1,
-    "crates/corra-runner/src/lib.rs": 5,
     "crates/corra-runner/src/local/socket.rs": 1,
     "crates/corra-runner/src/sync.rs": 1,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
@@ -164,7 +159,6 @@
     "crates/corra-runner/src/agents/mod.rs": 2,
     "crates/corra-runner/src/agents/record.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 21,
-    "crates/corra-runner/src/lib.rs": 4,
     "crates/corra-runner/src/local/socket.rs": 1,
     "crates/corra-runner/src/local/store.rs": 5,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
@@ -206,7 +200,6 @@
     "rust field-leak corra_runner::agents::acp::Choices::model": 1,
     "rust field-leak corra_runner::agents::acp::Watch::events": 1,
     "rust field-leak corra_runner::agents::child::JsonlChild::rec": 1,
-    "rust long-file crates/corra-runner/src/lib.rs": 1,
     "rust module-cycle corra_hub::auth,corra_hub::context,corra_hub::db,corra_hub::downloads,corra_hub::exa,corra_hub::files,corra_hub::github,corra_hub::github_auth,corra_hub::hub,corra_hub::kit,corra_hub::lifecycle,corra_hub::manage,corra_hub::notify,corra_hub::providers,corra_hub::reminders,corra_hub::schedule,corra_hub::secrets,corra_hub::swarm,corra_hub::tools,corra_hub::uploads,corra_hub::usage": 1,
     "rust module-cycle corra_hub::hub::approvals,corra_hub::hub::projects,corra_hub::hub::runner,corra_hub::hub::threads": 1,
     "rust module-cycle corra_runner::agents,corra_runner::files,corra_runner::kit,corra_runner::secrets": 1,
