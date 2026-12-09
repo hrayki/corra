@@ -503,7 +503,7 @@ CREATE TABLE queue (
     UNIQUE (thread, id)
 );
 INSERT INTO queue (thread, id, input, at)
-  SELECT k.thread, json_extract(q.value, '$.id'), json(json_extract(q.value, '$.input')), json_extract(q.value, '$.at')
+  SELECT k.thread, json_extract(q.value, '$.id'), q.value -> '$.input', json_extract(q.value, '$.at')
   FROM temp.thread_kv k JOIN new_threads t ON t.id = k.thread, json_each(k.value) q
   WHERE k.name = 'queue'
   ORDER BY k.thread, q.key;
@@ -516,8 +516,8 @@ CREATE TABLE deliveries (
 );
 CREATE INDEX deliveries_by_thread ON deliveries(thread);
 INSERT INTO deliveries (id, thread, input, settings, at)
-  SELECT substr(key, 10), json_extract(value, '$.thread'), json(json_extract(value, '$.input')),
-    CASE WHEN json_type(value, '$.settings') = 'object' THEN json(json_extract(value, '$.settings')) END,
+  SELECT substr(key, 10), json_extract(value, '$.thread'), value -> '$.input',
+    CASE WHEN json_type(value, '$.settings') = 'object' THEN value -> '$.settings' END,
     json_extract(value, '$.at')
   FROM kv WHERE key LIKE 'delivery:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
 CREATE TABLE reminders (
@@ -544,7 +544,7 @@ CREATE TABLE approvals (
 CREATE INDEX approvals_by_thread ON approvals(thread);
 INSERT INTO approvals (id, thread, machine, turn, action, input, call)
   SELECT substr(key, 10), json_extract(value, '$.thread'), json_extract(value, '$.machine'), json_extract(value, '$.turn'),
-    json_extract(value, '$.action'), COALESCE(json(json_extract(value, '$.input')), 'null'), json_extract(value, '$.call')
+    json_extract(value, '$.action'), COALESCE(value -> '$.input', 'null'), json_extract(value, '$.call')
   FROM kv WHERE key LIKE 'approval:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
 DELETE FROM kv WHERE key LIKE 'thread:%' OR key LIKE 'held_finish:%' OR key LIKE 'continue:%' OR key LIKE 'continue_off:%'
   OR key LIKE 'cache:%' OR key LIKE 'delivery:%' OR key LIKE 'reminder:%' OR key LIKE 'approval:%';

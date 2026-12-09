@@ -896,6 +896,7 @@ fn put_thread_records_in_kv(path: &Path) -> (ThreadId, ThreadId, ThreadId) {
     let queue = json!([
         { "id": "q1", "input": [{ "type": "text", "text": "first" }], "at": 1 },
         { "id": "q2", "input": [{ "type": "text", "text": "second" }], "at": 2 },
+        { "id": "q3", "input": "third", "at": 3 },
     ]);
     let rows = [
         (format!("thread:{lead}:sent"), "1764000002000".to_string()),
@@ -919,6 +920,10 @@ fn put_thread_records_in_kv(path: &Path) -> (ThreadId, ThreadId, ThreadId) {
             "delivery:d1".into(),
             json!({ "thread": lead, "input": [{ "type": "text", "text": "hi" }], "at": 5 })
                 .to_string(),
+        ),
+        (
+            "delivery:d3".into(),
+            json!({ "thread": lead, "input": "hi", "at": 7 }).to_string(),
         ),
         (
             "delivery:d2".into(),
@@ -959,10 +964,21 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
         )
         .unwrap();
     assert_eq!(approval, ("git.push".to_string(), "null".to_string()));
-    let left: i64 = c
-        .query_row("SELECT COUNT(*) FROM queue", [], |r| r.get(0))
+    let inputs: Vec<String> = c
+        .prepare("SELECT input FROM queue ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(left, 2);
+    assert_eq!(inputs.len(), 3);
+    assert_eq!(inputs[2], r#""third""#);
+    let input: String = c
+        .query_row("SELECT input FROM deliveries WHERE id = 'd3'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(input, r#""hi""#);
 
     let hub = open(dir.path()).unwrap();
     let queued: Vec<String> = hub.queued(lead).into_iter().map(|q| q.id).collect();
