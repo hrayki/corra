@@ -7,16 +7,6 @@ use super::Hub;
 const SECRET: &str = "env.";
 const META: &str = "env_meta:";
 
-const MANAGER_KEYS: &[(&str, &str, &str)] = &[
-    ("railway.token", "RAILWAY_API_TOKEN", "Railway"),
-    ("cloudflare.token", "CLOUDFLARE_API_TOKEN", "Cloudflare"),
-    (
-        "cloudflare.account_id",
-        "CLOUDFLARE_ACCOUNT_ID",
-        "Cloudflare account ID",
-    ),
-];
-
 #[derive(Serialize, Deserialize)]
 struct Meta {
     label: String,
@@ -226,69 +216,5 @@ impl Hub {
                 Some((self.env_var_of(key), v))
             })
             .collect()
-    }
-
-    pub fn move_manager_keys(&self) -> Result<()> {
-        for (old, var, label) in MANAGER_KEYS {
-            let Some(value) = self.secrets.get(old)? else {
-                continue;
-            };
-            let value = value.trim().to_string();
-            if !value.is_empty() {
-                let same = self.env_keys()?.into_iter().find(|k| {
-                    self.env_var_of(k) == *var
-                        && self
-                            .secrets
-                            .get(&format!("{SECRET}{k}"))
-                            .ok()
-                            .flatten()
-                            .is_some_and(|v| v.trim() == value)
-                });
-                let key = match same {
-                    Some(k) => k,
-                    None => {
-                        let named = self
-                            .db
-                            .projects()?
-                            .iter()
-                            .any(|p| p.env.iter().any(|e| e == var));
-                        let key = if self.env_exists(var) || named {
-                            new_id().to_string()
-                        } else {
-                            var.to_string()
-                        };
-                        let taken = self
-                            .env_secrets()?
-                            .iter()
-                            .any(|e| e.label.eq_ignore_ascii_case(label));
-                        let label = if taken {
-                            format!("{label} (manager)")
-                        } else {
-                            label.to_string()
-                        };
-                        self.secrets.set(&format!("{SECRET}{key}"), &value)?;
-                        self.db.kv_set(
-                            &format!("{META}{key}"),
-                            &serde_json::to_string(&Meta {
-                                label,
-                                var: var.to_string(),
-                            })?,
-                        )?;
-                        key
-                    }
-                };
-                for mut p in self.db.projects()?.into_iter().filter(|p| p.trusted) {
-                    if p.env.iter().any(|e| self.env_var_of(e) == *var) {
-                        continue;
-                    }
-                    p.env.push(key.clone());
-                    self.db.update_project(&p)?;
-                    self.publish_project(&p);
-                }
-            }
-            self.secrets.delete(old)?;
-            tracing::info!("moved {old} into the saved env vars as {var}");
-        }
-        Ok(())
     }
 }

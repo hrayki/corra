@@ -115,35 +115,19 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
 }
 
 #[tokio::test]
-async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
+async fn one_agents_limit_leaves_the_others_alone() {
     let (_dir, hub) = test_hub();
-    let future_sec = (now_ms() / 1000) + 3600;
-    hub.db
-        .kv_set(
-            "usage",
-            &json!({
-                "at": now_ms(),
-                "limits": {
-                    "rate_limit_info": {
-                        "rateLimitType": "five_hour",
-                        "resetsAt": future_sec,
-                        "status": "rejected",
-                        "unifiedWindows": {
-                            "five_hour": { "resetsAt": future_sec, "status": "rejected", "utilization": 0 },
-                            "seven_day": { "resetsAt": future_sec + 86400, "status": "allowed", "utilization": 0.3 }
-                        }
-                    }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
+    let reset = now_ms() + 3_600_000;
+    let mut blocked = window("five_hour", "5-hour", 100.0, reset);
+    blocked.blocked = true;
+    usage::ingest_usage(
+        &hub,
+        reading(vec![blocked, window("seven_day", "Weekly", 30.0, reset)]),
+    );
 
     let claude = usage::load(&hub, AgentKind::Claude, now_ms()).unwrap();
     assert_eq!(claude.windows.len(), 2);
     assert!(claude.windows[0].blocked);
-    assert_eq!(claude.windows[0].used_pct, Some(100.0));
-    assert_eq!(claude.windows[1].used_pct, Some(30.0));
     assert!(usage::load(&hub, AgentKind::Antigravity, now_ms()).is_none());
 
     let p = hub

@@ -108,22 +108,6 @@ fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
         canonical(&mut u.windows);
         return Some(u);
     }
-    if agent == AgentKind::Claude
-        && let Some(raw) = hub.db.kv_get("usage").ok().flatten()
-        && let Ok(v) = serde_json::from_str::<Value>(&raw)
-    {
-        let at = v["at"].as_i64().unwrap_or(0);
-        let windows = parse_claude_rate_limit_event(&v["limits"]);
-        if !windows.is_empty() {
-            return Some(AgentUsage {
-                agent: AgentKind::Claude,
-                updated_at: at,
-                windows,
-                error: None,
-                refreshable: false,
-            });
-        }
-    }
     None
 }
 
