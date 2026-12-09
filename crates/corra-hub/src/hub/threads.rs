@@ -1288,9 +1288,7 @@ const SUMMARY_INPUT_KEYS: &[&str] = &[
 ];
 
 fn keep_tool_verbatim(name: &str) -> bool {
-    matches!(name, "Agent" | "Task" | "threads.start")
-        || name.ends_with("__threads_start")
-        || name.ends_with(".threads.start")
+    matches!(name, "Agent" | "Task" | "corra.threads_start")
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {

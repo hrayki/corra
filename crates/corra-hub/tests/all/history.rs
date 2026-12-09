@@ -181,7 +181,7 @@ async fn a_thread_an_agent_starts_knows_which_thread_started_it() {
 }
 
 #[tokio::test]
-async fn slim_events_defers_large_tool_outputs_but_keeps_summary_and_agent_calls() {
+async fn slim_events_defers_large_tool_outputs_but_keeps_agent_and_thread_start_calls() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path());
     let p = hub
@@ -239,31 +239,33 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_summary_and_agent_calls
         },
     )
     .unwrap();
-    hub.append(
-        t.id,
-        None,
-        11,
-        Event::ItemCompleted {
-            turn: "t1".into(),
-            item: Item {
-                id: "i-agent".into(),
-                parent: None,
-                body: ItemBody::ToolCall {
-                    name: "Agent".into(),
-                    input: json!({ "prompt": "check" }),
-                    output: Some(ToolOutput {
-                        text: big_text.clone(),
-                        is_error: false,
-                        images: vec![],
-                        deferred: None,
-                    }),
-                    status: ToolStatus::Completed,
-                    subagent: None,
+    for (ts, name) in [(11, "Agent"), (12, "corra.threads_start")] {
+        hub.append(
+            t.id,
+            None,
+            ts,
+            Event::ItemCompleted {
+                turn: "t1".into(),
+                item: Item {
+                    id: format!("i-{ts}"),
+                    parent: None,
+                    body: ItemBody::ToolCall {
+                        name: name.into(),
+                        input: json!({ "prompt": big_content }),
+                        output: Some(ToolOutput {
+                            text: big_text.clone(),
+                            is_error: false,
+                            images: vec![],
+                            deferred: None,
+                        }),
+                        status: ToolStatus::Completed,
+                        subagent: None,
+                    },
                 },
             },
-        },
-    )
-    .unwrap();
+        )
+        .unwrap();
+    }
 
     let mut events = hub.db.events_after(t.id, 0, 10).unwrap();
     corra_hub::hub::threads::slim_events(&mut events);
@@ -282,16 +284,24 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_summary_and_agent_calls
         other => panic!("unexpected event {other:?}"),
     }
 
-    match &events[1].event {
-        Event::ItemCompleted { item, .. } => match &item.body {
-            ItemBody::ToolCall { output, .. } => {
-                let out = output.as_ref().unwrap();
-                assert_eq!(out.text.len(), 4000);
-                assert_eq!(out.deferred, None);
-            }
-            other => panic!("unexpected body {other:?}"),
-        },
-        other => panic!("unexpected event {other:?}"),
+    for kept in &events[1..] {
+        match &kept.event {
+            Event::ItemCompleted { item, .. } => match &item.body {
+                ItemBody::ToolCall {
+                    name,
+                    input,
+                    output,
+                    ..
+                } => {
+                    let out = output.as_ref().unwrap();
+                    assert_eq!(out.text.len(), 4000, "{name}");
+                    assert_eq!(out.deferred, None, "{name}");
+                    assert_eq!(input["prompt"].as_str().unwrap().len(), 4000, "{name}");
+                }
+                other => panic!("unexpected body {other:?}"),
+            },
+            other => panic!("unexpected event {other:?}"),
+        }
     }
 
     let detail = corra_hub::ws::exec_call(
