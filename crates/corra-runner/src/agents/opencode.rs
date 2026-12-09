@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use corra_proto::{AgentKind, Event, NoticeLevel, Subagent};
+use corra_proto::{AgentKind, NoticeLevel, Subagent};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -114,10 +114,10 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
     let release = super::updates::opencode_latest(&client, &places).await?;
-    let _ = ctx.out.send(super::AgentOut::Event(Event::Notice {
-        level: NoticeLevel::Info,
-        text: format!("Installing OpenCode {} on this machine.", release.version),
-    }));
+    ctx.out.notice(
+        NoticeLevel::Info,
+        format!("Installing OpenCode {} on this machine.", release.version),
+    );
     super::updates::install_missing_opencode(&client, &places, &release).await
 }
 

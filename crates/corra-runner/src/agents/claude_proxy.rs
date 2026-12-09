@@ -7,9 +7,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
-use super::AgentOut;
+use super::session::Out;
 
 const DEFAULT_UPSTREAM: &str = "https://api.anthropic.com";
 
@@ -23,11 +23,11 @@ impl ClaudeProxy {
         &self.url
     }
 
-    pub async fn start_default(out: mpsc::UnboundedSender<AgentOut>) -> Result<Self> {
+    pub async fn start_default(out: Out) -> Result<Self> {
         Self::start(DEFAULT_UPSTREAM.to_string(), out).await
     }
 
-    pub async fn start(upstream: String, out: mpsc::UnboundedSender<AgentOut>) -> Result<Self> {
+    pub async fn start(upstream: String, out: Out) -> Result<Self> {
         let client = crate::tls::third_party_http_builder()
             .no_gzip()
             .no_brotli()
@@ -66,7 +66,7 @@ impl Drop for ClaudeProxy {
 struct ProxyState {
     upstream: String,
     client: reqwest::Client,
-    out: mpsc::UnboundedSender<AgentOut>,
+    out: Out,
 }
 
 fn is_hop_by_hop(name: &str) -> bool {
@@ -121,13 +121,13 @@ async fn forward(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
     };
     let windows = parse_rate_limit_headers(resp.headers());
     if !windows.is_empty() {
-        let _ = st.out.send(AgentOut::Usage(AgentUsage {
+        st.out.usage(AgentUsage {
             agent: AgentKind::Claude,
             updated_at: now_ms(),
             windows,
             error: None,
             refreshable: false,
-        }));
+        });
     }
     let status =
         StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -372,10 +372,13 @@ mod tests {
             let _ = axum::serve(listener, mock).await;
         });
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let proxy = ClaudeProxy::start(format!("http://127.0.0.1:{}", mock_addr.port()), tx)
-            .await
-            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let proxy = ClaudeProxy::start(
+            format!("http://127.0.0.1:{}", mock_addr.port()),
+            Out::new(tx),
+        )
+        .await
+        .unwrap();
 
         let resp = crate::tls::third_party_http_builder()
             .build()
@@ -391,7 +394,7 @@ mod tests {
 
         let msg = rx.recv().await.unwrap();
         match msg {
-            AgentOut::Usage(u) => {
+            super::super::AgentOut::Usage(u) => {
                 assert_eq!(u.agent, AgentKind::Claude);
                 assert_eq!(u.windows.len(), 3);
                 assert_eq!(u.windows[0].key, "five_hour");

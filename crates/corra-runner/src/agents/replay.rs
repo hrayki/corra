@@ -147,7 +147,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         spec,
         cwd: "/tmp".into(),
         extra_dirs: vec![],
-        out: out_tx,
+        out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
         initial,
     };
@@ -1072,7 +1072,7 @@ async fn record_with(
         },
         cwd: cwd.clone(),
         extra_dirs: vec![],
-        out: out_tx,
+        out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
         initial: Some(vec![InputPart::Text {
             text: prompt.into(),
@@ -1208,7 +1208,7 @@ async fn session_left_with_a_background_command(
         },
         cwd,
         extra_dirs: vec![],
-        out: out_tx,
+        out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
         initial: Some(vec![InputPart::Text {
             text: "Use the Bash tool with run_in_background set to true to run `sleep 300 && echo SLEPT`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn.".into(),

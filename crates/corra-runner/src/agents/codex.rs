@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use corra_proto::{AgentKind, Event, NoticeLevel};
+use corra_proto::{AgentKind, NoticeLevel};
 use futures_util::future::BoxFuture;
 use tokio::process::Command;
 
@@ -93,10 +93,10 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     }
     let places = super::updates::Places::here(false);
     let version = super::updates::codex_latest(&super::updates::client(), &places).await?;
-    let _ = ctx.out.send(super::AgentOut::Event(Event::Notice {
-        level: NoticeLevel::Info,
-        text: format!("Installing Codex {version} on this machine."),
-    }));
+    ctx.out.notice(
+        NoticeLevel::Info,
+        format!("Installing Codex {version} on this machine."),
+    );
     super::updates::install_missing_codex(&places, &version).await
 }
 

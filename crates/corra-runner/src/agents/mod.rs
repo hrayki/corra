@@ -11,6 +11,7 @@ pub mod opencode;
 mod record;
 #[cfg(test)]
 mod replay;
+pub mod session;
 pub mod updates;
 
 use corra_proto::*;
@@ -89,7 +90,7 @@ pub struct SessionCtx {
     pub spec: StartSpec,
     pub cwd: std::path::PathBuf,
     pub extra_dirs: Vec<std::path::PathBuf>,
-    pub out: mpsc::UnboundedSender<AgentOut>,
+    pub out: session::Out,
     pub cmds: mpsc::UnboundedReceiver<SessionCmd>,
     pub initial: Option<Vec<InputPart>>,
 }
@@ -207,10 +208,7 @@ pub fn spawn(mut ctx: SessionCtx) {
         )
         .await
         {
-            let _ = ctx.out.send(AgentOut::Event(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: p,
-            }));
+            ctx.out.notice(NoticeLevel::Warning, p);
         }
         if let Some(sync) = ctx.sync.clone() {
             restore(&ctx, &sync).await;
@@ -235,7 +233,7 @@ pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
 }
 
 fn notice(ctx: &SessionCtx, level: NoticeLevel, text: String) {
-    let _ = ctx.out.send(AgentOut::Event(Event::Notice { level, text }));
+    ctx.out.notice(level, text);
 }
 
 fn folders(r: &[String]) -> String {

@@ -1,0 +1,348 @@
+use std::collections::HashMap;
+
+use corra_proto::*;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::AgentOut;
+
+#[derive(Clone)]
+pub struct Out(mpsc::UnboundedSender<AgentOut>);
+
+impl Out {
+    pub fn new(tx: mpsc::UnboundedSender<AgentOut>) -> Out {
+        Out(tx)
+    }
+
+    fn send(&self, o: AgentOut) {
+        if self.0.send(o).is_err() {
+            tracing::debug!("nothing listens to this session any more");
+        }
+    }
+
+    pub fn event(&self, e: Event) {
+        self.send(AgentOut::Event(e));
+    }
+
+    pub fn status(&self, s: ThreadStatus) {
+        self.send(AgentOut::Status(s));
+    }
+
+    pub fn delta(&self, turn: String, item: String, parent: Option<String>, delta: Delta) {
+        self.send(AgentOut::Delta {
+            turn,
+            item,
+            parent,
+            delta,
+        });
+    }
+
+    pub fn usage(&self, u: AgentUsage) {
+        self.send(AgentOut::Usage(u));
+    }
+
+    pub fn exited(&self, error: Option<String>) {
+        self.send(AgentOut::Exited { error });
+    }
+
+    pub fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
+        self.event(Event::Notice {
+            level,
+            text: text.into(),
+        });
+    }
+
+    pub fn started(&self, turn: String, item: Item) {
+        self.event(Event::ItemStarted { turn, item });
+    }
+
+    pub fn completed(&self, turn: String, item: Item) {
+        self.event(Event::ItemCompleted { turn, item });
+    }
+
+    pub fn user_message(&self, turn: &str, message: &str, input: Vec<InputPart>) {
+        self.completed(
+            turn.to_string(),
+            Item {
+                id: format!("{message}:input"),
+                parent: None,
+                body: ItemBody::UserMessage { content: input },
+            },
+        );
+    }
+
+    pub fn unread(&self, message: &str) {
+        self.event(Event::Unread {
+            item: format!("{message}:input"),
+        });
+    }
+
+    pub fn todos(&self, turn: &str, todos: Vec<Todo>) {
+        self.completed(
+            turn.to_string(),
+            Item {
+                id: format!("{turn}:todos"),
+                parent: None,
+                body: ItemBody::Todos { todos },
+            },
+        );
+    }
+
+    pub fn context(&self, used: u64, window: Option<u64>) {
+        self.event(Event::Status {
+            context: Some(ContextUse {
+                used_tokens: used,
+                window_tokens: window,
+            }),
+            rate_limit: None,
+            background: None,
+            agents: None,
+            working: None,
+            commands: None,
+            work: None,
+        });
+    }
+
+    pub fn work(&self, work: Vec<BackgroundWork>) {
+        self.event(Event::work(work));
+    }
+
+    pub fn turn_completed(
+        &self,
+        turn: String,
+        outcome: TurnOutcome,
+        usage: Option<Usage>,
+        error: Option<String>,
+        anchor: Option<String>,
+        resets_at: Option<i64>,
+    ) {
+        self.event(Event::TurnCompleted {
+            turn,
+            outcome,
+            usage,
+            error,
+            anchor,
+            resets_at,
+        });
+    }
+}
+
+#[derive(Default)]
+pub struct Turns {
+    open: Option<String>,
+    last: Option<String>,
+    woken: u64,
+}
+
+impl Turns {
+    pub fn open(&self) -> Option<&String> {
+        self.open.as_ref()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn last(&self) -> Option<&String> {
+        self.last.as_ref()
+    }
+
+    pub fn open_or_last(&self) -> Option<String> {
+        self.open.clone().or_else(|| self.last.clone())
+    }
+
+    pub fn start(
+        &mut self,
+        out: &Out,
+        turn: String,
+        input: Vec<InputPart>,
+        settings: &AgentSettings,
+    ) {
+        out.event(Event::TurnStarted {
+            turn: turn.clone(),
+            input: input.clone(),
+            settings: settings.clone(),
+            cause: None,
+        });
+        out.user_message(&turn, &turn, input);
+        self.last = Some(turn.clone());
+        self.open = Some(turn);
+        out.status(ThreadStatus::Running);
+    }
+
+    pub fn wake(&mut self, out: &Out, settings: &AgentSettings, cause: Option<String>) -> String {
+        self.woken += 1;
+        let turn = format!("t{}-{}", now_ms(), self.woken);
+        out.event(Event::TurnStarted {
+            turn: turn.clone(),
+            input: vec![],
+            settings: settings.clone(),
+            cause,
+        });
+        self.last = Some(turn.clone());
+        self.open = Some(turn.clone());
+        out.status(ThreadStatus::Running);
+        turn
+    }
+
+    pub fn close(&mut self) -> Option<String> {
+        self.open.take()
+    }
+}
+
+pub struct Asks<T> {
+    open: HashMap<String, T>,
+}
+
+impl<T> Default for Asks<T> {
+    fn default() -> Self {
+        Asks {
+            open: HashMap::new(),
+        }
+    }
+}
+
+impl<T> Asks<T> {
+    pub fn ask(&mut self, out: &Out, id: String, turn: String, request: AgentRequest, pending: T) {
+        self.open.insert(id.clone(), pending);
+        out.event(Event::Request { id, turn, request });
+        out.status(ThreadStatus::Waiting);
+    }
+
+    pub fn take(&mut self, id: &str) -> Option<T> {
+        self.open.remove(id)
+    }
+
+    pub fn resolved(&self, out: &Out, id: &str, response: RequestResponse, turn_open: bool) {
+        out.event(Event::RequestResolved {
+            id: id.to_string(),
+            response,
+        });
+        if self.open.is_empty() && turn_open {
+            out.status(ThreadStatus::Running);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.open.keys().cloned().collect()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &T)> {
+        self.open.iter()
+    }
+}
+
+#[derive(Default)]
+pub struct Work {
+    list: Vec<BackgroundWork>,
+}
+
+impl Work {
+    pub fn set(&mut self, out: &Out, work: Vec<BackgroundWork>) {
+        let same = work.len() == self.list.len()
+            && work
+                .iter()
+                .zip(&self.list)
+                .all(|(a, b)| a.id == b.id && a.kind == b.kind);
+        if same {
+            return;
+        }
+        self.list = work
+            .into_iter()
+            .map(|w| match self.list.iter().find(|o| o.id == w.id) {
+                Some(old) => BackgroundWork {
+                    since: old.since,
+                    ..w
+                },
+                None => w,
+            })
+            .collect();
+        out.work(self.list.clone());
+    }
+
+    pub fn add(&mut self, out: &Out, w: BackgroundWork) {
+        let mut work: Vec<BackgroundWork> =
+            self.list.iter().filter(|o| o.id != w.id).cloned().collect();
+        work.push(w);
+        self.set(out, work);
+    }
+
+    pub fn end(&mut self, out: &Out, id: &str) {
+        if self.list.iter().any(|w| w.id == id) {
+            let work = self.list.iter().filter(|w| w.id != id).cloned().collect();
+            self.set(out, work);
+        }
+    }
+
+    pub fn has(&self, id: &str, kind: WorkKind) -> bool {
+        self.list.iter().any(|w| w.id == id && w.kind == kind)
+    }
+
+    pub fn ids_of(&self, kind: WorkKind) -> Vec<String> {
+        self.list
+            .iter()
+            .filter(|w| w.kind == kind)
+            .map(|w| w.id.clone())
+            .collect()
+    }
+}
+
+pub fn content(input: &[InputPart], image: impl Fn(&str, &str) -> Value) -> Vec<Value> {
+    input
+        .iter()
+        .map(|p| match p {
+            InputPart::Text { text } => json!({ "type": "text", "text": text }),
+            InputPart::Image { media_type, data } => image(media_type, data),
+            InputPart::File {
+                name, path, size, ..
+            } => {
+                json!({ "type": "text", "text": format!("Attached file {name} ({size} bytes): {path}") })
+            }
+        })
+        .collect()
+}
+
+fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    }
+}
+
+fn add_count(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (None, None) => None,
+        (x, y) => Some(x.unwrap_or(0) + y.unwrap_or(0)),
+    }
+}
+
+pub fn add_usage(a: Usage, b: Usage) -> Usage {
+    let mut models = a.models;
+    for m in b.models {
+        match models.iter_mut().find(|x| x.model == m.model) {
+            Some(x) => {
+                x.input_tokens += m.input_tokens;
+                x.output_tokens += m.output_tokens;
+                x.cache_read_tokens += m.cache_read_tokens;
+                x.cache_write_tokens += m.cache_write_tokens;
+                x.cost_usd = add_cost(x.cost_usd, m.cost_usd);
+            }
+            None => models.push(m),
+        }
+    }
+    models.sort_by(|x, y| x.model.cmp(&y.model));
+    Usage {
+        input_tokens: a.input_tokens + b.input_tokens,
+        output_tokens: a.output_tokens + b.output_tokens,
+        cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens,
+        cache_write_tokens: a.cache_write_tokens + b.cache_write_tokens,
+        cost_usd: add_cost(a.cost_usd, b.cost_usd),
+        duration_ms: add_count(a.duration_ms, b.duration_ms),
+        reasoning_tokens: add_count(a.reasoning_tokens, b.reasoning_tokens),
+        models,
+    }
+}

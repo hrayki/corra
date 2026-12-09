@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use super::child::{JsonlChild, with_output};
 use super::harness::Harness;
-use super::{AgentOut, SessionCmd, SessionCtx};
+use super::{SessionCmd, SessionCtx};
 
 pub struct Claude;
 
@@ -47,12 +47,10 @@ async fn run(mut ctx: SessionCtx) {
 fn finish(ctx: &SessionCtx, result: Result<()>) {
     let error = result.err().map(|e| format!("{e:#}"));
     if let Some(e) = &error {
-        let _ = ctx.out.send(AgentOut::Event(Event::Notice {
-            level: NoticeLevel::Error,
-            text: format!("Claude Code stopped: {e}"),
-        }));
+        ctx.out
+            .notice(NoticeLevel::Error, format!("Claude Code stopped: {e}"));
     }
-    let _ = ctx.out.send(AgentOut::Exited { error });
+    ctx.out.exited(error);
 }
 
 struct Proc {
@@ -506,18 +504,15 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
         init["sdkMcpServers"] = json!(["corra"]);
     }
     st.init_request = Some(proc.control(init).await?);
-    emit(
-        ctx,
-        Event::Status {
-            context: None,
-            rate_limit: None,
-            background: Some(0),
-            agents: Some(vec![]),
-            working: Some(0),
-            commands: Some(0),
-            work: None,
-        },
-    );
+    ctx.out.event(Event::Status {
+        context: None,
+        rate_limit: None,
+        background: Some(0),
+        agents: Some(vec![]),
+        working: Some(0),
+        commands: Some(0),
+        work: None,
+    });
     let (deferred_tx, mut deferred_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     st.deferred = Some(deferred_tx);
 
@@ -533,7 +528,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
         }
         send_user(ctx, st, proc, input).await?;
     } else {
-        let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Idle));
+        ctx.out.status(ThreadStatus::Idle);
     }
 
     loop {
@@ -565,9 +560,7 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                 if st.turn.as_deref() == Some(turn.as_str()) {
                     st.turn = None;
                     close_running_tools(ctx, st);
-                    emit(
-                        ctx,
-                        Event::TurnCompleted {
+                    ctx.out.event(Event::TurnCompleted {
                             turn,
                             outcome,
                             usage: None,
@@ -650,13 +643,9 @@ async fn apply_settings(
     }
     if changed != AgentSettings::default() {
         st.settings.merge(&changed);
-        emit(ctx, Event::SettingsChanged { settings: changed });
+        ctx.out.event(Event::SettingsChanged { settings: changed });
     }
     Ok(())
-}
-
-fn emit(ctx: &SessionCtx, e: Event) {
-    let _ = ctx.out.send(AgentOut::Event(e));
 }
 
 async fn send_user(
@@ -696,19 +685,16 @@ async fn send_user(
     match st.turn.clone() {
         None => start_turn(ctx, st, turn, input),
         Some(running) => {
-            emit(
-                ctx,
-                Event::ItemCompleted {
-                    turn: running,
-                    item: Item {
-                        id: format!("{turn}:input"),
-                        parent: None,
-                        body: ItemBody::UserMessage {
-                            content: input.clone(),
-                        },
+            ctx.out.event(Event::ItemCompleted {
+                turn: running,
+                item: Item {
+                    id: format!("{turn}:input"),
+                    parent: None,
+                    body: ItemBody::UserMessage {
+                        content: input.clone(),
                     },
                 },
-            );
+            });
             st.queued_turns.push_back((turn, input));
         }
     }
@@ -716,26 +702,20 @@ async fn send_user(
 }
 
 fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
-    emit(
-        ctx,
-        Event::TurnStarted {
-            turn: turn.clone(),
-            input: input.clone(),
-            settings: st.settings.clone(),
-            cause: None,
+    ctx.out.event(Event::TurnStarted {
+        turn: turn.clone(),
+        input: input.clone(),
+        settings: st.settings.clone(),
+        cause: None,
+    });
+    ctx.out.event(Event::ItemCompleted {
+        turn: turn.clone(),
+        item: Item {
+            id: format!("{turn}:input"),
+            parent: None,
+            body: ItemBody::UserMessage { content: input },
         },
-    );
-    emit(
-        ctx,
-        Event::ItemCompleted {
-            turn: turn.clone(),
-            item: Item {
-                id: format!("{turn}:input"),
-                parent: None,
-                body: ItemBody::UserMessage { content: input },
-            },
-        },
-    );
+    });
     st.last_turn = Some(turn.clone());
     st.turn = Some(turn);
     st.interrupting = false;
@@ -743,7 +723,7 @@ fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPa
     st.turn_began = false;
     st.wake_causes.clear();
     st.api_error = None;
-    let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));
+    ctx.out.status(ThreadStatus::Running);
 }
 
 fn finish_open_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
@@ -763,17 +743,14 @@ fn finish_open_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, erro
             }
             _ => (error, None),
         };
-        emit(
-            ctx,
-            Event::TurnCompleted {
-                turn,
-                outcome,
-                usage: None,
-                error,
-                anchor: st.anchor.clone(),
-                resets_at,
-            },
-        );
+        ctx.out.event(Event::TurnCompleted {
+            turn,
+            outcome,
+            usage: None,
+            error,
+            anchor: st.anchor.clone(),
+            resets_at,
+        });
     }
     while let Some((turn, _)) = st.queued_turns.pop_front() {
         if !st.taken.contains(&turn) && !st.ran.contains(&turn) {
@@ -798,17 +775,14 @@ fn close_running_tools(ctx: &SessionCtx, st: &mut State) {
 
 fn close_tools(ctx: &SessionCtx, tools: impl IntoIterator<Item = (String, ToolInfo)>) {
     for (id, t) in tools {
-        emit(
-            ctx,
-            Event::ItemCompleted {
-                turn: t.turn,
-                item: Item {
-                    id,
-                    parent: t.parent,
-                    body: tool_body(&t.name, t.input, None, ToolStatus::Failed),
-                },
+        ctx.out.event(Event::ItemCompleted {
+            turn: t.turn,
+            item: Item {
+                id,
+                parent: t.parent,
+                body: tool_body(&t.name, t.input, None, ToolStatus::Failed),
             },
-        );
+        });
     }
 }
 
@@ -816,21 +790,18 @@ fn current_turn(ctx: &SessionCtx, st: &mut State) -> String {
     if st.turn.is_none() {
         let t = st.new_turn_id();
         let causes = std::mem::take(&mut st.wake_causes);
-        emit(
-            ctx,
-            Event::TurnStarted {
-                turn: t.clone(),
-                input: vec![],
-                settings: st.settings.clone(),
-                cause: (!causes.is_empty()).then(|| causes.join("\n")),
-            },
-        );
+        ctx.out.event(Event::TurnStarted {
+            turn: t.clone(),
+            input: vec![],
+            settings: st.settings.clone(),
+            cause: (!causes.is_empty()).then(|| causes.join("\n")),
+        });
         st.last_turn = Some(t.clone());
         st.turn = Some(t);
         st.interrupting = false;
         st.user_turn = false;
         st.turn_began = true;
-        let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));
+        ctx.out.status(ThreadStatus::Running);
     }
     st.turn.clone().unwrap()
 }
@@ -860,18 +831,15 @@ fn turn_for(ctx: &SessionCtx, st: &mut State, parent: &Option<String>) -> String
 }
 
 fn background(ctx: &SessionCtx, at: i64) {
-    emit(
-        ctx,
-        Event::Status {
-            context: None,
-            rate_limit: None,
-            background: Some(at),
-            agents: None,
-            working: None,
-            commands: None,
-            work: None,
-        },
-    );
+    ctx.out.event(Event::Status {
+        context: None,
+        rate_limit: None,
+        background: Some(at),
+        agents: None,
+        working: None,
+        commands: None,
+        work: None,
+    });
 }
 
 async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Value) -> Result<()> {
@@ -913,13 +881,10 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
             if let Some(id) = msg["request_id"].as_str()
                 && st.permissions.remove(id).is_some()
             {
-                emit(
-                    ctx,
-                    Event::RequestResolved {
-                        id: id.to_string(),
-                        response: RequestResponse::Cancelled,
-                    },
-                );
+                ctx.out.event(Event::RequestResolved {
+                    id: id.to_string(),
+                    response: RequestResponse::Cancelled,
+                });
             }
         }
         "rate_limit_event" => {
@@ -932,18 +897,15 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
                 }),
                 _ => None,
             };
-            emit(
-                ctx,
-                Event::Status {
-                    context: None,
-                    rate_limit: Some(msg.clone()),
-                    background: None,
-                    agents: None,
-                    working: None,
-                    commands: None,
-                    work: None,
-                },
-            );
+            ctx.out.event(Event::Status {
+                context: None,
+                rate_limit: Some(msg.clone()),
+                background: None,
+                agents: None,
+                working: None,
+                commands: None,
+                work: None,
+            });
         }
         _ => tracing::debug!("unhandled claude message type {ty}"),
     }
@@ -1015,21 +977,18 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     })
                     .unwrap_or_default()
             };
-            emit(
-                ctx,
-                Event::Session {
-                    session_id: st.session_id.clone(),
-                    model: msg["model"].as_str().map(String::from),
-                    cwd: msg["cwd"].as_str().unwrap_or_default().to_string(),
-                    tools: strings(&msg["tools"]),
-                    slash_commands: strings(&msg["slash_commands"]),
-                    permission_mode: msg["permissionMode"].as_str().map(String::from),
-                    models: st.models.clone(),
-                    efforts: vec![],
-                    modes: vec![],
-                    harness: Some(Box::new(HarnessInfo::of(AgentKind::Claude))),
-                },
-            );
+            ctx.out.event(Event::Session {
+                session_id: st.session_id.clone(),
+                model: msg["model"].as_str().map(String::from),
+                cwd: msg["cwd"].as_str().unwrap_or_default().to_string(),
+                tools: strings(&msg["tools"]),
+                slash_commands: strings(&msg["slash_commands"]),
+                permission_mode: msg["permissionMode"].as_str().map(String::from),
+                models: st.models.clone(),
+                efforts: vec![],
+                modes: vec![],
+                harness: Some(Box::new(HarnessInfo::of(AgentKind::Claude))),
+            });
         }
         "status" => {
             if msg["status"] == "compacting" {
@@ -1064,34 +1023,28 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 show_compaction(ctx, c, None, None);
             }
             if let Some(after) = meta["post_tokens"].as_u64() {
-                emit(
-                    ctx,
-                    Event::Status {
-                        context: Some(ContextUse {
-                            used_tokens: after,
-                            window_tokens: st.context_window,
-                        }),
-                        rate_limit: None,
-                        background: None,
-                        agents: None,
-                        working: None,
-                        commands: None,
-                        work: None,
-                    },
-                );
+                ctx.out.event(Event::Status {
+                    context: Some(ContextUse {
+                        used_tokens: after,
+                        window_tokens: st.context_window,
+                    }),
+                    rate_limit: None,
+                    background: None,
+                    agents: None,
+                    working: None,
+                    commands: None,
+                    work: None,
+                });
             }
         }
         "api_retry" => {
             let attempt = msg["attempt"].as_u64().unwrap_or(0);
             let max = msg["max_retries"].as_u64().unwrap_or(0);
             if attempt >= 2 {
-                emit(
-                    ctx,
-                    Event::Notice {
-                        level: NoticeLevel::Warning,
-                        text: format!("Anthropic's API failed; retry {attempt} of {max}."),
-                    },
-                );
+                ctx.out.event(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    text: format!("Anthropic's API failed; retry {attempt} of {max}."),
+                });
             }
         }
         "task_started" => {
@@ -1230,7 +1183,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 .or_else(|| st.turn.clone())
                 .or_else(|| st.last_turn.clone())
             {
-                emit(ctx, Event::ItemCompleted { turn, item });
+                ctx.out.event(Event::ItemCompleted { turn, item });
             }
         }
         _ => {}
@@ -1295,24 +1248,21 @@ fn show_agent(ctx: &SessionCtx, st: &mut State, tool: &str, now: bool) {
         return;
     }
     m.shown = Some(std::time::Instant::now());
-    emit(
-        ctx,
-        Event::ItemCompleted {
-            turn: m.turn.clone(),
-            item: Item {
-                id: format!("agent:{tool}"),
-                parent: Some(tool.to_string()),
-                body: ItemBody::AgentInfo {
-                    background: m.background,
-                    model: m.model.clone(),
-                    kind: m.kind.clone(),
-                    tokens: m.tokens,
-                    tool_uses: m.tool_uses,
-                    duration_ms: m.duration_ms,
-                },
+    ctx.out.event(Event::ItemCompleted {
+        turn: m.turn.clone(),
+        item: Item {
+            id: format!("agent:{tool}"),
+            parent: Some(tool.to_string()),
+            body: ItemBody::AgentInfo {
+                background: m.background,
+                model: m.model.clone(),
+                kind: m.kind.clone(),
+                tokens: m.tokens,
+                tool_uses: m.tool_uses,
+                duration_ms: m.duration_ms,
             },
         },
-    );
+    });
 }
 
 fn begin_compaction(ctx: &SessionCtx, st: &mut State, msg: &Value) {
@@ -1334,13 +1284,10 @@ fn begin_compaction(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         duration_ms: None,
         done: false,
     };
-    emit(
-        ctx,
-        Event::ItemStarted {
-            turn: c.turn.clone(),
-            item: compaction_item(&c, None, None),
-        },
-    );
+    ctx.out.event(Event::ItemStarted {
+        turn: c.turn.clone(),
+        item: compaction_item(&c, None, None),
+    });
     st.compaction = Some(c);
 }
 
@@ -1368,13 +1315,10 @@ fn show_compaction(
     post_tokens: Option<u64>,
     error: Option<String>,
 ) {
-    emit(
-        ctx,
-        Event::ItemCompleted {
-            turn: c.turn.clone(),
-            item: compaction_item(c, post_tokens, error),
-        },
-    );
+    ctx.out.event(Event::ItemCompleted {
+        turn: c.turn.clone(),
+        item: compaction_item(c, post_tokens, error),
+    });
 }
 
 fn context_seen(ctx: &SessionCtx, st: &mut State, used: u64) {
@@ -1417,18 +1361,15 @@ fn running_agents(ctx: &SessionCtx, st: &State) {
             }
         })
         .collect();
-    emit(
-        ctx,
-        Event::Status {
-            context: None,
-            rate_limit: None,
-            background: None,
-            agents: Some(tools),
-            working: Some(st.working),
-            commands: Some(st.commands),
-            work: Some(work),
-        },
-    );
+    ctx.out.event(Event::Status {
+        context: None,
+        rate_limit: None,
+        background: None,
+        agents: Some(tools),
+        working: Some(st.working),
+        commands: Some(st.commands),
+        work: Some(work),
+    });
 }
 
 fn is_agent(task_type: &str) -> bool {
@@ -1468,12 +1409,9 @@ fn drop_queued(ctx: &SessionCtx, st: &mut State, id: &str) {
 }
 
 fn unread(ctx: &SessionCtx, turn: &str) {
-    emit(
-        ctx,
-        Event::Unread {
-            item: format!("{turn}:input"),
-        },
-    );
+    ctx.out.event(Event::Unread {
+        item: format!("{turn}:input"),
+    });
 }
 
 fn on_lifecycle(ctx: &SessionCtx, st: &mut State, msg: &Value) {
@@ -1496,7 +1434,7 @@ fn on_lifecycle(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         "started" => st.turn_began = true,
         "cancelled" if !st.turn_began => {
             finish_open_turn(ctx, st, TurnOutcome::Interrupted, None);
-            let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Idle));
+            ctx.out.status(ThreadStatus::Idle);
         }
         state @ ("completed" | "cancelled") => {
             let outcome = if state == "completed" {
@@ -1571,12 +1509,7 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 },
                 _ => return,
             };
-            let _ = ctx.out.send(AgentOut::Delta {
-                turn,
-                item: id.clone(),
-                parent: s.parent.clone(),
-                delta,
-            });
+            ctx.out.delta(turn, id.clone(), s.parent.clone(), delta);
         }
         "message_delta" => {
             if let Some(u) = ev["usage"].as_object() {
@@ -1590,21 +1523,18 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 .filter_map(|k| u.get(*k).and_then(|v| v.as_u64()))
                 .sum::<u64>();
                 if parent.is_none() && used > 0 {
-                    emit(
-                        ctx,
-                        Event::Status {
-                            context: Some(ContextUse {
-                                used_tokens: used,
-                                window_tokens: st.context_window,
-                            }),
-                            rate_limit: None,
-                            background: None,
-                            agents: None,
-                            working: None,
-                            commands: None,
-                            work: None,
-                        },
-                    );
+                    ctx.out.event(Event::Status {
+                        context: Some(ContextUse {
+                            used_tokens: used,
+                            window_tokens: st.context_window,
+                        }),
+                        rate_limit: None,
+                        background: None,
+                        agents: None,
+                        working: None,
+                        commands: None,
+                        work: None,
+                    });
                     context_seen(ctx, st, used);
                 }
             }
@@ -1641,21 +1571,18 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         .filter_map(|k| u[*k].as_u64())
         .sum::<u64>();
         if used > 0 {
-            emit(
-                ctx,
-                Event::Status {
-                    context: Some(ContextUse {
-                        used_tokens: used,
-                        window_tokens: st.context_window,
-                    }),
-                    rate_limit: None,
-                    background: None,
-                    agents: None,
-                    working: None,
-                    commands: None,
-                    work: None,
-                },
-            );
+            ctx.out.event(Event::Status {
+                context: Some(ContextUse {
+                    used_tokens: used,
+                    window_tokens: st.context_window,
+                }),
+                rate_limit: None,
+                background: None,
+                agents: None,
+                working: None,
+                commands: None,
+                work: None,
+            });
             context_seen(ctx, st, used);
         }
     }
@@ -1666,13 +1593,10 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             st.api_error = Some((kind.to_string(), text.to_string()));
             return;
         }
-        emit(
-            ctx,
-            Event::Notice {
-                level: NoticeLevel::Error,
-                text: text.to_string(),
-            },
-        );
+        ctx.out.event(Event::Notice {
+            level: NoticeLevel::Error,
+            text: text.to_string(),
+        });
         return;
     }
     let Some(content) = m["content"].as_array() else {
@@ -1693,17 +1617,14 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                         text: block["thinking"].as_str().unwrap_or_default().to_string(),
                     }
                 };
-                emit(
-                    ctx,
-                    Event::ItemCompleted {
-                        turn: turn.clone(),
-                        item: Item {
-                            id,
-                            parent: parent.clone(),
-                            body,
-                        },
+                ctx.out.event(Event::ItemCompleted {
+                    turn: turn.clone(),
+                    item: Item {
+                        id,
+                        parent: parent.clone(),
+                        body,
                     },
-                );
+                });
             }
             "tool_use" | "server_tool_use" => {
                 let id = block["id"].as_str().unwrap_or_default().to_string();
@@ -1718,17 +1639,14 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                         parent: parent.clone(),
                     },
                 );
-                emit(
-                    ctx,
-                    Event::ItemStarted {
-                        turn: turn.clone(),
-                        item: Item {
-                            id,
-                            parent: parent.clone(),
-                            body: tool_body(&name, input, None, ToolStatus::Running),
-                        },
+                ctx.out.event(Event::ItemStarted {
+                    turn: turn.clone(),
+                    item: Item {
+                        id,
+                        parent: parent.clone(),
+                        body: tool_body(&name, input, None, ToolStatus::Running),
                     },
-                );
+                });
             }
             _ => {}
         }
@@ -1863,27 +1781,24 @@ fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 parent.clone(),
             );
         }
-        emit(
-            ctx,
-            Event::ItemCompleted {
-                turn: turn.clone(),
-                item: Item {
-                    id,
-                    parent,
-                    body: tool_body(
-                        &name,
-                        input,
-                        Some(ToolOutput {
-                            text,
-                            is_error,
-                            images,
-                            deferred: None,
-                        }),
-                        status,
-                    ),
-                },
+        ctx.out.event(Event::ItemCompleted {
+            turn: turn.clone(),
+            item: Item {
+                id,
+                parent,
+                body: tool_body(
+                    &name,
+                    input,
+                    Some(ToolOutput {
+                        text,
+                        is_error,
+                        images,
+                        deferred: None,
+                    }),
+                    status,
+                ),
             },
-        );
+        });
     }
 }
 
@@ -1954,19 +1869,16 @@ fn track_tasks(
         _ => false,
     };
     if changed {
-        emit(
-            ctx,
-            Event::ItemCompleted {
-                turn: turn.to_string(),
-                item: Item {
-                    id: format!("{turn}:todos"),
-                    parent: None,
-                    body: ItemBody::Todos {
-                        todos: st.tasks.iter().map(|(_, t)| t.clone()).collect(),
-                    },
+        ctx.out.event(Event::ItemCompleted {
+            turn: turn.to_string(),
+            item: Item {
+                id: format!("{turn}:todos"),
+                parent: None,
+                body: ItemBody::Todos {
+                    todos: st.tasks.iter().map(|(_, t)| t.clone()).collect(),
                 },
             },
-        );
+        });
     }
 }
 
@@ -2044,17 +1956,14 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         resets_at = limit_reset(st, &kind);
         (TurnOutcome::Failed, Some(text))
     };
-    emit(
-        ctx,
-        Event::TurnCompleted {
-            turn: turn.clone(),
-            outcome,
-            usage: Some(usage),
-            error,
-            anchor: st.anchor.clone(),
-            resets_at,
-        },
-    );
+    ctx.out.event(Event::TurnCompleted {
+        turn: turn.clone(),
+        outcome,
+        usage: Some(usage),
+        error,
+        anchor: st.anchor.clone(),
+        resets_at,
+    });
     next_or_idle(ctx, st, outcome);
 }
 
@@ -2141,7 +2050,7 @@ fn next_or_idle(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome) {
         } else {
             ThreadStatus::Idle
         };
-        let _ = ctx.out.send(AgentOut::Status(status));
+        ctx.out.status(status);
     }
 }
 
@@ -2184,8 +2093,8 @@ async fn on_control_request(
                     suggestions: req["permission_suggestions"].clone(),
                 },
             );
-            emit(ctx, Event::Request { id, turn, request });
-            let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Waiting));
+            ctx.out.event(Event::Request { id, turn, request });
+            ctx.out.status(ThreadStatus::Waiting);
         }
         "mcp_message" if req["server_name"] == "corra" => {
             on_mcp(ctx, st, proc, id, req["message"].clone()).await?;
@@ -2292,15 +2201,12 @@ async fn resolve_permission(
         "response": { "subtype": "success", "request_id": p.request_id, "response": body }
     }))
     .await?;
-    emit(
-        ctx,
-        Event::RequestResolved {
-            id: id.to_string(),
-            response,
-        },
-    );
+    ctx.out.event(Event::RequestResolved {
+        id: id.to_string(),
+        response,
+    });
     if st.permissions.is_empty() && st.turn.is_some() {
-        let _ = ctx.out.send(AgentOut::Status(ThreadStatus::Running));
+        ctx.out.status(ThreadStatus::Running);
     }
     Ok(())
 }

@@ -279,13 +279,13 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
     let release = super::updates::agy_latest(&client, &places).await?;
-    let _ = ctx.out.send(super::AgentOut::Event(Event::Notice {
-        level: NoticeLevel::Info,
-        text: format!(
+    ctx.out.notice(
+        NoticeLevel::Info,
+        format!(
             "Installing Antigravity CLI {} on this machine.",
             release.version
         ),
-    }));
+    );
     super::updates::install_missing_agy(&client, &places, &release).await
 }
 

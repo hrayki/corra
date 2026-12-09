@@ -1121,7 +1121,7 @@ impl Runner {
             spec,
             cwd,
             extra_dirs,
-            out: ev_tx,
+            out: agents::session::Out::new(ev_tx),
             cmds: cmd_rx,
             initial: input,
         });
