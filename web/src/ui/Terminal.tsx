@@ -5,6 +5,7 @@ import { mode } from '../lib/theme'
 import { prefs } from '../lib/prefs'
 import { machineAway } from '../lib/machines'
 import { WakeNotice } from './panel/WakeNotice'
+import { errorText } from '../lib/action'
 
 let ready: Promise<void> | undefined
 
@@ -81,7 +82,7 @@ export function TerminalPanel(props: { thread: string }) {
       }
     } catch (e) {
       setStatus('error')
-      setError((e as Error).message)
+      setError(errorText(e))
       return
     }
     const t = id

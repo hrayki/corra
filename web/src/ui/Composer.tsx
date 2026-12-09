@@ -22,6 +22,7 @@ import { clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
 import { keyLabel } from '../lib/keymap'
+import { errorText } from '../lib/action'
 
 export { SettingsPickers }
 
@@ -421,7 +422,7 @@ export function Composer(props: { thread: Thread }) {
       try {
         saved = await upload.run(props.thread.id, outgoing)
       } catch (e) {
-        if (!(e instanceof UploadCancelled)) setError((e as Error).message)
+        if (!(e instanceof UploadCancelled)) setError(errorText(e))
         return
       }
     }
@@ -448,7 +449,7 @@ export function Composer(props: { thread: Thread }) {
       settlePending(props.thread.id, pending, r?.queued ?? queued)
     } catch (e) {
       dropPending(props.thread.id, pending)
-      setError((e as Error).message)
+      setError(errorText(e))
       const t = parts.find((p) => p.type === 'text')
       if (t && t.type === 'text') {
         const typed = input.text().trimEnd()
@@ -491,7 +492,7 @@ export function Composer(props: { thread: Thread }) {
     onChange: (s) =>
       void call({ op: 'update_thread', thread: props.thread.id, settings: s })
         .then(() => rememberPick(props.thread.agent, s))
-        .catch((e) => setError((e as Error).message)),
+        .catch((e) => setError(errorText(e))),
   })
   const edit = (parts: InputPart[]) => {
     const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
@@ -557,7 +558,7 @@ export function Composer(props: { thread: Thread }) {
                   aria-label="Stop"
                   title="Stop"
                   class="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full border border-line text-ink hover:border-bad hover:text-bad"
-                  onClick={() => void stopThread(props.thread.id).catch((e) => setError((e as Error).message))}
+                  onClick={() => void stopThread(props.thread.id).catch((e) => setError(errorText(e)))}
                 >
                   <Square size={12} fill="currentColor" />
                 </button>
@@ -595,7 +596,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
       await call({ op: 'unqueue', thread: props.thread.id, item: q.id, send })
       then?.()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -697,7 +698,7 @@ function RemindersTray(props: { thread: string }) {
     try {
       await call({ op: 'cancel_reminder', thread: props.thread, reminder: id })
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setCancelling(null)
     }
@@ -743,7 +744,7 @@ function ResumeChip(props: { thread: string }) {
     try {
       await call({ op: 'set_resume', thread: props.thread, on: off() })
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setSaving(false)
     }

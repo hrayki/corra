@@ -14,6 +14,7 @@ import type { Tone } from '../../lib/status'
 import { github, state } from '../../lib/store'
 import { now } from '../../lib/now'
 import type { GithubSignIn } from '../../proto/GithubSignIn'
+import { errorText, useAction } from '../../lib/action'
 
 const KNOWN = new Set([
   'claude.token',
@@ -138,11 +139,11 @@ function GitHub() {
   const [tokenOpen, setTokenOpen] = createSignal(false)
   const [copied, setCopied] = createSignal(false)
   createEffect(() => {
-    if (state.conn === 'open') void github('github_auth').catch((e) => setError((e as Error).message))
+    if (state.conn === 'open') void github('github_auth').catch((e) => setError(errorText(e)))
   })
   const act = (op: Parameters<typeof github>[0]) => {
     setError('')
-    return github(op).catch((e) => setError((e as Error).message))
+    return github(op).catch((e) => setError(errorText(e)))
   }
   const auth = () => state.github
   const hasToken = () => hasSecret('github.token')
@@ -541,7 +542,7 @@ function EnvVars() {
   const [label, setLabel] = createSignal('')
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const ready = () => !!label().trim() && !!name().trim() && !!value()
   const close = () => {
     setAdding(false)
@@ -552,13 +553,10 @@ function EnvVars() {
   }
   const add = async () => {
     if (!ready()) return
-    setError('')
-    try {
+    return run(async () => {
       await saveEnv({ label: label().trim(), var: name().trim(), value: value() })
       close()
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   return (
     <Section title="Env vars" hint="Attached on each project's page">
@@ -597,7 +595,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const [label, setLabel] = createSignal('')
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const users = () => usedBy(props.e.key)
   const toggle = () => {
     setLabel(props.e.label)
@@ -607,13 +605,10 @@ function EnvRow(props: { e: EnvSecret }) {
     setEditing(!editing())
   }
   const save = async () => {
-    setError('')
-    try {
+    return run(async () => {
       await saveEnv({ key: props.e.key, label: label().trim(), var: name().trim(), value: value() || undefined })
       setEditing(false)
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   return (
     <>
@@ -661,7 +656,7 @@ function EnvRow(props: { e: EnvSecret }) {
               kind="danger-ghost"
               confirmLabel={users().length ? `Remove from ${users().length === 1 ? '1 project' : `${users().length} projects`}` : 'Remove'}
               danger
-              onConfirm={() => deleteEnv(props.e.key).catch((e) => setError((e as Error).message))}
+              onConfirm={() => deleteEnv(props.e.key).catch((e) => setError(errorText(e)))}
             />
           </div>
           <Show when={error()}>

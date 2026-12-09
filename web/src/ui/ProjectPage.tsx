@@ -24,6 +24,7 @@ import { ThreadLine } from './ThreadLine'
 import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
+import { useAction } from '../lib/action'
 
 type RuntimeInfo = {
   stage?: string
@@ -40,29 +41,15 @@ export function ProjectPage(props: { id: string }) {
     () => (p() ? [props.id, p()!.trusted, p()!.env.join(',')] : null),
     () => call<RuntimeInfo>({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
   )
-  const [error, setError] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
-  const [confirmReset, setConfirmReset] = createSignal(false)
-  const [confirmManager, setConfirmManager] = createSignal(false)
-  const [confirmDelete, setConfirmDelete] = createSignal(false)
+  const { run, busy, error } = useAction()
+  const [confirming, setConfirming] = createSignal<'reset' | 'manager' | 'delete' | null>(null)
   const [logOpen, setLogOpen] = createSignal(false)
 
-  const run = async (f: () => Promise<unknown>) => {
-    setError('')
-    setBusy(true)
-    try {
-      await f()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
+  const send = async (fields: Record<string, unknown>) => {
+    await call({ op: 'update_project', project: props.id, ...fields })
+    void refetchRuntime()
   }
-  const update = (fields: Record<string, unknown>) =>
-    run(async () => {
-      await call({ op: 'update_project', project: props.id, ...fields })
-      void refetchRuntime()
-    })
+  const update = (fields: Record<string, unknown>) => run(() => send(fields))
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
@@ -250,11 +237,11 @@ export function ProjectPage(props: { id: string }) {
                       Sleep now
                     </Btn>
                   </Show>
-                  <Show when={machine() && makes() && !confirmReset()}>
+                  <Show when={machine() && makes() && confirming() !== 'reset'}>
                     <button
                       class="h-8 rounded-lg px-2 text-[13px] text-bad hover:bg-bad/5 disabled:opacity-40"
                       disabled={busy() || !!stage()}
-                      onClick={() => setConfirmReset(true)}
+                      onClick={() => setConfirming('reset')}
                     >
                       Delete machine
                     </button>
@@ -307,7 +294,7 @@ export function ProjectPage(props: { id: string }) {
                 <span>{stage()}</span>
               </div>
             </Show>
-            <Show when={confirmReset()}>
+            <Show when={confirming() === 'reset'}>
               <div class="mt-3 rounded-lg border border-bad/30 bg-bad/5 p-3 text-[12.5px]">
                 <p class="text-ink">
                   Delete this machine? Its disk is erased, so anything not pushed is lost. The next message or Wake starts a fresh one.
@@ -319,13 +306,13 @@ export function ProjectPage(props: { id: string }) {
                     onClick={() =>
                       void run(async () => {
                         await call({ op: 'reset_machine', project: props.id })
-                        setConfirmReset(false)
+                        setConfirming(null)
                       })
                     }
                   >
                     Delete machine
                   </Btn>
-                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmReset(false)}>
+                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirming(null)}>
                     Cancel
                   </Btn>
                 </div>
@@ -511,16 +498,16 @@ export function ProjectPage(props: { id: string }) {
                       const on = e.currentTarget.checked
                       if (on) {
                         e.currentTarget.checked = false
-                        setConfirmManager(true)
+                        setConfirming('manager')
                         return
                       }
-                      setConfirmManager(false)
+                      setConfirming(null)
                       void update({ trusted: false })
                     }}
                   />
                   Make this project a manager
                 </label>
-                <Show when={confirmManager()}>
+                <Show when={confirming() === 'manager'}>
                   <div class="mt-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-[12.5px]">
                     <p class="text-ink">
                       Give this project's agents your real hub keys, push access to every repo without asking, and full control over
@@ -532,14 +519,14 @@ export function ProjectPage(props: { id: string }) {
                         disabled={busy()}
                         onClick={() =>
                           void run(async () => {
-                            await update({ trusted: true })
-                            setConfirmManager(false)
+                            await send({ trusted: true })
+                            setConfirming(null)
                           })
                         }
                       >
                         Enable manager
                       </Btn>
-                      <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmManager(false)}>
+                      <Btn kind="ghost" disabled={busy()} onClick={() => setConfirming(null)}>
                         Cancel
                       </Btn>
                     </div>
@@ -572,12 +559,12 @@ export function ProjectPage(props: { id: string }) {
 
           <div class="mt-6">
             <Show
-              when={confirmDelete()}
+              when={confirming() === 'delete'}
               fallback={
                 <button
                   class="-ml-2 h-8 rounded-lg px-2 text-[13px] text-bad hover:bg-bad/5"
                   disabled={busy()}
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => setConfirming('delete')}
                 >
                   Delete project…
                 </button>
@@ -593,7 +580,7 @@ export function ProjectPage(props: { id: string }) {
                   <Btn kind="danger" disabled={busy()} onClick={() => void deleteProject()}>
                     Confirm delete
                   </Btn>
-                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmDelete(false)}>
+                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirming(null)}>
                     Cancel
                   </Btn>
                 </div>

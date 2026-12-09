@@ -13,6 +13,7 @@ import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
 import { Btn } from './bits'
 import { escapeCloses } from '../lib/keymap'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
+import { errorText } from '../lib/action'
 
 export function UpdateButton() {
   const [open, setOpen] = createSignal(false)
@@ -51,9 +52,8 @@ export function UpdateButton() {
       ])
       const hubVal = hubRes.status === 'fulfilled' ? hubRes.value : null
       const deskVal = deskRes.status === 'fulfilled' ? deskRes.value : null
-      const hubErr = hubRes.status === 'rejected' ? (hubRes.reason as Error).message : hubVal?.check_error ? hubVal.check_error : undefined
-      const deskErr =
-        deskRes.status === 'rejected' ? (deskRes.reason as Error).message : deskVal?.status === 'error' ? deskVal.error : undefined
+      const hubErr = hubRes.status === 'rejected' ? errorText(hubRes.reason) : hubVal?.check_error ? hubVal.check_error : undefined
+      const deskErr = deskRes.status === 'rejected' ? errorText(deskRes.reason) : deskVal?.status === 'error' ? deskVal.error : undefined
       const anyUpdate = !!hubVal?.update || desktopUpdateReady(deskVal)
       if (anyUpdate) {
         setFound(true)
@@ -96,7 +96,7 @@ export function UpdateButton() {
       const next = await d.updates.install()
       if (next.status === 'error' && next.error) failed(next.error)
     } catch (e) {
-      failed((e as Error).message)
+      failed(errorText(e))
     } finally {
       setDesktopBusy(false)
     }
@@ -112,7 +112,7 @@ export function UpdateButton() {
       const next = await desk()!.updates.install()
       if (next.status === 'error' && next.error) failed(next.error)
     } catch (e) {
-      failed((e as Error).message)
+      failed(errorText(e))
     } finally {
       setDesktopBusy(false)
     }

@@ -15,6 +15,7 @@ import { Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Secti
 import type { Tone } from '../../lib/status'
 import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
 import type { NotifyKinds } from '../../proto/NotifyKinds'
+import { useAction, type Action } from '../../lib/action'
 
 export function GeneralPage() {
   const hubUp = () => state.conn === 'open'
@@ -57,28 +58,12 @@ const KINDS: { key: keyof NotifyKinds; label: string }[] = [
 
 function Notifications() {
   const [push, { refetch: recheck }] = createResource<PushState>(() => pushState())
-  const [busy, setBusy] = createSignal(false)
-  const [note, setNote] = createSignal('')
+  const { run, busy, error: note } = useAction()
   const kinds = (): NotifyKinds => state.settings?.notify ?? { needs: true, done: true, failed: true }
-  const setKind = async (k: keyof NotifyKinds, on: boolean) => {
-    setNote('')
-    try {
-      await updateSettings({ notify: { ...kinds(), [k]: on } })
-    } catch (e) {
-      setNote((e as Error).message)
-    }
-  }
+  const setKind = (k: keyof NotifyKinds, on: boolean) => run(() => updateSettings({ notify: { ...kinds(), [k]: on } }))
   const act = async (f: () => Promise<unknown>) => {
-    setBusy(true)
-    setNote('')
-    try {
-      await f()
-    } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-      await recheck()
-    }
+    await run(f)
+    await recheck()
   }
   const on = () => push() === 'on' || push() === 'open'
   const stuck = () => push() === 'blocked' || push() === 'unsupported'
@@ -188,6 +173,7 @@ function parseWindowTokens(raw: string): number | null {
 type CompactMode = 'auto' | 'custom' | 'off'
 
 function AutoCompact(props: { onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
   const [draft, setDraft] = createSignal<string | null>(null)
   const parsed = (): { mode: CompactMode; tokens: number } => {
     const v = state.settings?.auto_compact_window ?? 'auto'
@@ -199,13 +185,10 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   const tokens = () => parsed().tokens
   const shown = () => draft() ?? tokens().toLocaleString('en-US')
   const setValue = async (v: AutoCompactSetting) => {
-    props.onError('')
-    try {
+    return run(async () => {
       await updateSettings({ auto_compact_window: v })
       setDraft(null)
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   const setMode = (next: CompactMode) => {
     if (next === mode()) return
@@ -272,17 +255,15 @@ function AutoCompact(props: { onError: (e: string) => void }) {
 }
 
 function CompactIdle(props: { onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
   const [over, setOver] = createSignal<string | null>(null)
   const enabled = () => state.settings?.compact_idle !== false
   const saved = () => state.settings?.compact_over ?? 200000
   const shown = () => over() ?? saved().toLocaleString('en-US')
   const setEnabled = async (on: boolean) => {
-    props.onError('')
-    try {
+    return run(async () => {
       await updateSettings({ compact_idle: on })
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   const commit = async () => {
     const d = over()
@@ -292,17 +273,14 @@ function CompactIdle(props: { onError: (e: string) => void }) {
       props.onError('A number of tokens, like 200000.')
       return
     }
-    props.onError('')
     if (Number(v) === saved()) {
       setOver(null)
       return
     }
-    try {
+    return run(async () => {
       await updateSettings({ compact_over: Number(v) })
       setOver(null)
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   return (
     <Row title="Compact idle threads" detail="Sends /compact just before the prompt cache expires, while the summary is cheap.">
@@ -328,14 +306,12 @@ function CompactIdle(props: { onError: (e: string) => void }) {
 }
 
 function AutoResume(props: { onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
   const on = () => state.settings?.auto_resume !== false
   const set = async (v: boolean) => {
-    props.onError('')
-    try {
+    return run(async () => {
       await updateSettings({ auto_resume: v })
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   return (
     <Row title="Auto-resume after usage limit" detail="Continues a thread a minute after its usage limit resets.">
@@ -374,27 +350,21 @@ function DesktopApp() {
   const [activeHub] = createResource(() => d.hubs.active().catch(() => null))
   const [info] = createResource(() => d.info().catch(() => null))
   const [runner, { refetch: refetchRunner }] = createResource(() => d.runner.status().catch(() => null))
-  const [runnerBusy, setRunnerBusy] = createSignal(false)
-  const [checking, setChecking] = createSignal(false)
-  const [installing, setInstalling] = createSignal(false)
   const [error, setError] = createSignal('')
+  const runnerAct = useAction(setError)
+  const pairing = useAction(setError)
+  const checking = useAction(setError)
+  const installing = useAction(setError)
+  const runnerBusy = runnerAct.busy
 
-  const runnerAction = async (f: () => Promise<unknown>) => {
-    setRunnerBusy(true)
-    setError('')
-    try {
+  const runnerAction = (f: () => Promise<unknown>) =>
+    runnerAct.run(async () => {
       await f()
       await refetchRunner()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setRunnerBusy(false)
-    }
-  }
+    })
 
-  const [pairing, setPairing] = createSignal(false)
   const row = (): RunnerRow => {
-    if (pairing()) return { kind: 'pairing' }
+    if (pairing.busy()) return { kind: 'pairing' }
     if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
     const link = thisComputer()
     if (link.kind === 'paired') return { kind: 'paired' }
@@ -406,10 +376,8 @@ function DesktopApp() {
 
   const pair = async () => {
     const hub = activeHub()
-    if (!hub || pairing()) return
-    setPairing(true)
-    setError('')
-    try {
+    if (!hub || pairing.busy()) return
+    await pairing.run(async () => {
       const name = thisComputerName()
       const { code } = await createPairingCode(name)
       await d.runner.pair({ hubUrl: hub.url, code, name })
@@ -417,29 +385,17 @@ function DesktopApp() {
       while (thisComputer().kind !== 'paired' && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 250))
       }
-      if (thisComputer().kind !== 'paired') {
-        setError("Paired, but the runner hasn't reached the hub yet. It keeps trying in the background.")
-      }
       await refetchRunner()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setPairing(false)
-    }
+      if (thisComputer().kind !== 'paired')
+        throw new Error("Paired, but the runner hasn't reached the hub yet. It keeps trying in the background.")
+    })
   }
 
-  const updateAction = async (busy: (b: boolean) => void, f: () => Promise<{ status: string; error?: string | null }>) => {
-    busy(true)
-    setError('')
-    try {
+  const updateAction = (act: Action, f: () => Promise<{ status: string; error?: string | null }>) =>
+    act.run(async () => {
       const next = await f()
-      if (next.status === 'error' && next.error) setError(next.error)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      busy(false)
-    }
-  }
+      if (next.status === 'error' && next.error) throw new Error(next.error)
+    })
 
   const updateState = () => desktopUpdate()
   const versionRaw = () => info()?.version ?? updateState()?.currentVersion ?? ''
@@ -467,7 +423,7 @@ function DesktopApp() {
   }
   const updateBusy = () => {
     const s = updateState()?.status
-    return installing() || s === 'downloading' || s === 'verifying' || s === 'restarting'
+    return installing.busy() || s === 'downloading' || s === 'verifying' || s === 'restarting'
   }
 
   return (
@@ -563,13 +519,13 @@ function DesktopApp() {
             when={updateState()?.status === 'available'}
             fallback={
               <Show when={!updateBusy()}>
-                <Btn small kind="ghost" disabled={checking()} onClick={() => void updateAction(setChecking, () => d.updates.check())}>
-                  {checking() ? 'Checking…' : 'Check now'}
+                <Btn small kind="ghost" disabled={checking.busy()} onClick={() => void updateAction(checking, () => d.updates.check())}>
+                  {checking.busy() ? 'Checking…' : 'Check now'}
                 </Btn>
               </Show>
             }
           >
-            <Btn small kind="primary" disabled={installing()} onClick={() => void updateAction(setInstalling, () => d.updates.install())}>
+            <Btn small kind="primary" disabled={installing.busy()} onClick={() => void updateAction(installing, () => d.updates.install())}>
               Update
             </Btn>
           </Show>

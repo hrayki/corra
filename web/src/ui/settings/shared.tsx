@@ -4,6 +4,7 @@ import { call, state } from '../../lib/store'
 import type { Tone } from '../../lib/status'
 import { refreshCatalog } from '../../lib/catalog'
 import { Btn, IconBtn, inputClass, type BtnKind } from '../bits'
+import { useAction } from '../../lib/action'
 
 export function Page(props: { title: string; subtitle?: string; action?: JSX.Element; children: JSX.Element }) {
   return (
@@ -197,8 +198,7 @@ export function InlineConfirm(props: {
     if (busy()) return
     setBusy(true)
     try {
-      await props.onConfirm()
-      setAsking(false)
+      if ((await props.onConfirm()) !== false) setAsking(false)
     } finally {
       setBusy(false)
     }
@@ -266,7 +266,7 @@ export function KeyRow(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [value, setValue] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const saved = () => hasSecret(props.name)
   const status = () => (saved() ? (props.savedText ?? 'Saved') : (props.unsetText ?? 'Not set'))
   const toggle = () => {
@@ -275,25 +275,19 @@ export function KeyRow(props: {
     setError('')
   }
   const save = async () => {
-    setError('')
-    try {
+    return run(async () => {
       await call({ op: 'set_secret', name: props.name, value: value() })
       setValue('')
       setOpen(false)
       refreshKeys()
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   const remove = async () => {
-    setError('')
-    try {
+    return run(async () => {
       await call({ op: 'delete_secret', name: props.name })
       setOpen(false)
       refreshKeys()
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   return (
     <>
@@ -358,6 +352,7 @@ export function DaysField(props: {
   save: (v: number | null) => Promise<unknown>
   onError: (e: string) => void
 }) {
+  const { run } = useAction(props.onError)
   const [draft, setDraft] = createSignal<string | null>(null)
   let seq = 0
   const saved = () => (props.saved === null ? '' : String(props.saved))
@@ -367,15 +362,12 @@ export function DaysField(props: {
       props.onError(props.invalid)
       return
     }
-    props.onError('')
     const mine = ++seq
     setDraft(v)
-    try {
+    return run(async () => {
       await props.save(v ? Number(v) : null)
       if (mine === seq) setDraft(null)
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   const typed = () => {
     const v = draft()?.trim()

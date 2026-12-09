@@ -1,6 +1,7 @@
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
 import { call, state } from '../lib/store'
 import { Btn } from './bits'
+import { errorText } from '../lib/action'
 
 export type Going = { to: string; restarting: boolean }
 
@@ -41,7 +42,7 @@ export function SwitchConfirm(props: {
   const go = () => {
     const to = props.to
     props.onStarted?.()
-    switchHub(to).catch((e) => props.onError((e as Error).message))
+    switchHub(to).catch((e) => props.onError(errorText(e)))
   }
   return (
     <div class={`rounded-xl border border-warn/40 bg-warn/[0.06] px-3.5 py-3 text-[12.5px] ${props.class ?? ''}`}>

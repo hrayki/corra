@@ -1,9 +1,10 @@
-import { Show, createSignal } from 'solid-js'
+import { Show } from 'solid-js'
 import { call, state } from '../../lib/store'
 import { providerOf } from '../../lib/catalog'
 import { projectOf, threadMachine } from '../../lib/machines'
 import type { MachineStatus } from '../../proto/MachineStatus'
 import { Btn } from '../bits'
+import { useAction } from '../../lib/action'
 
 const AWAY: Partial<Record<MachineStatus, string>> = {
   offline: 'This project’s machine isn’t answering.',
@@ -13,8 +14,7 @@ const AWAY: Partial<Record<MachineStatus, string>> = {
 }
 
 export function WakeNotice(props: { thread: string; compact?: boolean }) {
-  const [waking, setWaking] = createSignal(false)
-  const [err, setErr] = createSignal('')
+  const waking = useAction()
   const p = () => projectOf(props.thread)
   const m = () => threadMachine(props.thread)
   const makes = () => !!providerOf(p()?.provider)?.creates_machines
@@ -25,18 +25,9 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
     props.compact
       ? 'flex items-center gap-2 border-b border-line bg-panel px-3 py-2 text-[12px]'
       : 'm-4 rounded-xl border border-line bg-panel p-4 text-[13px]'
-  const wake = async () => {
+  const wake = () => {
     const proj = p()
-    if (!proj) return
-    setErr('')
-    setWaking(true)
-    try {
-      await call({ op: 'wake_project', project: proj.id })
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setWaking(false)
-    }
+    if (proj) void waking.run(() => call({ op: 'wake_project', project: proj.id }))
   }
   return (
     <>
@@ -49,7 +40,7 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
         <div class={box()}>
           <div class="min-w-0 flex-1">
             <Show
-              when={stage() || waking()}
+              when={stage() || waking.busy()}
               fallback={
                 <span class="text-mute">
                   {m() ? (AWAY[m()!.status] ?? 'This project’s machine is asleep.') : 'This project doesn’t have a running machine yet.'}
@@ -61,12 +52,12 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
                 {stage() ?? 'Waking machine…'}
               </span>
             </Show>
-            <Show when={err()}>
-              <div class="mt-1 text-[12px] text-bad">{err()}</div>
+            <Show when={waking.error()}>
+              <div class="mt-1 text-[12px] text-bad">{waking.error()}</div>
             </Show>
           </div>
-          <Show when={!stage() && !waking()}>
-            <Btn kind="primary" onClick={() => void wake()}>
+          <Show when={!stage() && !waking.busy()}>
+            <Btn kind="primary" onClick={wake}>
               Wake machine
             </Btn>
           </Show>

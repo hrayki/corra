@@ -34,6 +34,7 @@ import { needsYou, toneText } from '../lib/status'
 import { prefs } from '../lib/prefs'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
+import { errorText } from '../lib/action'
 
 type Target =
   | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
@@ -228,7 +229,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
       }
       rememberPick(used.agent, used.settings)
     } catch (e) {
-      if (!(e instanceof UploadCancelled)) setError((e as Error).message)
+      if (!(e instanceof UploadCancelled)) setError(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -479,10 +480,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
                         </div>
                         <div class="max-h-44 overflow-y-auto">
                           <Show when={!dirList.loading} fallback={<p class="px-3 py-2 text-[12px] text-faint">Loading folders…</p>}>
-                            <Show
-                              when={!dirList.error}
-                              fallback={<p class="px-3 py-2 text-[12px] text-bad">{(dirList.error as Error).message}</p>}
-                            >
+                            <Show when={!dirList.error} fallback={<p class="px-3 py-2 text-[12px] text-bad">{errorText(dirList.error)}</p>}>
                               <For
                                 each={dirList()?.entries ?? []}
                                 fallback={<p class="px-3 py-2 text-[12px] text-faint">No subfolders here.</p>}

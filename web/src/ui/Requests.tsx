@@ -10,6 +10,7 @@ import { Btn, inputClass } from './bits'
 import { ToolDetail, toolSummary } from './tools'
 import { Markdown } from './Markdown'
 import { useKeys } from '../lib/keymap'
+import { errorText } from '../lib/action'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
@@ -103,7 +104,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     void call({ op: 'respond', thread: props.thread, request: props.r.id, response }).catch((e) => {
       clearTimeout(stuck)
       setSending(false)
-      setError((e as Error).message)
+      setError(errorText(e))
     })
   }
   let card: HTMLDivElement | undefined
@@ -228,7 +229,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                   disabled={sending()}
                   onSend={(code) =>
                     call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value: code }).catch((e) =>
-                      setError((e as Error).message),
+                      setError(errorText(e)),
                     )
                   }
                   onCancel={() => respond({ type: 'deny' })}
@@ -244,9 +245,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                   name={String(x.input?.name ?? '')}
                   why={String(x.input?.why ?? '')}
                   onSend={(value) =>
-                    call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value }).catch((e) =>
-                      setError((e as Error).message),
-                    )
+                    call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value }).catch((e) => setError(errorText(e)))
                   }
                   disabled={sending()}
                   onDecline={() => respond({ type: 'deny' })}

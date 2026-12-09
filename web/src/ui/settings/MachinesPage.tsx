@@ -14,31 +14,21 @@ import { RepoPicker } from '../RepoPicker'
 import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle } from './shared'
 import { href } from '../../lib/route'
 import { go } from '../../lib/nav'
+import { errorText, useAction } from '../../lib/action'
 
 const code = 'font-mono text-[12px]'
 
 export function MachinesPage() {
   const hubUp = () => state.conn === 'open'
   const [pairing, setPairing] = createSignal<PairingCode | null>(null)
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
+  const { run, busy, error } = useAction()
   const list = createMemo(() =>
     Object.values(state.machines)
       .filter((m) => m.status !== 'destroyed')
       .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at),
   )
   const awake = () => list().filter(isAwake).length
-  const startPair = async () => {
-    setError('')
-    setBusy(true)
-    try {
-      setPairing(await createPairingCode())
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const startPair = () => run(async () => setPairing(await createPairingCode()))
   return (
     <Page
       title="Machines"
@@ -126,14 +116,14 @@ function Machines(props: { list: Machine[] }) {
 
 function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
   const [options, setOptions] = createSignal(false)
-  const [updating, setUpdating] = createSignal(false)
-  const [saving, setSaving] = createSignal(false)
+  const updating = useAction(props.onError)
+  const saving = useAction(props.onError)
   const m = () => props.m
   const gone = () => providers().length > 0 && !providerOf(m().provider)
   const personal = () => paired(m().provider)
   const run = (p: Promise<unknown>) =>
     p.catch((e) => {
-      props.onError((e as Error).message)
+      props.onError(errorText(e))
     })
   const details = () => {
     const parts: string[] = []
@@ -146,28 +136,9 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
     const p = m().project ? state.projects[m().project!] : undefined
     return p && !p.personal ? p : undefined
   }
-  const updateRunner = async () => {
-    props.onError('')
-    setUpdating(true)
-    try {
-      await call({ op: 'update_runner', machine: m().id })
-    } catch (e) {
-      props.onError((e as Error).message)
-    } finally {
-      setUpdating(false)
-    }
-  }
-  const setPref = async (patch: { use_hub_claude?: boolean; apply_kit?: boolean }) => {
-    props.onError('')
-    setSaving(true)
-    try {
-      await call({ op: 'update_machine', machine: m().id, ...patch })
-    } catch (e) {
-      props.onError((e as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const updateRunner = () => updating.run(() => call({ op: 'update_runner', machine: m().id }))
+  const setPref = (patch: { use_hub_claude?: boolean; apply_kit?: boolean }) =>
+    saving.run(() => call({ op: 'update_machine', machine: m().id, ...patch }))
   return (
     <>
       <Row
@@ -211,8 +182,8 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           <Show
             when={backgroundOn(m().id)}
             fallback={
-              <Btn small disabled={updating()} onClick={() => void updateRunner()}>
-                {updating() ? 'Updating…' : 'Update runner'}
+              <Btn small disabled={updating.busy()} onClick={() => void updateRunner()}>
+                {updating.busy() ? 'Updating…' : 'Update runner'}
               </Btn>
             }
           >
@@ -272,12 +243,17 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           <Toggle
             label="Use the hub's agent keys"
             on={m().use_hub_claude}
-            disabled={saving()}
+            disabled={saving.busy()}
             onChange={(v) => void setPref({ use_hub_claude: v })}
           />
         </Row>
         <Row inset indent title="Apply hub setup and kit" detail="Off leaves ~/.claude, git remotes and local setup untouched.">
-          <Toggle label="Apply hub setup and kit" on={m().apply_kit} disabled={saving()} onChange={(v) => void setPref({ apply_kit: v })} />
+          <Toggle
+            label="Apply hub setup and kit"
+            on={m().apply_kit}
+            disabled={saving.busy()}
+            onChange={(v) => void setPref({ apply_kit: v })}
+          />
         </Row>
       </Show>
     </>
@@ -343,16 +319,12 @@ function Projects() {
 
 function Setup() {
   const [saved, setSaved] = createSignal(false)
-  const [error, setError] = createSignal('')
-  const save = async (r: string) => {
-    setError('')
-    try {
+  const { run, error } = useAction()
+  const save = (r: string) =>
+    run(async () => {
       await updateSettings({ setup_repo: r })
       setSaved(true)
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
+    })
   return (
     <Section title="Setup" note={saved() ? 'Saved. Machines pick it up when they next wake, or on Re-run setup.' : undefined}>
       <Card>

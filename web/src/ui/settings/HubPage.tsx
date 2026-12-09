@@ -19,6 +19,7 @@ import type { HubVersion } from '../../proto/HubVersion'
 import { Btn } from '../bits'
 import { SwitchConfirm, going } from '../HubSwitch'
 import { AddRow, Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section } from './shared'
+import { errorText, useAction } from '../../lib/action'
 
 export function HubPage() {
   return (
@@ -69,7 +70,7 @@ function Version() {
     try {
       mutate(await call<HubVersion>({ op: 'hub_version', check: true }))
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     }
     setChecking(false)
   }
@@ -282,18 +283,15 @@ function sessionDetail(s: SessionRow): string {
 
 function Devices() {
   const [code, setCode] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const [sessions, { refetch }] = createResource(
     () => state.conn === 'open',
     (up) => (up ? call<SessionRow[]>({ op: 'sessions' }) : Promise.resolve([] as SessionRow[])),
   )
   const addDevice = async () => {
-    setError('')
-    try {
+    return run(async () => {
       setCode(await newPairingCode())
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   const signOutHere = () => signOut().then(() => location.reload())
   return (
@@ -330,7 +328,7 @@ function Devices() {
                 class="max-md:h-10"
                 onConfirm={() =>
                   (s.current ? signOutHere() : call({ op: 'revoke_session', session: s.id }).then(() => refetch())).catch((e) =>
-                    setError((e as Error).message),
+                    setError(errorText(e)),
                   )
                 }
               />
@@ -396,7 +394,7 @@ function Trash() {
       .sort((a, b) => (b.hidden_at ?? 0) - (a.hidden_at ?? 0)),
   )
   const [error, setError] = createSignal('')
-  const run = (p: Promise<unknown>) => p.catch((e) => setError((e as Error).message))
+  const run = (p: Promise<unknown>) => p.catch((e) => setError(errorText(e)))
   const count = () => threads().length
   return (
     <Section title="Trash" hint={count() ? `${count()} ${count() === 1 ? 'thread' : 'threads'}` : undefined}>

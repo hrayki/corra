@@ -9,6 +9,7 @@ import { Menu } from './bits'
 import { paired } from '../lib/catalog'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
+import { errorText } from '../lib/action'
 
 const pill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
 
@@ -48,7 +49,7 @@ export function ImportSession(props: { machine?: string }) {
       const r = await importSession(machine()!, s.id, into() ?? undefined)
       go({ kind: 'thread', id: r.thread })
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     } finally {
       setBusy(null)
     }
@@ -100,7 +101,7 @@ export function ImportSession(props: { machine?: string }) {
           </label>
           <div class="max-h-[60vh] overflow-y-auto">
             <Show when={!sessions.loading} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
-              <Show when={!sessions.error} fallback={<p class="px-3 py-3 text-[13px] text-bad">{(sessions.error as Error)?.message}</p>}>
+              <Show when={!sessions.error} fallback={<p class="px-3 py-3 text-[13px] text-bad">{errorText(sessions.error)}</p>}>
                 <For each={filtered()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No sessions to bring in.</p>}>
                   {(s) => (
                     <button

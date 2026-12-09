@@ -30,6 +30,7 @@ import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
 import { holdsTurn } from '../lib/status'
 import { go } from '../lib/nav'
+import { errorText } from '../lib/action'
 
 export { Markdown }
 
@@ -434,7 +435,7 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
       client_id: crypto.randomUUID(),
     })
       .then(() => setSent(true))
-      .catch((e) => setError((e as Error).message))
+      .catch((e) => setError(errorText(e)))
   }
   return (
     <div class="flex items-center justify-end gap-1 text-[12.5px] text-faint">
@@ -485,7 +486,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
       if (t) restoreDraft(props.thread, [t], true)
       setConfirmRewind(false)
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setRewinding(false)
     }
@@ -582,7 +583,7 @@ async function forkAt(thread: string, turn: string) {
     const t = await call<{ id: string }>({ op: 'fork_thread', thread, turn })
     go({ kind: 'thread', id: t.id })
   } catch (e) {
-    pushToast((e as Error).message)
+    pushToast(errorText(e))
   }
 }
 
@@ -736,7 +737,7 @@ function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], 
       a.click()
       a.remove()
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -822,7 +823,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     setLoadingDetail(true)
     setDetailErr('')
     void loadItemDetail(props.thread, props.item.id, props.item.seq)
-      .catch((e) => setDetailErr((e as Error).message))
+      .catch((e) => setDetailErr(errorText(e)))
       .finally(() => setLoadingDetail(false))
   }
   const toggle = () => {

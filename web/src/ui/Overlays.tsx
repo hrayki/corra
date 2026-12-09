@@ -5,6 +5,7 @@ import { call } from '../lib/store'
 import { closeRename, dismissToast, pushToast, renaming, toasts } from '../lib/toast'
 import { Btn, inputClass } from './bits'
 import { escapeCloses } from '../lib/keymap'
+import { errorText } from '../lib/action'
 
 export function ToastHost() {
   return (
@@ -67,7 +68,7 @@ export function RenameDialog() {
       await call({ op: 'update_thread', thread: t.id, title: next })
       closeRename()
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
       setSaving(false)
     }
   }

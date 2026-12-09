@@ -14,6 +14,7 @@ import { CodeBlock } from '../tools'
 import { Markdown } from '../Markdown'
 import { machineAway, projectOf } from '../../lib/machines'
 import { WakeNotice } from './WakeNotice'
+import { errorText } from '../../lib/action'
 
 type Entry = { name: string; dir: boolean; size: number }
 type Opened = { path: string; line?: number; find?: boolean }
@@ -28,7 +29,7 @@ async function downloadPath(thread: string, path: string) {
     a.click()
     a.remove()
   } catch (e) {
-    pushToast((e as Error).message)
+    pushToast(errorText(e))
   }
 }
 
@@ -151,7 +152,7 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
             each={results()}
             fallback={
               <p class="px-3 py-1.5 text-[12.5px] text-faint">
-                {files.loading ? 'Loading' : files.error ? String((files.error as Error).message) : 'No files match.'}
+                {files.loading ? 'Loading' : files.error ? errorText(files.error) : 'No files match.'}
               </p>
             }
           >
@@ -372,7 +373,7 @@ function FileView(props: {
       </div>
       <Switch fallback={<p class="p-4 text-[13px] text-mute">Loading</p>}>
         <Match when={file.state === 'errored'}>
-          <p class="p-4 text-[13px] text-mute">{String((file.error as Error | undefined)?.message ?? file.error)}</p>
+          <p class="p-4 text-[13px] text-mute">{errorText(file.error)}</p>
         </Match>
         <Match when={matches()}>
           {(list) => (

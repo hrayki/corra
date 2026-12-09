@@ -4,6 +4,7 @@ import { desktop } from '../lib/bridge'
 import { localConnected } from '../lib/store'
 import { Btn, inputClass } from './bits'
 import { go, route } from '../lib/nav'
+import { useAction } from '../lib/action'
 
 function codeFromHash() {
   const r = route()
@@ -14,21 +15,15 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
   const [mode, setMode] = createSignal<'key' | 'pair'>(codeFromHash() ? 'pair' : 'key')
   const [key, setKey] = createSignal('')
   const [code, setCode] = createSignal(codeFromHash())
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
-  const run = (f: () => Promise<unknown>) => async () => {
-    setBusy(true)
-    setError('')
-    try {
+  const act = useAction()
+  const busy = act.busy
+  const error = act.error
+  const run = (f: () => Promise<unknown>) => () =>
+    act.run(async () => {
       await f()
       if (route().kind === 'pair') go({ kind: 'home' })
       props.onDone()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
   const pair = run(() => pairDevice(code()))
   const signIn = run(() => signInWithKey(key()))
   onMount(() => {

@@ -1,5 +1,6 @@
 import { createStore } from 'solid-js/store'
 import { call } from './store'
+import { errorText } from './action'
 
 export type ChangedFile = { path: string; added: number; removed: number; binary: boolean; untracked: boolean }
 export type RepoChanges = { repo: string; base: string; branch?: string; files: ChangedFile[] }
@@ -67,7 +68,7 @@ export async function refreshChanges(thread: string) {
     }
   } catch (e) {
     const prev = changesOf(thread)
-    setChanges(thread, { repos: prev?.repos ?? [], at: prev?.at ?? 0, error: (e as Error).message })
+    setChanges(thread, { repos: prev?.repos ?? [], at: prev?.at ?? 0, error: errorText(e) })
   } finally {
     inFlight.delete(thread)
   }

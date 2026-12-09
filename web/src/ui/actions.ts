@@ -6,9 +6,10 @@ import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { openRename } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
 import { go, route } from '../lib/nav'
+import { errorText } from '../lib/action'
 
 export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
-  const run = (p: Promise<unknown>) => void p.catch((e) => onError((e as Error).message))
+  const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
   const set = (body: Record<string, unknown>) => run(call({ op: 'update_thread', thread: t.id, ...body } as never))
   const items: MenuItem[] = [
     { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => set({ pinned: !t.pinned_at }) },

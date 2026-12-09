@@ -4,6 +4,7 @@ import Trash2 from 'lucide-solid/icons/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
 import { enterOfflineMode, localConnected } from '../lib/store'
 import { Btn, inputClass } from './bits'
+import { errorText } from '../lib/action'
 
 function labelForUrl(raw: string): string {
   try {
@@ -45,7 +46,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     try {
       await d.hubs.add({ name: labelForUrl(raw), url: raw })
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
       setBusy(false)
     }
   }
@@ -58,7 +59,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     try {
       await d.hubs.switch(id)
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
       setBusy(false)
     }
   }
@@ -71,7 +72,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
       await d.hubs.remove(id)
       await refreshHubs()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     }
   }
 
@@ -93,7 +94,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
       }
       enterOfflineMode()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     } finally {
       setOfflineBusy(false)
     }

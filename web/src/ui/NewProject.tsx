@@ -13,6 +13,7 @@ import { envSecrets, freeLabel, saveEnv, savedEnv } from '../lib/envs'
 import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
+import { errorText, useAction } from '../lib/action'
 
 type RepoRow = { full_name: string; private: boolean; description: string | null; pushed_at: string }
 
@@ -26,7 +27,7 @@ export function NewProject() {
       setReposError('')
       return Array.isArray(list) ? list : []
     } catch (e) {
-      const m = (e as Error).message
+      const m = errorText(e)
       setReposError(
         /401|Bad credentials/i.test(m)
           ? 'GitHub refused the hub’s key. Replace the GitHub key in Settings → Keys.'
@@ -48,8 +49,7 @@ export function NewProject() {
   const [picks, setPicks] = createSignal<Record<string, string>>({})
   const [values, setValues] = createSignal<Record<string, string>>({})
   const [name, setName] = createSignal<string | null>(null)
-  const [error, setError] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
+  const { run, busy, error } = useAction()
 
   const places = createMemo(() => projectPlaces())
   const place = () => places().find((p) => p.key === where()) ?? places()[0]
@@ -90,9 +90,7 @@ export function NewProject() {
   const create = async () => {
     const p = place()
     if (!picked().length || !p || busy()) return
-    setError('')
-    setBusy(true)
-    try {
+    return run(async () => {
       const env: string[] = []
       for (const v of needs()) {
         const c = choice(v)
@@ -112,11 +110,7 @@ export function NewProject() {
         allow_main: allowMain(),
       })
       go({ kind: 'new', project: made.name })
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
   return (
