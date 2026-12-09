@@ -335,13 +335,6 @@ impl Db {
         })
     }
 
-    pub fn snapshot_to(&self, path: &Path) -> Result<()> {
-        self.with(|c| {
-            c.execute("VACUUM INTO ?1", [path.to_string_lossy().to_string()])
-                .map(|_| ())
-        })
-    }
-
     pub fn file_sizes(&self, thread: ThreadId) -> Result<Vec<(String, u64)>> {
         self.with(|c| {
             let mut st = c.prepare(

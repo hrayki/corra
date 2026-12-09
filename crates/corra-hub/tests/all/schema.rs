@@ -359,7 +359,10 @@ async fn make_the_schema_fixture() {
     if out.exists() {
         std::fs::remove_file(&out).unwrap();
     }
-    hub.db.snapshot_to(&out).unwrap();
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
+        .unwrap();
 }
 
 #[tokio::test]

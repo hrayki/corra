@@ -554,8 +554,6 @@ pub struct MachineInfo {
     pub agents: Vec<AgentAvailability>,
     #[serde(default)]
     pub disk_used_mb: u64,
-    #[serde(default)]
-    pub kvm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -754,30 +752,6 @@ impl ToolDef {
     }
 }
 
-pub fn glob_match(pattern: &str, s: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == s;
-    }
-    let mut rest = s;
-    for (i, part) in parts.iter().enumerate() {
-        if i == 0 {
-            match rest.strip_prefix(part) {
-                Some(r) => rest = r,
-                None => return false,
-            }
-        } else if i == parts.len() - 1 {
-            return rest.ends_with(part);
-        } else {
-            match rest.find(part) {
-                Some(pos) => rest = &rest[pos + part.len()..],
-                None => return false,
-            }
-        }
-    }
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct EnvSecret {
@@ -797,13 +771,6 @@ pub struct CredentialInfo {
     pub optional: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct SizeChoice {
-    pub cpu: u32,
-    pub memory_gb: u32,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SizeLimits {
@@ -817,7 +784,6 @@ pub struct KindInfo {
     pub name: String,
     pub label: String,
     pub about: String,
-    pub sizes: Vec<SizeChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub limits: Option<SizeLimits>,
@@ -825,7 +791,6 @@ pub struct KindInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub max_hours: Option<u32>,
-    pub kvm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

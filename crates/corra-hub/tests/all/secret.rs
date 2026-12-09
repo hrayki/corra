@@ -103,7 +103,13 @@ async fn a_secret_reaches_the_asker_and_is_never_stored() {
             ..
         }
     ));
-    hub.db.snapshot_to(&dir.path().join("snapshot.db")).unwrap();
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute(
+            "VACUUM INTO ?1",
+            [dir.path().join("snapshot.db").to_string_lossy().to_string()],
+        )
+        .unwrap();
     for f in std::fs::read_dir(dir.path()).unwrap().flatten() {
         let bytes = std::fs::read(f.path()).unwrap();
         let found = bytes.windows(VALUE.len()).any(|w| w == VALUE.as_bytes());

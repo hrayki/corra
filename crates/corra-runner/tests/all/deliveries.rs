@@ -36,7 +36,6 @@ async fn a_stop_for_a_thread_the_runner_doesnt_have_is_answered() {
         token: "t".into(),
         sync: false,
         update: false,
-        connected: None,
         local_socket: None,
         local_db: None,
     }));
@@ -92,7 +91,6 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
         token: "t".into(),
         sync: false,
         update: false,
-        connected: None,
         local_socket: None,
         local_db: None,
     }));

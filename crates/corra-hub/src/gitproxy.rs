@@ -429,15 +429,7 @@ async fn handle(
     Ok(out.body(Body::from_stream(resp.bytes_stream()))?)
 }
 
-pub const MAX_PUSH_BYTES: usize = 256 << 20;
-
-pub fn gunzip(body: &[u8], limit: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let mut out = vec![];
-    flate2::read::GzDecoder::new(body)
-        .take(limit as u64 + 1)
-        .read_to_end(&mut out)?;
-    Ok((out.len() <= limit).then_some(out))
-}
+const MAX_PUSH_BYTES: usize = 256 << 20;
 
 pub fn approval_key(full: &str, commands: &[(String, String, String)], default: &str) -> String {
     let mut exact: Vec<String> = commands

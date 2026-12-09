@@ -38,7 +38,6 @@ pub struct Options {
     pub token: String,
     pub sync: bool,
     pub update: bool,
-    pub connected: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub local_socket: Option<PathBuf>,
     pub local_db: Option<PathBuf>,
 }
@@ -157,7 +156,6 @@ struct Runner {
     switch_at: Option<tokio::time::Instant>,
     switch_soon: bool,
     took: VecDeque<String>,
-    connected: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     hub_up: bool,
     local_store: Option<LocalStore>,
     local_push: broadcast::Sender<HubToApp>,
@@ -244,7 +242,6 @@ pub async fn run(cli: Options) -> Result<()> {
         switch_at: None,
         switch_soon: false,
         took: Default::default(),
-        connected: cli.connected.clone(),
         hub_up: false,
         local_store,
         local_push,
@@ -370,10 +367,6 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
     Ok(ws)
 }
 
-pub fn machine_info() -> MachineInfo {
-    machine_info_with_cache(None, update::own_build())
-}
-
 fn machine_info_with_cache(
     cached: Option<Vec<AgentAvailability>>,
     runner_build: Option<String>,
@@ -405,7 +398,6 @@ fn machine_info_with_cache(
         home: files::home().to_string_lossy().to_string(),
         agents,
         disk_used_mb: disk_used_mb(),
-        kvm: kvm(),
     }
 }
 
@@ -453,14 +445,6 @@ fn detect_agents(cached: Option<&[AgentAvailability]>) -> Vec<AgentAvailability>
 
 const VERSION_WAIT: Duration = Duration::from_secs(5);
 const AGENTS_AFTER_CONNECT: Duration = Duration::from_secs(10);
-
-fn kvm() -> bool {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm")
-        .is_ok()
-}
 
 fn disk_used_mb() -> u64 {
     let Ok(path) = std::ffi::CString::new("/") else {
@@ -1280,7 +1264,6 @@ impl Runner {
             home: files::home().to_string_lossy().to_string(),
             agents: cached.unwrap_or_default(),
             disk_used_mb: disk_used_mb(),
-            kvm: kvm(),
         });
         Some(Machine {
             id,
@@ -1405,9 +1388,6 @@ impl Runner {
 
     fn set_connected(&mut self, on: bool) {
         self.hub_up = on;
-        if let Some(c) = &self.connected {
-            c.store(on, std::sync::atomic::Ordering::Relaxed);
-        }
         if let Some(snap) = self.local_snapshot() {
             let _ = self.local_push.send(snap);
         }
@@ -2163,7 +2143,6 @@ mod tests {
             switch_at: None,
             switch_soon: false,
             took: Default::default(),
-            connected: None,
             hub_up: false,
             local_store: Some(LocalStore::open(&dir.join("local.db")).unwrap()),
             local_push,

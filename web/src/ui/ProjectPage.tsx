@@ -12,7 +12,7 @@ import { backgroundOn, call, state } from '../lib/store'
 import type { Project } from '../proto/Project'
 import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
-import { kindOf, providerLabel, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
+import { kindOf, providerLabel, providerOf } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn, Menu, ProviderIcon } from './bits'
 import { InlineConfirm } from './settings/shared'
@@ -188,20 +188,6 @@ export function ProjectPage(props: { id: string }) {
                       }))}
                     >
                       <span>{kind()?.label}</span>
-                      <ChevronDown size={13} class="text-faint" />
-                    </Menu>
-                  </Show>
-                  <Show when={makes() && !kind()?.limits && sizesFor(kind()).length}>
-                    <Menu
-                      label="Size"
-                      class={smallBtn}
-                      items={sizesFor(kind()).map((s) => ({
-                        label: sizeLabel(s),
-                        checked: s === p()!.size,
-                        onSelect: () => void update({ size: s }),
-                      }))}
-                    >
-                      <span>{sizeLabel(p()!.size)}</span>
                       <ChevronDown size={13} class="text-faint" />
                     </Menu>
                   </Show>

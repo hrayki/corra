@@ -201,11 +201,9 @@ impl Provider for Sprites {
                     name: "sprite",
                     label: "Sprite",
                     about: "A Linux VM with 8 CPUs and 100 GB of disk; memory grows as it's needed.",
-                    sizes: &[],
                     limits: None,
                     sleeps: "Its runner stops and the sprite pauses, keeping its disk.",
                     max_hours: None,
-                    kvm: false,
                 }
                 .into(),
             ],

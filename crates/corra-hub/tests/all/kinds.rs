@@ -4,7 +4,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{Hub, HubRef, NewProject};
-use corra_hub::providers::{CreateRequest, Description, Kind, Provider, ProviderStatus, Size};
+use corra_hub::providers::{
+    CreateRequest, Description, Kind, Limits, Provider, ProviderStatus, Size,
+};
 use corra_proto::*;
 
 #[derive(Default)]
@@ -29,22 +31,24 @@ impl Provider for Fake {
                     name: "big",
                     label: "Big",
                     about: "",
-                    sizes: &[(2, 4), (4, 8), (8, 64)],
-                    limits: None,
+                    limits: Some(Limits {
+                        cpus: &[2, 4, 8],
+                        memory_gb: &[4, 8, 64],
+                    }),
                     sleeps: "",
                     max_hours: None,
-                    kvm: true,
                 }
                 .into(),
                 Kind {
                     name: "small",
                     label: "Small",
                     about: "",
-                    sizes: &[(2, 4), (4, 8)],
-                    limits: None,
+                    limits: Some(Limits {
+                        cpus: &[2, 4],
+                        memory_gb: &[4, 8],
+                    }),
                     sleeps: "",
                     max_hours: None,
-                    kvm: false,
                 }
                 .into(),
             ],

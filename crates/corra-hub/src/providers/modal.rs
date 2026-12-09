@@ -251,28 +251,24 @@ impl Provider for Modal {
                     name: "vm",
                     label: "VM",
                     about: "A full Linux machine: Docker, FUSE and systemd all work.",
-                    sizes: &[],
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                     }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
                 Kind {
                     name: "container",
                     label: "Container",
                     about: "A lighter gVisor container: Docker runs only with --network host, no FUSE or systemd, and no GPUs in corra yet.",
-                    sizes: &[],
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                     }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
             ],

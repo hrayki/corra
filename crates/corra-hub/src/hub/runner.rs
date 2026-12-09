@@ -532,10 +532,6 @@ impl Hub {
             .collect()
     }
 
-    pub fn set_working(&self, thread: ThreadId, agents: u32) {
-        self.set_background(thread, Some(agents), None);
-    }
-
     pub fn set_background(&self, thread: ThreadId, agents: Option<u32>, commands: Option<u32>) {
         let busy = self.busy(thread);
         self.change_background(thread, |b| {

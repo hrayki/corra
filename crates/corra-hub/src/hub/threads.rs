@@ -593,17 +593,6 @@ impl Hub {
         self.db.first_send(id, now_ms()).unwrap_or(true)
     }
 
-    pub fn enqueue_front(&self, thread: ThreadId, input: Vec<InputPart>, id: Option<String>) {
-        let item = Queued {
-            id: id.unwrap_or_else(|| new_id().to_string()),
-            input,
-            at: now_ms(),
-        };
-        let mut items = self.queued(thread);
-        items.insert(0, item);
-        self.set_queued(thread, &items);
-    }
-
     pub fn unqueue(&self, thread: ThreadId, id: &str) -> Option<Queued> {
         let mut items = self.queued(thread);
         let at = items.iter().position(|q| q.id == id)?;

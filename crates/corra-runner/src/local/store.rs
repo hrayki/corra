@@ -551,15 +551,6 @@ impl LocalStore {
         Ok(Found { hits, capped })
     }
 
-    pub fn mark_thread_synced(&self, thread: ThreadId) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE threads SET synced_thread = 1 WHERE id = ?1",
-            [thread.to_string()],
-        )?;
-        Ok(())
-    }
-
     pub fn mark_acked(&self, thread: ThreadId, up_to_seq: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

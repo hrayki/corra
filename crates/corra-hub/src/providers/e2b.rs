@@ -364,11 +364,9 @@ impl Provider for E2b {
                     name: "sandbox",
                     label: "Sandbox",
                     about: "A Linux microVM sized by its template: base has 2 CPUs and 512 MB.",
-                    sizes: &[],
                     limits: None,
                     sleeps: "It's paused, keeping its memory and disk.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
             ],

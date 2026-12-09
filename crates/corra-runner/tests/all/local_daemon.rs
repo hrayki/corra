@@ -129,7 +129,6 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         token: "test-tok".into(),
         sync: false,
         update: false,
-        connected: None,
         local_socket: Some(sock_path.clone()),
         local_db: Some(db_path.clone()),
     }));

@@ -136,18 +136,6 @@ impl Event {
         matches!(self, Event::Status { .. })
     }
 
-    pub fn status() -> Event {
-        Event::Status {
-            context: None,
-            rate_limit: None,
-            background: None,
-            agents: None,
-            working: None,
-            commands: None,
-            work: None,
-        }
-    }
-
     pub fn work(work: Vec<BackgroundWork>) -> Event {
         let agents = work.iter().map(|w| w.id.clone()).collect();
         let working = work.iter().filter(|w| w.kind == WorkKind::Agent).count() as u32;

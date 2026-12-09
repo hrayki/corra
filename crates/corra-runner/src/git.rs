@@ -561,14 +561,6 @@ async fn fetch_bundle(
     fetched.map(|_| ())
 }
 
-pub async fn restore_work(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-) -> Result<Vec<String>> {
-    restore_work_checked_with_proxy(sync, thread, root, false, "", None).await
-}
-
 pub async fn restore_work_with_proxy(
     sync: &crate::sync::Syncer,
     thread: corra_proto::ThreadId,
@@ -701,15 +693,6 @@ pub async fn rewind_all(
         done.push(name);
     }
     Ok(done)
-}
-
-pub async fn restore_work_checked(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-    clean_only: bool,
-) -> Result<Vec<String>> {
-    restore_work_checked_with_proxy(sync, thread, root, clean_only, "", None).await
 }
 
 async fn restore_work_checked_with_proxy(

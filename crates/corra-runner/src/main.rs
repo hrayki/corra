@@ -181,7 +181,6 @@ async fn run(cli: Cli) -> Result<()> {
         token,
         sync: true,
         update: true,
-        connected: None,
         local_socket,
         local_db: cli.local_db,
     })

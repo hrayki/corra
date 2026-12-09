@@ -95,10 +95,6 @@ fn kv_key(agent: AgentKind) -> String {
     format!("usage:{}", agent.as_str())
 }
 
-pub fn can_refresh(_hub: &Hub, _agent: AgentKind) -> bool {
-    false
-}
-
 fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     if let Some(raw) = hub.db.kv_get(&kv_key(agent)).ok().flatten()
         && let Ok(mut u) = serde_json::from_str::<AgentUsage>(&raw)

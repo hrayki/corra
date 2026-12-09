@@ -267,14 +267,12 @@ impl Provider for Daytona {
                     name: "sandbox",
                     label: "Sandbox",
                     about: "A Linux microVM that boots with its CPU and memory limit.",
-                    sizes: &[],
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                     }),
                     sleeps: "It's stopped, keeping its disk.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
             ],

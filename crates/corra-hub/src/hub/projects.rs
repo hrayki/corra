@@ -142,12 +142,8 @@ impl Hub {
             }
             p.size = sz.trim().to_string();
         }
-        if let Some(k) = kind {
-            if let Some(l) = &k.limits {
-                p.size = crate::providers::fit_limits(l, &p.size);
-            } else if !k.sizes.is_empty() {
-                p.size = crate::providers::fit(&k.sizes, &p.size);
-            }
+        if let Some(l) = kind.as_ref().and_then(|k| k.limits.as_ref()) {
+            p.size = crate::providers::fit_limits(l, &p.size);
         }
         let after = (
             p.provider.clone(),

@@ -57,11 +57,9 @@ pub struct Kind {
     pub name: &'static str,
     pub label: &'static str,
     pub about: &'static str,
-    pub sizes: &'static [(u32, u32)],
     pub limits: Option<Limits>,
     pub sleeps: &'static str,
     pub max_hours: Option<u32>,
-    pub kvm: bool,
 }
 
 impl From<Kind> for KindInfo {
@@ -70,31 +68,13 @@ impl From<Kind> for KindInfo {
             name: k.name.into(),
             label: k.label.into(),
             about: k.about.into(),
-            sizes: k
-                .sizes
-                .iter()
-                .map(|&(cpu, memory_gb)| SizeChoice { cpu, memory_gb })
-                .collect(),
             limits: k.limits.map(|l| SizeLimits {
                 cpus: l.cpus.to_vec(),
                 memory_gb: l.memory_gb.to_vec(),
             }),
             sleeps: k.sleeps.into(),
             max_hours: k.max_hours,
-            kvm: k.kvm,
         }
-    }
-}
-
-pub fn fit(sizes: &[SizeChoice], want: &str) -> String {
-    let w = Size::parse(want);
-    let pick = sizes
-        .iter()
-        .find(|s| s.cpu >= w.cpu && s.memory_gb >= w.memory_gb)
-        .or(sizes.last());
-    match pick {
-        Some(s) => format!("{}x{}", s.cpu, s.memory_gb),
-        None => want.to_string(),
     }
 }
 
