@@ -185,8 +185,18 @@ impl Turns {
         turn
     }
 
-    pub fn close(&mut self) -> Option<String> {
-        self.open.take()
+    pub fn end(
+        &mut self,
+        out: &Out,
+        outcome: TurnOutcome,
+        usage: Option<Usage>,
+        error: Option<String>,
+        anchor: Option<String>,
+        resets_at: Option<i64>,
+    ) {
+        if let Some(turn) = self.open.take() {
+            out.turn_completed(turn, outcome, usage, error, anchor, resets_at);
+        }
     }
 }
 

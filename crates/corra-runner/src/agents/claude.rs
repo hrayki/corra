@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 use super::child::{JsonlChild, with_output};
 use super::harness::Harness;
+use super::session::{self, Asks, Turns};
 use super::{SessionCmd, SessionCtx};
 
 pub struct Claude;
@@ -341,9 +342,8 @@ struct BackgroundTask {
 }
 
 struct State {
-    turn: Option<String>,
+    turns: Turns,
     ended: Option<(String, TurnOutcome, tokio::time::Instant)>,
-    last_turn: Option<String>,
     user_turn: bool,
     turn_began: bool,
     knows_users: bool,
@@ -361,7 +361,7 @@ struct State {
     deferred: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     anchor: Option<String>,
     moved_note: Option<String>,
-    permissions: HashMap<String, PendingPermission>,
+    permissions: Asks<PendingPermission>,
     tools: HashMap<String, ToolInfo>,
     streams: HashMap<Option<String>, StreamState>,
     message_blocks: HashMap<String, usize>,
@@ -370,7 +370,6 @@ struct State {
     models: Vec<Choice>,
     session_id: String,
     session_announced: bool,
-    turn_counter: u64,
     api_error: Option<(String, String)>,
     limit_resets: Option<i64>,
     foreground_tasks: std::collections::HashSet<String>,
@@ -382,18 +381,10 @@ struct State {
     compaction: Option<Compacting>,
 }
 
-impl State {
-    fn new_turn_id(&mut self) -> String {
-        self.turn_counter += 1;
-        format!("t{}-{}", now_ms(), self.turn_counter)
-    }
-}
-
 fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
     let mut st = State {
-        turn: None,
+        turns: Turns::default(),
         ended: None,
-        last_turn: None,
         user_turn: false,
         turn_began: false,
         knows_users: false,
@@ -411,7 +402,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         deferred: None,
         anchor: None,
         moved_note: None,
-        permissions: HashMap::new(),
+        permissions: Asks::default(),
         tools: HashMap::new(),
         streams: HashMap::new(),
         message_blocks: HashMap::new(),
@@ -420,7 +411,6 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         models: vec![],
         session_id: String::new(),
         session_announced: false,
-        turn_counter: 0,
         api_error: None,
         limit_resets: None,
         foreground_tasks: Default::default(),
@@ -534,8 +524,8 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
     loop {
         tokio::select! {
             biased;
-            line = proc.io.next_line() => {
-                let Some(line) = line? else {
+            msg = proc.io.next_json() => {
+                let Some(msg) = msg? else {
                     let status = proc.wait().await?;
                     if let Some(r) = &mut proc.io.rec {
                         r.exit(status.code());
@@ -545,30 +535,13 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                     if status.success() { return Ok(()); }
                     return Err(anyhow!(why));
                 };
-                if line.trim().is_empty() { continue; }
-                if let Some(r) = &mut proc.io.rec {
-                    r.claude(&line);
-                }
-                let msg: Value = match serde_json::from_str(&line) {
-                    Ok(v) => v,
-                    Err(_) => { tracing::debug!("non-json from claude: {line}"); continue; }
-                };
                 on_message(ctx, st, proc, msg).await?;
             }
             _ = async { tokio::time::sleep_until(st.ended.as_ref().map(|e| e.2).unwrap()).await }, if st.ended.is_some() => {
                 let (turn, outcome, _) = st.ended.take().unwrap();
-                if st.turn.as_deref() == Some(turn.as_str()) {
-                    st.turn = None;
+                if st.turns.open() == Some(&turn) {
                     close_running_tools(ctx, st);
-                    ctx.out.event(Event::TurnCompleted {
-                            turn,
-                            outcome,
-                            usage: None,
-                            error: None,
-                            anchor: st.anchor.clone(),
-                            resets_at: None,
-                        },
-                    );
+                    st.turns.end(&ctx.out, outcome, None, None, st.anchor.clone(), None);
                     st.interrupting = false;
                     next_or_idle(ctx, st, outcome);
                 }
@@ -594,10 +567,9 @@ async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Resu
                         }
                     }
                     SessionCmd::Interrupt => {
-                        st.interrupting = st.turn.is_some();
+                        st.interrupting = st.turns.is_open();
                         proc.control(json!({ "subtype": "interrupt", "cancel_queued": true })).await?;
-                        let ids: Vec<String> = st.permissions.keys().cloned().collect();
-                        for id in ids {
+                        for id in st.permissions.ids() {
                             resolve_permission(ctx, st, proc, &id, RequestResponse::Cancelled).await?;
                         }
                     }
@@ -654,22 +626,12 @@ async fn send_user(
     proc: &mut Proc,
     input: Vec<InputPart>,
 ) -> Result<()> {
-    let mut content: Vec<Value> = input
-        .iter()
-        .map(|p| match p {
-            InputPart::Text { text } => json!({ "type": "text", "text": text }),
-            InputPart::Image { media_type, data } => json!({
-                "type": "image",
-                "source": { "type": "base64", "media_type": media_type, "data": data }
-            }),
-            InputPart::File {
-                name, path, size, ..
-            } => json!({
-                "type": "text",
-                "text": format!("Attached file {name} ({size} bytes): {path}")
-            }),
+    let mut content = session::content(&input, |media_type, data| {
+        json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": media_type, "data": data }
         })
-        .collect();
+    });
     if let Some(note) = st.moved_note.take() {
         content.push(json!({ "type": "text", "text": note }));
     }
@@ -682,19 +644,10 @@ async fn send_user(
         "session_id": st.session_id,
     }))
     .await?;
-    match st.turn.clone() {
+    match st.turns.open().cloned() {
         None => start_turn(ctx, st, turn, input),
         Some(running) => {
-            ctx.out.event(Event::ItemCompleted {
-                turn: running,
-                item: Item {
-                    id: format!("{turn}:input"),
-                    parent: None,
-                    body: ItemBody::UserMessage {
-                        content: input.clone(),
-                    },
-                },
-            });
+            ctx.out.user_message(&running, &turn, input.clone());
             st.queued_turns.push_back((turn, input));
         }
     }
@@ -702,39 +655,23 @@ async fn send_user(
 }
 
 fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
-    ctx.out.event(Event::TurnStarted {
-        turn: turn.clone(),
-        input: input.clone(),
-        settings: st.settings.clone(),
-        cause: None,
-    });
-    ctx.out.event(Event::ItemCompleted {
-        turn: turn.clone(),
-        item: Item {
-            id: format!("{turn}:input"),
-            parent: None,
-            body: ItemBody::UserMessage { content: input },
-        },
-    });
-    st.last_turn = Some(turn.clone());
-    st.turn = Some(turn);
     st.interrupting = false;
     st.user_turn = true;
     st.turn_began = false;
     st.wake_causes.clear();
     st.api_error = None;
-    ctx.out.status(ThreadStatus::Running);
+    st.turns.start(&ctx.out, turn, input, &st.settings);
 }
 
 fn finish_open_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
-    if let Some(turn) = &st.turn
+    if let Some(turn) = st.turns.open()
         && st.user_turn
         && st.knows_lifecycle
         && !st.turn_began
     {
-        unread(ctx, turn);
+        ctx.out.unread(turn);
     }
-    if let Some(turn) = st.turn.take() {
+    if st.turns.is_open() {
         close_running_tools(ctx, st);
         st.compaction.take_if(|c| !c.done);
         let (error, resets_at) = match st.api_error.take() {
@@ -743,18 +680,12 @@ fn finish_open_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, erro
             }
             _ => (error, None),
         };
-        ctx.out.event(Event::TurnCompleted {
-            turn,
-            outcome,
-            usage: None,
-            error,
-            anchor: st.anchor.clone(),
-            resets_at,
-        });
+        st.turns
+            .end(&ctx.out, outcome, None, error, st.anchor.clone(), resets_at);
     }
     while let Some((turn, _)) = st.queued_turns.pop_front() {
         if !st.taken.contains(&turn) && !st.ran.contains(&turn) {
-            unread(ctx, &turn);
+            ctx.out.unread(&turn);
         }
     }
 }
@@ -787,23 +718,18 @@ fn close_tools(ctx: &SessionCtx, tools: impl IntoIterator<Item = (String, ToolIn
 }
 
 fn current_turn(ctx: &SessionCtx, st: &mut State) -> String {
-    if st.turn.is_none() {
-        let t = st.new_turn_id();
-        let causes = std::mem::take(&mut st.wake_causes);
-        ctx.out.event(Event::TurnStarted {
-            turn: t.clone(),
-            input: vec![],
-            settings: st.settings.clone(),
-            cause: (!causes.is_empty()).then(|| causes.join("\n")),
-        });
-        st.last_turn = Some(t.clone());
-        st.turn = Some(t);
-        st.interrupting = false;
-        st.user_turn = false;
-        st.turn_began = true;
-        ctx.out.status(ThreadStatus::Running);
+    if let Some(turn) = st.turns.open() {
+        return turn.clone();
     }
-    st.turn.clone().unwrap()
+    st.interrupting = false;
+    st.user_turn = false;
+    st.turn_began = true;
+    let causes = std::mem::take(&mut st.wake_causes);
+    st.turns.wake(
+        &ctx.out,
+        &st.settings,
+        (!causes.is_empty()).then(|| causes.join("\n")),
+    )
 }
 
 fn turn_for(ctx: &SessionCtx, st: &mut State, parent: &Option<String>) -> String {
@@ -811,9 +737,9 @@ fn turn_for(ctx: &SessionCtx, st: &mut State, parent: &Option<String>) -> String
         .as_ref()
         .and_then(|p| st.background_tasks.get(p))
         .map(|t| t.turn.clone());
-    if st.turn.is_none()
+    if !st.turns.is_open()
         && parent.is_some()
-        && let Some(last) = home.clone().or_else(|| st.last_turn.clone())
+        && let Some(last) = home.clone().or_else(|| st.turns.last().cloned())
     {
         if st
             .background_said
@@ -879,7 +805,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
         }
         "control_cancel_request" => {
             if let Some(id) = msg["request_id"].as_str()
-                && st.permissions.remove(id).is_some()
+                && st.permissions.take(id).is_some()
             {
                 ctx.out.event(Event::RequestResolved {
                     id: id.to_string(),
@@ -1023,18 +949,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 show_compaction(ctx, c, None, None);
             }
             if let Some(after) = meta["post_tokens"].as_u64() {
-                ctx.out.event(Event::Status {
-                    context: Some(ContextUse {
-                        used_tokens: after,
-                        window_tokens: st.context_window,
-                    }),
-                    rate_limit: None,
-                    background: None,
-                    agents: None,
-                    working: None,
-                    commands: None,
-                    work: None,
-                });
+                ctx.out.context(after, st.context_window);
             }
         }
         "api_retry" => {
@@ -1062,8 +977,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     .tools
                     .get(tool)
                     .map(|t| t.turn.clone())
-                    .or_else(|| st.turn.clone())
-                    .or_else(|| st.last_turn.clone())
+                    .or_else(|| st.turns.open_or_last())
                     .unwrap_or_default();
                 let m = st.agents.entry(tool.to_string()).or_default();
                 if m.turn.is_empty() {
@@ -1086,7 +1000,7 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             }
             let turn = owner.clone().or_else(|| {
                 (msg["is_backgrounded"] != false)
-                    .then(|| st.turn.clone().or_else(|| st.last_turn.clone()))
+                    .then(|| st.turns.open_or_last())
                     .flatten()
             });
             if let (Some(tool), Some(turn)) = (msg["tool_use_id"].as_str(), turn) {
@@ -1174,15 +1088,11 @@ fn on_system(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                     text,
                 },
             };
-            if st.turn.is_none() {
+            if !st.turns.is_open() {
                 st.wake_causes
                     .push(wake_cause(info.as_ref(), summary, status));
             }
-            if let Some(turn) = info
-                .map(|t| t.turn)
-                .or_else(|| st.turn.clone())
-                .or_else(|| st.last_turn.clone())
-            {
+            if let Some(turn) = info.map(|t| t.turn).or_else(|| st.turns.open_or_last()) {
                 ctx.out.event(Event::ItemCompleted { turn, item });
             }
         }
@@ -1266,7 +1176,7 @@ fn show_agent(ctx: &SessionCtx, st: &mut State, tool: &str, now: bool) {
 }
 
 fn begin_compaction(ctx: &SessionCtx, st: &mut State, msg: &Value) {
-    let Some(turn) = st.turn.clone().or_else(|| st.last_turn.clone()) else {
+    let Some(turn) = st.turns.open_or_last() else {
         return;
     };
     let c = Compacting {
@@ -1405,17 +1315,11 @@ fn drop_queued(ctx: &SessionCtx, st: &mut State, id: &str) {
         return;
     };
     st.queued_turns.remove(i);
-    unread(ctx, id);
-}
-
-fn unread(ctx: &SessionCtx, turn: &str) {
-    ctx.out.event(Event::Unread {
-        item: format!("{turn}:input"),
-    });
+    ctx.out.unread(id);
 }
 
 fn on_lifecycle(ctx: &SessionCtx, st: &mut State, msg: &Value) {
-    let ours = st.user_turn && st.turn.as_deref() == msg["command_uuid"].as_str();
+    let ours = st.user_turn && st.turns.open().map(String::as_str) == msg["command_uuid"].as_str();
     if !ours {
         let id = msg["command_uuid"].as_str().unwrap_or_default();
         match msg["state"].as_str().unwrap_or("") {
@@ -1443,7 +1347,7 @@ fn on_lifecycle(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 TurnOutcome::Interrupted
             };
             st.ended = Some((
-                st.turn.clone().unwrap_or_default(),
+                st.turns.open().cloned().unwrap_or_default(),
                 outcome,
                 tokio::time::Instant::now() + UNENDED_TURN,
             ));
@@ -1523,18 +1427,7 @@ fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 .filter_map(|k| u.get(*k).and_then(|v| v.as_u64()))
                 .sum::<u64>();
                 if parent.is_none() && used > 0 {
-                    ctx.out.event(Event::Status {
-                        context: Some(ContextUse {
-                            used_tokens: used,
-                            window_tokens: st.context_window,
-                        }),
-                        rate_limit: None,
-                        background: None,
-                        agents: None,
-                        working: None,
-                        commands: None,
-                        work: None,
-                    });
+                    ctx.out.context(used, st.context_window);
                     context_seen(ctx, st, used);
                 }
             }
@@ -1571,18 +1464,7 @@ fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         .filter_map(|k| u[*k].as_u64())
         .sum::<u64>();
         if used > 0 {
-            ctx.out.event(Event::Status {
-                context: Some(ContextUse {
-                    used_tokens: used,
-                    window_tokens: st.context_window,
-                }),
-                rate_limit: None,
-                background: None,
-                agents: None,
-                working: None,
-                commands: None,
-                work: None,
-            });
+            ctx.out.context(used, st.context_window);
             context_seen(ctx, st, used);
         }
     }
@@ -1869,16 +1751,8 @@ fn track_tasks(
         _ => false,
     };
     if changed {
-        ctx.out.event(Event::ItemCompleted {
-            turn: turn.to_string(),
-            item: Item {
-                id: format!("{turn}:todos"),
-                parent: None,
-                body: ItemBody::Todos {
-                    todos: st.tasks.iter().map(|(_, t)| t.clone()).collect(),
-                },
-            },
-        });
+        ctx.out
+            .todos(turn, st.tasks.iter().map(|(_, t)| t.clone()).collect());
     }
 }
 
@@ -1912,7 +1786,10 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         && st.user_turn
         && !stopped
         && !passed_over
-        && st.turn.as_deref().is_some_and(|t| !users.contains(&t))
+        && st
+            .turns
+            .open()
+            .is_some_and(|t| !users.contains(&t.as_str()))
     {
         st.streams.clear();
         st.message_blocks.clear();
@@ -1920,15 +1797,15 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         return;
     }
     st.interrupting = false;
-    let Some(turn) = st.turn.take() else {
+    if !st.turns.is_open() {
         unclaimed(st, msg);
         return;
-    };
+    }
     close_running_tools(ctx, st);
     st.streams.clear();
     st.message_blocks.clear();
     let usage = match st.unclaimed_usage.take() {
-        Some(earlier) => add_usage(earlier, turn_usage(msg)),
+        Some(earlier) => session::add_usage(earlier, turn_usage(msg)),
         None => turn_usage(msg),
     };
     let subtype = msg["subtype"].as_str().unwrap_or("");
@@ -1956,63 +1833,23 @@ fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         resets_at = limit_reset(st, &kind);
         (TurnOutcome::Failed, Some(text))
     };
-    ctx.out.event(Event::TurnCompleted {
-        turn: turn.clone(),
+    st.turns.end(
+        &ctx.out,
         outcome,
-        usage: Some(usage),
+        Some(usage),
         error,
-        anchor: st.anchor.clone(),
+        st.anchor.clone(),
         resets_at,
-    });
+    );
     next_or_idle(ctx, st, outcome);
 }
 
 fn unclaimed(st: &mut State, msg: &Value) {
     let usage = turn_usage(msg);
     st.unclaimed_usage = Some(match st.unclaimed_usage.take() {
-        Some(earlier) => add_usage(earlier, usage),
+        Some(earlier) => session::add_usage(earlier, usage),
         None => usage,
     });
-}
-
-fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) {
-        (None, None) => None,
-        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
-    }
-}
-
-fn add_usage(a: Usage, b: Usage) -> Usage {
-    let mut models = a.models;
-    for m in b.models {
-        match models.iter_mut().find(|x| x.model == m.model) {
-            Some(x) => {
-                x.input_tokens += m.input_tokens;
-                x.output_tokens += m.output_tokens;
-                x.cache_read_tokens += m.cache_read_tokens;
-                x.cache_write_tokens += m.cache_write_tokens;
-                x.cost_usd = add_cost(x.cost_usd, m.cost_usd);
-            }
-            None => models.push(m),
-        }
-    }
-    models.sort_by(|x, y| x.model.cmp(&y.model));
-    Usage {
-        input_tokens: a.input_tokens + b.input_tokens,
-        output_tokens: a.output_tokens + b.output_tokens,
-        cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens,
-        cache_write_tokens: a.cache_write_tokens + b.cache_write_tokens,
-        cost_usd: add_cost(a.cost_usd, b.cost_usd),
-        duration_ms: match (a.duration_ms, b.duration_ms) {
-            (None, None) => None,
-            (x, y) => Some(x.unwrap_or(0) + y.unwrap_or(0)),
-        },
-        reasoning_tokens: match (a.reasoning_tokens, b.reasoning_tokens) {
-            (None, None) => None,
-            (x, y) => Some(x.unwrap_or(0) + y.unwrap_or(0)),
-        },
-        models,
-    }
 }
 
 fn turn_usage(msg: &Value) -> Usage {
@@ -2084,17 +1921,18 @@ async fn on_control_request(
                     tool_call: req["tool_use_id"].as_str().map(String::from),
                 },
             };
-            st.permissions.insert(
+            st.permissions.ask(
+                &ctx.out,
                 id.clone(),
+                turn,
+                request,
                 PendingPermission {
-                    request_id: id.clone(),
+                    request_id: id,
                     tool,
                     input,
                     suggestions: req["permission_suggestions"].clone(),
                 },
             );
-            ctx.out.event(Event::Request { id, turn, request });
-            ctx.out.status(ThreadStatus::Waiting);
         }
         "mcp_message" if req["server_name"] == "corra" => {
             on_mcp(ctx, st, proc, id, req["message"].clone()).await?;
@@ -2143,7 +1981,7 @@ async fn resolve_permission(
     id: &str,
     response: RequestResponse,
 ) -> Result<()> {
-    let Some(p) = st.permissions.remove(id) else {
+    let Some(p) = st.permissions.take(id) else {
         return Ok(());
     };
     let body = match &response {
@@ -2201,13 +2039,8 @@ async fn resolve_permission(
         "response": { "subtype": "success", "request_id": p.request_id, "response": body }
     }))
     .await?;
-    ctx.out.event(Event::RequestResolved {
-        id: id.to_string(),
-        response,
-    });
-    if st.permissions.is_empty() && st.turn.is_some() {
-        ctx.out.status(ThreadStatus::Running);
-    }
+    st.permissions
+        .resolved(&ctx.out, id, response, st.turns.is_open());
     Ok(())
 }
 
@@ -2263,7 +2096,7 @@ async fn on_mcp(
             let (tx, rx) = tokio::sync::oneshot::channel();
             let _ = ctx.hub.send(super::HubCall {
                 thread: ctx.spec.thread,
-                turn: st.turn.clone().unwrap_or_default(),
+                turn: st.turns.open().cloned().unwrap_or_default(),
                 action: def.action.clone(),
                 input: if args.is_null() { json!({}) } else { args },
                 reply: tx,

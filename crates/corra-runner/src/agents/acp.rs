@@ -289,21 +289,7 @@ impl Acp {
     }
 
     async fn read(&mut self) -> Result<Option<Value>> {
-        loop {
-            let Some(line) = self.io.next_line().await? else {
-                return Ok(None);
-            };
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(r) = &mut self.io.rec {
-                r.claude(&line);
-            }
-            match serde_json::from_str::<Value>(&line) {
-                Ok(v) => return Ok(Some(v)),
-                Err(_) => tracing::debug!("non-json from {}: {line}", self.program),
-            }
-        }
+        self.io.next_json().await
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Result<Value, (i64, String)>> {
@@ -1656,7 +1642,7 @@ fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
 
 fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
     close_text(ctx, st);
-    let Some(turn) = st.turns.close() else {
+    let Some(turn) = st.turns.open().cloned() else {
         return;
     };
     let limit = st
@@ -1703,8 +1689,8 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
             st.work.end(&ctx.out, &id);
         }
     }
-    ctx.out
-        .turn_completed(turn, outcome, Some(usage), error, None, resets_at);
+    st.turns
+        .end(&ctx.out, outcome, Some(usage), error, None, resets_at);
     st.wake_until = None;
 }
 
