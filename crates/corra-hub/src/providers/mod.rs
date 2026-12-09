@@ -577,6 +577,30 @@ impl Providers {
                 (m, false)
             }
         };
+        let m = if woke {
+            hub.db.set_machine_kind_size(m.id, &kind, &p.size)?;
+            Machine {
+                kind: Some(kind),
+                size: p.size.clone(),
+                ..m
+            }
+        } else {
+            m
+        };
+        self.start(hub, p, &m, woke, "").await
+    }
+
+    async fn start(
+        &self,
+        hub: &Arc<Hub>,
+        p: &Project,
+        m: &Machine,
+        woke: bool,
+        what: &str,
+    ) -> Result<MachineId> {
+        let provider = self
+            .get(&m.provider)
+            .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
         self.starting.lock().unwrap().insert(m.id);
         let _starting = Starting(self.starting.clone(), m.id);
         let _stage = ProjectStageGuard(hub.clone(), p.id);
@@ -584,22 +608,19 @@ impl Providers {
         hub.set_project_stage(
             p.id,
             Some(if woke {
-                format!("Waking {label} machine…")
+                format!("Waking {what}{label} machine…")
             } else {
-                format!("Starting {label} machine…")
+                format!("Starting {what}{label} machine…")
             }),
         );
         hub.db.set_machine_starting(m.id, now_ms())?;
-        if woke {
-            hub.db.set_machine_kind_size(m.id, &kind, &p.size)?;
-        }
         hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
         hub.publish_machine(m.id);
         let req = CreateRequest {
             name: m.name.clone(),
             machine: m.id,
-            kind,
-            size: Size::parse(&p.size),
+            kind: self.kind_name(&m.provider, m.kind.as_deref()),
+            size: Size::parse(&m.size),
             env: self.machine_env(hub, m.id)?,
         };
         let started = match (woke, hub.db.machine_sleep_ref(m.id)?) {
@@ -626,12 +647,14 @@ impl Providers {
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
         let kit = hub.clone();
         tokio::spawn(async move {
-            let _ = crate::kit::current(&kit).await;
+            if let Err(e) = crate::kit::current(&kit).await {
+                tracing::warn!("couldn't read the setup kit: {e:#}");
+            }
         });
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
             hub.db.set_machine_status(m.id, MachineStatus::Failed)?;
             hub.publish_machine(m.id);
-            let _ = provider.destroy(hub, &r).await;
+            provider.destroy_unstarted(hub, &r).await;
             bail!(failure);
         }
         crate::kit::prepare(hub, p, m.id).await?;
@@ -789,64 +812,8 @@ impl Providers {
                 }
             }
             MachineStatus::Creating | MachineStatus::Asleep => {
-                let woke = m.status == MachineStatus::Asleep;
-                let kind = self.kind_name(&m.provider, m.kind.as_deref());
-                self.starting.lock().unwrap().insert(m.id);
-                let _starting = Starting(self.starting.clone(), m.id);
-                let _stage = ProjectStageGuard(hub.clone(), p.id);
-                let label = provider.describe().label;
-                hub.set_project_stage(
-                    p.id,
-                    Some(if woke {
-                        format!("Waking temporary {label} machine…")
-                    } else {
-                        format!("Starting temporary {label} machine…")
-                    }),
-                );
-                hub.db.set_machine_starting(m.id, now_ms())?;
-                hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
-                hub.publish_machine(m.id);
-                let req = CreateRequest {
-                    name: m.name.clone(),
-                    machine: m.id,
-                    kind,
-                    size: Size::parse(&m.size),
-                    env: self.machine_env(hub, m.id)?,
-                };
-                let started = match (woke, hub.db.machine_sleep_ref(m.id)?) {
-                    (true, Some(sleep_ref)) => provider.wake(hub, &sleep_ref, req).await,
-                    _ => provider.create(hub, req).await,
-                };
-                let r = match started {
-                    Ok(r) => r,
-                    Err(e) => {
-                        hub.db.set_machine_status(
-                            m.id,
-                            if woke {
-                                MachineStatus::Asleep
-                            } else {
-                                MachineStatus::Failed
-                            },
-                        )?;
-                        hub.publish_machine(m.id);
-                        return Err(e);
-                    }
-                };
-                hub.db.set_machine_provider_ref(m.id, &r)?;
-                hub.db.set_machine_awake(m.id, Some(now_ms()))?;
-                hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
-                let kit = hub.clone();
-                tokio::spawn(async move {
-                    let _ = crate::kit::current(&kit).await;
-                });
-                if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
-                    hub.db.set_machine_status(m.id, MachineStatus::Failed)?;
-                    hub.publish_machine(m.id);
-                    let _ = provider.destroy(hub, &r).await;
-                    bail!(failure);
-                }
-                crate::kit::prepare(hub, p, m.id).await?;
-                Ok(m.id)
+                self.start(hub, p, &m, m.status == MachineStatus::Asleep, "temporary ")
+                    .await
             }
             MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
                 bail!("this thread's temporary machine is no longer available")
