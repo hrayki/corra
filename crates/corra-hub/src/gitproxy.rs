@@ -316,21 +316,17 @@ async fn handle(
         if !guarded.is_empty() && !project.is_some_and(|p| p.allow_main) {
             let key = approval_key(&full, &commands, &default);
             if !granted(&s, &key) {
-                let waiting = s.hub.git_pending.lock().unwrap().get(&key).cloned();
-                let mut rx = match waiting {
-                    Some(rx) => rx,
-                    None => {
-                        let Some((thread, turn)) = asking_thread(&s, m.id, &headers) else {
-                            let why = format!(
-                                "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
-                            );
-                            return Ok(refuse_all(&|r: &str| {
-                                is_guarded(r, &default).then(|| why.clone())
-                            }));
-                        };
-                        let shown = serde_json::json!({ "repo": full, "push": guarded });
-                        s.hub.ask_push(thread, &turn, &shown, &key, &default)?
-                    }
+                let shown = serde_json::json!({ "repo": full, "push": guarded });
+                let asked = s.hub.push_answer(&key, &default, || {
+                    asking_thread(&s, m.id, &headers).map(|(thread, turn)| (thread, turn, shown))
+                })?;
+                let Some(mut rx) = asked else {
+                    let why = format!(
+                        "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
+                    );
+                    return Ok(refuse_all(&|r: &str| {
+                        is_guarded(r, &default).then(|| why.clone())
+                    }));
                 };
                 let mut shutdown = s.hub.subscribe_shutdown();
                 let answer = tokio::time::timeout(std::time::Duration::from_secs(240), async {

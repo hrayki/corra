@@ -427,13 +427,9 @@ async fn make_the_schema_fixture() {
     fixture_swarm(&hub, &lead, &worker);
     fixture_turns(&hub, &lead, &worker);
     hub.db.file_replace(lead.id, "s.jsonl", b"{}\n").unwrap();
-    drop(hub.ask_push(
-        lead.id,
-        "t1",
-        &json!({ "branch": "main" }),
-        "fixture-push",
-        "main",
-    ));
+    drop(hub.push_answer("fixture-push", "main", || {
+        Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
+    }));
     corra_hub::reminders::schedule(
         &hub,
         lead.id,

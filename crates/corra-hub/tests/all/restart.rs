@@ -15,6 +15,9 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+const ANSWERED: &str = "hub-019b0000-0000-7000-8000-000000000001";
+const OPEN: &str = "hub-019b0000-0000-7000-8000-000000000002";
+
 fn open(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
@@ -108,13 +111,13 @@ fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> Thread
     };
     hub.db.insert_thread(&t).unwrap();
     for e in [
-        request("hub-answered"),
+        request(ANSWERED),
         Event::RequestResolved {
-            id: "hub-answered".into(),
+            id: ANSWERED.into(),
             response: RequestResponse::Allow { always: false },
         },
         request("perm-from-claude"),
-        request("hub-open"),
+        request(OPEN),
     ] {
         hub.append(t.id, None, now_ms(), e).unwrap();
     }
@@ -136,7 +139,7 @@ async fn an_approval_left_open_by_a_restart_is_closed_with_a_notice() {
     let thread = left_open(dir.path(), None);
 
     let hub = open(dir.path());
-    assert_eq!(cancelled(&hub, thread), ["hub-open"]);
+    assert_eq!(cancelled(&hub, thread), [OPEN]);
     assert!(
         notices(&hub, thread)
             .last()
@@ -151,7 +154,7 @@ async fn an_approval_left_open_while_the_runner_reported_running_is_closed_too()
     let thread = left_open(dir.path(), Some(ThreadStatus::Running));
 
     let hub = open(dir.path());
-    assert_eq!(cancelled(&hub, thread), ["hub-open"]);
+    assert_eq!(cancelled(&hub, thread), [OPEN]);
     assert!(
         notices(&hub, thread)
             .last()
@@ -176,7 +179,7 @@ async fn an_approval_left_open_while_the_runner_reported_running_is_closed_too()
     hub.db.update_thread(&t).unwrap();
     let late = hub.respond(
         thread,
-        "hub-open".into(),
+        OPEN.into(),
         RequestResponse::Allow { always: false },
     );
     assert!(late.is_err());

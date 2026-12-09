@@ -26,7 +26,11 @@ fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<H
     rx
 }
 
-async fn next_msg(hub: &HubRef, rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> HubMsg {
+async fn next_msg(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+) -> HubMsg {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
@@ -37,9 +41,7 @@ async fn next_msg(hub: &HubRef, rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> Hub
             body: RunnerRequest::Title { .. },
         } = msg
         {
-            if let Some((_, tx)) = hub.pending.lock().unwrap().remove(&id) {
-                let _ = tx.send(Ok(serde_json::json!({ "title": "" })));
-            }
+            hub.resolve_pending(machine, id, Ok(serde_json::json!({ "title": "" })));
             continue;
         }
         return msg;
@@ -130,7 +132,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
     assert_eq!(t1.machine, Some(machine_id));
     assert!(hub.db.project(t1.project).unwrap().unwrap().personal);
 
-    match next_msg(&hub, &mut rx).await {
+    match next_msg(&hub, machine_id, &mut rx).await {
         HubMsg::Prompt { spec, .. } => {
             assert_eq!(spec.thread, t1.id);
             assert_eq!(spec.cwd, "/home/alex/code/my-app");
@@ -165,7 +167,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
     let t2: Thread = serde_json::from_value(t2_val).unwrap();
     assert_eq!(t2.project, t1.project);
     assert_eq!(t2.cwd, "/home/alex/scripts");
-    match next_msg(&hub, &mut rx).await {
+    match next_msg(&hub, machine_id, &mut rx).await {
         HubMsg::Prompt { spec, .. } => assert_eq!(spec.cwd, "/home/alex/scripts"),
         other => panic!("expected Prompt for second folder, got {other:?}"),
     }
@@ -205,17 +207,20 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
     .unwrap();
     let t3: Thread = serde_json::from_value(t3_val).unwrap();
 
-    match next_msg(&hub, &mut rx).await {
+    match next_msg(&hub, machine_id, &mut rx).await {
         HubMsg::Request {
             id,
             body: RunnerRequest::Prepare { .. },
         } => {
-            let (_, tx) = hub.pending.lock().unwrap().remove(&id).unwrap();
-            let _ = tx.send(Ok(serde_json::json!({ "ok": true, "log": "" })));
+            hub.resolve_pending(
+                machine_id,
+                id,
+                Ok(serde_json::json!({ "ok": true, "log": "" })),
+            );
         }
         other => panic!("expected Prepare after enabling apply_kit, got {other:?}"),
     }
-    match next_msg(&hub, &mut rx).await {
+    match next_msg(&hub, machine_id, &mut rx).await {
         HubMsg::Prompt { spec, .. } => {
             assert_eq!(spec.thread, t3.id);
             assert!(

@@ -1,6 +1,7 @@
 mod approvals;
 mod env;
 mod projects;
+mod requests;
 mod runner;
 pub mod threads;
 
@@ -15,9 +16,10 @@ use corra_proto::app::HubToApp;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
-pub use approvals::{Approval, CallRef, CallRoute, Waiter};
+pub use approvals::Approval;
+pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub use threads::Cwd;
 
@@ -46,9 +48,6 @@ pub struct Delivery {
     pub settings: Option<AgentSettings>,
     pub at: i64,
 }
-
-type Pending = Mutex<HashMap<u64, (MachineId, oneshot::Sender<Result<Value, String>>)>>;
-pub type GitPendingMap = Mutex<HashMap<String, watch::Receiver<Option<Result<(), String>>>>>;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MachinePrefs {
@@ -80,17 +79,12 @@ pub struct Hub {
     pub db: Db,
     pub runners: Mutex<HashMap<MachineId, RunnerConn>>,
     pub apps: broadcast::Sender<Arc<Outbound>>,
-    pub pending: Pending,
     pub providers: Providers,
     pub secrets: crate::secrets::Secrets,
     pub http: reqwest::Client,
     pub live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
     pub working: Mutex<HashMap<ThreadId, Background>>,
-    pub hub_requests: Mutex<HashMap<String, oneshot::Sender<RequestResponse>>>,
-    pub secret_requests: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
-    pub routes: Mutex<HashMap<String, CallRef>>,
-    attached: tokio::sync::Notify,
-    answered: Mutex<HashMap<String, Instant>>,
+    requests: requests::Requests,
     pub quiet_turns: Mutex<HashMap<ThreadId, Instant>>,
     context_seen: Mutex<HashMap<ThreadId, (u64, i64)>>,
     pub starting: Mutex<HashMap<ProjectId, Arc<tokio::sync::Notify>>>,
@@ -112,7 +106,6 @@ pub struct Hub {
     pub usage: crate::usage::UsageTracker,
     pub pr_cache: Mutex<HashMap<(String, String), (Instant, Value)>>,
     pub kit_cache: Mutex<Option<(Instant, Arc<crate::kit::Kit>)>>,
-    pub git_pending: GitPendingMap,
     pub project_stages: Mutex<HashMap<ProjectId, String>>,
     pub downloads: crate::downloads::Downloads,
     pub uploads: crate::uploads::Uploads,
@@ -202,7 +195,6 @@ impl Hub {
             usage: crate::usage::UsageTracker::default(),
             pr_cache: Mutex::new(HashMap::new()),
             kit_cache: Mutex::new(None),
-            git_pending: Mutex::new(HashMap::new()),
             project_stages: Mutex::new(HashMap::new()),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),
@@ -213,7 +205,6 @@ impl Hub {
             db,
             runners: Mutex::new(HashMap::new()),
             apps,
-            pending: Mutex::new(HashMap::new()),
             providers,
             secrets,
             http: reqwest::Client::builder()
@@ -222,11 +213,7 @@ impl Hub {
                 .expect("http client"),
             live_status: Mutex::new(HashMap::new()),
             working: Mutex::new(HashMap::new()),
-            hub_requests: Mutex::new(HashMap::new()),
-            secret_requests: Mutex::new(HashMap::new()),
-            routes: Mutex::new(HashMap::new()),
-            attached: tokio::sync::Notify::new(),
-            answered: Mutex::new(HashMap::new()),
+            requests: requests::Requests::default(),
             quiet_turns: Mutex::new(HashMap::new()),
             context_seen: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashMap::new()),

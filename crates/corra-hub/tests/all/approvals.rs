@@ -129,3 +129,54 @@ async fn an_answer_goes_once_and_only_to_a_request_still_waiting() {
         .expect("an answer that never left couldn't be sent again");
     assert_eq!(forwarded(&mut runner), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pushes_waiting_on_the_same_yes_share_one_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _) = setup(dir.path());
+    let tries: Vec<_> = (0..8)
+        .map(|_| {
+            let hub = hub.clone();
+            tokio::task::spawn_blocking(move || {
+                hub.push_answer("o/r main", "main", || {
+                    Some((
+                        thread,
+                        "a".to_string(),
+                        serde_json::json!({ "push": ["main"] }),
+                    ))
+                })
+                .unwrap()
+            })
+        })
+        .collect();
+    let mut pushes = vec![];
+    for t in tries {
+        pushes.push(t.await.unwrap().unwrap());
+    }
+    let cards: Vec<String> = hub
+        .db
+        .open_requests(thread)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| {
+            if let Event::Request { id, .. } = e.event {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    hub.respond(thread, cards[0].clone(), allow()).unwrap();
+    for mut push in pushes {
+        let said = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            push.wait_for(Option::is_some),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert_eq!(said, Some(Ok(())));
+    }
+}

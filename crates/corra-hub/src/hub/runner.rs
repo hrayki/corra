@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
@@ -6,8 +6,8 @@ use corra_proto::runner::{HubMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
-use tokio::sync::oneshot;
 
+use super::requests::RequestId;
 use super::{Hub, Outbound};
 use crate::db::{from_json, json, uuid};
 
@@ -112,10 +112,9 @@ impl Hub {
         timeout: Duration,
     ) -> Result<Value> {
         let id = self.next_id();
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, (machine, tx));
+        let rx = self.requests.send_runner(id, machine);
         if let Err(e) = self.send_runner(machine, HubMsg::Request { id, body }) {
-            self.pending.lock().unwrap().remove(&id);
+            self.requests.drop_runner(id);
             return Err(e);
         }
         match tokio::time::timeout(timeout, rx).await {
@@ -123,25 +122,14 @@ impl Hub {
             Ok(Ok(Err(e))) => Err(anyhow!(e)),
             Ok(Err(_)) => Err(anyhow!("machine disconnected")),
             Err(_) => {
-                self.pending.lock().unwrap().remove(&id);
+                self.requests.drop_runner(id);
                 Err(anyhow!("machine did not answer in time"))
             }
         }
     }
 
     pub fn resolve_pending(&self, machine: MachineId, id: u64, result: Result<Value, String>) {
-        let tx = {
-            let mut p = self.pending.lock().unwrap();
-            match p.get(&id) {
-                Some((m, _)) if *m == machine => p.remove(&id).map(|(_, tx)| tx),
-                Some(_) => {
-                    tracing::warn!(%machine, "a machine answered a request that wasn't sent to it");
-                    None
-                }
-                None => None,
-            }
-        };
-        if let Some(tx) = tx {
+        if let Some(tx) = self.requests.runner_answered(machine, id) {
             let _ = tx.send(result);
         }
     }
@@ -336,10 +324,13 @@ impl Hub {
             else {
                 continue;
             };
-            if of != turn || action == "git.push" || !self.hub_request_pending(&id) {
+            let Some(id) = RequestId::hub_id(&id) else {
+                continue;
+            };
+            if of != turn || action == "git.push" || !self.hub_request_pending(id) {
                 continue;
             }
-            self.cancel_hub_request(thread, &id)?;
+            self.cancel_hub_request(thread, id)?;
         }
         Ok(())
     }
@@ -355,7 +346,8 @@ impl Hub {
         if value.is_empty() {
             bail!("the secret is empty");
         }
-        if request.starts_with("signin-") {
+        let id = RequestId::parse(&request);
+        if let RequestId::SignIn(_) = id {
             if !self.request_open(thread, &request)? {
                 bail!("that sign-in is no longer waiting");
             }
@@ -383,10 +375,10 @@ impl Hub {
             )?;
             return Ok(());
         }
-        if !request.starts_with("hub-") {
+        let RequestId::Hub(id) = id else {
             bail!("that request is no longer waiting");
-        }
-        self.answer_hub_secret(thread, request, value)
+        };
+        self.answer_hub_secret(thread, id, value)
     }
 
     pub(crate) fn request_open(&self, thread: ThreadId, request: &str) -> Result<bool> {
@@ -412,8 +404,8 @@ impl Hub {
     pub fn close_open_turn(&self, thread: ThreadId) -> Result<bool> {
         let open = self.db.open_turn(thread)?;
         for id in self.open_request_ids(thread)? {
-            if id.starts_with("hub-") {
-                self.cancel_hub_request(thread, &id)?;
+            if let Some(hub_id) = RequestId::hub_id(&id) {
+                self.cancel_hub_request(thread, hub_id)?;
                 continue;
             }
             self.append(
@@ -455,12 +447,9 @@ impl Hub {
                     "The agent stopped working on this turn without ending it, so corra ended it.",
                 );
             }
-            if self
-                .db
-                .open_requests(thread)?
-                .iter()
-                .any(|e| matches!(&e.event, Event::Request { id, .. } if id.starts_with("hub-")))
-            {
+            if self.db.open_requests(thread)?.iter().any(
+                |e| matches!(&e.event, Event::Request { id, .. } if RequestId::parse(id).is_hubs()),
+            ) {
                 status = ThreadStatus::Waiting;
             }
         }
@@ -470,7 +459,7 @@ impl Hub {
     fn close_stray_turn(&self, thread: ThreadId) -> Result<bool> {
         for e in self.db.open_requests(thread)? {
             if let Event::Request { id, .. } = e.event
-                && !id.starts_with("hub-")
+                && !RequestId::parse(&id).is_hubs()
             {
                 self.append(
                     thread,
@@ -725,22 +714,16 @@ impl Hub {
         request: String,
         response: RequestResponse,
     ) -> Result<()> {
-        if request.starts_with("hub-") {
-            return self.answer_hub(thread, request, response);
+        if let Some(id) = RequestId::hub_id(&request) {
+            return self.answer_hub(thread, id, response);
         }
         let t = self
             .db
             .thread(thread)?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-        let waiting = self.request_open(thread, &request)?;
-        {
-            let mut answered = self.answered.lock().unwrap();
-            answered.retain(|_, at| at.elapsed() < Duration::from_secs(60));
-            if !waiting || answered.contains_key(&request) {
-                bail!("That request is no longer waiting.");
-            }
-            answered.insert(request.clone(), Instant::now());
+        if !self.request_open(thread, &request)? || !self.requests.answer_once(&request) {
+            bail!("That request is no longer waiting.");
         }
         let sent = self.send_runner(
             m,
@@ -751,7 +734,7 @@ impl Hub {
             },
         );
         if sent.is_err() {
-            self.answered.lock().unwrap().remove(&request);
+            self.requests.unanswer(&request);
         }
         sent
     }
