@@ -934,6 +934,30 @@ def collect_deslop(procs, found, failures, unsure, modes):
             found["deslop"][f"{run} {line}"].append(line)
 
 
+def circle_members(key):
+    lang, _, rest = key.partition(" ")
+    kind, _, members = rest.partition(" ")
+    if kind not in ("tangle", "module-cycle"):
+        return None
+    return lang, kind, frozenset(members.split(","))
+
+
+def shrunk_circles(found, ratchets):
+    allowed = ratchets.get("deslop", {})
+    hits = found.get("deslop", {})
+    out = {}
+    for key in hits:
+        now = circle_members(key)
+        if key in allowed or now is None:
+            continue
+        for old in allowed:
+            was = circle_members(old)
+            if was and was[:2] == now[:2] and now[2] < was[2] and old not in hits and old not in out.values():
+                out[key] = old
+                break
+    return out
+
+
 def explain_deslop(ratchets, tmp, modes):
     allowed = ratchets.get("deslop", {})
     out = []
@@ -1070,10 +1094,17 @@ def main():
     if clippy is not None and not collect_clippy(clippy, found, failures):
         unsure.update((lint, "rust") for lint in DEBT_LINTS)
     ratchets = json.loads(RATCHETS.read_text())
+    shrunk = shrunk_circles(found, ratchets)
+    notes = []
     if tighten:
+        for now, was in shrunk.items():
+            ratchets["deslop"][now] = ratchets["deslop"].pop(was)
         ratchets = tightened(found, ratchets, unsure, modes)
         RATCHETS.write_text(json.dumps(ratchets, indent=2) + "\n")
-    notes = []
+    else:
+        for now, was in shrunk.items():
+            found["deslop"][was] = found["deslop"].pop(now)
+            notes.append(f"deslop: a {circle_members(was)[1]} lost members ({', '.join(sorted(circle_members(was)[2] - circle_members(now)[2]))})")
     compare(found, ratchets, failures, notes, unsure, modes, messages)
     if any(f.startswith("deslop: ") for f in failures):
         failures.append(explain_deslop(ratchets, tmp.name, modes))
