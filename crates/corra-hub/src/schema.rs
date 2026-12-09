@@ -478,6 +478,7 @@ INSERT INTO new_threads (id, project, title, agent, machine, session_id, cwd, se
 CREATE TEMP TABLE thread_kv AS
   SELECT substr(key, 8, 36) AS thread, substr(key, 45) AS name, value FROM kv
   WHERE key LIKE 'thread:%' AND substr(key, 44, 1) = ':';
+CREATE INDEX temp.thread_kv_by_name ON thread_kv(thread, name);
 UPDATE new_threads SET
   sent_at = (SELECT CAST(value AS INTEGER) FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'sent'),
   moved_from = (SELECT value FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'moved_from'),
