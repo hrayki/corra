@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use crate::files::home;
@@ -264,25 +264,30 @@ async fn run(
     log: &mut String,
 ) -> Result<()> {
     log.push_str(&format!("$ {}\n", script.display()));
-    let out = tokio::time::timeout(
-        limit,
-        tokio::process::Command::new("bash")
-            .arg(script)
-            .current_dir(cwd)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .env_remove("CORRA_TOKEN")
-            .env_remove("CORRA_TOKEN_FILE")
-            .stdin(std::process::Stdio::null())
-            .output(),
-    )
-    .await
-    .map_err(|_| {
-        anyhow!(
+    let child = tokio::process::Command::new("bash")
+        .arg(script)
+        .current_dir(cwd)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .env_remove("CORRA_TOKEN")
+        .env_remove("CORRA_TOKEN_FILE")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let group = child.id().and_then(|id| i32::try_from(id).ok());
+    let Ok(out) = tokio::time::timeout(limit, child.wait_with_output()).await else {
+        if let Some(group) = group {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        bail!(
             "{} took longer than {} minutes",
             script.display(),
             limit.as_secs() / 60
-        )
-    })??;
+        );
+    };
+    let out = out?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -295,4 +300,53 @@ async fn run(
         bail!("{} exited with {}", script.display(), out.status);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exits_within(pid: i32, ms: i32) -> bool {
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+        if fd < 0 {
+            return true;
+        }
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut p, 1, ms) };
+        unsafe { libc::close(fd) };
+        ready == 1
+    }
+
+    #[tokio::test]
+    async fn a_setup_past_its_limit_is_stopped_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("setup.sh");
+        let started = dir.path().join("started");
+        std::fs::write(
+            &script,
+            format!(
+                "sleep 600 &\necho $! > {}.tmp && mv {0}.tmp {0}\nwait\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        let mut log = String::new();
+        let err = run(&script, dir.path(), &[], Duration::from_secs(2), &mut log)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("took longer"), "{err:#}");
+        let pid: i32 = std::fs::read_to_string(&started)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            exits_within(pid, 5_000),
+            "the setup's sleep {pid} kept running"
+        );
+    }
 }
