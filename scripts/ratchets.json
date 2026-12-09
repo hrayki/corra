@@ -33,8 +33,8 @@
     "crates/corra-hub/src/hub/approvals.rs": 12,
     "crates/corra-hub/src/hub/mod.rs": 5,
     "crates/corra-hub/src/hub/projects.rs": 1,
-    "crates/corra-hub/src/hub/runner.rs": 5,
-    "crates/corra-hub/src/hub/threads.rs": 17,
+    "crates/corra-hub/src/hub/runner.rs": 4,
+    "crates/corra-hub/src/hub/threads.rs": 16,
     "crates/corra-hub/src/kit.rs": 1,
     "crates/corra-hub/src/lib.rs": 2,
     "crates/corra-hub/src/lifecycle.rs": 17,
@@ -85,7 +85,7 @@
     "crates/corra-runner/src/kit.rs": 8,
     "crates/corra-runner/src/lib.rs": 38,
     "crates/corra-runner/src/local/socket.rs": 4,
-    "crates/corra-runner/src/local/store.rs": 4,
+    "crates/corra-runner/src/local/store.rs": 3,
     "crates/corra-runner/src/main.rs": 1,
     "crates/corra-runner/src/secrets.rs": 2,
     "crates/corra-runner/src/sync.rs": 2,
@@ -105,7 +105,6 @@
     "crates/corra-hub/src/github.rs": 1,
     "crates/corra-hub/src/gitproxy.rs": 1,
     "crates/corra-hub/src/hub/runner.rs": 1,
-    "crates/corra-hub/src/hub/threads.rs": 1,
     "crates/corra-hub/src/lifecycle.rs": 1,
     "crates/corra-hub/src/manage.rs": 2,
     "crates/corra-hub/src/providers/mod.rs": 1,
@@ -191,7 +190,6 @@
   },
   "comment": {
     "crates/corra-hub/src/gitproxy.rs": 1,
-    "crates/corra-hub/tests/all/deliveries.rs": 1,
     "crates/corra-hub/tests/all/queue.rs": 2,
     "crates/corra-hub/tests/all/security.rs": 15,
     "crates/corra-runner/tests/all/reliability.rs": 6
@@ -269,7 +267,6 @@
     "web/src/lib/conn.ts": 1,
     "web/src/lib/drafts.ts": 3,
     "web/src/lib/notify.ts": 1,
-    "web/src/lib/seen.ts": 1,
     "web/src/lib/upload.ts": 1,
     "web/src/lib/version.ts": 1
   },
@@ -359,7 +356,7 @@
     "web/src/lib/desktop.ts": 3,
     "web/src/lib/notify.ts": 2,
     "web/src/lib/seen.ts": 1,
-    "web/src/lib/store.ts": 4,
+    "web/src/lib/store.ts": 3,
     "web/src/ui/Agents.tsx": 1,
     "web/src/ui/UsagePopover.tsx": 1
   },
@@ -371,13 +368,11 @@
     "desktop/tests/desktop.test.ts": 1
   },
   "local-storage": {
-    "web/src/lib/auth.ts": 5,
+    "web/src/lib/auth.ts": 3,
     "web/src/lib/drafts.ts": 3,
     "web/src/lib/layout.ts": 4,
     "web/src/lib/notify.ts": 7,
     "web/src/lib/panel.ts": 4,
-    "web/src/lib/seen.ts": 1,
-    "web/src/lib/store.ts": 3,
     "web/src/lib/theme.ts": 2,
     "web/src/ui/NewThread.tsx": 6,
     "web/src/ui/Pickers.tsx": 6,
@@ -389,11 +384,11 @@
     "crates/corra-hub/src/auth.rs": 16,
     "crates/corra-hub/src/gitproxy.rs": 3,
     "crates/corra-hub/src/hub/approvals.rs": 5,
-    "crates/corra-hub/src/hub/env.rs": 4,
+    "crates/corra-hub/src/hub/env.rs": 3,
     "crates/corra-hub/src/hub/mod.rs": 16,
     "crates/corra-hub/src/hub/projects.rs": 5,
     "crates/corra-hub/src/hub/runner.rs": 5,
-    "crates/corra-hub/src/hub/threads.rs": 13,
+    "crates/corra-hub/src/hub/threads.rs": 12,
     "crates/corra-hub/src/kit.rs": 3,
     "crates/corra-hub/src/lifecycle.rs": 9,
     "crates/corra-hub/src/notify.rs": 5,
@@ -403,7 +398,7 @@
     "crates/corra-hub/src/reminders.rs": 10,
     "crates/corra-hub/src/schedule.rs": 17,
     "crates/corra-hub/src/secrets.rs": 4,
-    "crates/corra-hub/src/usage.rs": 3,
+    "crates/corra-hub/src/usage.rs": 2,
     "crates/corra-hub/src/ws.rs": 1,
     "crates/corra-hub/tests/all/devices.rs": 2,
     "crates/corra-hub/tests/all/history.rs": 1,
@@ -412,7 +407,7 @@
     "crates/corra-hub/tests/all/retention.rs": 2,
     "crates/corra-hub/tests/all/schema.rs": 1,
     "crates/corra-hub/tests/all/security.rs": 6,
-    "crates/corra-hub/tests/all/usage.rs": 4
+    "crates/corra-hub/tests/all/usage.rs": 3
   },
   "test-elapsed": {
     "crates/corra-hub/tests/all/deliveries.rs": 1,
@@ -422,7 +417,7 @@
     "crates/corra-runner/src/agents/acp.rs": 1
   },
   "test-sleep": {
-    "crates/corra-hub/tests/all/deliveries.rs": 2,
+    "crates/corra-hub/tests/all/deliveries.rs": 1,
     "crates/corra-hub/tests/all/fresh_machines.rs": 3,
     "crates/corra-hub/tests/all/github_signin.rs": 2,
     "crates/corra-hub/tests/all/kinds.rs": 1,
