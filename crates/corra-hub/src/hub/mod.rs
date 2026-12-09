@@ -21,7 +21,7 @@ pub use approvals::{Approval, CallRef, CallRoute, Waiter};
 pub use runner::LocalThreadSync;
 pub use threads::Cwd;
 
-use crate::db::{Db, MachineAuth};
+use crate::db::{Db, MachineAuth, Readable};
 use crate::providers::Providers;
 
 pub enum Outbound {
@@ -543,7 +543,7 @@ impl Hub {
                         crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
                     ))
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()
+                .readable("the agents' last picks")
         });
         let picks = picks.unwrap_or_else(|e| {
             tracing::warn!("couldn't read the agents' last picks: {e:#}");

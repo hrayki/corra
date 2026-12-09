@@ -198,3 +198,19 @@ async fn stop_session_awaits_runner_stop_request_without_sleeping() {
     responder.await.unwrap();
     assert!(began.elapsed() < Duration::from_secs(1));
 }
+
+#[tokio::test]
+async fn an_unreadable_message_on_its_way_leaves_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _) = setup(dir.path());
+    let c = crate::db_file(dir.path());
+    for (id, input) in [("good", r#"[{"type":"text","text":"hi"}]"#), ("bad", "{}")] {
+        c.execute(
+            "INSERT INTO deliveries (id, thread, input, at) VALUES (?1, ?2, ?3, 1)",
+            rusqlite::params![id, thread.to_string(), input],
+        )
+        .unwrap();
+    }
+    let ids: Vec<String> = hub.deliveries().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["good"]);
+}

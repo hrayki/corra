@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::Hub;
-use crate::db::{from_json, json, opt_uuid, uuid};
+use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
 const RESTARTED: &str = "The hub restarted while this waited for a yes, so the request was cancelled. Ask the agent to try again.";
 const DROPPED: &str = "The agent stopped waiting for this when its machine lost the connection to the hub, so the request was cancelled. Ask the agent to try again.";
@@ -110,7 +110,7 @@ impl Hub {
         self.db.with(|c| {
             c.prepare(APPROVAL_COLUMNS)?
                 .query_map([], row_approval)?
-                .collect()
+                .readable("the approvals")
         })
     }
 

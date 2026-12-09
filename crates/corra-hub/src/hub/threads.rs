@@ -10,7 +10,7 @@ use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Delivery, History, Hub, Outbound, title_from};
-use crate::db::{from_json, json, opt_uuid, uuid};
+use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
@@ -200,7 +200,7 @@ impl Hub {
                         },
                     ))
                 })?
-                .collect()
+                .readable("the messages on their way")
         });
         found.unwrap_or_else(|e| {
             tracing::warn!("couldn't read the messages on their way: {e:#}");
@@ -612,17 +612,16 @@ impl Hub {
 
     fn take_queued(&self, thread: ThreadId, id: Option<&str>) -> Result<Option<Queued>> {
         let taken = self.db.write(|tx| {
-            let item = tx
-                .query_row(
-                    "DELETE FROM queue WHERE seq = (SELECT seq FROM queue WHERE thread = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY seq LIMIT 1) RETURNING id, input, at",
-                    params![thread.to_string(), id],
-                    row_queued,
-                )
-                .optional()?;
-            Ok(match item {
-                Some(item) => Some((item, queue_of(tx, thread)?)),
-                None => None,
-            })
+            let mut items = queue_of(tx, thread)?;
+            let Some(at) = items.iter().position(|q| id.is_none_or(|id| q.id == id)) else {
+                return Ok(None);
+            };
+            let item = items.remove(at);
+            tx.execute(
+                "DELETE FROM queue WHERE thread = ?1 AND id = ?2",
+                params![thread.to_string(), item.id],
+            )?;
+            Ok(Some((item, items)))
         })?;
         Ok(taken.map(|(item, items)| {
             self.publish_queue(thread, items);
@@ -1508,5 +1507,5 @@ fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {
 fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<Queued>> {
     c.prepare("SELECT id, input, at FROM queue WHERE thread = ?1 ORDER BY seq")?
         .query_map([thread.to_string()], row_queued)?
-        .collect()
+        .readable("a thread's queue")
 }

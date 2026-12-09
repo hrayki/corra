@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::db::uuid;
+use crate::db::{Readable, uuid};
 use crate::hub::{Hub, HubRef};
 
 const MAX_PER_THREAD: usize = 20;
@@ -37,7 +37,7 @@ pub fn list(hub: &Hub, thread: ThreadId) -> Result<Vec<Reminder>> {
     hub.db.with(|c| {
         c.prepare(&format!("{COLUMNS} WHERE thread = ?1 ORDER BY at, id"))?
             .query_map([thread.to_string()], row)?
-            .collect()
+            .readable("the reminders")
     })
 }
 
@@ -45,7 +45,7 @@ pub fn all(hub: &Hub) -> Result<Vec<Reminder>> {
     hub.db.with(|c| {
         c.prepare(&format!("{COLUMNS} ORDER BY at, id"))?
             .query_map([], row)?
-            .collect()
+            .readable("the reminders")
     })
 }
 
@@ -53,7 +53,7 @@ fn due(hub: &Hub, now: i64) -> Result<Vec<Reminder>> {
     hub.db.with(|c| {
         c.prepare(&format!("{COLUMNS} WHERE at <= ?1 ORDER BY at, id"))?
             .query_map([now], row)?
-            .collect()
+            .readable("the reminders")
     })
 }
 

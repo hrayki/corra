@@ -3,6 +3,7 @@ use corra_proto::*;
 use rusqlite::OptionalExtension;
 
 use super::Hub;
+use crate::db::Readable;
 
 const SECRET: &str = "env.";
 
@@ -57,7 +58,7 @@ impl Hub {
                         var: r.get(2)?,
                     })
                 })?
-                .collect()
+                .readable("the env vars")
         })?;
         out.sort_by_key(|e| (e.label.to_lowercase(), e.key.clone()));
         Ok(out)

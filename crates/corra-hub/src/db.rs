@@ -59,6 +59,28 @@ pub(crate) fn from_json<T: serde::de::DeserializeOwned>(
     })
 }
 
+pub(crate) trait Readable<T> {
+    fn readable(self, what: &str) -> rusqlite::Result<Vec<T>>;
+}
+
+impl<T, I: Iterator<Item = rusqlite::Result<T>>> Readable<T> for I {
+    fn readable(self, what: &str) -> rusqlite::Result<Vec<T>> {
+        let mut out = Vec::new();
+        for row in self {
+            match row {
+                Ok(v) => out.push(v),
+                Err(
+                    e @ (rusqlite::Error::FromSqlConversionFailure(..)
+                    | rusqlite::Error::InvalidColumnType(..)
+                    | rusqlite::Error::IntegralValueOutOfRange(..)),
+                ) => tracing::warn!("skipped a row of {what} that can't be read: {e}"),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+}
+
 pub(crate) fn uuid(s: String) -> uuid::Uuid {
     s.parse().unwrap_or_default()
 }

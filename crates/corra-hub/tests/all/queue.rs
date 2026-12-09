@@ -803,3 +803,26 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
+
+#[tokio::test]
+async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path());
+    turn(&hub, thread, "a", None);
+    hub.send(thread, text("first"), None, true).await.unwrap();
+    crate::db_file(dir.path())
+        .execute(
+            "INSERT INTO queue (thread, id, input, at) VALUES (?1, 'bad', '\"plain\"', 0)",
+            [thread.to_string()],
+        )
+        .unwrap();
+    hub.send(thread, text("second"), None, true).await.unwrap();
+    assert_eq!(waiting(&hub, thread), ["first", "second"]);
+
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
+    assert_eq!(waiting(&hub, thread), ["second"]);
+    turn(&hub, thread, "b", None);
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
+    assert!(waiting(&hub, thread).is_empty());
+    assert_eq!(tried_to_send(&hub, thread).await, 2);
+}

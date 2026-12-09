@@ -14,6 +14,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::db::Readable;
 use crate::hub::{HubRef, Outbound, hash_token, new_token};
 
 const COOKIE: &str = "corra_session";
@@ -189,7 +190,7 @@ pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
         c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
         c.prepare("SELECT id, kind, method, name, browser, os, form, created_at, used_at, expires_at FROM sessions")?
             .query_map([], row_session)?
-            .collect()
+            .readable("the sign-ins")
     })?;
     let pushed = crate::notify::subscribed_sessions(&hub.db)?;
     let mut out: Vec<Value> = sessions

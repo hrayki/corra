@@ -8,6 +8,7 @@ use p256::SecretKey;
 use rusqlite::params;
 use serde_json::{Value, json};
 
+use crate::db::Readable;
 use crate::hub::{Hub, Outbound};
 
 const VAPID: &str = "push.vapid";
@@ -417,9 +418,12 @@ fn subscriptions(hub: &Hub) -> Vec<Subscription> {
                     },
                 })
             })?
-            .collect()
+            .readable("the push subscriptions")
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            tracing::warn!("couldn't read the push subscriptions: {e:#}");
+            vec![]
+        })
 }
 
 async fn send(
