@@ -47,7 +47,7 @@ export class UploadCancelled extends Error {
 function post(
   thread: string,
   item: Outgoing,
-  token: string | null,
+  token: string | undefined,
   onSent: (loaded: number) => void,
   signal: AbortSignal,
 ): Promise<Uploaded> {
@@ -87,7 +87,7 @@ function post(
 export async function uploadAll(
   thread: string,
   items: Outgoing[],
-  token: string | null,
+  token: string | undefined,
   onState: (s: UploadState) => void,
   signal: AbortSignal,
 ): Promise<Uploaded[]> {

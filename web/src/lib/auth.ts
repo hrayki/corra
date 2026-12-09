@@ -1,4 +1,5 @@
 import { desktop } from './bridge'
+import { prefs } from './prefs'
 
 let activeHubOrigin = ''
 
@@ -10,20 +11,18 @@ export function hubOrigin(): string {
   return activeHubOrigin
 }
 
-function tokenKey(): string {
-  return activeHubOrigin ? `corra_token:${activeHubOrigin}` : 'corra_token'
-}
+const token = () => prefs.token(activeHubOrigin)
 
-export function deviceToken(): string | null {
-  return localStorage.getItem(tokenKey())
+export function deviceToken(): string | undefined {
+  return token().get()
 }
 
 export function clearDeviceToken() {
-  localStorage.removeItem(tokenKey())
+  token().clear()
 }
 
-function saveDeviceToken(token: string) {
-  localStorage.setItem(tokenKey(), token)
+function saveDeviceToken(value: string) {
+  token().set(value)
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {

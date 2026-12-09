@@ -1,41 +1,22 @@
-const KEY = 'corra:draft:'
+import { prefs, type DraftImage } from './prefs'
 
-type Image = { media_type: string; data: string }
-const IMAGES = 'corra:draft-images'
-const images = new Map<string, Image[]>(
-  (() => {
-    try {
-      const saved = sessionStorage.getItem(IMAGES)
-      sessionStorage.removeItem(IMAGES)
-      return saved ? (JSON.parse(saved) as [string, Image[]][]) : []
-    } catch {
-      return []
-    }
-  })(),
-)
+const images = new Map<string, DraftImage[]>(prefs.draftImages.get())
+prefs.draftImages.clear()
 
 export function persistDrafts() {
-  try {
-    if (images.size) sessionStorage.setItem(IMAGES, JSON.stringify([...images]))
-  } catch {}
+  if (images.size) prefs.draftImages.set([...images])
 }
 
-export function loadDraft(key: string): { text: string; images: Image[] } {
-  let text = ''
-  try {
-    text = localStorage.getItem(KEY + key) ?? ''
-  } catch {}
-  return { text, images: images.get(key) ?? [] }
+export function loadDraft(key: string): { text: string; images: DraftImage[] } {
+  return { text: prefs.draft(key).get(), images: images.get(key) ?? [] }
 }
 
 export function saveDraftText(key: string, text: string) {
-  try {
-    if (text) localStorage.setItem(KEY + key, text)
-    else localStorage.removeItem(KEY + key)
-  } catch {}
+  if (text) prefs.draft(key).set(text)
+  else prefs.draft(key).clear()
 }
 
-export function saveDraftImages(key: string, list: Image[]) {
+export function saveDraftImages(key: string, list: DraftImage[]) {
   if (list.length) images.set(key, list)
   else images.delete(key)
 }

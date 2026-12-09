@@ -220,10 +220,7 @@
     "desktop/src/main/service.ts": 2,
     "desktop/src/main/updater.ts": 1,
     "web/src/lib/conn.ts": 1,
-    "web/src/lib/drafts.ts": 3,
-    "web/src/lib/notify.ts": 1,
-    "web/src/lib/upload.ts": 1,
-    "web/src/lib/version.ts": 1
+    "web/src/lib/upload.ts": 1
   },
   "existing-literal": {
     "crates/corra-hub/src/hub/mod.rs": 2,
@@ -294,19 +291,6 @@
   },
   "landmines/no-unsignaled-poll": {
     "desktop/tests/desktop.test.ts": 1
-  },
-  "local-storage": {
-    "web/src/lib/auth.ts": 3,
-    "web/src/lib/drafts.ts": 3,
-    "web/src/lib/layout.ts": 4,
-    "web/src/lib/notify.ts": 7,
-    "web/src/lib/panel.ts": 4,
-    "web/src/lib/theme.ts": 2,
-    "web/src/ui/NewThread.tsx": 6,
-    "web/src/ui/Pickers.tsx": 6,
-    "web/src/ui/Settings.tsx": 2,
-    "web/src/ui/Sidebar.tsx": 4,
-    "web/src/ui/UsageStats.tsx": 2
   },
   "test-elapsed": {
     "crates/corra-hub/tests/all/deliveries.rs": 1,

@@ -1,11 +1,9 @@
 import { createSignal } from 'solid-js'
+import { prefs, type ThemeChoice } from './prefs'
 
-export type ThemeChoice = 'auto' | 'light' | 'dark'
+export type { ThemeChoice }
 
-const KEY = 'corra_theme'
-const saved = localStorage.getItem(KEY)
-const initial: ThemeChoice = saved === 'light' || saved === 'dark' ? saved : 'auto'
-const [choice, setChoiceSignal] = createSignal<ThemeChoice>(initial)
+const [choice, setChoiceSignal] = createSignal<ThemeChoice>(prefs.theme.get())
 const [mode, setMode] = createSignal<'light' | 'dark'>('light')
 export { choice, mode }
 
@@ -19,7 +17,7 @@ function apply() {
 }
 
 export function setChoice(c: ThemeChoice) {
-  localStorage.setItem(KEY, c)
+  prefs.theme.set(c)
   setChoiceSignal(c)
   apply()
 }

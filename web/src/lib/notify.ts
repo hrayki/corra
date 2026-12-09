@@ -1,5 +1,6 @@
 import { createEffect, createRoot } from 'solid-js'
 import { desktop } from './bridge'
+import { prefs } from './prefs'
 import { call, listenNotices, state } from './store'
 import { href, parse } from './route'
 import { go } from './nav'
@@ -37,8 +38,6 @@ export type PushState = 'unsupported' | 'blocked' | 'off' | 'on' | 'open' | 'des
 
 export type Notice = { kind: string; thread?: string; title?: string; body?: string; resets_at?: number | null }
 
-const OPEN_ONLY = 'corra:notify-open'
-const LAST = 'corra:notified'
 let pushing = false
 
 const canNotify = () => 'Notification' in window && window.isSecureContext
@@ -99,13 +98,13 @@ export async function pushState(): Promise<PushState> {
     pushing = !!(on && sub)
     if (pushing) return 'on'
   }
-  return localStorage.getItem(OPEN_ONLY) ? 'open' : 'off'
+  return prefs.notifyOpen.get() ? 'open' : 'off'
 }
 
 export async function turnOn() {
   if (desktop()) return
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('The browser said no to notifications.')
-  localStorage.setItem(OPEN_ONLY, '1')
+  prefs.notifyOpen.set(true)
   if (!canServiceWorker()) return
   await navigator.serviceWorker.register('/sw.js').catch(() => {})
   if (!pushSupported()) return
@@ -119,7 +118,7 @@ export async function turnOn() {
 
 export async function turnOff() {
   if (desktop()) return
-  localStorage.removeItem(OPEN_ONLY)
+  prefs.notifyOpen.clear()
   pushing = false
   const reg = canServiceWorker() ? await navigator.serviceWorker.getRegistration() : undefined
   const sub = await reg?.pushManager?.getSubscription()
@@ -130,7 +129,7 @@ export async function turnOff() {
 export async function refreshPush() {
   if (!pushSupported() || Notification.permission !== 'granted') return
   const reg = await navigator.serviceWorker.getRegistration()
-  if (!(await reg?.pushManager.getSubscription()) && !localStorage.getItem(OPEN_ONLY)) return
+  if (!(await reg?.pushManager.getSubscription()) && !prefs.notifyOpen.get()) return
   const { key } = await call<{ key: string }>({ op: 'push_key' })
   await register(key)
 }
@@ -144,11 +143,9 @@ function resetTime(ms: number) {
 function firstToShow(key: string) {
   const mine = () => {
     const now = Date.now()
-    try {
-      const [k, at] = JSON.parse(localStorage.getItem(LAST) ?? '[]') as [string, number]
-      if (k === key && now - at < 10_000) return false
-    } catch {}
-    localStorage.setItem(LAST, JSON.stringify([key, now]))
+    const last = prefs.lastNotice.get()
+    if (last && last[0] === key && now - last[1] < 10_000) return false
+    prefs.lastNotice.set([key, now])
     return true
   }
   return navigator.locks ? navigator.locks.request('corra:notify', mine) : Promise.resolve(mine())
@@ -164,7 +161,7 @@ export async function showNotice(n: Notice) {
     await d.windows.notify({ threadId: thread, title, body, kind })
     return
   }
-  if (!canNotify() || Notification.permission !== 'granted' || pushing || !localStorage.getItem(OPEN_ONLY)) return
+  if (!canNotify() || Notification.permission !== 'granted' || pushing || !prefs.notifyOpen.get()) return
   if (n.kind !== 'test' && focused()) return
   if (!(await firstToShow(JSON.stringify([n.kind, n.thread, n.title, n.body])))) return
   const thread = n.thread && n.kind !== 'test' ? n.thread : null

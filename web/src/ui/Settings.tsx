@@ -11,10 +11,9 @@ import { KeysPage } from './settings/KeysPage'
 import { MachinesPage } from './settings/MachinesPage'
 import { HubPage } from './settings/HubPage'
 import { href } from '../lib/route'
+import { prefs } from '../lib/prefs'
 
 type PageKey = 'general' | 'keys' | 'machines' | 'hub'
-
-const SAVED = 'corra_settings_page'
 
 const PAGES: Record<string, PageKey> = {
   general: 'general',
@@ -37,12 +36,12 @@ export function Settings() {
   const wanted = (): PageKey => {
     const r = route()
     const asked = r.kind === 'settings' ? r.page : undefined
-    return PAGES[asked ?? ''] ?? PAGES[localStorage.getItem(SAVED) ?? ''] ?? 'general'
+    return PAGES[asked ?? ''] ?? PAGES[prefs.settingsPage.get() ?? ''] ?? 'general'
   }
   const on = () => (pages().some((p) => p.key === wanted()) ? wanted() : 'general')
   createEffect(() => {
     const r = route()
-    if (r.kind === 'settings' && r.page && PAGES[r.page]) localStorage.setItem(SAVED, PAGES[r.page])
+    if (r.kind === 'settings' && r.page && PAGES[r.page]) prefs.settingsPage.set(PAGES[r.page])
   })
   const go = (k: PageKey) => replaceRoute({ kind: 'settings', page: k })
   const link = (k: PageKey) => (e: MouseEvent) => {

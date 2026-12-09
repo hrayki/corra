@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js'
 import { sidebarCollapsed, sidebarWidth } from './layout'
+import { prefs } from './prefs'
 
 export type Panel =
   | { kind: 'diff'; turn?: string; file?: string }
@@ -8,19 +9,17 @@ export type Panel =
   | { kind: 'agent'; tool: string }
   | { kind: 'swarm' }
 
-const TAB = 'corra_panel_tab'
 const [panel, setPanelSignal] = createSignal<Panel | null>(null)
-const [panelWidthSignal, setPanelWidthSignal] = createSignal(Number(localStorage.getItem('corra_panel_w')) || 560)
+const [panelWidthSignal, setPanelWidthSignal] = createSignal(prefs.panelWidth.get())
 export { panel }
 
 export function setPanel(p: Panel | null) {
-  if (p && p.kind !== 'agent') localStorage.setItem(TAB, p.kind)
+  if (p && p.kind !== 'agent') prefs.panelTab.set(p.kind)
   setPanelSignal(p)
 }
 
 export function lastTab(): Panel {
-  const t = localStorage.getItem(TAB)
-  return { kind: t === 'files' || t === 'terminal' || t === 'swarm' ? t : 'diff' }
+  return { kind: prefs.panelTab.get() }
 }
 
 export function openFile(ref: { path: string; line?: number }) {
@@ -44,5 +43,5 @@ export function panelOverlays() {
 export function setPanelWidth(w: number) {
   const v = Math.max(360, Math.min(w, windowWidth() - sidebar() - CHAT_MIN))
   setPanelWidthSignal(v)
-  localStorage.setItem('corra_panel_w', String(v))
+  prefs.panelWidth.set(v)
 }

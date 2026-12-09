@@ -30,12 +30,11 @@ import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
+import { prefs } from '../lib/prefs'
 import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
 import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
 import { href } from '../lib/route'
 
-const FOLDED = 'corra:sidebar-folded'
-const SWARMS = 'corra:sidebar-swarms'
 const SHOWN = 6
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/[0.06] hover:text-ink'
@@ -44,18 +43,18 @@ export function Sidebar() {
   const [q, setQ] = createSignal('')
   const [settledOpen, setSettledOpen] = createSignal(false)
   const [more, setMore] = createSignal<Record<string, boolean>>({})
-  const [folded, setFoldedRaw] = createSignal<Record<string, boolean>>(JSON.parse(localStorage.getItem(FOLDED) ?? '{}'))
+  const [folded, setFoldedRaw] = createSignal(prefs.sidebarFolded.get())
   const setFolded = (f: (old: Record<string, boolean>) => Record<string, boolean>) => {
     const next = f(folded())
     setFoldedRaw(next)
-    localStorage.setItem(FOLDED, JSON.stringify(next))
+    prefs.sidebarFolded.set(next)
   }
-  const [swarmsOpen, setSwarmsOpenRaw] = createSignal<Record<string, boolean>>(JSON.parse(localStorage.getItem(SWARMS) ?? '{}'))
+  const [swarmsOpen, setSwarmsOpenRaw] = createSignal(prefs.sidebarSwarms.get())
   const toggleSwarm = (id: string) => {
     const next = { ...swarmsOpen(), [id]: !swarmsOpen()[id] }
     if (!next[id]) delete next[id]
     setSwarmsOpenRaw(next)
-    localStorage.setItem(SWARMS, JSON.stringify(next))
+    prefs.sidebarSwarms.set(next)
   }
   const current = () => {
     const r = route()

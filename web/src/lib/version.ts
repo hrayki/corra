@@ -1,7 +1,6 @@
 import { persistDrafts } from './drafts'
 import { desktop } from './bridge'
-
-const RELOADED = 'corra:reloaded-at'
+import { prefs } from './prefs'
 
 const own = (() => {
   const assets = [...document.querySelectorAll('script[src], link[href]')]
@@ -11,11 +10,8 @@ const own = (() => {
 })()
 
 export function reloadForUpdate(): boolean {
-  try {
-    const last = Number(sessionStorage.getItem(RELOADED) ?? 0)
-    if (Date.now() - last < 30_000) return false
-    sessionStorage.setItem(RELOADED, String(Date.now()))
-  } catch {}
+  if (Date.now() - prefs.reloadedAt.get() < 30_000) return false
+  prefs.reloadedAt.set(Date.now())
   persistDrafts()
   location.reload()
   return true

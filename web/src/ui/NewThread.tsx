@@ -31,6 +31,7 @@ import type { Thread } from '../proto/Thread'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
 import { needsYou, toneText } from '../lib/status'
+import { prefs } from '../lib/prefs'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 
@@ -52,7 +53,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
   )
 
   const [pickedMachineId, setPickedMachineId] = createSignal<string | undefined>(props.machine)
-  const [name, setName] = createSignal<string | undefined>(props.project ?? localStorage.getItem('corra_last_project') ?? undefined)
+  const [name, setName] = createSignal<string | undefined>(props.project ?? prefs.lastProject.get())
   createEffect(() => {
     if (props.machine) {
       setPickedMachineId(props.machine)
@@ -105,7 +106,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
         const t = target()
         if (t?.kind === 'machine') {
           const recents = recentMachineFolders(t.machine.id)
-          const saved = localStorage.getItem(`corra_last_folder:${t.machine.id}`)
+          const saved = prefs.lastFolder(t.machine.id).get()
           setFolder(saved || recents[0] || '~')
           setBrowsing(false)
           setBrowsePath('')
@@ -130,7 +131,9 @@ export function NewThread(props: { project?: string; machine?: string }) {
     return t?.kind === 'machine' ? recentMachineFolders(t.machine.id).slice(0, 5) : []
   })
 
-  const [agent, setAgentRaw] = createSignal<AgentKind>((localStorage.getItem('corra_last_agent') as AgentKind | null) ?? 'claude')
+  const [chosen, setAgentRaw] = createSignal<AgentKind>()
+  const lastAgent = prefs.lastAgent.get()
+  const agent = (): AgentKind => chosen() ?? state.harnesses.find((h) => h.kind === lastAgent)?.kind ?? 'claude'
   const agents = createMemo(() => offers(state.harnesses, machine()))
   const offered = () => agents().find((o) => o.harness.kind === agent()) ?? agents()[0]
   const [picked, setPicked] = createSignal<AgentSettings>({})
@@ -157,13 +160,13 @@ export function NewThread(props: { project?: string; machine?: string }) {
     setError('')
     setBusy(true)
     try {
-      localStorage.setItem('corra_last_agent', agent())
+      prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
       const pendingFiles = input.files()
       const createOpts = (initialInput: InputPart[]): AppCall => {
         if (t.kind === 'machine') {
           const cwd = folder().trim() || '~'
-          localStorage.setItem(`corra_last_folder:${t.machine.id}`, cwd)
+          prefs.lastFolder(t.machine.id).set(cwd)
           return {
             op: 'create_thread',
             machine: t.machine.id,
@@ -173,7 +176,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
             input: initialInput,
           }
         }
-        localStorage.setItem('corra_last_project', t.project.name)
+        prefs.lastProject.set(t.project.name)
         const useFresh = !t.laptop && fresh()
         return {
           op: 'create_thread',

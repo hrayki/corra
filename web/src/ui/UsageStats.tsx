@@ -12,8 +12,8 @@ import type { ThreadUsage } from '../proto/ThreadUsage'
 import { AgentIcon } from './bits'
 import { Card, Section, Segmented } from './settings/shared'
 import { href } from '../lib/route'
+import { prefs } from '../lib/prefs'
 
-const RANGE_KEY = 'corra:usage-range'
 const SHOWN_THREADS = 12
 
 export function usageReport(range: UsageRange, thread?: string): Promise<UsageReport> {
@@ -29,11 +29,14 @@ export const finishedTurns = () =>
 type View = { kind: 'offline' } | { kind: 'loading' } | { kind: 'failed'; error: string } | { kind: 'ready'; report: UsageReport }
 
 export function UsageStats() {
-  const saved = localStorage.getItem(RANGE_KEY)
-  const [range, setRangeRaw] = createSignal<UsageRange>(RANGES.some((r) => r.value === saved) ? (saved as UsageRange) : '7d')
+  const savedRange = prefs.usageRange(
+    RANGES.map((r) => r.value),
+    '7d',
+  )
+  const [range, setRangeRaw] = createSignal<UsageRange>(savedRange.get())
   const setRange = (r: UsageRange) => {
     setRangeRaw(r)
-    localStorage.setItem(RANGE_KEY, r)
+    savedRange.set(r)
   }
   const ask = createMemo(() => (state.conn === 'open' ? { range: range(), turns: finishedTurns() } : null))
   const [data] = createResource(ask, (a) => usageReport(a.range))
