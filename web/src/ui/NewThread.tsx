@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Show, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import Cloud from 'lucide-solid/icons/cloud'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
@@ -95,18 +95,23 @@ export function NewThread(props: { project?: string; machine?: string }) {
   const [folder, setFolder] = createSignal('~')
   const [browsing, setBrowsing] = createSignal(false)
   const [browsePath, setBrowsePath] = createSignal('')
-  createEffect(() => {
-    const t = target()
-    if (t?.kind === 'machine') {
-      const recents = recentMachineFolders(t.machine.id)
-      const saved = localStorage.getItem(`corra_last_folder:${t.machine.id}`)
-      setFolder(saved || recents[0] || '~')
-      setBrowsing(false)
-      setBrowsePath('')
-    } else {
-      setBrowsing(false)
-    }
-  })
+  createEffect(
+    on(
+      () => target()?.key,
+      () => {
+        const t = target()
+        if (t?.kind === 'machine') {
+          const recents = recentMachineFolders(t.machine.id)
+          const saved = localStorage.getItem(`corra_last_folder:${t.machine.id}`)
+          setFolder(saved || recents[0] || '~')
+          setBrowsing(false)
+          setBrowsePath('')
+        } else {
+          setBrowsing(false)
+        }
+      },
+    ),
+  )
 
   const [dirList] = createResource(
     () => {
