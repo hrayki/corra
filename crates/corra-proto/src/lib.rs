@@ -428,28 +428,24 @@ pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub repos: Vec<Repo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub default_machine: Option<MachineId>,
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub kind: Option<String>,
     pub size: String,
     pub settings: AgentSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub setup: Option<String>,
-    #[serde(default)]
     pub env: Vec<String>,
-    #[serde(default)]
     pub allow_main: bool,
-    #[serde(default)]
     pub trusted: bool,
-    #[serde(default)]
     pub personal: bool,
     pub created_at: i64,
 }
@@ -460,7 +456,7 @@ pub struct Project {
 pub struct SetupLog {
     pub ok: bool,
     pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub setup: Option<String>,
     pub log: String,
@@ -523,33 +519,28 @@ pub struct Machine {
     pub id: MachineId,
     pub name: String,
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub kind: Option<String>,
     pub status: MachineStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub project: Option<ProjectId>,
     pub size: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub info: Option<MachineInfo>,
     pub created_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub last_seen: Option<i64>,
-    #[serde(default)]
     pub update_pending: bool,
-    #[serde(default)]
     pub sleeping: bool,
-    #[serde(default)]
     pub ephemeral: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub expires_at: Option<i64>,
-    #[serde(default)]
     pub use_hub_claude: bool,
-    #[serde(default)]
     pub apply_kit: bool,
 }
 
@@ -615,35 +606,33 @@ pub struct Thread {
     pub project: ProjectId,
     pub title: String,
     pub agent: AgentKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub machine: Option<MachineId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub session_id: Option<String>,
     pub cwd: String,
     pub settings: AgentSettings,
     pub status: ThreadStatus,
     pub last_seq: i64,
-    #[serde(default)]
     pub last_reply_seq: i64,
-    #[serde(default)]
     pub seen_seq: i64,
     pub created_at: i64,
     pub updated_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub pinned_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub settled_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hidden_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub started_by: Option<ThreadId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub worker: Option<SwarmWorker>,
 }
@@ -683,13 +672,12 @@ pub struct SwarmWorker {
     pub swarm: String,
     pub role: String,
     pub workspace: Workspace,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub worktree: Option<String>,
-    #[serde(default)]
     pub finished: bool,
 }
 
@@ -700,26 +688,23 @@ pub struct StartSpec {
     pub thread: ThreadId,
     pub agent: AgentKind,
     pub cwd: String,
-    #[serde(default)]
     pub extra_dirs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub resume_session: Option<String>,
     pub settings: AgentSettings,
     pub next_seq: i64,
-    #[serde(default)]
     pub tools: Vec<ToolDef>,
-    #[serde(default)]
     pub repos: Vec<Repo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_env: Vec<(String, String)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_of: Option<ForkSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub context: Option<String>,
 }
@@ -731,7 +716,7 @@ pub struct StartSpec {
 pub enum GithubSignIn {
     Off,
     SignedOut {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         error: Option<String>,
     },
@@ -794,7 +779,6 @@ pub struct CredentialInfo {
     pub label: String,
     pub hint: String,
     pub set: bool,
-    #[serde(default)]
     pub optional: bool,
 }
 
@@ -813,11 +797,11 @@ pub struct KindInfo {
     pub name: String,
     pub label: String,
     pub about: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub limits: Option<SizeLimits>,
     pub sleeps: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub max_hours: Option<u32>,
 }
@@ -833,10 +817,9 @@ pub struct ProviderInfo {
     pub credentials: Vec<CredentialInfo>,
     pub kinds: Vec<KindInfo>,
     pub connected: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub keys_url: Option<String>,
-    #[serde(default)]
     pub sleep_keeps_machine: bool,
 }
 
@@ -869,11 +852,11 @@ pub struct ToolInfo {
     pub label: String,
     pub about: String,
     pub needs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub host: Option<String>,
     pub ready: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub missing: Option<String>,
 }
@@ -884,32 +867,30 @@ pub struct ToolInfo {
 pub struct HubVersion {
     pub version: String,
     pub managed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub latest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub update: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub changes: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub checked_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub check_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub previous: Option<String>,
-    #[serde(default)]
     pub trial: bool,
-    #[serde(default)]
     pub previous_too_old: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub failed: Option<HubFailure>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub launcher_error: Option<String>,
 }
@@ -972,7 +953,7 @@ mod tests {
                 .iter()
                 .all(|k| AgentKind::parse(k.as_str()) == Some(*k))
         );
-        let stored: Thread = serde_json::from_str(r#"{"id":"01a223da-7d75-7006-b96f-623a0f665dee","project":"01a223da-7d75-7006-b96f-623a0f665dee","title":"t","agent":"opencode","cwd":"~","settings":{},"status":"idle","last_seq":0,"created_at":0,"updated_at":0}"#).unwrap();
+        let stored: Thread = serde_json::from_str(r#"{"id":"01a223da-7d75-7006-b96f-623a0f665dee","project":"01a223da-7d75-7006-b96f-623a0f665dee","title":"t","agent":"opencode","cwd":"~","settings":{},"status":"idle","last_seq":0,"last_reply_seq":0,"seen_seq":0,"created_at":0,"updated_at":0}"#).unwrap();
         assert_eq!(stored.agent, AgentKind::Opencode);
     }
 }
