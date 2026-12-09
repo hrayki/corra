@@ -849,8 +849,8 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
         <Show when={status() === 'denied'}>
           <span class="shrink-0 text-[11.5px] text-warn">denied</span>
         </Show>
-        <Show when={kids().length > 0}>
-          <span class="shrink-0 text-[11.5px] text-faint">{kids().filter((k) => k.body.type === 'tool_call').length} steps</span>
+        <Show when={kids().filter((k) => k.body.type === 'tool_call').length}>
+          {(n) => <span class="shrink-0 text-[11.5px] text-faint">{n() === 1 ? '1 step' : `${n()} steps`}</span>}
         </Show>
       </button>
       <Show when={open()}>
