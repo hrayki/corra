@@ -162,7 +162,7 @@ pub async fn run(cli: Options) -> Result<()> {
     let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx, &local_push)?;
     let mut runner = Runner {
         sessions: HashMap::new(),
-        ended_while_offline: HashMap::new(),
+        ended_while_offline: ended_before_start(&log),
         stop_waiters: HashMap::new(),
         agent_tx,
         hub_tx,
@@ -205,6 +205,13 @@ pub async fn run(cli: Options) -> Result<()> {
             .await;
         Ok(())
     }
+}
+
+fn ended_before_start(log: &EventLog) -> HashMap<ThreadId, Option<String>> {
+    log.pending()
+        .into_iter()
+        .map(|(thread, _)| (thread, None))
+        .collect()
 }
 
 async fn start_git_proxy(hub: &str, cred: &git_proxy::Token) -> Option<git_proxy::GitProxy> {

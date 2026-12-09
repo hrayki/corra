@@ -34,7 +34,7 @@ fn runner_with(log: EventLog) -> Runner {
     let (local_push, _) = broadcast::channel(16);
     Runner {
         sessions: HashMap::new(),
-        ended_while_offline: HashMap::new(),
+        ended_while_offline: ended_before_start(&log),
         stop_waiters: HashMap::new(),
         agent_tx,
         hub_tx,
@@ -171,6 +171,48 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
     r.log.acked(thread, 2);
     assert!(r.log.unsent().is_empty());
     assert_eq!(r.log.store().events_after(thread, 0).unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.db");
+    let thread = new_id();
+    {
+        let mut r = runner_with(EventLog::at(&path, false).unwrap());
+        let (cmds, _sent) = mpsc::unbounded_channel();
+        r.sessions.insert(thread, closing_session(thread, cmds));
+        let event = Event::Notice {
+            level: NoticeLevel::Info,
+            text: "mid-turn".into(),
+        };
+        r.on_agent(thread, crate::agents::AgentOut::Event(event), None);
+    }
+    let mut r = runner_with(EventLog::at(&path, false).unwrap());
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let welcome = corra_proto::runner::HubMsg::Welcome {
+        machine: new_id(),
+        acks: vec![(thread, 0)],
+        runner: None,
+        git_token: None,
+        managed: false,
+    };
+    r.on_welcome(welcome, &OutTx(tx));
+    let sent: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok().map(|(m, _)| m)).collect();
+    let event = sent
+        .iter()
+        .position(|m| matches!(m, RunnerMsg::Event { thread: t, seq: 1, .. } if *t == thread));
+    let ended = sent.iter().position(
+        |m| matches!(m, RunnerMsg::ThreadEnded { thread: t, error: None } if *t == thread),
+    );
+    assert!(
+        event.is_some(),
+        "the event from before the restart goes again"
+    );
+    assert!(
+        ended > event,
+        "the hub must hear the thread ended, after its events, or it stays running"
+    );
 }
 
 #[tokio::test]

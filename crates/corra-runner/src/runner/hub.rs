@@ -235,7 +235,7 @@ impl Runner {
         }
     }
 
-    fn on_welcome(&mut self, msg: HubMsg, out: &OutTx) {
+    pub(super) fn on_welcome(&mut self, msg: HubMsg, out: &OutTx) {
         let HubMsg::Welcome {
             machine,
             acks,
