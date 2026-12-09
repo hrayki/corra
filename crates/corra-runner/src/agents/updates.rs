@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::Digest;
 use tokio::io::AsyncWriteExt;
 
-use super::harness::Harness;
+use super::Harness;
 
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 const AGY_MANIFESTS: &str =

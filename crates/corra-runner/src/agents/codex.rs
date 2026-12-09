@@ -5,9 +5,9 @@ use corra_proto::{AgentKind, NoticeLevel};
 use futures_util::future::BoxFuture;
 use tokio::process::Command;
 
+use super::Harness;
 use super::SessionCtx;
 use super::acp::AcpAgent;
-use super::harness::Harness;
 
 pub struct Codex;
 

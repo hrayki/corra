@@ -6,9 +6,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use super::Harness;
 use super::SessionCtx;
 use super::acp::{AcpAgent, ChildNotice, ChildUpdate};
-use super::harness::Harness;
 
 pub struct Opencode;
 

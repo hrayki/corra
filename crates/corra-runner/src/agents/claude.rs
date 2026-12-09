@@ -7,8 +7,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use super::Harness;
 use super::child::{JsonlChild, with_output};
-use super::harness::Harness;
 use super::mcp::{self, Answer};
 use super::session::{self, Asks, Turns};
 use super::{SessionCmd, SessionCtx};

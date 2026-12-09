@@ -11,9 +11,9 @@ use tokio::sync::mpsc;
 
 use futures_util::future::BoxFuture;
 
+use super::Harness;
 use super::SessionCtx;
 use super::acp::{AcpAgent, Side, Watch, WatchCall};
-use super::harness::Harness;
 
 pub struct Antigravity;
 

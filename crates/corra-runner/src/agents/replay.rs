@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use super::harness::Harness;
+use super::Harness;
 use super::{AgentOut, HubCall, SessionCmd, SessionCtx};
 
 const WAIT: Duration = Duration::from_secs(5);
