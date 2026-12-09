@@ -576,6 +576,18 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn last_seq(&self, thread: ThreadId) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        let id = thread.to_string();
+        let seq = conn.query_row(
+            "SELECT MAX(COALESCE((SELECT last_seq FROM threads WHERE id = ?1), 0),
+                        COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ?1), 0))",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(seq)
+    }
+
     pub fn forget_acked(&self, thread: ThreadId, up_to_seq: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

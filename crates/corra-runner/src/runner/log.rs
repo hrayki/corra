@@ -68,6 +68,16 @@ impl EventLog {
         noted(r, "mark events the hub has");
     }
 
+    pub(super) fn next_seq(&self, thread: ThreadId, offered: i64) -> i64 {
+        match self.store.last_seq(thread) {
+            Ok(last) => offered.max(last + 1),
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't read the thread's last event: {e:#}");
+                offered
+            }
+        }
+    }
+
     pub(super) fn unsent(&self) -> Vec<(ThreadId, i64, i64, Event)> {
         self.store.unsynced_events().unwrap_or_else(|e| {
             tracing::warn!("couldn't read the events the hub doesn't have yet: {e:#}");

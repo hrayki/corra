@@ -187,3 +187,23 @@ async fn the_desktop_keeps_events_the_hub_acked() {
     assert!(r.log.unsent().is_empty());
     assert_eq!(r.log.store().events_after(thread, 0).unwrap().len(), 1);
 }
+
+#[test]
+fn a_session_started_while_the_hub_lacks_some_events_numbers_its_own_after_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = EventLog::at(&dir.path().join("events.db"), false).unwrap();
+    let thread = new_id();
+    assert_eq!(log.next_seq(thread, 3), 3);
+    let event = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "from before the restart".into(),
+    };
+    log.append(thread, 5, now_ms(), &event);
+    assert_eq!(
+        log.next_seq(thread, 3),
+        6,
+        "the hub drops an event whose number it has already seen"
+    );
+    log.acked(thread, 5);
+    assert_eq!(log.next_seq(thread, 6), 6);
+}

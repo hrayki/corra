@@ -21,7 +21,7 @@ fn park_after() -> Duration {
 impl Runner {
     pub(super) fn start(
         &mut self,
-        spec: StartSpec,
+        mut spec: StartSpec,
         input: Option<Vec<InputPart>>,
         out: Option<&OutTx>,
     ) {
@@ -39,6 +39,7 @@ impl Runner {
             }
             return;
         }
+        spec.next_seq = self.log.next_seq(thread, spec.next_seq);
         let cwd = files::expand(&spec.cwd);
         if let Err(e) = std::fs::create_dir_all(&cwd) {
             tracing::warn!("can't create {}: {e}", cwd.display());
