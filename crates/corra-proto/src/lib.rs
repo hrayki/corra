@@ -477,7 +477,6 @@ pub struct UsageWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub resets_at: Option<i64>,
-    #[serde(default)]
     pub blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -490,12 +489,10 @@ pub struct UsageWindow {
 pub struct AgentUsage {
     pub agent: AgentKind,
     pub updated_at: i64,
-    #[serde(default)]
     pub windows: Vec<UsageWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
-    #[serde(default)]
     pub refreshable: bool,
 }
 

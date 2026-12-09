@@ -243,7 +243,7 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
         reading(vec![
             window("five_hour", "5-hour", 60.0, h5),
             window("seven_day", "Weekly", 30.0, d7),
-            window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
+            window("seven_day_overage_included", "Weekly (Fable)", 1.0, d7),
         ]),
     );
     usage::ingest_rate_limit(
@@ -275,7 +275,7 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
 }
 
 #[tokio::test]
-async fn old_fable_windows_merge_and_per_model_windows_leave_after_their_reset() {
+async fn per_model_windows_leave_after_their_reset() {
     let (dir, hub) = test_hub();
     let now = now_ms();
     let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
@@ -284,28 +284,10 @@ async fn old_fable_windows_merge_and_per_model_windows_leave_after_their_reset()
         &reading(vec![
             window("five_hour", "5-hour", 60.0, h5),
             window("seven_day", "Weekly", 30.0, d7),
-            window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
-            window(
-                "seven_day_overage_included",
-                "Weekly (Overage Included)",
-                1.0,
-                d7,
-            ),
+            window("seven_day_overage_included", "Weekly (Fable)", 1.0, d7),
         ]),
     );
-    let fable: Vec<_> = shown(&hub, now)
-        .into_iter()
-        .filter(|w| w.0 != "five_hour" && w.0 != "seven_day")
-        .collect();
-    assert_eq!(
-        fable,
-        [(
-            "seven_day_overage_included".into(),
-            "Weekly (Fable)".into(),
-            Some(1.0)
-        )]
-    );
-
+    assert_eq!(shown(&hub, now).len(), 3);
     assert_eq!(
         shown(&hub, d7 + 1000),
         [

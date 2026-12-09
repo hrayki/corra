@@ -26,18 +26,13 @@ pub enum Event {
         #[cfg_attr(feature = "ts", ts(optional))]
         model: Option<String>,
         cwd: String,
-        #[serde(default)]
         tools: Vec<String>,
-        #[serde(default)]
         slash_commands: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         permission_mode: Option<String>,
-        #[serde(default)]
         models: Vec<crate::Choice>,
-        #[serde(default)]
         efforts: Vec<crate::Choice>,
-        #[serde(default)]
         modes: Vec<crate::Choice>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -186,9 +181,7 @@ pub struct BackgroundWork {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct Subagent {
-    #[serde(default)]
     pub description: String,
-    #[serde(default)]
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -199,7 +192,6 @@ pub struct Subagent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub effort: Option<String>,
-    #[serde(default)]
     pub background: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -234,13 +226,9 @@ impl Subagent {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ModelUsage {
     pub model: String,
-    #[serde(default)]
     pub input_tokens: u64,
-    #[serde(default)]
     pub output_tokens: u64,
-    #[serde(default)]
     pub cache_read_tokens: u64,
-    #[serde(default)]
     pub cache_write_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -295,13 +283,9 @@ pub enum TurnOutcome {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct Usage {
-    #[serde(default)]
     pub input_tokens: u64,
-    #[serde(default)]
     pub output_tokens: u64,
-    #[serde(default)]
     pub cache_read_tokens: u64,
-    #[serde(default)]
     pub cache_write_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -374,7 +358,6 @@ pub enum ItemBody {
         text: String,
     },
     AgentInfo {
-        #[serde(default)]
         background: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -412,7 +395,6 @@ pub enum ItemBody {
     Download {
         path: String,
         name: String,
-        #[serde(default)]
         dir: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -428,7 +410,6 @@ pub enum ItemBody {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ToolOutput {
     pub text: String,
-    #[serde(default)]
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<InputPart>,
@@ -494,9 +475,7 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub header: Option<String>,
-    #[serde(default)]
     pub options: Vec<QuestionOption>,
-    #[serde(default)]
     pub multi_select: bool,
 }
 
@@ -516,7 +495,6 @@ pub struct QuestionOption {
 #[cfg_attr(feature = "ts", ts(export))]
 pub enum RequestResponse {
     Allow {
-        #[serde(default)]
         always: bool,
     },
     Deny {

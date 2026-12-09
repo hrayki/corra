@@ -108,7 +108,6 @@ fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     let mut u = serde_json::from_str::<AgentUsage>(&raw).ok()?;
     u.error = None;
     u.refreshable = false;
-    canonical(&mut u.windows);
     Some(u)
 }
 
@@ -159,23 +158,9 @@ pub fn publish_current(hub: &Hub, agent: AgentKind) {
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
 
-fn canonical(windows: &mut Vec<UsageWindow>) {
-    for w in windows.iter_mut() {
-        if w.key == "seven_day_oi" {
-            w.key = "seven_day_overage_included".into();
-        }
-        if w.key == "seven_day_overage_included" {
-            w.label = window_label(&w.key);
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    windows.retain(|w| seen.insert(w.key.clone()));
-}
-
-pub fn ingest_usage(hub: &Hub, mut incoming: AgentUsage) -> AgentUsage {
+pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let now = now_ms();
     let agent = incoming.agent;
-    canonical(&mut incoming.windows);
     let mut current = load_stored(hub, agent).unwrap_or(AgentUsage {
         agent,
         updated_at: now,
@@ -200,13 +185,12 @@ pub fn ingest_usage(hub: &Hub, mut incoming: AgentUsage) -> AgentUsage {
 }
 
 pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
-    let mut incoming = match agent {
+    let incoming = match agent {
         AgentKind::Claude => parse_claude_rate_limit_event(raw),
         AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => {
             parse_generic_rate_limit(raw)
         }
     };
-    canonical(&mut incoming);
     if incoming.is_empty() {
         return None;
     }

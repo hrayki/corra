@@ -55,7 +55,7 @@ impl<'a> Log<'a> {
             thread: t.id,
             n: 0,
         };
-        log.add(json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus" }));
+        log.add(json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }));
         log
     }
 
@@ -130,7 +130,7 @@ impl<'a> Log<'a> {
     fn done(&mut self, turn: &str) {
         self.add(json!({
             "kind": "turn_completed", "turn": turn, "outcome": "completed",
-            "usage": { "input_tokens": 10, "output_tokens": 20 },
+            "usage": { "input_tokens": 10, "output_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 0 },
         }));
     }
 

@@ -136,6 +136,7 @@ const MIGRATIONS: &[Migration] = &[
     machine_and_project_records,
     hub_settings,
     hub_records,
+    session_lists,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
@@ -829,6 +830,17 @@ DROP TABLE kv;
 
 fn hub_records(tx: &Transaction) -> Result<()> {
     tx.execute_batch(HUB_RECORDS)?;
+    Ok(())
+}
+
+fn session_lists(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE events SET data = json_insert(data, '$.tools', json('[]'), '$.slash_commands', json('[]'), '$.models', json('[]'), '$.efforts', json('[]'), '$.modes', json('[]'))
+         WHERE thread IN (SELECT id FROM threads) AND kind = 'session'
+           AND (json_type(data, '$.tools') IS NULL OR json_type(data, '$.slash_commands') IS NULL
+             OR json_type(data, '$.models') IS NULL OR json_type(data, '$.efforts') IS NULL
+             OR json_type(data, '$.modes') IS NULL);",
+    )?;
     Ok(())
 }
 

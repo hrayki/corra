@@ -1267,3 +1267,50 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
         ["modal new im-new"]
     );
 }
+
+#[tokio::test]
+async fn session_events_saved_before_their_choice_lists_read_with_empty_lists() {
+    let dir = fixture_of("corra-v24.db");
+    let path = dir.path().join("corra.db");
+    let thread: ThreadId = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let (thread, seq): (String, i64) = c
+            .query_row(
+                "SELECT thread, MAX(seq) FROM events WHERE thread = (SELECT id FROM threads WHERE title = 'lead the fixture work')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let old = json!({ "kind": "session", "session_id": "s-old", "cwd": "/w", "tools": ["Bash"], "slash_commands": [] });
+        c.execute(
+            "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?1, ?2, 1764000000000, 'session', ?3)",
+            rusqlite::params![thread, seq + 1, old.to_string()],
+        )
+        .unwrap();
+        thread.parse().unwrap()
+    };
+    let hub = migrate(dir.path());
+    let read: Vec<_> = hub
+        .db
+        .events_after(thread, 0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| {
+            if let Event::Session {
+                session_id,
+                tools,
+                models,
+                efforts,
+                modes,
+                ..
+            } = e.event
+                && session_id == "s-old"
+            {
+                Some((tools, models.len(), efforts.len(), modes.len()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(read, [(vec!["Bash".to_string()], 0, 0, 0)]);
+}

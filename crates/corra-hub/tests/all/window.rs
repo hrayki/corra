@@ -36,7 +36,9 @@ fn thread(hub: &HubRef, turns: usize) -> ThreadId {
     };
     hub.db.insert_thread(&t).unwrap();
     let add = |e: Value| hub.append(t.id, None, 1, ev(e)).unwrap();
-    add(json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus" }));
+    add(
+        json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }),
+    );
     for i in 1..=turns {
         let turn = format!("t{i}");
         add(
