@@ -49,7 +49,7 @@ impl Provider for FakeCloud {
         let hub_arc = self.hub.lock().unwrap().clone().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         hub.attach_runner(id, tx, Default::default());
-        let _ = hub.db().set_machine_status(id, MachineStatus::Connected);
+        let _ = hub.db().move_machine(id, MachineStatus::Connected);
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 if let HubMsg::Request { id: req_id, .. } = msg {
@@ -187,9 +187,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
 
     hub.detach_runner(m1);
     hub.db().set_machine_sleep_ref(m1, Some("snap-m1")).unwrap();
-    hub.db()
-        .set_machine_status(m1, MachineStatus::Asleep)
-        .unwrap();
+    hub.db().move_machine(m1, MachineStatus::Asleep).unwrap();
     let woken_id = hub
         .providers()
         .ensure_ephemeral(&hub, &p, m1)

@@ -648,7 +648,9 @@ impl Providers {
             }),
         );
         hub.db().set_machine_starting(m.id, now_ms())?;
-        hub.db().set_machine_status(m.id, MachineStatus::Creating)?;
+        if !hub.db().move_machine(m.id, MachineStatus::Creating)? {
+            bail!("the machine was removed before it started");
+        }
         hub.publish_machine(m.id);
         let req = CreateRequest {
             name: m.name.clone(),
@@ -664,7 +666,7 @@ impl Providers {
         let r = match started {
             Ok(r) => r,
             Err(e) => {
-                hub.db().set_machine_status(
+                hub.db().move_machine(
                     m.id,
                     if woke {
                         MachineStatus::Asleep
@@ -686,7 +688,7 @@ impl Providers {
             }
         });
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
-            hub.db().set_machine_status(m.id, MachineStatus::Failed)?;
+            hub.db().move_machine(m.id, MachineStatus::Failed)?;
             hub.publish_machine(m.id);
             provider.destroy_unstarted(hub, &r).await;
             bail!(failure);

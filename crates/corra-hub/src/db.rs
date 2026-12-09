@@ -87,6 +87,21 @@ pub(crate) fn opt_uuid(s: Option<String>) -> Option<uuid::Uuid> {
     s.and_then(|s| s.parse().ok())
 }
 
+pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
+    use MachineStatus::{Asleep, Connected, Creating, Destroyed, Destroying, Failed, Offline};
+    match to {
+        Creating => &[Creating, Asleep, Offline, Failed],
+        Connected => &[Creating, Connected, Offline, Asleep, Failed],
+        Offline => &[Connected],
+        Asleep => &[Creating, Connected, Offline, Asleep],
+        Failed => &[Creating],
+        Destroying => &[Creating, Connected, Offline, Asleep, Failed, Destroying],
+        Destroyed => &[
+            Creating, Connected, Offline, Asleep, Failed, Destroying, Destroyed,
+        ],
+    }
+}
+
 pub struct NewMachine {
     pub name: String,
     pub provider: String,
@@ -438,27 +453,23 @@ impl Db {
         })
     }
 
-    pub fn set_machine_status(&self, id: MachineId, status: MachineStatus) -> Result<()> {
+    pub fn move_machine(&self, id: MachineId, to: MachineStatus) -> Result<bool> {
+        let from = machine_states_before(to)
+            .iter()
+            .map(|s| format!("'{}'", s.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let starting = if to == MachineStatus::Connected {
+            ", starting_since = NULL"
+        } else {
+            ""
+        };
         self.with(|c| {
             c.execute(
-                "UPDATE machines SET status = ?2, last_seen = ?3 WHERE id = ?1",
-                params![id.to_string(), status.as_str(), now_ms()],
-            )
-            .map(|_| ())
-        })
-    }
-
-    pub fn set_machine_connected(&self, id: MachineId) -> Result<bool> {
-        self.with(|c| {
-            c.execute(
-                "UPDATE machines SET status = ?2, last_seen = ?3, starting_since = NULL WHERE id = ?1 AND status NOT IN (?4, ?5)",
-                params![
-                    id.to_string(),
-                    MachineStatus::Connected.as_str(),
-                    now_ms(),
-                    MachineStatus::Destroyed.as_str(),
-                    MachineStatus::Destroying.as_str()
-                ],
+                &format!(
+                    "UPDATE machines SET status = ?2, last_seen = ?3{starting} WHERE id = ?1 AND status IN ({from})"
+                ),
+                params![id.to_string(), to.as_str(), now_ms()],
             )
             .map(|n| n == 1)
         })

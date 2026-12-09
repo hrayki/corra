@@ -136,3 +136,39 @@ async fn two_runners_with_one_token_never_both_connect() {
     assert_eq!(connected, 1);
     assert!(hub.runner_connected(m.id));
 }
+
+#[test]
+fn a_machine_moves_only_along_its_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = corra_hub::db::Db::open(&dir.path().join("corra.db")).unwrap();
+    let m = db
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "cloud".into(),
+            provider: "modal".into(),
+            project: None,
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: None,
+            status: MachineStatus::Creating,
+            kind: None,
+        })
+        .unwrap();
+    let status = || db.machine(m.id).unwrap().unwrap().status;
+    assert!(!db.move_machine(m.id, MachineStatus::Offline).unwrap());
+    assert!(db.move_machine(m.id, MachineStatus::Connected).unwrap());
+    assert!(db.move_machine(m.id, MachineStatus::Offline).unwrap());
+    assert!(db.move_machine(m.id, MachineStatus::Asleep).unwrap());
+    assert!(!db.move_machine(m.id, MachineStatus::Failed).unwrap());
+    assert!(db.move_machine(m.id, MachineStatus::Destroying).unwrap());
+    assert!(db.move_machine(m.id, MachineStatus::Destroyed).unwrap());
+    for late in [
+        MachineStatus::Asleep,
+        MachineStatus::Offline,
+        MachineStatus::Connected,
+        MachineStatus::Creating,
+        MachineStatus::Destroying,
+    ] {
+        assert!(!db.move_machine(m.id, late).unwrap(), "{late:?}");
+        assert_eq!(status(), MachineStatus::Destroyed);
+    }
+}

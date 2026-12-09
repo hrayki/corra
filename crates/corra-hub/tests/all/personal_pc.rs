@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
     hub.db()
-        .set_machine_status(machine, MachineStatus::Connected)
+        .move_machine(machine, MachineStatus::Connected)
         .unwrap();
     hub.attach_runner(machine, tx, HashSet::new());
     rx

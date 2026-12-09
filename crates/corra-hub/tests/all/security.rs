@@ -153,7 +153,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
 
     // Destroying the machine invalidates cg_ tokens
     hub.db()
-        .set_machine_status(m.id, MachineStatus::Destroyed)
+        .move_machine(m.id, MachineStatus::Destroyed)
         .unwrap();
     assert!(hub.verify_git_token(&rotated_git).unwrap().is_none());
 }

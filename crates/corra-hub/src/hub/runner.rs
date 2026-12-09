@@ -987,7 +987,7 @@ impl Hub {
         threads: Vec<RunningThread>,
         waiting: Vec<WaitingCall>,
     ) -> Result<()> {
-        if !self.db.set_machine_connected(machine)? {
+        if !self.db.move_machine(machine, MachineStatus::Connected)? {
             bail!("the machine was removed");
         }
         self.db.set_machine_info(machine, &info)?;
@@ -1059,20 +1059,19 @@ impl Hub {
 
     pub fn runner_gone(&self, machine: MachineId, conn_id: u64) {
         self.release_runner(machine, conn_id);
-        if self.runner_connected(machine) {
-            return;
+        match self.offline_if_gone(machine) {
+            Ok(true) => self.publish_machine(machine),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}"),
         }
-        let offline = match self.db.machine(machine) {
-            Ok(Some(m)) if m.status == MachineStatus::Connected => {
-                self.db.set_machine_status(machine, MachineStatus::Offline)
-            }
-            Ok(_) => Ok(()),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = offline {
-            tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}");
+    }
+
+    pub fn offline_if_gone(&self, machine: MachineId) -> Result<bool> {
+        let runners = self.runners.lock().unwrap();
+        if runners.get(&machine).is_some_and(RunnerConn::open) {
+            return Ok(false);
         }
-        self.publish_machine(machine);
+        self.db.move_machine(machine, MachineStatus::Offline)
     }
 
     pub fn from_runner(
