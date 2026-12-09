@@ -1002,6 +1002,7 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
 async fn machine_and_project_records_move_into_their_rows() {
     let dir = fixture_of("corra-v21.db");
     let path = dir.path().join("corra.db");
+    let busy = new_id();
     let (laptop, sleeper, project, lead) = {
         let c = rusqlite::Connection::open(&path).unwrap();
         let id = |sql: &str| -> uuid::Uuid {
@@ -1010,6 +1011,11 @@ async fn machine_and_project_records_move_into_their_rows() {
                 .parse()
                 .unwrap()
         };
+        c.execute(
+            "INSERT INTO machines (id, name, provider, status, size, token_hash, provider_ref, created_at, last_seen) VALUES (?1, 'busy', 'modal', 'offline', '4x8', 'fixture-token-hash-busy', 'sb-busy', 1764000000000, 1764000009000)",
+            [busy.to_string()],
+        )
+        .unwrap();
         let laptop = id("SELECT id FROM machines WHERE name = 'laptop'");
         let sleeper = id("SELECT id FROM machines WHERE name = 'sleeper'");
         let project = id("SELECT id FROM projects WHERE name = 'fixture'");
@@ -1030,6 +1036,7 @@ async fn machine_and_project_records_move_into_their_rows() {
                 json!({ "thread": lead, "expires_at": 4_102_444_800_000_i64 }).to_string(),
             ),
             (format!("awake_since:{sleeper}"), "1764000000000".into()),
+            (format!("awake_since:{busy}"), "1764000005000".into()),
             (format!("starting_since:{sleeper}"), "1764000000000".into()),
             (format!("personal_project:{laptop}"), project.to_string()),
             (
@@ -1062,6 +1069,11 @@ async fn machine_and_project_records_move_into_their_rows() {
         (since.starting, since.awake),
         (None, None),
         "an asleep machine is neither starting nor awake"
+    );
+    assert_eq!(
+        hub.db.machine_since(busy).unwrap().awake,
+        Some(1_764_000_005_000),
+        "a machine the old hub marked offline as it stopped stays awake since it woke"
     );
     assert!(hub.db.project(project).unwrap().unwrap().personal);
     assert_eq!(hub.ensure_personal_project(laptop).unwrap().id, project);

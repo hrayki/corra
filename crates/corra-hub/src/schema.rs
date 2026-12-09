@@ -645,7 +645,7 @@ INSERT INTO new_machines (id, name, provider, status, project, size, info, token
     token_hash, provider_ref, created_at, last_seen, install_id, sleep_ref, kind
   FROM machines;
 UPDATE new_machines SET
-  awake_since = CASE WHEN status = 'connected'
+  awake_since = CASE WHEN status NOT IN ('asleep', 'destroyed')
     THEN (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'awake_since:' || new_machines.id) END,
   starting_since = CASE WHEN status IN ('creating', 'failed')
     THEN (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'starting_since:' || new_machines.id) END,
