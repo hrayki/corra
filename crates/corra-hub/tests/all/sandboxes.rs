@@ -911,7 +911,7 @@ async fn e2b_reaches_its_api_and_sandboxes_on_a_saved_domain() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("e2b.api_key", "e2b_key")]);
     let save = |value: &str| {
-        corra_hub::ws::exec_call(
+        corra_hub::calls::exec_call(
             &hub,
             corra_proto::app::AppCall::SetSecret {
                 name: "e2b.domain".into(),

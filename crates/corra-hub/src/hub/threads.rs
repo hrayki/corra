@@ -147,14 +147,8 @@ impl Hub {
             return;
         };
         tokio::spawn(async move {
-            let call = corra_proto::app::AppCall::Send {
-                thread: follower,
-                input: vec![InputPart::Text { text }],
-                settings: None,
-                queue: false,
-                client_id: None,
-            };
-            if let Err(e) = crate::ws::exec_call(&hub, call).await {
+            let input = vec![InputPart::Text { text }];
+            if let Err(e) = hub.send(follower, input, None, false).await {
                 tracing::warn!(%thread, %follower, "couldn't tell the follower: {e:#}");
             }
         });
@@ -940,6 +934,41 @@ impl Hub {
         crate::kit::prepare(self, &p, machine).await?;
         if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
             c.prepared.insert(project);
+        }
+        Ok(())
+    }
+
+    pub fn change_thread(self: &Arc<Self>, thread: ThreadId, c: super::ThreadChange) -> Result<()> {
+        let mut t = self
+            .db
+            .thread(thread)?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let now = now_ms();
+        if let Some(title) = c.title {
+            t.title = title;
+        }
+        if let Some(p) = c.pinned {
+            t.pinned_at = p.then_some(now);
+        }
+        if let Some(s) = c.settled {
+            t.settled_at = s.then_some(now);
+        }
+        if let Some(h) = c.hidden {
+            t.hidden_at = h.then_some(now);
+            if h {
+                crate::reminders::clear_thread(self, thread);
+            }
+        }
+        self.db.update_thread(&t)?;
+        self.publish_thread(&t);
+        if c.settled == Some(true) || c.hidden == Some(true) {
+            let hub = self.clone();
+            tokio::spawn(async move {
+                crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
+            });
+        }
+        if let Some(s) = c.settings {
+            self.update_settings(thread, s)?;
         }
         Ok(())
     }

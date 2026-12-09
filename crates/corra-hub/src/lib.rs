@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod calls;
 pub mod context;
 pub mod db;
 pub mod downloads;

@@ -90,6 +90,43 @@ impl Hub {
         Ok(p)
     }
 
+    pub fn change_project(
+        self: &Arc<Self>,
+        project: ProjectId,
+        c: super::ProjectChange,
+    ) -> Result<Project> {
+        let mut p = self
+            .db
+            .project(project)?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        if let Some(r) = c.repos {
+            p.repos = r;
+        }
+        if let Some(s) = c.setup {
+            p.setup = Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(e) = c.env {
+            p.env = self.resolve_env(&e, false)?;
+        }
+        if let Some(a) = c.allow_main {
+            p.allow_main = a;
+        }
+        if let Some(t) = c.trusted {
+            p.trusted = t;
+        }
+        if let Some(m) = c.default_machine {
+            p.default_machine = Some(m);
+        }
+        if let Some(s) = c.settings {
+            p.settings = s;
+        }
+        self.place_project(&mut p, c.provider, c.kind, c.size)?;
+        self.db.update_project(&p)?;
+        crate::lifecycle::retire_moved(self, p.id);
+        self.publish_project(&p);
+        Ok(p)
+    }
+
     pub fn place_project(
         &self,
         p: &mut Project,

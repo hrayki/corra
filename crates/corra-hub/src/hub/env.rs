@@ -7,6 +7,14 @@ use crate::db::Readable;
 
 const SECRET: &str = "env.";
 
+pub fn is_credential(name: &str) -> bool {
+    !(name.starts_with(SECRET)
+        || name.starts_with("machine_token.")
+        || name.starts_with("push.")
+        || name == crate::github_auth::SECRET
+        || name == "key-check")
+}
+
 struct Meta {
     label: String,
     var: String,
@@ -46,6 +54,50 @@ impl Hub {
     pub fn env_var_of(&self, key: &str) -> String {
         self.env_meta(key)
             .map_or_else(|| key.to_string(), |m| m.var)
+    }
+
+    pub fn set_credential(&self, name: &str, value: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty()
+            || !is_credential(name)
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        {
+            bail!("a credential name may use letters, digits, '.', '_' and '-'");
+        }
+        self.providers.check_credential(name, value)?;
+        self.secrets.set(name, value.trim())?;
+        self.credential_changed(name);
+        Ok(())
+    }
+
+    pub fn delete_credential(&self, name: &str) -> Result<()> {
+        if !is_credential(name) {
+            bail!("there's no credential called {name}");
+        }
+        self.secrets.delete(name)?;
+        self.credential_changed(name);
+        Ok(())
+    }
+
+    pub fn credential_names(&self) -> Result<Vec<String>> {
+        Ok(self
+            .secrets
+            .names()?
+            .into_iter()
+            .filter(|n| is_credential(n))
+            .collect())
+    }
+
+    fn credential_changed(&self, name: &str) {
+        if name == "claude.token" {
+            self.usage.reset(AgentKind::Claude);
+            crate::usage::publish_current(self, AgentKind::Claude);
+        }
+        if name == crate::exa::SECRET_NAME {
+            self.exa.invalidate();
+        }
     }
 
     pub fn env_secrets(&self) -> Result<Vec<EnvSecret>> {

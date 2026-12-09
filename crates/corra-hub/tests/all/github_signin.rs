@@ -181,7 +181,7 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         secrets,
         dir.path().to_path_buf(),
     );
-    *hub.github_api.lock().unwrap() = format!("http://{addr}");
+    hub.set_github_api(format!("http://{addr}"));
     *hub.github_auth.web.lock().unwrap() = format!("http://{addr}");
     *hub.github_auth.client_id.lock().unwrap() = Some("test-client".into());
     (dir, hub, fake)
@@ -224,7 +224,7 @@ async fn device_flow_waits_slows_down_then_stores_every_token_field() {
     let mut apps = hub.apps.subscribe();
     let before = now_ms();
 
-    let started = corra_hub::ws::exec_call(&hub, AppCall::GithubSignIn)
+    let started = corra_hub::calls::exec_call(&hub, AppCall::GithubSignIn)
         .await
         .unwrap();
     assert_eq!(
@@ -278,7 +278,7 @@ async fn device_flow_waits_slows_down_then_stores_every_token_field() {
         assert!(!p.contains_key("client_secret"));
     }
     assert_eq!(github_auth::current(&hub).as_deref(), Some("ghu_1"));
-    let listed = corra_hub::ws::exec_call(&hub, AppCall::ListSecrets)
+    let listed = corra_hub::calls::exec_call(&hub, AppCall::ListSecrets)
         .await
         .unwrap();
     assert!(
@@ -295,7 +295,7 @@ async fn a_denied_sign_in_shows_why_and_stores_nothing() {
     let (_dir, hub, fake) = rig().await;
     fake.lock().unwrap().pending_answers = vec![json!({ "error": "access_denied" })];
     let mut apps = hub.apps.subscribe();
-    corra_hub::ws::exec_call(&hub, AppCall::GithubSignIn)
+    corra_hub::calls::exec_call(&hub, AppCall::GithubSignIn)
         .await
         .unwrap();
     loop {

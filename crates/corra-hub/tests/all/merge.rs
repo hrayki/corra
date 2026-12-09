@@ -68,7 +68,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
     })
     .unwrap();
     let hub = built.state.hub.clone();
-    *hub.github_api.lock().unwrap() = format!("http://{addr}");
+    hub.set_github_api(format!("http://{addr}"));
     hub.secrets.set("github.token", "fake").unwrap();
     let p = hub
         .create_project(corra_hub::hub::NewProject {

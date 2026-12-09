@@ -238,15 +238,11 @@ pub async fn run(
         "swarm.send" => {
             let w = find(hub, coordinator, &args::required(input, "worker")?)?;
             let message = args::required(input, "message")?;
-            crate::ws::exec_call(
-                hub,
-                corra_proto::app::AppCall::Send {
-                    thread: w.thread,
-                    input: vec![InputPart::Text { text: message }],
-                    settings: None,
-                    queue: input["queue"].as_bool().unwrap_or(false),
-                    client_id: None,
-                },
+            hub.send(
+                w.thread,
+                vec![InputPart::Text { text: message }],
+                None,
+                input["queue"].as_bool().unwrap_or(false),
             )
             .await?;
             Ok(json!({ "sent_to": w.info.role, "thread": w.thread }))
@@ -659,18 +655,13 @@ async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<V
     }
     hub.db.finish_swarm(&swarm, now_ms())?;
     for w in &workers {
-        crate::ws::exec_call(
-            hub,
-            corra_proto::app::AppCall::UpdateThread {
-                thread: w.thread,
-                title: None,
-                pinned: None,
+        hub.change_thread(
+            w.thread,
+            crate::hub::ThreadChange {
                 settled: Some(true),
-                hidden: None,
-                settings: None,
+                ..Default::default()
             },
-        )
-        .await?;
+        )?;
     }
     Ok(json!({
         "finished": true,

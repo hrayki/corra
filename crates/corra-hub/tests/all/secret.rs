@@ -145,7 +145,7 @@ async fn declining_or_an_old_apps_allow_gives_the_agent_nothing() {
 
 #[tokio::test]
 async fn hub_internal_keys_are_out_of_reach_of_credential_calls() {
-    use corra_hub::ws::exec_call;
+    use corra_hub::calls::exec_call;
     use corra_proto::app::AppCall;
     let dir = tempfile::tempdir().unwrap();
     let (hub, _) = setup(dir.path());

@@ -23,7 +23,7 @@ impl UsageTracker {
         self.checked.lock().unwrap().remove(&agent);
     }
 
-    fn claim(&self, agent: AgentKind, now: i64, gap: i64) -> bool {
+    pub(crate) fn claim(&self, agent: AgentKind, now: i64, gap: i64) -> bool {
         let mut checked = self.checked.lock().unwrap();
         if checked.get(&agent).is_some_and(|at| now - at < gap) {
             return false;
@@ -71,7 +71,7 @@ pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
     } else {
         ON_OPEN_MS
     };
-    if !hub.usage.claim(AgentKind::Antigravity, now_ms(), gap) {
+    if !hub.claim_usage_check(AgentKind::Antigravity, now_ms(), gap) {
         return;
     }
     let hub = hub.clone();

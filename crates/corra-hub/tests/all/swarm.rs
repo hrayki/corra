@@ -728,7 +728,7 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
     lead.hidden_at = Some(now_ms());
     s.hub.db.update_thread(&lead).unwrap();
     let mut apps = s.hub.apps.subscribe();
-    corra_hub::ws::exec_call(
+    corra_hub::calls::exec_call(
         &s.hub,
         corra_proto::app::AppCall::DeleteThread {
             thread: s.coordinator.id,
@@ -902,7 +902,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
         )
         .unwrap();
 
-    corra_hub::ws::exec_call(
+    corra_hub::calls::exec_call(
         &s.hub,
         corra_proto::app::AppCall::DeleteProject {
             project: s.coordinator.project,

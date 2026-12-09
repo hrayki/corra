@@ -242,7 +242,7 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
         hub.db.update_thread(&t).unwrap();
     };
     let said = |call: AppCall| async {
-        corra_hub::ws::exec_call(&hub, call)
+        corra_hub::calls::exec_call(&hub, call)
             .await
             .unwrap_err()
             .to_string()

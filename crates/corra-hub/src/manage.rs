@@ -1,10 +1,8 @@
 use anyhow::{Result, anyhow, bail};
-use corra_proto::app::AppCall;
 use corra_proto::*;
 use serde_json::{Value, json};
 
 use crate::hub::HubRef;
-use crate::ws::exec_call;
 
 pub fn agent_names() -> Vec<&'static str> {
     AgentKind::ALL.iter().map(AgentKind::as_str).collect()
@@ -429,18 +427,13 @@ pub async fn settle_thread(
     if settled && hub.follower(t.id) == Some(caller.id) {
         hub.set_follower(t.id, None);
     }
-    exec_call(
-        hub,
-        AppCall::UpdateThread {
-            thread: t.id,
-            title: None,
-            pinned: None,
+    hub.change_thread(
+        t.id,
+        crate::hub::ThreadChange {
             settled: Some(settled),
-            hidden: None,
-            settings: None,
+            ..Default::default()
         },
-    )
-    .await?;
+    )?;
     Ok(json!({ "thread": t.id, "title": t.title, "settled": settled }))
 }
 
@@ -456,17 +449,8 @@ pub async fn send_thread(
     if t.id == caller.id {
         bail!("that's this thread");
     }
-    exec_call(
-        hub,
-        AppCall::Send {
-            thread: t.id,
-            input: vec![InputPart::Text { text: message }],
-            settings: None,
-            queue,
-            client_id: None,
-        },
-    )
-    .await?;
+    hub.send(t.id, vec![InputPart::Text { text: message }], None, queue)
+        .await?;
     Ok(json!({ "sent_to": t.title }))
 }
 
@@ -485,15 +469,14 @@ pub async fn stop_thread(
             .unwrap()
             .insert(t.id, std::time::Instant::now());
     }
-    let unsent = match exec_call(hub, AppCall::Interrupt { thread: t.id }).await {
-        Ok(v) => v["unsent"].clone(),
+    let unsent = match hub.interrupt(t.id) {
+        Ok(unsent) => unsent,
         Err(e) => {
             hub.quiet_stops.lock().unwrap().remove(&t.id);
             return Err(e);
         }
     };
-    let texts: Vec<String> = serde_json::from_value::<Vec<Queued>>(unsent)
-        .unwrap_or_default()
+    let texts: Vec<String> = unsent
         .iter()
         .map(|q| crate::hub::input_text(&q.input))
         .collect();
@@ -560,31 +543,27 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             let follow = input["follow"].as_bool().unwrap_or(true);
             let fresh = input["fresh"].as_bool().unwrap_or(false);
             let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
-            let v = exec_call(
-                hub,
-                AppCall::CreateThread {
-                    project: Some(p.id),
-                    agent: target_agent,
-                    machine: if fresh { None } else { machine },
-                    cwd: None,
+            let t = hub
+                .create_thread_full(
+                    Some(p.id),
+                    target_agent,
+                    if fresh { None } else { machine },
+                    crate::hub::Cwd::Project,
                     settings,
-                    input: vec![InputPart::Text {
+                    vec![InputPart::Text {
                         text: text(&input, "prompt")?,
                     }],
-                    fresh: fresh.then_some(true),
+                    fresh,
                     max_hours,
-                },
-            )
-            .await?;
-            if let Some(id) = v["id"].as_str().and_then(|s| s.parse::<ThreadId>().ok()) {
-                hub.mark_started_by(id, caller.id);
-                if follow {
-                    hub.set_follower(id, Some(caller.id));
-                }
+                )
+                .await?;
+            hub.mark_started_by(t.id, caller.id);
+            if follow {
+                hub.set_follower(t.id, Some(caller.id));
             }
             Ok(json!({
-                "thread": v["id"],
-                "title": v["title"],
+                "thread": t.id,
+                "title": t.title,
                 "agent": target_agent,
                 "following": follow,
                 "fresh": fresh,
@@ -689,29 +668,16 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             .collect::<Vec<_>>())),
         "machines.destroy" => {
             let m = find_machine(hub, &text(&input, "machine")?)?;
-            exec_call(hub, AppCall::DestroyMachine { machine: m.id }).await?;
+            crate::lifecycle::delete_machine(hub, m.id).await?;
             Ok(json!({ "destroyed": m.name }))
         }
-        "credentials.list" => exec_call(hub, AppCall::ListSecrets).await,
+        "credentials.list" => Ok(json!(hub.credential_names()?)),
         "credentials.set" => {
-            exec_call(
-                hub,
-                AppCall::SetSecret {
-                    name: text(&input, "name")?,
-                    value: text(&input, "value")?,
-                },
-            )
-            .await?;
+            hub.set_credential(&text(&input, "name")?, &text(&input, "value")?)?;
             Ok(json!({ "saved": input["name"] }))
         }
         "credentials.remove" => {
-            exec_call(
-                hub,
-                AppCall::DeleteSecret {
-                    name: text(&input, "name")?,
-                },
-            )
-            .await?;
+            hub.delete_credential(&text(&input, "name")?)?;
             Ok(json!({ "removed": input["name"] }))
         }
         _ => bail!("unknown tool {action}"),

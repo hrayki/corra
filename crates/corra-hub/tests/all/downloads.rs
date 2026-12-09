@@ -80,7 +80,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
         },
     );
 
-    let prepared = corra_hub::ws::exec_call(
+    let prepared = corra_hub::calls::exec_call(
         &hub,
         AppCall::PrepareDownload {
             thread: thread.id,

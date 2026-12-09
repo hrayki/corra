@@ -153,7 +153,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     let live = hub.live_status(thread.id).unwrap();
     assert_eq!(live["reminders"].as_array().unwrap().len(), 2);
 
-    corra_hub::ws::exec_call(
+    corra_hub::calls::exec_call(
         &hub,
         AppCall::CancelReminder {
             thread: thread.id,
@@ -341,7 +341,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
 
     let r2 =
         corra_hub::reminders::schedule(&hub, thread.id, now + 120_000, "dropped", now).unwrap();
-    corra_hub::ws::exec_call(
+    corra_hub::calls::exec_call(
         &hub,
         AppCall::UpdateThread {
             thread: thread.id,

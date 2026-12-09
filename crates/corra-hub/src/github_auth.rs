@@ -501,7 +501,7 @@ async fn poll(
                 if let Err(e) = saved {
                     return fail(format!("Couldn't save the sign-in: {e:#}"));
                 }
-                hub.kit_cache.lock().unwrap().take();
+                hub.forget_kit();
                 set_flow(&hub, generation, Flow::Idle { error: None });
                 return publish(&hub);
             }
@@ -512,7 +512,7 @@ async fn poll(
 async fn login(hub: &Hub, token: &str) -> Result<String> {
     let v: Value = hub
         .http
-        .get(format!("{}/user", hub.github_api.lock().unwrap()))
+        .get(format!("{}/user", hub.github_api()))
         .bearer_auth(token)
         .header("user-agent", "corra")
         .header("accept", "application/vnd.github+json")

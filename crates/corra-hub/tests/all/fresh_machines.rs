@@ -203,7 +203,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     assert_eq!(woken_id, m1);
     assert!(fake.woken.lock().unwrap().contains(&m1));
 
-    corra_hub::ws::exec_call(
+    corra_hub::calls::exec_call(
         &hub,
         AppCall::UpdateThread {
             thread: t1.id,

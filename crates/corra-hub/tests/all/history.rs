@@ -306,7 +306,7 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_agent_and_thread_start_
         }
     }
 
-    let detail = corra_hub::ws::exec_call(
+    let detail = corra_hub::calls::exec_call(
         &hub,
         corra_proto::app::AppCall::EventDetail {
             thread: t.id,

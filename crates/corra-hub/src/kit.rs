@@ -48,12 +48,29 @@ fn entry_header(src: &tar::Header, size: u64) -> tar::Header {
     h
 }
 
+#[derive(Default)]
+pub struct KitCache(std::sync::Mutex<Option<(Instant, Arc<Kit>)>>);
+
+impl KitCache {
+    pub(crate) fn get(&self) -> Option<(Instant, Arc<Kit>)> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub(crate) fn keep(&self, kit: Arc<Kit>) {
+        *self.0.lock().unwrap() = Some((Instant::now(), kit));
+    }
+
+    pub fn forget(&self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
 pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
     let Some(repo) = hub.settings().setup_repo else {
         return Ok(None);
     };
     let repo = repo.trim_end_matches(".git").to_string();
-    let cached = hub.kit_cache.lock().unwrap().clone();
+    let cached = hub.cached_kit();
     if let Some((at, k)) = &cached
         && k.repo == repo
         && at.elapsed() < Duration::from_secs(60)
@@ -83,7 +100,7 @@ pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
         && k.repo == repo
         && k.version == version
     {
-        *hub.kit_cache.lock().unwrap() = Some((Instant::now(), k.clone()));
+        hub.keep_kit(k.clone());
         return Ok(Some(k));
     }
     let tarball = gh(format!(
@@ -101,7 +118,7 @@ pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
         tar,
         setups,
     });
-    *hub.kit_cache.lock().unwrap() = Some((Instant::now(), kit.clone()));
+    hub.keep_kit(kit.clone());
     Ok(Some(kit))
 }
 

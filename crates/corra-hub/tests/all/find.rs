@@ -147,7 +147,7 @@ impl<'a> Log<'a> {
 }
 
 async fn find(hub: &HubRef, thread: ThreadId, query: &str) -> Found {
-    let v = corra_hub::ws::exec_call(
+    let v = corra_hub::calls::exec_call(
         hub,
         AppCall::Find {
             thread,
@@ -208,7 +208,7 @@ async fn find_searches_the_whole_thread_and_earlier_loads_down_to_a_match() {
 
     let mut have = window.events.clone();
     let before = window.from_seq;
-    let v = corra_hub::ws::exec_call(
+    let v = corra_hub::calls::exec_call(
         &hub,
         AppCall::Earlier {
             thread: log.thread,
@@ -247,7 +247,7 @@ async fn find_searches_the_whole_thread_and_earlier_loads_down_to_a_match() {
         .count();
     assert_eq!(starts, 28, "it should load down to the turn of the match");
 
-    let v = corra_hub::ws::exec_call(
+    let v = corra_hub::calls::exec_call(
         &hub,
         AppCall::Earlier {
             thread: log.thread,
@@ -396,7 +396,7 @@ async fn earlier_loads_down_to_the_turn_a_late_message_joined() {
         "matches should come in the order the thread shows them"
     );
     assert!(f.hits[0].seq > window.from_seq);
-    let v = corra_hub::ws::exec_call(
+    let v = corra_hub::calls::exec_call(
         &hub,
         AppCall::Earlier {
             thread: log.thread,

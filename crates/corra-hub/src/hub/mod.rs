@@ -99,13 +99,13 @@ pub struct Hub {
     pub delivering: Mutex<HashMap<ThreadId, usize>>,
     pub presence: Mutex<HashMap<u64, Instant>>,
     pub devices: Mutex<HashMap<u64, crate::notify::Device>>,
-    pub github_api: Mutex<String>,
+    github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
     pub exa_url: Mutex<String>,
     pub exa: crate::exa::ExaCache,
-    pub usage: crate::usage::UsageTracker,
-    pub pr_cache: Mutex<HashMap<(String, String), (Instant, Value)>>,
-    pub kit_cache: Mutex<Option<(Instant, Arc<crate::kit::Kit>)>>,
+    usage: crate::usage::UsageTracker,
+    pr_cache: crate::github::PrCache,
+    kit_cache: crate::kit::KitCache,
     pub project_stages: Mutex<HashMap<ProjectId, String>>,
     pub downloads: crate::downloads::Downloads,
     pub uploads: crate::uploads::Uploads,
@@ -163,6 +163,29 @@ pub struct NewProject {
     pub trusted: bool,
 }
 
+#[derive(Default)]
+pub struct ThreadChange {
+    pub title: Option<String>,
+    pub pinned: Option<bool>,
+    pub settled: Option<bool>,
+    pub hidden: Option<bool>,
+    pub settings: Option<AgentSettings>,
+}
+
+#[derive(Default)]
+pub struct ProjectChange {
+    pub repos: Option<Vec<Repo>>,
+    pub default_machine: Option<MachineId>,
+    pub provider: Option<String>,
+    pub kind: Option<String>,
+    pub size: Option<String>,
+    pub settings: Option<AgentSettings>,
+    pub setup: Option<String>,
+    pub env: Option<Vec<String>>,
+    pub allow_main: Option<bool>,
+    pub trusted: Option<bool>,
+}
+
 pub struct History {
     pub events: Vec<StoredEvent>,
     pub from_seq: i64,
@@ -193,8 +216,8 @@ impl Hub {
             ),
             exa: crate::exa::ExaCache::default(),
             usage: crate::usage::UsageTracker::default(),
-            pr_cache: Mutex::new(HashMap::new()),
-            kit_cache: Mutex::new(None),
+            pr_cache: crate::github::PrCache::default(),
+            kit_cache: crate::kit::KitCache::default(),
             project_stages: Mutex::new(HashMap::new()),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),
@@ -405,6 +428,86 @@ impl Hub {
     pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
             .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_kit)
+    }
+
+    pub fn github_api(&self) -> String {
+        self.github_api.lock().unwrap().clone()
+    }
+
+    pub fn set_github_api(&self, url: impl Into<String>) {
+        *self.github_api.lock().unwrap() = url.into();
+    }
+
+    pub(crate) fn claim_usage_check(&self, agent: AgentKind, now: i64, gap: i64) -> bool {
+        self.usage.claim(agent, now, gap)
+    }
+
+    pub(crate) fn cached_pr(&self, key: &(String, String)) -> Option<Value> {
+        self.pr_cache.fresh(key)
+    }
+
+    pub(crate) fn keep_pr(&self, key: (String, String), pr: Value) {
+        self.pr_cache.keep(key, pr);
+    }
+
+    pub(crate) fn cached_kit(&self) -> Option<(Instant, Arc<crate::kit::Kit>)> {
+        self.kit_cache.get()
+    }
+
+    pub(crate) fn keep_kit(&self, kit: Arc<crate::kit::Kit>) {
+        self.kit_cache.keep(kit);
+    }
+
+    pub(crate) fn forget_kit(&self) {
+        self.kit_cache.forget();
+    }
+
+    pub fn change_machine(
+        &self,
+        machine: MachineId,
+        name: Option<&str>,
+        use_hub_claude: Option<bool>,
+        apply_kit: Option<bool>,
+    ) -> Result<()> {
+        let m = self
+            .db
+            .machine(machine)?
+            .ok_or_else(|| anyhow::anyhow!("no such machine"))?;
+        if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            self.db.set_machine_name(machine, n)?;
+        }
+        let paired = self
+            .providers
+            .get(&m.provider)
+            .is_some_and(|p| !p.creates_machines());
+        if (use_hub_claude.is_some() || apply_kit.is_some()) && paired {
+            let mut prefs = self.machine_prefs(machine);
+            let kit_changed = apply_kit.is_some_and(|v| v != prefs.apply_kit);
+            if let Some(v) = use_hub_claude {
+                prefs.use_hub_claude = v;
+            }
+            if let Some(v) = apply_kit {
+                prefs.apply_kit = v;
+            }
+            self.set_machine_prefs(machine, prefs)?;
+            if kit_changed && let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
+                c.prepared.clear();
+            }
+        }
+        self.publish_machine(machine);
+        Ok(())
+    }
+
+    pub fn pairing_command(&self, name: Option<String>) -> Value {
+        let (code, expires_in) = self.create_machine_pairing_code(name);
+        let hub_url = self.providers.hub_url.trim_end_matches('/').to_string();
+        let command = format!("corra-runner pair --hub {hub_url} --code {code}");
+        serde_json::json!({
+            "code": code,
+            "expires_in": expires_in,
+            "hub_url": hub_url,
+            "command": command,
+        })
     }
 
     pub fn create_machine_pairing_code(&self, name: Option<String>) -> (String, u64) {

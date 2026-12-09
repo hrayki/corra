@@ -739,6 +739,36 @@ impl Hub {
         sent
     }
 
+    pub async fn open_term(&self, thread: ThreadId, cols: u16, rows: u16) -> Result<String> {
+        let (t, m) = self.machine_for_thread(thread).await?;
+        self.compact_woke.lock().unwrap().remove(&m);
+        let term = format!("t{}", new_id().simple());
+        self.terms.lock().unwrap().insert(term.clone(), (thread, m));
+        let opened = self
+            .runner_request(
+                m,
+                RunnerRequest::TermOpen {
+                    term: term.clone(),
+                    cwd: t.cwd,
+                    cols,
+                    rows,
+                },
+            )
+            .await;
+        if let Err(e) = opened {
+            self.terms.lock().unwrap().remove(&term);
+            return Err(e);
+        }
+        Ok(term)
+    }
+
+    pub fn term_machine(&self, thread: ThreadId, term: &str) -> Result<MachineId> {
+        match self.terms.lock().unwrap().get(term) {
+            Some((t, m)) if *t == thread => Ok(*m),
+            _ => Err(anyhow!("that terminal has closed")),
+        }
+    }
+
     pub fn makes_machine(&self, machine: MachineId) -> bool {
         self.db
             .machine(machine)

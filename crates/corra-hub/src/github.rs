@@ -21,7 +21,7 @@ impl<'a> Api<'a> {
         if path.starts_with("https://") || path.starts_with("http://") {
             path.to_string()
         } else {
-            format!("{}{path}", self.hub.github_api.lock().unwrap())
+            format!("{}{path}", self.hub.github_api())
         }
     }
 
@@ -92,10 +92,37 @@ impl<'a> Api<'a> {
 
 pub struct Gh<'a> {
     api: Api<'a>,
-    pub repo: String,
+    repo: String,
+}
+
+#[derive(Default)]
+pub struct PrCache(
+    std::sync::Mutex<std::collections::HashMap<(String, String), (std::time::Instant, Value)>>,
+);
+
+impl PrCache {
+    pub(crate) fn fresh(&self, key: &(String, String)) -> Option<Value> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < PR_CACHE_TTL)
+            .map(|(_, v)| v.clone())
+    }
+
+    pub(crate) fn keep(&self, key: (String, String), v: Value) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(key, (std::time::Instant::now(), v));
+    }
 }
 
 impl<'a> Gh<'a> {
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
     pub async fn new(hub: &'a Hub, project: &Project, input: &Value) -> Result<Self> {
         let repo = pick_repo(project, input)?;
         Ok(Gh {
@@ -257,7 +284,7 @@ pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Re
         .as_str()
         .ok_or_else(|| anyhow!("GitHub didn't say which commit pull request #{n} is at"))?;
     Ok(json!({
-        "repo": gh.repo,
+        "repo": gh.repo(),
         "number": n,
         "title": pr["title"],
         "head": pr["head"]["ref"],
@@ -589,13 +616,11 @@ pub async fn branch_pr(
     let Ok(gh) = Gh::new(hub, project, &input).await else {
         return Ok(Value::Null);
     };
-    let cache_key = (gh.repo.clone(), branch.to_string());
-    if let Some((at, cached)) = hub.pr_cache.lock().unwrap().get(&cache_key)
-        && at.elapsed() < PR_CACHE_TTL
-    {
-        return Ok(cached.clone());
+    let cache_key = (gh.repo().to_string(), branch.to_string());
+    if let Some(cached) = hub.cached_pr(&cache_key) {
+        return Ok(cached);
     }
-    let Some((owner, _)) = gh.repo.split_once('/') else {
+    let Some((owner, _)) = gh.repo().split_once('/') else {
         return Ok(Value::Null);
     };
     let query = format!(
@@ -613,7 +638,7 @@ pub async fn branch_pr(
                     checks_summary(&gh, sha).await.unwrap_or(Value::Null)
                 };
                 json!({
-                    "repo": gh.repo,
+                    "repo": gh.repo(),
                     "number": p["number"],
                     "title": p["title"],
                     "url": p["html_url"],
@@ -629,10 +654,7 @@ pub async fn branch_pr(
         }
         Err(_) => Value::Null,
     };
-    hub.pr_cache
-        .lock()
-        .unwrap()
-        .insert(cache_key, (std::time::Instant::now(), result.clone()));
+    hub.keep_pr(cache_key, result.clone());
     Ok(result)
 }
 

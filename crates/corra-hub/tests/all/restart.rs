@@ -240,7 +240,7 @@ async fn serve(rig: &Rig) -> (String, HubRef) {
     })
     .unwrap();
     let hub = built.state.hub.clone();
-    *hub.github_api.lock().unwrap() = rig.github.clone();
+    hub.set_github_api(rig.github.clone());
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use corra_hub::calls::exec_call;
 use corra_hub::hub::{HubRef, NewProject, RunnerConn};
-use corra_hub::ws::exec_call;
 use corra_proto::app::AppCall;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
