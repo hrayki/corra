@@ -79,3 +79,97 @@ fn turns_cut_off_by_a_runner_restart_are_closed_at_startup() {
     assert!(store.settle_interrupted().unwrap().is_empty());
     assert_eq!(store.get_thread(cut).unwrap().unwrap().last_seq, 5);
 }
+
+#[test]
+fn a_store_from_before_versions_keeps_its_threads_and_gets_canonical_tool_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("local.db");
+    let id = new_id();
+    {
+        let store = LocalStore::open(&path).unwrap();
+        store
+            .upsert_thread(&thread(id, ThreadStatus::Idle))
+            .unwrap();
+        let call = |name: &str| Event::ItemCompleted {
+            turn: "t1".into(),
+            item: Item {
+                id: format!("i-{name}"),
+                parent: None,
+                body: ItemBody::ToolCall {
+                    name: name.into(),
+                    input: serde_json::json!({ "description": "Count files" }),
+                    output: None,
+                    status: ToolStatus::Completed,
+                    subagent: None,
+                },
+            },
+        };
+        store
+            .append_event(id, 1, 1, &call("mcp__corra__threads_list"))
+            .unwrap();
+        store
+            .append_event(id, 2, 2, &call("Run mcp_corra_github_checks"))
+            .unwrap();
+        store.append_event(id, 3, 3, &call("Bash")).unwrap();
+        store.append_event(id, 5, 5, &call("Agent")).unwrap();
+        store
+            .append_event(
+                id,
+                4,
+                4,
+                &Event::Request {
+                    id: "r1".into(),
+                    turn: "t1".into(),
+                    request: AgentRequest::ToolApproval {
+                        tool: "mcp__browser__browser_click".into(),
+                        input: serde_json::json!({}),
+                        reason: None,
+                        tool_call: None,
+                    },
+                },
+            )
+            .unwrap();
+    }
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.pragma_update(None, "user_version", 0).unwrap();
+    drop(c);
+
+    let store = LocalStore::open(&path).unwrap();
+    assert_eq!(store.get_thread(id).unwrap().unwrap().title, "Offline work");
+    let names: Vec<String> = store
+        .events_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            if let Event::ItemCompleted {
+                item:
+                    Item {
+                        body: ItemBody::ToolCall { name, subagent, .. },
+                        ..
+                    },
+                ..
+            } = e.event
+            {
+                subagent.map_or(name.clone(), |s| format!("{name}: {}", s.description))
+            } else if let Event::Request {
+                request: AgentRequest::ToolApproval { tool, .. },
+                ..
+            } = e.event
+            {
+                tool
+            } else {
+                panic!("{:?}", e.event)
+            }
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "corra.threads_list",
+            "corra.github_checks",
+            "Bash",
+            "browser.browser_click",
+            "Agent: Count files"
+        ]
+    );
+}

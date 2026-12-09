@@ -136,7 +136,7 @@ CREATE INDEX usage_turns_by_thread ON usage_turns(thread, ts);
 
 const FIRST_VERSION: i64 = 18;
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[];
+const MIGRATIONS: &[Migration] = &[upgrade_tool_calls];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -203,6 +203,74 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", at)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
+    let acp = |kind: &str| match kind {
+        "execute" => Some("Bash"),
+        "read" => Some("Read"),
+        "edit" => Some("Edit"),
+        "delete" => Some("Delete"),
+        "move" => Some("Move"),
+        "search" => Some("Grep"),
+        "fetch" => Some("WebFetch"),
+        "think" => Some("Think"),
+        "switch_mode" => Some("SwitchMode"),
+        _ => None,
+    };
+    let renamed = |name: &str, input: &serde_json::Value| {
+        let to = match name.strip_prefix("acp:") {
+            Some(kind) => acp(kind).map_or_else(
+                || {
+                    input["title"]
+                        .as_str()
+                        .filter(|t| !t.trim().is_empty())
+                        .map_or_else(|| "Tool".to_string(), canonical_tool_name)
+                },
+                str::to_string,
+            ),
+            None => canonical_tool_name(name),
+        };
+        (to != name).then_some(to)
+    };
+    let rows: Vec<(String, i64, String)> = tx
+        .prepare(
+            "SELECT thread, seq, data FROM events
+             WHERE (kind IN ('item_started', 'item_completed') AND json_extract(data, '$.item.type') = 'tool_call')
+                OR (kind = 'request' AND json_extract(data, '$.request.type') = 'tool_approval')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut update = tx.prepare(
+        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2",
+    )?;
+    let mut add_subagent = tx.prepare(
+        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2",
+    )?;
+    for (thread, seq, data) in rows {
+        let v: serde_json::Value = serde_json::from_str(&data)
+            .with_context(|| format!("reading event {seq} of thread {thread}"))?;
+        let (path, name, input) = match v["item"]["name"].as_str() {
+            Some(name) => ("$.item.name", name, &v["item"]["input"]),
+            None => (
+                "$.request.tool",
+                v["request"]["tool"].as_str().unwrap_or_default(),
+                &v["request"]["input"],
+            ),
+        };
+        let to = renamed(name, input);
+        if let Some(to) = &to {
+            update.execute(params![thread, seq, path, to])?;
+        }
+        if v["item"]["type"] == "tool_call"
+            && v["item"]["subagent"].is_null()
+            && let Some(sub) = Subagent::of_agent_call(to.as_deref().unwrap_or(name), input)
+        {
+            add_subagent.execute(params![thread, seq, json(&sub)])?;
+        }
+    }
+    tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
     Ok(())
 }
 

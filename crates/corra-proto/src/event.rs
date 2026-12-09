@@ -212,6 +212,29 @@ pub struct Subagent {
     pub session: Option<String>,
 }
 
+impl Subagent {
+    pub fn of_agent_call(name: &str, input: &Value) -> Option<Self> {
+        if name != "Agent" && name != "Task" {
+            return None;
+        }
+        let s = |k: &str| {
+            input[k]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        };
+        Some(Subagent {
+            description: s("description").unwrap_or_else(|| "Agent".into()),
+            prompt: s("prompt").unwrap_or_default(),
+            kind: s("subagent_type"),
+            model: s("model"),
+            effort: s("effort"),
+            background: input["run_in_background"] == true,
+            session: None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ModelUsage {

@@ -2174,8 +2174,7 @@ fn tool_name(kind: &str, call: &Value) -> String {
         _ => call["title"]
             .as_str()
             .filter(|t| !t.is_empty())
-            .unwrap_or("Tool")
-            .to_string(),
+            .map_or_else(|| "Tool".into(), canonical_tool_name),
     }
 }
 

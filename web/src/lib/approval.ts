@@ -1,4 +1,4 @@
-import { canonicalToolName, mcpParts } from './toolnames.ts'
+import { mcpParts } from './toolnames.ts'
 
 function asObject(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
@@ -8,12 +8,7 @@ function nonEmptyString(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
-export function canonicalApprovalTool(rawTool: string): string {
-  return canonicalToolName(rawTool)
-}
-
-export function approvalHeading(rawTool: string, input: unknown): string {
-  const tool = canonicalApprovalTool(rawTool)
+export function approvalHeading(tool: string, input: unknown): string {
   const obj = asObject(input)
   const title = nonEmptyString(obj.title)
   switch (tool) {

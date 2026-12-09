@@ -293,8 +293,23 @@ fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
         anchor: None,
         resets_at: None,
     };
+    let listed = Event::ItemCompleted {
+        turn: "t1".into(),
+        item: Item {
+            id: "call-1".into(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: "corra.threads_list".into(),
+                input: json!({ "project": "fixture" }),
+                output: None,
+                status: ToolStatus::Completed,
+                subagent: None,
+            },
+        },
+    };
     for (i, (thread, event)) in [
         (lead.id, started("t1", "split the fixture work")),
+        (lead.id, listed),
         (lead.id, notice),
         (lead.id, completed),
         (worker.id, started("w1", "build it")),
@@ -538,4 +553,124 @@ async fn the_wrong_master_key_is_caught_at_start() {
     )
     .unwrap();
     assert!(open(dir.path()).is_err());
+}
+
+#[tokio::test]
+async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
+    let dir = fixture_of("corra-v18.db");
+    let path = dir.path().join("corra.db");
+    let stored = [
+        ("acp:read", json!({})),
+        ("acp:execute", json!({ "command": "ls" })),
+        (
+            "acp:other",
+            json!({ "title": "Run mcp_corra_projects_list" }),
+        ),
+        ("acp:other", json!({ "title": "Fetch the page" })),
+        ("acp:other", json!({})),
+        ("mcp__browser__browser_click", json!({})),
+        ("Run mcp_corra_github_checks", json!({})),
+        ("Bash", json!({ "command": "ls" })),
+        ("corra.threads_list", json!({})),
+        (
+            "Agent",
+            json!({ "description": "Count files", "prompt": "Count them.", "run_in_background": true }),
+        ),
+    ];
+    let thread = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let (tid, last): (String, i64) = c
+            .query_row(
+                "SELECT id, last_seq FROM threads WHERE title = 'lead the fixture work'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let mut seq = last;
+        let mut put = |data: serde_json::Value| {
+            seq += 1;
+            c.execute(
+                "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    tid,
+                    seq,
+                    1_764_000_010_000 + seq,
+                    data["kind"].as_str().unwrap(),
+                    data.to_string()
+                ],
+            )
+            .unwrap();
+        };
+        for (i, (name, input)) in stored.iter().enumerate() {
+            put(json!({
+                "kind": "item_completed",
+                "turn": "t1",
+                "item": { "id": format!("call-{i}"), "type": "tool_call", "name": name, "input": input, "status": "completed" }
+            }));
+        }
+        put(json!({
+            "kind": "request",
+            "id": "ask-old",
+            "turn": "t1",
+            "request": { "type": "tool_approval", "tool": "acp:execute", "input": { "command": "rm -rf target" } }
+        }));
+        c.execute(
+            "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
+            rusqlite::params![tid, seq],
+        )
+        .unwrap();
+        c.execute("INSERT INTO kv(key, value) VALUES ('usage', '{}')", [])
+            .unwrap();
+        tid.parse::<ThreadId>().unwrap()
+    };
+
+    let hub = open(dir.path()).unwrap();
+    assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
+    let mut names = vec![];
+    let mut subagents = vec![];
+    for e in hub.db.events_after(thread, 0, 1000).unwrap() {
+        if let Event::ItemCompleted {
+            item:
+                Item {
+                    body: ItemBody::ToolCall { name, subagent, .. },
+                    ..
+                },
+            ..
+        } = e.event
+        {
+            names.push(name);
+            subagents.extend(subagent);
+        } else if let Event::Request {
+            request: AgentRequest::ToolApproval { tool, input, .. },
+            ..
+        } = e.event
+        {
+            assert_eq!(input["command"], "rm -rf target");
+            names.push(format!("approval {tool}"));
+        }
+    }
+    assert_eq!(
+        names,
+        [
+            "Read",
+            "Bash",
+            "corra.projects_list",
+            "Fetch the page",
+            "Tool",
+            "browser.browser_click",
+            "corra.github_checks",
+            "Bash",
+            "corra.threads_list",
+            "Agent",
+            "approval Bash"
+        ]
+    );
+    assert_eq!(
+        subagents
+            .iter()
+            .map(|s| (s.description.as_str(), s.prompt.as_str(), s.background))
+            .collect::<Vec<_>>(),
+        [("Count files", "Count them.", true)]
+    );
+    assert_eq!(hub.db.kv_get("usage").unwrap(), None);
 }

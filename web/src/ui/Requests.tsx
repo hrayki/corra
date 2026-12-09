@@ -7,7 +7,7 @@ import type { RequestView } from '../lib/timeline'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './bits'
-import { ToolDetail, canonicalToolName, toolSummary } from './tools'
+import { ToolDetail, toolSummary } from './tools'
 import { Markdown } from './Markdown'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
@@ -148,7 +148,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
           <Match when={req().type === 'tool_approval' && req()}>
             {(r) => {
               const x = r() as Extract<RequestView['request'], { type: 'tool_approval' }>
-              const tool = canonicalToolName(x.tool)
+              const tool = x.tool
               const s = toolSummary(x.tool, x.input, undefined, props.cwd)
               const heading = approvalHeading(x.tool, x.input)
               const body = approvalBody(x.input, s, heading)

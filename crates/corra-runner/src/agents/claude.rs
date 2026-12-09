@@ -1732,32 +1732,11 @@ fn model_usage(v: &Value) -> Vec<ModelUsage> {
 fn tool_body(name: &str, input: Value, output: Option<ToolOutput>, status: ToolStatus) -> ItemBody {
     ItemBody::ToolCall {
         name: canonical_tool_name(name),
-        subagent: subagent_of(name, &input).map(Box::new),
+        subagent: Subagent::of_agent_call(name, &input).map(Box::new),
         input,
         output,
         status,
     }
-}
-
-fn subagent_of(name: &str, input: &Value) -> Option<Subagent> {
-    if name != "Agent" && name != "Task" {
-        return None;
-    }
-    let s = |k: &str| {
-        input[k]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .map(String::from)
-    };
-    Some(Subagent {
-        description: s("description").unwrap_or_else(|| "Agent".into()),
-        prompt: s("prompt").unwrap_or_default(),
-        kind: s("subagent_type"),
-        model: s("model"),
-        effort: s("effort"),
-        background: input["run_in_background"] == true,
-        session: None,
-    })
 }
 
 fn parse_todos(input: &Value) -> Option<Vec<Todo>> {

@@ -4,7 +4,7 @@ import type { JsonValue } from '../proto/serde_json/JsonValue'
 import { shortPath } from '../lib/format'
 import { Picture } from './bits'
 import { highlightCode, langOfPath } from '../lib/markdown'
-import { canonicalToolName, mcpParts } from '../lib/toolnames'
+import { mcpParts } from '../lib/toolnames'
 
 export type Summary = { verb: string; detail: string; full?: string; plain?: boolean }
 
@@ -19,10 +19,7 @@ function partialField(json: string | undefined, key: string): string | undefined
   }
 }
 
-export { canonicalToolName }
-
-export function toolSummary(rawName: string, input: JsonValue | null | undefined, live?: string, cwd?: string): Summary {
-  const name = canonicalToolName(rawName)
+export function toolSummary(name: string, input: JsonValue | null | undefined, live?: string, cwd?: string): Summary {
   const i = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, any>
   const f = (k: string) => i[k] ?? partialField(live, k)
   const path = (k: string) => shortPath(f(k) ?? f('path') ?? f('title'), cwd)
@@ -152,7 +149,7 @@ export function toolSummary(rawName: string, input: JsonValue | null | undefined
 }
 
 export function ToolDetail(props: { name: string; input: JsonValue | null | undefined; output?: ToolOutput | null }) {
-  const name = () => canonicalToolName(props.name)
+  const name = () => props.name
   const i = () => (props.input && typeof props.input === 'object' ? props.input : {}) as Record<string, any>
   const out = () => props.output?.text ?? ''
   const hasDiff = () =>
