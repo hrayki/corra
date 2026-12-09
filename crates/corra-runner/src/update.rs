@@ -54,9 +54,12 @@ async fn fetch_verified(
     }
     let sums = get_optional(&client, &format!("{base}/dist/runner/sums"), token).await?;
     let sig = get_optional(&client, &format!("{base}/dist/runner/sig"), token).await?;
-    let signed = match &sums {
-        Some(sums) => policy.verify(sums, sig.as_deref(), &[("corra-runner", &bytes)]),
-        None => policy.verify(b"", sig.as_deref(), &[]),
+    let signed = match (&sums, &sig) {
+        (Some(sums), _) => policy.verify(sums, sig.as_deref(), &[("corra-runner", &bytes)]),
+        (None, Some(_)) => Err(anyhow::anyhow!(
+            "the hub sent a signature without the SHA256SUMS it signs"
+        )),
+        (None, None) => policy.verify(b"", None, &[]),
     }
     .context("the hub's runner update didn't check out")?;
     if signed {
@@ -212,6 +215,19 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("isn't signed"), "{err:#}");
+
+        {
+            let mut st = state.lock().unwrap();
+            st.sig =
+                Some(corra_sign::sign(b"", &keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64).unwrap());
+        }
+        let err = fetch_verified(&hub, "tok", &hash, &adopt, &marker)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("without the SHA256SUMS"),
+            "{err:#}"
+        );
 
         let mut bad_sig = sig.clone();
         let mid = bad_sig.len() / 2;
