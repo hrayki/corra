@@ -677,3 +677,59 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
     );
     assert_eq!(hub.db.kv_get("usage").unwrap(), None);
 }
+
+#[tokio::test]
+async fn sign_ins_stored_before_their_method_keep_their_names() {
+    let dir = fixture_of("corra-v19.db");
+    let old = [
+        json!({ "kind": "browser", "name": "Chrome on Linux" }),
+        json!({ "kind": "browser", "name": "Safari on Mac OS" }),
+        json!({ "kind": "browser", "name": "a browser on unknown system" }),
+        json!({ "kind": "device", "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple" }),
+        json!({ "kind": "device", "name": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML" }),
+        json!({ "kind": "device", "name": "pixel" }),
+    ];
+    {
+        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        for (i, mut v) in old.into_iter().enumerate() {
+            v["created"] = json!(1_764_000_000_000_i64 + i as i64);
+            v["expires"] = json!(4_102_444_800_000_i64);
+            c.execute(
+                "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+                rusqlite::params![
+                    format!("session:{}", "a".repeat(63) + &i.to_string()),
+                    v.to_string()
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let hub = migrate(dir.path());
+    let listed = corra_hub::auth::list_sessions(&hub, None).unwrap();
+    let mut seen: Vec<(String, String, Option<String>)> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["method"].as_str().unwrap().to_string(),
+                s["title"].as_str().unwrap().to_string(),
+                s["form"].as_str().map(String::from),
+            )
+        })
+        .collect();
+    seen.sort();
+    let want =
+        |m: &str, t: &str, f: Option<&str>| (m.to_string(), t.to_string(), f.map(String::from));
+    assert_eq!(
+        seen,
+        [
+            want("cli", "pixel", None),
+            want("key", "A browser", None),
+            want("key", "Chrome on Linux", Some("desktop")),
+            want("key", "Safari on macOS", Some("desktop")),
+            want("pair", "Android", Some("phone")),
+            want("pair", "iPhone", Some("phone")),
+        ]
+    );
+}

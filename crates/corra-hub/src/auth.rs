@@ -322,53 +322,24 @@ pub struct SessionLook {
 
 pub fn describe_session(v: &Value) -> SessionLook {
     let s = |k: &str| v[k].as_str().filter(|x| !x.is_empty()).map(str::to_string);
-    let name = s("name").unwrap_or_default();
-    let raw_ua = name.starts_with("Mozilla/");
     let method = match v["method"].as_str() {
         Some("key") => "key",
         Some("pair") => "pair",
-        Some("cli") => "cli",
-        _ if v["kind"] == "browser" => "key",
-        _ if raw_ua => "pair",
         _ => "cli",
     };
-    let (mut browser, mut os, mut form) = (s("browser"), s("os"), s("form"));
-    if browser.is_none() && os.is_none() {
-        if raw_ua {
-            let d = parse_ua(&name);
-            browser = d.browser.map(String::from);
-            os = d.os.map(String::from);
-            form = d.form.map(String::from);
-        } else if v["kind"] == "browser"
-            && let Some((b, o)) = name.split_once(" on ")
-        {
-            browser = Some(b.to_string()).filter(|b| b != "a browser");
-            os = match o {
-                "unknown system" => None,
-                "Mac OS" => Some("macOS".into()),
-                o => Some(o.to_string()),
-            };
-            form = os.as_deref().map(|o| {
-                match o {
-                    "iPhone" | "Android" => "phone",
-                    _ => "desktop",
-                }
-                .to_string()
-            });
-        }
-    }
-    let title = match (&browser, &os) {
-        _ if v["kind"] == "device" && !raw_ua && !name.is_empty() => name.clone(),
-        (Some(b), Some(o)) => format!("{b} on {o}"),
-        (None, Some(o)) => o.clone(),
-        (Some(b), None) => b.clone(),
-        (None, None) if method == "key" => "A browser".into(),
-        (None, None) => "A device".into(),
+    let (browser, os) = (s("browser"), s("os"));
+    let title = match (s("name"), &browser, &os) {
+        (Some(name), ..) if v["kind"] == "device" => name,
+        (_, Some(b), Some(o)) => format!("{b} on {o}"),
+        (_, None, Some(o)) => o.clone(),
+        (_, Some(b), None) => b.clone(),
+        (_, None, None) if method == "key" => "A browser".into(),
+        (_, None, None) => "A device".into(),
     };
     SessionLook {
         method,
         title,
-        form,
+        form: s("form"),
     }
 }
 
@@ -678,41 +649,5 @@ mod tests {
             (Some("Firefox"), Some("Linux"), Some("desktop"))
         );
         assert_eq!(look("curl/8.5.0"), (None, None, None));
-    }
-
-    #[test]
-    fn sessions_from_before_the_method_was_stored_still_read() {
-        let old = |v: Value| {
-            let d = describe_session(&v);
-            (d.method, d.title, d.form)
-        };
-        assert_eq!(
-            old(json!({ "kind": "browser", "name": "Chrome on Linux" })),
-            ("key", "Chrome on Linux".into(), Some("desktop".into()))
-        );
-        assert_eq!(
-            old(json!({ "kind": "browser", "name": "Safari on Mac OS" })),
-            ("key", "Safari on macOS".into(), Some("desktop".into()))
-        );
-        assert_eq!(
-            old(json!({ "kind": "browser", "name": "a browser on unknown system" })),
-            ("key", "A browser".into(), None)
-        );
-        assert_eq!(
-            old(
-                json!({ "kind": "device", "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple" })
-            ),
-            ("pair", "iPhone".into(), Some("phone".into()))
-        );
-        assert_eq!(
-            old(
-                json!({ "kind": "device", "name": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML" })
-            ),
-            ("pair", "Android".into(), Some("phone".into()))
-        );
-        assert_eq!(
-            old(json!({ "kind": "device", "name": "pixel" })),
-            ("cli", "pixel".into(), None)
-        );
     }
 }

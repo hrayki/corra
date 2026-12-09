@@ -134,50 +134,21 @@ async fn signing_out_through_the_api_closes_that_devices_app_too() {
 }
 
 #[tokio::test]
-async fn the_list_marks_the_callers_own_session_and_reads_old_ones() {
+async fn the_list_marks_the_callers_own_session() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
     let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
     let other = corra_hub::auth::create_device_session(&hub.db, "pixel").unwrap();
-    let far = now_ms() + 86_400_000;
-    let old_browser = "a".repeat(64);
-    let old_phone = "b".repeat(64);
-    hub.db
-        .kv_set(
-            &format!("session:{old_browser}"),
-            &json!({ "kind": "browser", "name": "Chrome on Linux", "created": 1, "expires": far })
-                .to_string(),
-        )
-        .unwrap();
-    hub.db
-        .kv_set(
-            &format!("session:{old_phone}"),
-            &json!({
-                "kind": "device",
-                "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple",
-                "created": 2,
-                "expires": far,
-            })
-            .to_string(),
-        )
-        .unwrap();
-
     let mut ws = app(&addr, &mine).await;
     let list = ask(&mut ws, 1, json!({ "op": "sessions" })).await.unwrap();
     assert_eq!(list[0]["id"], hash_token(&mine), "{list}");
     let rows = sessions_by_id(&list);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[&hash_token(&mine)]["current"], true);
     assert_eq!(rows[&hash_token(&mine)]["title"], "laptop");
     assert!(rows[&hash_token(&mine)]["used"].as_i64().is_some());
     assert_eq!(rows[&hash_token(&other)]["current"], false);
     assert_eq!(rows[&hash_token(&other)]["method"], "cli");
-    assert_eq!(rows[&old_browser]["title"], "Chrome on Linux");
-    assert_eq!(rows[&old_browser]["method"], "key");
-    assert_eq!(rows[&old_browser]["form"], "desktop");
-    assert_eq!(rows[&old_phone]["title"], "iPhone");
-    assert_eq!(rows[&old_phone]["method"], "pair");
-    assert_eq!(rows[&old_phone]["form"], "phone");
 
     let mut theirs = app(&addr, &other).await;
     let list = ask(&mut theirs, 1, json!({ "op": "sessions" }))

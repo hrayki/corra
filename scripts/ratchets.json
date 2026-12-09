@@ -397,7 +397,6 @@
     "crates/corra-hub/src/secrets.rs": 4,
     "crates/corra-hub/src/usage.rs": 2,
     "crates/corra-hub/src/ws.rs": 1,
-    "crates/corra-hub/tests/all/devices.rs": 2,
     "crates/corra-hub/tests/all/history.rs": 1,
     "crates/corra-hub/tests/all/queue.rs": 4,
     "crates/corra-hub/tests/all/restart.rs": 2,

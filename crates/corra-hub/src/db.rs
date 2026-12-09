@@ -136,7 +136,7 @@ CREATE INDEX usage_turns_by_thread ON usage_turns(thread, ts);
 
 const FIRST_VERSION: i64 = 18;
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[upgrade_tool_calls];
+const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, upgrade_sessions];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -271,6 +271,60 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
         }
     }
     tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
+    Ok(())
+}
+
+fn upgrade_sessions(tx: &Transaction) -> Result<()> {
+    let rows: Vec<(String, String)> = tx
+        .prepare("SELECT key, value FROM kv WHERE key LIKE 'session:%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (key, value) in rows {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&value).with_context(|| format!("reading {key}"))?;
+        if v.get("method").is_some() {
+            continue;
+        }
+        let name = v["name"].as_str().unwrap_or_default().to_string();
+        let (method, browser, os, form, name) = if name.starts_with("Mozilla/") {
+            let d = crate::auth::parse_ua(&name);
+            (
+                "pair",
+                d.browser.map(String::from),
+                d.os.map(String::from),
+                d.form,
+                String::new(),
+            )
+        } else if v["kind"] == "browser" {
+            let (browser, os) = match name.split_once(" on ") {
+                Some((b, o)) => (
+                    Some(b.to_string()).filter(|b| b != "a browser"),
+                    match o {
+                        "unknown system" => None,
+                        "Mac OS" => Some("macOS".to_string()),
+                        o => Some(o.to_string()),
+                    },
+                ),
+                None => (None, None),
+            };
+            let form = os.as_deref().map(|o| match o {
+                "iPhone" | "Android" => "phone",
+                _ => "desktop",
+            });
+            ("key", browser, os, form, String::new())
+        } else {
+            ("cli", None, None, None, name)
+        };
+        v["method"] = method.into();
+        v["browser"] = browser.into();
+        v["os"] = os.into();
+        v["form"] = form.into();
+        v["name"] = name.into();
+        tx.execute(
+            "UPDATE kv SET value = ?2 WHERE key = ?1",
+            params![key, v.to_string()],
+        )?;
+    }
     Ok(())
 }
 
