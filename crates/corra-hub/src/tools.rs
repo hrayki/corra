@@ -580,7 +580,7 @@ async fn store_secret(
     let Some(value) = value else {
         bail!("The user declined to give {name}.");
     };
-    let sent = hub
+    let v = hub
         .runner_request_timeout(
             machine,
             corra_proto::runner::RunnerRequest::Secret {
@@ -589,14 +589,8 @@ async fn store_secret(
             },
             std::time::Duration::from_secs(15),
         )
-        .await;
-    match sent {
-        Ok(v) => Ok(json!({ "file": v["path"] })),
-        Err(e) if e.to_string().contains("did not answer in time") => bail!(
-            "This machine's runner is older than secret requests, so the secret wasn't stored. The runner updates when the machine next wakes from sleep; ask the user again after that."
-        ),
-        Err(e) => Err(e),
-    }
+        .await?;
+    Ok(json!({ "file": v["path"] }))
 }
 
 async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) -> Result<Value> {
