@@ -93,7 +93,7 @@ pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
         Creating => &[Creating, Asleep, Offline, Failed],
         Connected => &[Creating, Connected, Offline, Asleep, Failed],
         Offline => &[Connected],
-        Asleep => &[Creating, Connected, Offline, Asleep],
+        Asleep => &[Creating, Connected, Offline, Asleep, Failed],
         Failed => &[Creating],
         Destroying => &[Creating, Connected, Offline, Asleep, Failed, Destroying],
         Destroyed => &[

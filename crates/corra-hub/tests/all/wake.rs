@@ -186,6 +186,55 @@ async fn the_sweep_leaves_a_machine_alone_while_it_wakes() {
 }
 
 #[tokio::test]
+async fn a_wake_whose_runner_never_connects_goes_back_to_its_last_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Gone);
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: None,
+            status: MachineStatus::Asleep,
+            kind: None,
+        })
+        .unwrap();
+    hub.db().set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+    fake.release.notify_one();
+    hub.providers()
+        .start_for_project(&hub, &p)
+        .await
+        .unwrap_err();
+    assert_eq!(status(&hub, m.id), MachineStatus::Failed);
+    rusqlite::Connection::open(dir.path().join("corra.db"))
+        .unwrap()
+        .execute(
+            "UPDATE machines SET starting_since = ?1 WHERE id = ?2",
+            rusqlite::params![now_ms() - 16 * 60 * 1000, m.id.to_string()],
+        )
+        .unwrap();
+
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status(&hub, m.id), MachineStatus::Asleep);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        ["wake snap", "destroy box-2", "destroy box-2"]
+    );
+
+    fake.release.notify_one();
+    hub.providers()
+        .start_for_project(&hub, &p)
+        .await
+        .unwrap_err();
+    assert_eq!(fake.calls.lock().unwrap()[3], "wake snap");
+    assert_eq!(hub.db().machines().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_new_machine_that_dies_during_boot_fails_in_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, _fake, p) = setup(dir.path(), ProviderStatus::Gone);
