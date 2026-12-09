@@ -51,6 +51,38 @@ export function normalizeHubUrl(raw: string): string {
   return u.toString().replace(/\/+$/, "");
 }
 
+function readJsonObject(file: string): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw e;
+  }
+  const parsed = parseObject(raw);
+  if (parsed) return parsed;
+  fs.renameSync(file, `${file}.unreadable`);
+  return {};
+}
+
+function parseObject(raw: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonFile(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const next = `${file}.next`;
+  fs.writeFileSync(next, JSON.stringify(value, null, 2), { mode: 0o600 });
+  fs.renameSync(next, file);
+}
+
 export class ConfigStore {
   readonly filePath: string;
   private data: DesktopConfig;
@@ -61,25 +93,17 @@ export class ConfigStore {
   }
 
   private load(): DesktopConfig {
-    try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<DesktopConfig>;
-      return {
-        ...defaultConfig(),
-        ...parsed,
-        hubs: Array.isArray(parsed.hubs) ? parsed.hubs : [],
-        zoomLevel: clampZoom(Number(parsed.zoomLevel ?? 0)),
-      };
-    } catch {
-      return defaultConfig();
-    }
+    const parsed = readJsonObject(this.filePath) as Partial<DesktopConfig>;
+    return {
+      ...defaultConfig(),
+      ...parsed,
+      hubs: Array.isArray(parsed.hubs) ? parsed.hubs : [],
+      zoomLevel: clampZoom(Number(parsed.zoomLevel ?? 0)),
+    };
   }
 
   private save(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), {
-      mode: 0o600,
-    });
+    writeJsonFile(this.filePath, this.data);
   }
 
   get(): DesktopConfig {
@@ -178,21 +202,11 @@ export class SecretBox {
   }
 
   private readAll(): Record<string, StoredSecret> {
-    try {
-      return JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Record<
-        string,
-        StoredSecret
-      >;
-    } catch {
-      return {};
-    }
+    return readJsonObject(this.filePath) as Record<string, StoredSecret>;
   }
 
   private writeAll(map: Record<string, StoredSecret>): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(this.filePath, JSON.stringify(map, null, 2), {
-      mode: 0o600,
-    });
+    writeJsonFile(this.filePath, map);
   }
 
   usingKeyring(): boolean {

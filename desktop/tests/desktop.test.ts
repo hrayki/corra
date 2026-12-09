@@ -158,6 +158,30 @@ test("a corra://pair link only focuses the window and never pairs", () => {
   });
 });
 
+test("a config file that can't be read is kept aside, not overwritten", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
+  try {
+    const file = path.join(dir, "config.json");
+    const torn =
+      '{"hubs": [{"id": "a", "name": "Work", "url": "https://work.exa';
+    fs.writeFileSync(file, torn);
+    const store = new ConfigStore(dir);
+    assert.deepEqual(store.listHubs(), []);
+    store.addHub({ name: "Home", url: "https://home.example.test" });
+    assert.equal(fs.readFileSync(`${file}.unreadable`, "utf8"), torn);
+    assert.equal(new ConfigStore(dir).listHubs()[0]?.name, "Home");
+
+    const secrets = path.join(dir, "secrets.json");
+    fs.writeFileSync(secrets, "[]");
+    const box = new SecretBox(dir);
+    box.set("hub-token:a", "t1");
+    assert.equal(fs.readFileSync(`${secrets}.unreadable`, "utf8"), "[]");
+    assert.equal(new SecretBox(dir).get("hub-token:a"), "t1");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("config store manages multiple hubs with isolated partitions and secret box falls back cleanly", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
   try {
