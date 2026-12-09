@@ -1,4 +1,15 @@
 {
+  "agent-check": {
+    "crates/corra-hub/src/hub/mod.rs": 5,
+    "crates/corra-hub/src/hub/threads.rs": 1,
+    "crates/corra-hub/src/schedule.rs": 1,
+    "crates/corra-hub/src/usage.rs": 11,
+    "crates/corra-proto/src/lib.rs": 4,
+    "crates/corra-runner/src/agents/acp.rs": 52,
+    "crates/corra-runner/src/agents/updates.rs": 9,
+    "crates/corra-runner/src/files.rs": 2,
+    "web/src/ui/bits.tsx": 3
+  },
   "cfg-test-hook": {
     "crates/corra-hub/src/hub/mod.rs": 1,
     "crates/corra-runner/src/agents/acp.rs": 3,

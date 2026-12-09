@@ -56,18 +56,19 @@ runner.
 
 `scripts/check rust-lint` runs `cargo fmt --check` and `scripts/guard rust`. The guard fails on any compiler or Clippy
 warning and holds old debt to per-file counts in `scripts/ratchets.json`: six Clippy lints, code comments, `kv_*` calls
-outside `db.rs`, `"existing"` literals outside `providers/`, `~/.corra` path literals outside a `src/paths.rs`, sleeps
-and `elapsed()` in tests, `#[cfg(test)]` on anything but a module, one dependency at two incompatible versions, and
-deslop-please findings. A count can only go down: when yours does, `scripts/check tighten` lowers it, and the new
-`scripts/ratchets.json` goes in the same commit.
+outside `db.rs`, `"existing"` literals outside `providers/`, checks of which agent a thread runs outside that agent's
+own files, `~/.corra` path literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on
+anything but a module, one dependency at two incompatible versions, and deslop-please findings. A count can only go
+down: when yours does, `scripts/check tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
 `scripts/bundle-budget`. Those guard modes run oxlint with `@interfere/landmines` over each app's `src` and `tests`, and
-hold `web/src` and `desktop/src` to the counts in `scripts/ratchets.json`: `localStorage` outside `web/src/lib/prefs.ts`,
-`'#/'` literals outside `web/src/lib/route.ts`, `keydown` listeners outside `web/src/lib/keymap.ts`, `as any`,
-`as never` and `as unknown as`, empty catch blocks, import cycles and deslop-please findings. `web/src/lib` never
-imports `web/src/ui`. `scripts/check tighten` lowers all of them, Rust and TypeScript, at once.
+hold `web/src` and `desktop/src` to the counts in `scripts/ratchets.json`: `localStorage` outside
+`web/src/lib/prefs.ts`, `'#/'` literals outside `web/src/lib/route.ts`, `keydown` listeners outside
+`web/src/lib/keymap.ts`, `as any`, `as never` and `as unknown as`, empty catch blocks, comparisons with an agent's name,
+import cycles and deslop-please findings. `web/src/lib` never imports `web/src/ui`. `scripts/check tighten` lowers all
+of them, Rust and TypeScript, at once.
 
 `scripts/check scripts` runs `bash -n`, shellcheck and actionlint over `scripts/`, `.githooks/` and `.github/workflows/`.
 CI installs the tools `mise.toml` pins with `scripts/ci-tools`, so a version bump there needs the new release's sha256
@@ -87,6 +88,7 @@ sides together.
 | --- | --- |
 | No code comments in Rust, Go or TypeScript | `scripts/guard` (comment, landmines/no-comments) |
 | Provider-kind checks live in `crates/corra-hub/src/providers/` | `scripts/guard` (existing-literal) |
+| Only an agent's own files (named after it) and its `HarnessInfo` tell agents apart | `scripts/guard` (agent-check) |
 | Hub state goes through typed `db.rs` methods, not raw kv keys | `scripts/guard` (raw-kv) |
 | Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
 | No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
