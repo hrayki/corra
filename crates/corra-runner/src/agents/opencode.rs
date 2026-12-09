@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use corra_proto::{AgentKind, NoticeLevel, Subagent};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -9,6 +9,10 @@ use tokio::process::Command;
 use super::Harness;
 use super::SessionCtx;
 use super::acp::{AcpAgent, ChildNotice, ChildUpdate};
+use super::updates::{
+    Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
+    npm_latest, try_binary, unpack_one,
+};
 
 pub struct Opencode;
 
@@ -31,6 +35,31 @@ impl Harness for Opencode {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(super::acp::run(ctx, self))
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        owns(places, found)
+    }
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>> {
+        Box::pin(latest(client, places))
+    }
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(update(client, places, release))
+    }
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
+        vec![places.opencode_dir()]
     }
 }
 
@@ -113,12 +142,12 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
-    let release = super::updates::opencode_latest(&client, &places).await?;
+    let release = latest(&client, &places).await?;
     ctx.out.notice(
         NoticeLevel::Info,
         format!("Installing OpenCode {} on this machine.", release.version),
     );
-    super::updates::install_missing_opencode(&client, &places, &release).await
+    install_missing(&client, &places, &release).await
 }
 
 fn with_instructions(existing: Option<&str>, file: &str) -> Option<String> {
@@ -217,9 +246,116 @@ fn child_update(params: &Value) -> Option<ChildNotice> {
     Some(ChildNotice { child, title, what })
 }
 
+const PACKAGE: &str = "@opencode/cli";
+
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn owns(places: &Places, found: &Found) -> bool {
+    found
+        .bin(AgentKind::Opencode)
+        .is_some_and(|p| *p == places.opencode_bin())
+}
+
+fn target() -> Result<String> {
+    let os = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "darwin",
+        o => bail!("OpenCode has no build for {o}"),
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        a => bail!("OpenCode has no build for {a}"),
+    };
+    let mut target = format!("{os}-{arch}");
+    if os == "linux" && arch == "x64" && !avx2() {
+        target.push_str("-baseline");
+    }
+    if os == "linux" && musl() {
+        target.push_str("-musl");
+    }
+    Ok(target)
+}
+
+fn sha512_of_integrity(integrity: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = integrity
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("sha512-"))?;
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    (raw.len() == 64).then(|| hex(&raw))
+}
+
+async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
+    let version = npm_latest(client, places, PACKAGE).await?;
+    let package = format!("{PACKAGE}-{}", target()?);
+    let meta: Value = client
+        .get(format!("{}/{version}", places.registry(&package)))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("reading {package}'s npm release"))?;
+    let (Some(url), Some(sha512)) = (
+        meta["dist"]["tarball"].as_str(),
+        meta["dist"]["integrity"]
+            .as_str()
+            .and_then(sha512_of_integrity),
+    ) else {
+        bail!("{package} {version} has no download with a checksum");
+    };
+    Ok(Release {
+        version,
+        download: Some(Download {
+            url: url.to_string(),
+            sha512,
+        }),
+    })
+}
+
+async fn update(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let _one = INSTALL.lock().await;
+    put(client, places, rel).await
+}
+
+async fn install_missing(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &Release,
+) -> Result<PathBuf> {
+    let _one = INSTALL.lock().await;
+    if !places.opencode_bin().is_file() {
+        put(client, places, rel).await?;
+    }
+    Ok(places.opencode_bin())
+}
+
+async fn put(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let Some(d) = &rel.download else {
+        bail!("the OpenCode release has no download");
+    };
+    let dir = places.opencode_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    let archive = dir.join(format!("opencode.tgz.{PART}"));
+    fetch_checked::<sha2::Sha512>(client, &d.url, &archive, MAX_DOWNLOAD, &d.sha512).await?;
+    let part = dir.join(format!("opencode.{PART}"));
+    unpack_one(&archive, &part, "OpenCode", |p| {
+        p == Path::new("package/bin/opencode")
+    })
+    .await?;
+    let reported = try_binary(&part).await?;
+    tokio::fs::rename(&part, places.opencode_bin()).await?;
+    expose(places, "opencode", &places.opencode_bin());
+    Ok(reported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
+
+    use crate::agents::updates::hex;
 
     #[test]
     fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
@@ -271,5 +407,20 @@ mod tests {
         assert_eq!(backgrounded(&done).as_deref(), Some("ses_kid"));
         let shell = json!({"rawOutput":{"metadata":{"status":"completed","exit":0}}});
         assert_eq!(backgrounded(&shell), None);
+    }
+
+    #[test]
+    fn an_npm_integrity_becomes_the_sha512_it_names() {
+        let sum = sha2::Sha512::digest(b"opencode");
+        let b64 = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(sum)
+        };
+        assert_eq!(
+            sha512_of_integrity(&format!("sha1-abc sha512-{b64}")).as_deref(),
+            Some(hex(&sum).as_str())
+        );
+        assert_eq!(sha512_of_integrity("sha1-abc"), None);
+        assert_eq!(sha512_of_integrity("sha512-bm90IDY0IGJ5dGVz"), None);
     }
 }

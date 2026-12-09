@@ -14,6 +14,9 @@ use futures_util::future::BoxFuture;
 use super::Harness;
 use super::SessionCtx;
 use super::acp::{AcpAgent, Side, Watch, WatchCall};
+use super::updates::{
+    Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
+};
 
 pub struct Antigravity;
 
@@ -40,6 +43,31 @@ impl Harness for Antigravity {
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
         Box::pin(fetch_usage())
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        owns(places, found)
+    }
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>> {
+        Box::pin(latest(client, places))
+    }
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(update(client, places, release))
+    }
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
+        vec![places.agy_dir()]
     }
 }
 
@@ -278,7 +306,7 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
-    let release = super::updates::agy_latest(&client, &places).await?;
+    let release = latest(&client, &places).await?;
     ctx.out.notice(
         NoticeLevel::Info,
         format!(
@@ -286,7 +314,7 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
             release.version
         ),
     );
-    super::updates::install_missing_agy(&client, &places, &release).await
+    install_missing(&client, &places, &release).await
 }
 
 fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
@@ -837,6 +865,78 @@ fn go_duration_ms(s: &str) -> Option<i64> {
         any = true;
     }
     any.then_some(total.round() as i64)
+}
+
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn owns(places: &Places, found: &Found) -> bool {
+    found
+        .bin(AgentKind::Antigravity)
+        .is_some_and(|p| *p == places.agy_bin())
+}
+
+async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        a => bail!("Antigravity CLI has no build for {a}"),
+    };
+    let manifest: Value = client
+        .get(format!(
+            "{}/linux_{arch}.json",
+            places.agy_manifests.trim_end_matches('/')
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading the Antigravity CLI release manifest")?;
+    let (Some(url), Some(sha512)) = (manifest["url"].as_str(), manifest["sha512"].as_str()) else {
+        bail!("the Antigravity CLI release manifest has no download");
+    };
+    Ok(Release {
+        version: manifest["version"].as_str().unwrap_or_default().to_string(),
+        download: Some(Download {
+            url: url.to_string(),
+            sha512: sha512.to_string(),
+        }),
+    })
+}
+
+async fn update(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let _one = INSTALL.lock().await;
+    put(client, places, rel).await
+}
+
+async fn install_missing(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &Release,
+) -> Result<PathBuf> {
+    let _one = INSTALL.lock().await;
+    if !places.agy_bin().is_file() {
+        put(client, places, rel).await?;
+    }
+    Ok(places.agy_bin())
+}
+
+async fn put(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let Some(d) = &rel.download else {
+        bail!("the Antigravity CLI release has no download");
+    };
+    let dir = places.agy_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    let archive = dir.join(format!("agy.tar.gz.{PART}"));
+    fetch_checked::<sha2::Sha512>(client, &d.url, &archive, MAX_DOWNLOAD, &d.sha512).await?;
+    let part = dir.join(format!("agy.{PART}"));
+    unpack_one(&archive, &part, "the Antigravity CLI", |p| {
+        p.file_name().is_some_and(|n| n == "antigravity")
+    })
+    .await?;
+    let reported = try_binary(&part).await?;
+    tokio::fs::rename(&part, places.agy_bin()).await?;
+    Ok(reported)
 }
 
 #[cfg(test)]

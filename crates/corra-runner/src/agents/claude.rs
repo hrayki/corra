@@ -11,10 +11,12 @@ use super::Harness;
 use super::child::{JsonlChild, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
+use super::updates::{Found, Places, Release};
 use super::{SessionCmd, SessionCtx};
 
 mod control;
 mod files;
+mod install;
 mod proxy;
 mod stream;
 mod system;
@@ -42,7 +44,11 @@ impl Harness for Claude {
     }
 
     fn installed(&self) -> Option<PathBuf> {
-        Some(PathBuf::from(claude_bin()))
+        Some(PathBuf::from(claude_bin())).filter(|b| b.is_absolute() && b.is_file())
+    }
+
+    fn pinned(&self) -> bool {
+        std::env::var_os("CORRA_CLAUDE_BIN").is_some()
     }
 
     fn session_base(&self, cwd: &Path) -> PathBuf {
@@ -59,6 +65,31 @@ impl Harness for Claude {
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
         Box::pin(async { bail!("Claude usage updates automatically during turns") })
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        install::owns(places, found)
+    }
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>> {
+        Box::pin(install::latest(client, places))
+    }
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(install::update(client, places, &release.version))
+    }
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
+        vec![places.claude_root()]
     }
 }
 
@@ -636,4 +667,3 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
     }
     Ok(())
 }
-

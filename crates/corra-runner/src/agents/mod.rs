@@ -19,6 +19,8 @@ use corra_proto::*;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
+use updates::{Found, Places, Release};
+
 pub trait Harness: Sync {
     fn kind(&self) -> AgentKind;
 
@@ -29,6 +31,27 @@ pub trait Harness: Sync {
     fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf>;
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
+
+    fn pinned(&self) -> bool {
+        false
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool;
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>>;
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>>;
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf>;
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
         let name = self.kind().name();
@@ -42,6 +65,20 @@ const HARNESSES: [&dyn Harness; 4] = [
     &codex::Codex,
     &opencode::Opencode,
 ];
+
+pub fn found() -> Found {
+    let mut bins = std::collections::HashMap::new();
+    let mut pinned = std::collections::HashSet::new();
+    for h in HARNESSES {
+        if let Some(bin) = h.installed() {
+            bins.insert(h.kind(), bin);
+        }
+        if h.pinned() {
+            pinned.insert(h.kind());
+        }
+    }
+    Found::new(bins, pinned)
+}
 
 pub fn harness(kind: AgentKind) -> &'static dyn Harness {
     HARNESSES

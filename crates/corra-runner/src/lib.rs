@@ -1191,7 +1191,7 @@ impl Runner {
         let shared = self.agents.clone();
         let out = OutTx(self.bg_tx.clone());
         self.agents_job = Some(tokio::spawn(async move {
-            let Ok(found) = tokio::task::spawn_blocking(agents::updates::Found::here).await else {
+            let Ok(found) = tokio::task::spawn_blocking(agents::found).await else {
                 return;
             };
             let start = shared.lock().unwrap().clone().unwrap_or_default();
