@@ -157,14 +157,12 @@ pub async fn fire_due(hub: &HubRef, now: i64) -> Result<usize> {
     let due: Vec<Reminder> = all(hub)?.into_iter().filter(|r| r.at <= now).collect();
     let mut fired = 0;
     for r in due {
-        let _ = hub.db.kv_delete(&key(r.thread, &r.id));
+        let thread = hub.db.thread(r.thread)?;
+        hub.db.kv_delete(&key(r.thread, &r.id))?;
         publish(hub, r.thread);
-        let Ok(Some(t)) = hub.db.thread(r.thread) else {
+        let Some(t) = thread.filter(|t| t.hidden_at.is_none()) else {
             continue;
         };
-        if t.hidden_at.is_some() {
-            continue;
-        }
         let text = format!("[corra] Reminder: {}", r.message);
         let queue = hub.busy(r.thread) || t.status == ThreadStatus::Waiting;
         tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");

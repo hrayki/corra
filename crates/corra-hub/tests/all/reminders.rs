@@ -201,6 +201,46 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         .await
         .unwrap();
     assert_eq!(again, 0);
+
+    let third = corra_hub::tools::call(
+        &hub,
+        machine.id,
+        thread.id,
+        "t1",
+        "reminders.set",
+        json!({ "in_minutes": 5, "message": "look at the logs" }),
+    )
+    .await
+    .unwrap();
+    let third_at = third["at"].as_i64().unwrap();
+    let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER keep_reminders BEFORE DELETE ON kv WHEN old.key LIKE 'reminder:%' \
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(
+            corra_hub::reminders::fire_due(&hub, third_at)
+                .await
+                .is_err()
+        );
+    }
+    side.execute_batch("DROP TRIGGER keep_reminders").unwrap();
+    assert_eq!(
+        corra_hub::reminders::fire_due(&hub, third_at)
+            .await
+            .unwrap(),
+        1
+    );
+    let mut sent = 0;
+    while tokio::time::timeout(Duration::from_millis(500), rx.recv())
+        .await
+        .is_ok_and(|m| matches!(m, Some(HubMsg::Prompt { .. })))
+    {
+        sent += 1;
+    }
+    assert_eq!(sent, 1);
 }
 
 #[tokio::test]

@@ -44,7 +44,7 @@
     "crates/corra-hub/src/providers/e2b.rs": 1,
     "crates/corra-hub/src/providers/mod.rs": 11,
     "crates/corra-hub/src/providers/sprites.rs": 1,
-    "crates/corra-hub/src/reminders.rs": 2,
+    "crates/corra-hub/src/reminders.rs": 1,
     "crates/corra-hub/src/schedule.rs": 6,
     "crates/corra-hub/src/storage.rs": 5,
     "crates/corra-hub/src/swarm/mod.rs": 2,
