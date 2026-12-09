@@ -254,10 +254,17 @@ impl Hub {
     }
 
     pub fn is_removed(&self, machine: MachineId) -> bool {
-        !matches!(
-            self.db.machine(machine),
-            Ok(Some(m)) if !matches!(m.status, MachineStatus::Destroyed | MachineStatus::Destroying)
-        )
+        match self.db.machine(machine) {
+            Ok(Some(m)) => matches!(
+                m.status,
+                MachineStatus::Destroyed | MachineStatus::Destroying
+            ),
+            Ok(None) => true,
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't check whether a machine was removed: {e:#}");
+                false
+            }
+        }
     }
 
     pub fn auth_machine_token(&self, token: &str) -> Result<Option<MachineAuth>> {
@@ -608,7 +615,13 @@ impl Hub {
     }
 
     pub(crate) fn busy_machine(&self, machine: MachineId) -> bool {
-        let threads = self.db.threads_on_machine(machine).unwrap_or_default();
+        let threads = match self.db.threads_on_machine(machine) {
+            Ok(threads) => threads,
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't read the machine's threads, so it counts as busy: {e:#}");
+                return true;
+            }
+        };
         let delivering = self.delivering.lock().unwrap();
         let recent = self
             .activity
