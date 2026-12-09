@@ -10,7 +10,7 @@
   },
   "cfg-test-hook": {
     "crates/corra-hub/src/hub/mod.rs": 1,
-    "crates/corra-runner/src/agents/acp.rs": 3,
+    "crates/corra-runner/src/agents/acp.rs": 1,
     "crates/corra-runner/src/agents/child.rs": 1,
     "crates/corra-runner/src/agents/claude.rs": 4,
     "crates/corra-runner/src/agents/record.rs": 3
@@ -27,7 +27,6 @@
     "crates/corra-hub/src/lifecycle.rs": 3,
     "crates/corra-hub/src/main.rs": 1,
     "crates/corra-hub/src/storage.rs": 1,
-    "crates/corra-runner/src/agents/acp.rs": 1,
     "crates/corra-runner/src/agents/claude.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 1,
     "crates/corra-runner/src/lib.rs": 4,
@@ -121,7 +120,6 @@
     "crates/corra-hub/tests/all/tools_scope.rs": 1,
     "crates/corra-hub/tests/all/uploads.rs": 1,
     "crates/corra-launcher/src/main.rs": 1,
-    "crates/corra-runner/src/agents/acp.rs": 5,
     "crates/corra-runner/src/agents/claude.rs": 2,
     "crates/corra-runner/src/agents/import.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,
@@ -163,7 +161,6 @@
     "crates/corra-hub/tests/all/wake.rs": 4,
     "crates/corra-hub/tests/all/window.rs": 1,
     "crates/corra-launcher/src/main.rs": 1,
-    "crates/corra-runner/src/agents/acp.rs": 33,
     "crates/corra-runner/src/agents/antigravity.rs": 4,
     "crates/corra-runner/src/agents/claude.rs": 1,
     "crates/corra-runner/src/agents/claude_proxy.rs": 1,
@@ -214,7 +211,6 @@
     "rust field-leak corra_runner::agents::acp::Choices::model": 1,
     "rust field-leak corra_runner::agents::acp::Watch::events": 1,
     "rust field-leak corra_runner::agents::child::JsonlChild::rec": 1,
-    "rust long-file crates/corra-runner/src/agents/acp.rs": 1,
     "rust long-file crates/corra-runner/src/agents/claude.rs": 1,
     "rust long-file crates/corra-runner/src/lib.rs": 1,
     "rust module-cycle corra_hub::auth,corra_hub::context,corra_hub::db,corra_hub::downloads,corra_hub::exa,corra_hub::files,corra_hub::github,corra_hub::github_auth,corra_hub::hub,corra_hub::kit,corra_hub::lifecycle,corra_hub::manage,corra_hub::notify,corra_hub::providers,corra_hub::reminders,corra_hub::schedule,corra_hub::secrets,corra_hub::swarm,corra_hub::tools,corra_hub::uploads,corra_hub::usage": 1,
@@ -355,8 +351,7 @@
     "crates/corra-hub/tests/all/deliveries.rs": 1,
     "crates/corra-hub/tests/all/lease.rs": 1,
     "crates/corra-hub/tests/all/sandboxes.rs": 3,
-    "crates/corra-hub/tests/all/wake.rs": 1,
-    "crates/corra-runner/src/agents/acp.rs": 1
+    "crates/corra-hub/tests/all/wake.rs": 1
   },
   "test-sleep": {
     "crates/corra-hub/tests/all/deliveries.rs": 1,
@@ -377,7 +372,6 @@
     "crates/corra-hub/tests/all/titles.rs": 2,
     "crates/corra-hub/tests/all/wake.rs": 6,
     "crates/corra-launcher/src/main.rs": 1,
-    "crates/corra-runner/src/agents/acp.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 2,
     "crates/corra-runner/tests/all/deliveries.rs": 1,

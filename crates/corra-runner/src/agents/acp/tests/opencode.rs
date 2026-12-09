@@ -1,0 +1,241 @@
+use super::*;
+use crate::agents::opencode::Opencode;
+
+const OPENCODE_INIT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.4.5"}}"#;
+
+fn opencode_session() -> Value {
+    json!({ "sessionId": "ses_root", "configOptions": [
+        { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode/big-pickle", "options": [
+            { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" },
+            { "value": "opencode/deepseek-v4.1-flash-free", "name": "OpenCode / DeepSeek V4.1 Flash Free" } ] },
+        { "id": "effort", "name": "Effort", "description": "Available effort levels for this model", "category": "thought_level", "type": "select", "currentValue": "high", "options": [
+            { "value": "low", "name": "low" }, { "value": "high", "name": "high" } ] },
+        { "id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build", "options": [
+            { "value": "build", "name": "Build", "description": "The default agent. Executes tools based on configured permissions." },
+            { "value": "plan", "name": "Plan", "description": "Read-only agent for exploring the codebase and planning work before implementation." } ] }
+    ] })
+}
+
+fn corra_server() -> Vec<Value> {
+    vec![json!({ "name": "corra", "command": "corra-runner", "args": [], "env": [] })]
+}
+
+fn up(u: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses_root", "update": u } })
+}
+
+fn kid(more: Value) -> Value {
+    let mut params = json!({ "rootSessionId": "ses_root", "childSessionId": "ses_kid", "parentSessionId": "ses_root", "depth": 1, "title": "Run sleep 20 then cat a.txt" });
+    for (k, v) in more.as_object().unwrap() {
+        params[k] = v.clone();
+    }
+    json!({ "jsonrpc": "2.0", "method": "opencode/session/child_update", "params": params })
+}
+
+async fn open_opencode(oc: &mut Agy, session: Value) -> (Value, Value) {
+    let init = oc.expect("initialize").await;
+    oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
+        .await;
+    let new = oc.next().await;
+    oc.answer(&new, session).await;
+    (init, new)
+}
+
+#[tokio::test]
+async fn opencode_asks_for_child_updates_and_offers_its_models_and_modes() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
+    let (init, new) = open_opencode(&mut oc, opencode_session()).await;
+    assert_eq!(
+        init["params"]["clientCapabilities"]["_meta"]["opencode/child-session-updates"],
+        true
+    );
+    assert_eq!(new["method"], "session/new");
+    assert!(new["params"].get("systemPrompt").is_none());
+    assert!(new["params"].get("_meta").is_none());
+    assert_eq!(new["params"]["mcpServers"][0]["name"], "corra");
+    let p = oc.expect("session/prompt").await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let evs = events(&out);
+    let Some(Event::Session {
+        model,
+        modes,
+        efforts,
+        harness,
+        ..
+    }) = session(&evs)
+    else {
+        panic!("no session")
+    };
+    assert_eq!(model.as_deref(), Some("opencode/big-pickle"));
+    assert_eq!(efforts.len(), 2);
+    let ids: Vec<&str> = modes.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["build", "plan", BYPASS]);
+    assert!(
+        harness
+            .as_ref()
+            .is_some_and(|h| h.supports_fork && h.kind == AgentKind::Opencode)
+    );
+}
+
+#[tokio::test]
+async fn a_corra_tool_opencode_calls_is_approved_under_its_corra_name() {
+    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_mcp","name":"corra_threads_list","kind":"other","title":"corra_threads_list","status":"pending","rawInput":{"project":"demo"}}))).await;
+    oc.send(
+        json!({ "jsonrpc": "2.0", "id": 90, "method": "session/request_permission", "params": {
+        "sessionId": "ses_root",
+        "toolCall": { "toolCallId": "call_mcp" },
+        "options": [
+            { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+            { "optionId": "always", "kind": "allow_always", "name": "Always allow" },
+            { "optionId": "reject", "kind": "reject_once", "name": "Reject" }
+        ]
+    } }),
+    )
+    .await;
+    let out = drain(&mut rx, asked).await;
+    let (id, request) = request_of(&out);
+    assert!(
+        matches!(&request, AgentRequest::ToolApproval { tool, input, .. } if tool == "corra.threads_list" && input["project"] == "demo")
+    );
+    cmd.send(SessionCmd::Respond {
+        request: id,
+        response: RequestResponse::Allow { always: false },
+    })
+    .unwrap();
+    let reply = oc.next().await;
+    assert_eq!(reply["id"], 90);
+    assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_mcp","status":"completed","rawOutput":"[]"}))).await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let evs = events(&out);
+    assert!(tool_items(&evs, true).iter().any(|i| i.id == "call_mcp"
+        && matches!(&i.body, ItemBody::ToolCall { name, .. } if name == "corra.threads_list")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn opencode_backgrounds_its_subagent_and_reports_the_child_when_it_finishes() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    let meta = json!({ "opencode/child-session": { "id": "ses_kid", "parentID": "ses_root", "depth": 1, "title": "Run sleep 20 then cat a.txt" } });
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_sub","name":"subagent","title":"subagent","kind":"think","status":"pending","locations":[],"rawInput":{}}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"in_progress","kind":"think","title":"subagent","locations":[],"rawInput":{"agent":"general","description":"Run sleep 20 then cat a.txt","prompt":"Run sleep 20 then cat a.txt with your shell tool and report its contents"}}))).await;
+    oc.send(kid(json!({"type":"status","status":"created"})))
+        .await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"The subagent is working in the background (sessionID: ses_kid)."}}],"rawOutput":{"metadata":{"sessionID":"ses_kid","status":"running","truncated":false}}}))).await;
+    oc.send(kid(json!({"type":"status","status":"running"})))
+        .await;
+    oc.send(up(json!({"sessionUpdate":"usage_update","used":5211,"size":200000,"cost":{"amount":0,"currency":"USD"}}))).await;
+    oc.answer(&p, json!({"stopReason":"end_turn","usage":{"inputTokens":3961,"outputTokens":127,"totalTokens":10259,"thoughtTokens":27,"cachedReadTokens":6144},"_meta":{}})).await;
+    let first = drain(&mut rx, ended).await;
+
+    oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"ses_kid:call_sh","name":"shell","title":"Run sleep 20 then cat a.txt: shell","kind":"execute","status":"pending","locations":[{"path":"/tmp"}],"rawInput":{"cwd":"/tmp"},"_meta":meta}}))).await;
+    oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"tool_call_update","toolCallId":"ses_kid:call_sh","status":"in_progress","kind":"execute","title":"Run sleep 20 then cat a.txt: sleep 20; cat a.txt","locations":[{"path":"/tmp"}],"rawInput":{"command":"sleep 20; cat a.txt","timeout":30000,"cwd":"/tmp"},"_meta":meta}}))).await;
+    oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"tool_call_update","toolCallId":"ses_kid:call_sh","status":"completed","locations":[{"path":"/tmp"}],"content":[{"type":"content","content":{"type":"text","text":"hello\n"}}],"rawOutput":{"metadata":{"status":"completed","truncated":false,"exit":0}},"_meta":meta}}))).await;
+    oc.send(kid(json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_kid","content":{"type":"text","text":"Contents of `a.txt`: hello"},"_meta":meta}}))).await;
+    oc.send(kid(json!({"type":"status","status":"completed"})))
+        .await;
+    oc.send(up(json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_after","content":{"type":"text","text":"The subagent finished: hello"}}))).await;
+    let after = drain(&mut rx, ended).await;
+
+    let mut evs = events(&first);
+    evs.extend(events(&after));
+    let started = tool_items(&evs, false);
+    let sub = started.iter().rev().find(|i| i.id == "call_sub").unwrap();
+    assert!(
+        matches!(&sub.body, ItemBody::ToolCall { name, subagent: Some(s), .. }
+        if name == "Agent" && s.description == "Run sleep 20 then cat a.txt" && s.kind.as_deref() == Some("general") && s.prompt.starts_with("Run sleep 20"))
+    );
+    let done = tool_items(&evs, true);
+    assert!(done.iter().any(|i| i.id == "call_sub"
+        && matches!(&i.body, ItemBody::ToolCall { status: ToolStatus::Completed, subagent: Some(s), .. }
+            if s.background && s.session.as_deref() == Some("ses_kid"))));
+    let first_sh = started.iter().find(|i| i.id == "ses_kid:call_sh").unwrap();
+    assert!(
+        matches!(&first_sh.body, ItemBody::ToolCall { input, .. } if input.get("command").is_none()),
+        "the tool's name isn't its command"
+    );
+    let sh = done.iter().find(|i| i.id == "ses_kid:call_sh").unwrap();
+    assert_eq!(sh.parent.as_deref(), Some("call_sub"));
+    let ItemBody::ToolCall {
+        name,
+        input,
+        output,
+        ..
+    } = &sh.body
+    else {
+        unreachable!()
+    };
+    assert_eq!(name, "Bash");
+    assert_eq!(input["command"], "sleep 20; cat a.txt");
+    assert!(input.get("description").is_none(), "{input}");
+    assert_eq!(output.as_ref().unwrap().text, "hello\n");
+    assert_eq!(
+        last_work(&events(&first)),
+        Some(vec![("call_sub".to_string(), WorkKind::Agent)])
+    );
+    let result = evs.iter().find_map(|e| {
+        if let Event::ItemCompleted { item, .. } = e
+            && item.id == "task:call_sub"
+        {
+            Some(item)
+        } else {
+            None
+        }
+    });
+    let result = result.unwrap();
+    assert_eq!(result.parent.as_deref(), Some("call_sub"));
+    assert!(
+        matches!(&result.body, ItemBody::TaskResult { status, text, .. } if status == "completed" && text == "Contents of `a.txt`: hello")
+    );
+    assert_eq!(last_work(&events(&after)), Some(vec![]));
+    assert!(
+        !evs.iter().any(
+            |e| matches!(e, Event::ItemStarted { item, .. } if item.id.starts_with("subagent:"))
+        )
+    );
+    let woke = evs.iter().any(
+        |e| matches!(e, Event::TurnStarted { cause: Some(c), .. } if c == "Continued on its own."),
+    );
+    assert!(woke);
+}
+
+#[tokio::test]
+async fn opencode_without_the_child_opt_in_still_nests_inline_child_updates() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});
+    open_opencode(
+        &mut oc,
+        json!({ "sessionId": "ses_root", "configOptions": [] }),
+    )
+    .await;
+    let p = oc.expect("session/prompt").await;
+    let meta = json!({ "opencode/child-session": { "id": "ses_kid", "parentID": "ses_root", "depth": 1, "title": "Read a.txt file" } });
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"call_sub","name":"subagent","title":"subagent","kind":"think","status":"pending","locations":[],"rawInput":{}}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"in_progress","kind":"think","title":"subagent","locations":[],"rawInput":{"agent":"general","description":"Read a.txt file","prompt":"Run cat a.txt with your shell tool and report its contents"}}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"ses_kid:call_1","name":"shell","title":"Read a.txt file: shell","kind":"execute","status":"pending","locations":[{"path":"/tmp"}],"rawInput":{"cwd":"/tmp"},"_meta":meta}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"ses_kid:call_1","status":"completed","locations":[{"path":"/tmp"}],"content":[{"type":"content","content":{"type":"text","text":"hello\n"}}],"rawInput":{"command":"cat a.txt"},"_meta":meta}))).await;
+    oc.send(up(json!({"sessionUpdate":"tool_call_update","toolCallId":"call_sub","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hello"}}],"rawOutput":{"metadata":{"status":"completed"}}}))).await;
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let evs = events(&out);
+    let kids: Vec<&str> = evs
+        .iter()
+        .filter_map(|e| {
+            if let Event::ItemCompleted { item, .. } = e
+                && item.parent.as_deref() == Some("call_sub")
+            {
+                Some(item.id.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(kids, ["ses_kid:call_1"]);
+    assert!(tool_items(&evs, true).iter().any(|i| i.id == "call_sub"
+        && matches!(&i.body, ItemBody::ToolCall { subagent: Some(s), .. } if !s.background && s.description == "Read a.txt file")));
+}
