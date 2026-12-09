@@ -494,15 +494,13 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
       if (source === 'hub') {
         checkBuild(m.build)
         hubSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
-        recomputeMerged('hub', { settings: m.settings as HubSettings, providers: m.providers })
+        recomputeMerged('hub', { settings: m.settings, providers: m.providers })
         setPicks(m.picks)
         if (m.harnesses?.length) setState('harnesses', m.harnesses)
       } else {
         localSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
-        if (typeof m.settings?.local_unsynced_events === 'number') {
-          setLocalUnsynced(m.settings.local_unsynced_events)
-        }
-        runnerHubUrl = typeof m.settings?.local_hub_url === 'string' ? m.settings.local_hub_url : ''
+        if (m.local) setLocalUnsynced(m.local.unsynced_events)
+        runnerHubUrl = m.local?.hub_url ?? ''
         recomputeMerged('local')
         if (!hubSnap && m.providers.length) setState('providers', m.providers)
         if (!hubSnap && m.harnesses?.length) setState('harnesses', m.harnesses)

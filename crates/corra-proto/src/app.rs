@@ -608,6 +608,22 @@ pub struct FindHit {
     pub n: u32,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct LocalState {
+    pub hub_connected: bool,
+    pub hub_url: String,
+    pub unsynced_events: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine_id: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<ProjectId>,
+    pub recent_folders: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -629,9 +645,12 @@ pub enum HubToApp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         build: Option<String>,
-        #[serde(default)]
-        #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
-        settings: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        settings: Option<HubSettings>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        local: Option<LocalState>,
         #[serde(default)]
         providers: Vec<ProviderInfo>,
         #[serde(default)]

@@ -1307,7 +1307,7 @@ impl Runner {
         })
     }
 
-    fn local_settings(&self) -> serde_json::Value {
+    fn local_settings(&self) -> corra_proto::app::LocalState {
         let unsynced = self
             .local_store
             .as_ref()
@@ -1320,14 +1320,14 @@ impl Runner {
             .as_ref()
             .and_then(|s| s.recent_folders(20).ok())
             .unwrap_or_default();
-        serde_json::json!({
-            "local_hub_connected": self.hub_up,
-            "local_hub_url": self.hub_url,
-            "local_unsynced_events": unsynced,
-            "local_machine_id": machine_id,
-            "local_project_id": project_id,
-            "local_recent_folders": recent_folders,
-        })
+        corra_proto::app::LocalState {
+            hub_connected: self.hub_up,
+            hub_url: self.hub_url.clone(),
+            unsynced_events: unsynced,
+            machine_id,
+            project_id,
+            recent_folders,
+        }
     }
 
     fn local_snapshot(&self) -> Option<HubToApp> {
@@ -1345,7 +1345,8 @@ impl Runner {
             machines: vec![m],
             threads,
             build: None,
-            settings: self.local_settings(),
+            settings: None,
+            local: Some(self.local_settings()),
             providers: vec![ProviderInfo::existing()],
             tools: vec![],
             picks: vec![],
@@ -1447,7 +1448,10 @@ impl Runner {
 
         match call {
             AppCall::Presence { .. } => reply_ok(&client_tx, serde_json::Value::Null),
-            AppCall::GetSettings => reply_ok(&client_tx, self.local_settings()),
+            AppCall::GetSettings => reply_ok(
+                &client_tx,
+                serde_json::to_value(self.local_settings()).unwrap_or_default(),
+            ),
             AppCall::ListProviders => {
                 reply_ok(&client_tx, serde_json::json!([ProviderInfo::existing()]))
             }

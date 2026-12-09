@@ -152,7 +152,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         projects,
         machines,
         threads,
-        settings,
+        local,
         providers,
         ..
     } = next_app(&mut reader).await
@@ -175,8 +175,9 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         ThreadStatus::Idle,
         "a turn cut off by the last shutdown must not show as still running"
     );
-    assert_eq!(settings["local_hub_connected"], false);
-    assert_eq!(settings["local_unsynced_events"], 2);
+    let local = local.expect("the local runner says how it's syncing");
+    assert!(!local.hub_connected);
+    assert_eq!(local.unsynced_events, 2);
 
     let (sub_reply, pushed) = call_app(
         &mut reader,
@@ -297,9 +298,9 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let (st, _) = call_app(&mut reader, &mut wh, 5, AppCall::GetSettings).await;
-        if st["local_hub_connected"] == true
-            && st["local_unsynced_events"] == 0
-            && st["local_machine_id"] == hub_machine_id.to_string()
+        if st["hub_connected"] == true
+            && st["unsynced_events"] == 0
+            && st["machine_id"] == hub_machine_id.to_string()
         {
             break;
         }
