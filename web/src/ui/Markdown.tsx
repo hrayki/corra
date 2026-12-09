@@ -3,7 +3,7 @@ import { highlightIn, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
 import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
-import { viewPicture } from './bits'
+import { viewPicture } from './pictures'
 
 function copyButton(text: () => string) {
   const b = document.createElement('button')

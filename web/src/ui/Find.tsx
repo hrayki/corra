@@ -6,7 +6,7 @@ import X from 'lucide-solid/icons/x'
 import { eventsOf, findIn, loadEarlier, loadingEarlier, state } from '../lib/store'
 import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, total } from '../lib/find'
 import type { FindHit } from '../proto/FindHit'
-import { IconBtn } from './bits'
+import { IconBtn } from './controls'
 import { bind, pressed } from '../lib/keymap'
 
 export const [findTarget, setFindTarget] = createSignal<{ thread: string; item: string } | null>(null, { equals: false })

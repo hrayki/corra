@@ -5,7 +5,8 @@ import { unread } from '../lib/seen'
 import { ago } from '../lib/format'
 import { personalMachineOf, threadFolderLabel } from '../lib/machines'
 import type { Thread } from '../proto/Thread'
-import { AgentIcon, StatusMark } from './bits'
+import { AgentIcon } from './icons'
+import { StatusMark } from './status'
 import { href } from '../lib/route'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {

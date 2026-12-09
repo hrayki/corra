@@ -4,7 +4,7 @@ import { agentInfo, findCall, isAgentStep, kidsOf } from '../../lib/agents'
 import type { Entry, ItemView, TurnView } from '../../lib/timeline'
 import { TurnBlock } from '../Timeline'
 import { Face, stateLine, stats, useLiveClock, who } from '../Agents'
-import { Btn } from '../bits'
+import { Btn } from '../controls'
 
 export function AgentPanel(props: { thread: string; tool: string; cwd?: string }) {
   const found = createMemo(() => findCall(state.views[props.thread], props.tool))

@@ -4,7 +4,8 @@ import { state } from '../lib/store'
 import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
-import { Menu, ProviderIcon } from './bits'
+import { Menu } from './menus'
+import { ProviderIcon } from './icons'
 
 export type SetupRow = { name: string; repos: string[]; env: string[] }
 export type ProjectPlace = { key: string; label: string; provider: string }

@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createResource } from 'solid-js'
 import type { ToolOutput } from '../proto/ToolOutput'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
 import { shortPath } from '../lib/format'
-import { Picture } from './bits'
+import { Picture } from './pictures'
 import { highlightCode, langOfPath } from '../lib/markdown'
 import { mcpParts } from '../lib/toolnames'
 

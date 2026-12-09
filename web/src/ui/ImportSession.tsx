@@ -4,8 +4,8 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from 'lucide-solid/icons/search'
 import { state } from '../lib/store'
 import { claudeSessions, importSession, type ClaudeSession } from '../lib/machines'
-import { ago } from '../lib/format'
-import { Menu } from './bits'
+import { ago, bytes } from '../lib/format'
+import { Menu } from './menus'
 import { paired } from '../lib/catalog'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
@@ -15,10 +15,6 @@ const pill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line
 
 function folder(path: string, home: string) {
   return home && path.startsWith(home) ? '~' + path.slice(home.length) : path
-}
-
-function size(n: number) {
-  return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
 export function ImportSession(props: { machine?: string }) {
@@ -115,7 +111,7 @@ export function ImportSession(props: { machine?: string }) {
                         <span class="block truncate font-mono text-[11.5px] text-mute">{folder(s.cwd, home() ?? '')}</span>
                       </span>
                       <span class="num shrink-0 text-right text-[11.5px] text-faint">
-                        {busy() === s.id ? 'Bringing in…' : `${ago(s.updated_at)} · ${size(s.size)}`}
+                        {busy() === s.id ? 'Bringing in…' : `${ago(s.updated_at)} · ${bytes(s.size)}`}
                       </span>
                     </button>
                   )}

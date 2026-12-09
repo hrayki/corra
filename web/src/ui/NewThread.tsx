@@ -11,7 +11,8 @@ import { InputBox, SendButton, SettingsPickers, UploadBar, useInput, useUpload }
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
 import { UploadCancelled, imageBlob, type Outgoing } from '../lib/upload'
-import { AgentIcon, Menu, ProviderIcon, type MenuItem } from './bits'
+import { AgentIcon, ProviderIcon } from './icons'
+import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import {

@@ -3,7 +3,7 @@ import { call, state } from '../../lib/store'
 import { providerOf } from '../../lib/catalog'
 import { projectOf, threadMachine } from '../../lib/machines'
 import type { MachineStatus } from '../../proto/MachineStatus'
-import { Btn } from '../bits'
+import { Btn } from '../controls'
 import { useAction } from '../../lib/action'
 
 const AWAY: Partial<Record<MachineStatus, string>> = {

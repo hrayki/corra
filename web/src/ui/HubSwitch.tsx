@@ -1,6 +1,6 @@
 import { createEffect, createRoot, createSignal, on } from 'solid-js'
 import { call, state } from '../lib/store'
-import { Btn } from './bits'
+import { Btn } from './controls'
 import { errorText } from '../lib/action'
 
 export type Going = { to: string; restarting: boolean }

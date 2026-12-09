@@ -13,12 +13,15 @@ import Undo2 from 'lucide-solid/icons/undo-2'
 import { renderSVG } from 'uqr'
 import { call, state, updateSettings } from '../../lib/store'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
-import { agoText } from '../../lib/format'
+import { agoText, bytes } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
 import type { HubVersion } from '../../proto/HubVersion'
-import { Btn } from '../bits'
+import { Btn } from '../controls'
 import { SwitchConfirm, going } from '../HubSwitch'
-import { AddRow, Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section } from './shared'
+import { AddRow, InlineConfirm } from '../controls'
+import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
+import { DaysField } from './shared'
+import { Dot } from '../status'
 import { errorText, useAction } from '../../lib/action'
 
 export function HubPage() {
@@ -363,12 +366,11 @@ function Devices() {
 function Data() {
   const [status] = createResource(() => call<{ db_bytes: number | null }>({ op: 'db_stats' }))
   const [error, setError] = createSignal('')
-  const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`)
   return (
     <Section title="Data">
       <Card>
         <Row title="Database">
-          <span class="text-mute tabular-nums">{status()?.db_bytes != null ? size(status()!.db_bytes!) : '…'}</span>
+          <span class="text-mute tabular-nums">{status()?.db_bytes != null ? bytes(status()!.db_bytes!) : '…'}</span>
         </Row>
         <Row title="Empty the trash" detail="Leave blank to keep trashed threads.">
           <span class="text-mute">after</span>

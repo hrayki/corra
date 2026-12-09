@@ -14,11 +14,11 @@ import { UploadCancelled, imageBlob, percent, uploadAll, uploadLabel, type Outgo
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
-import { Picture, formatBytes } from './bits'
+import { Picture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
 import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/drafts'
 import { paired } from '../lib/catalog'
-import { clock } from '../lib/format'
+import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
 import { keyLabel } from '../lib/keymap'
@@ -267,7 +267,7 @@ export function InputBox(props: {
                     <ImageIcon size={13} class="shrink-0 text-mute" />
                   </Show>
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
-                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
+                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${f.name}`}
@@ -284,7 +284,7 @@ export function InputBox(props: {
                 <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
                   <FileIcon size={13} class="shrink-0 text-mute" />
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
-                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
+                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${f.name}`}

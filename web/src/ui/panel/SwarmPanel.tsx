@@ -8,7 +8,8 @@ import { unread } from '../../lib/seen'
 import { shownStatus, statusTone, statusWord, type Shown } from '../../lib/status'
 import { swarms, swarmTally } from '../../lib/swarm'
 import { EFFORTS } from '../../lib/choices'
-import { AgentIcon, StatusMark } from '../bits'
+import { AgentIcon } from '../icons'
+import { StatusMark } from '../status'
 import { href } from '../../lib/route'
 
 const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false)

@@ -3,7 +3,7 @@ import Laptop from 'lucide-solid/icons/laptop'
 import Trash2 from 'lucide-solid/icons/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
 import { enterOfflineMode, localConnected } from '../lib/store'
-import { Btn, inputClass } from './bits'
+import { Btn, inputClass } from './controls'
 import { errorText } from '../lib/action'
 
 function labelForUrl(raw: string): string {

@@ -2,7 +2,7 @@ import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
 import { hubOrigin, pairDevice, signInWithKey } from '../lib/auth'
 import { desktop } from '../lib/bridge'
 import { localConnected } from '../lib/store'
-import { Btn, inputClass } from './bits'
+import { Btn, inputClass } from './controls'
 import { go, route } from '../lib/nav'
 import { useAction } from '../lib/action'
 

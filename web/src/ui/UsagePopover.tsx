@@ -4,7 +4,7 @@ import Gauge from 'lucide-solid/icons/gauge'
 import { loaded, refreshUsage, state } from '../lib/store'
 import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
-import { AgentIcon } from './bits'
+import { AgentIcon } from './icons'
 import { escapeCloses } from '../lib/keymap'
 
 const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>

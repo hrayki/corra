@@ -7,7 +7,7 @@ import { fitEffort, pickerState } from '../lib/choices'
 import { harnessOf } from '../lib/store'
 import { prefs } from '../lib/prefs'
 import type { HarnessInfo } from '../proto/HarnessInfo'
-import { Menu } from './bits'
+import { Menu } from './menus'
 
 const pill =
   'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-line px-2 text-[12.5px] text-mute hover:border-faint hover:text-ink max-md:h-9'

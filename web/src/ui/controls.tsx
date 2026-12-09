@@ -1,0 +1,185 @@
+import { For, Show, createSignal, type JSX } from 'solid-js'
+import Plus from 'lucide-solid/icons/plus'
+
+export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
+
+type BtnProps = {
+  kind?: BtnKind
+  type?: 'button' | 'submit'
+  small?: boolean
+  disabled?: boolean
+  title?: string
+  class?: string
+  onClick?: (e: MouseEvent) => void
+  children: JSX.Element
+}
+
+export function Btn(props: BtnProps) {
+  const kind = () => props.kind ?? 'plain'
+  return (
+    <button
+      type={props.type ?? 'button'}
+      title={props.title}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      class={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-40 ${
+        props.small ? 'h-7 px-2.5 text-[12.5px]' : 'h-8 px-3 text-[13px]'
+      } ${props.class ?? ''}`}
+      classList={{
+        'bg-ink text-bg hover:opacity-90': kind() === 'primary',
+        'border border-line bg-raised hover:border-faint': kind() === 'plain',
+        'text-mute hover:bg-ink/5 hover:text-ink': kind() === 'ghost',
+        'border border-bad/40 text-bad hover:bg-bad/10': kind() === 'danger',
+        'text-bad hover:bg-bad/10': kind() === 'danger-ghost',
+      }}
+    >
+      {props.children}
+    </button>
+  )
+}
+
+export function IconBtn(props: {
+  label: string
+  active?: boolean
+  disabled?: boolean
+  onClick?: (e: MouseEvent) => void
+  class?: string
+  children: JSX.Element
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={props.label}
+      title={props.label}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      class={`inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-100 hover:bg-ink/5 hover:text-ink disabled:pointer-events-none disabled:opacity-40 ${props.class ?? ''}`}
+      classList={{ 'bg-ink/5 text-ink': props.active }}
+    >
+      {props.children}
+    </button>
+  )
+}
+
+export const inputClass = 'h-8 min-w-0 rounded-lg border border-line bg-raised px-2.5 text-[13px] placeholder:text-faint focus:border-faint'
+
+export function AddRow(props: { label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      class="flex w-full items-center gap-2 px-4 py-3 text-left text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink disabled:opacity-40 max-md:min-h-12"
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <Plus size={15} />
+      {props.label}
+    </button>
+  )
+}
+
+export function Toggle(props: { on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.on}
+      aria-label={props.label}
+      disabled={props.disabled}
+      class="relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40"
+      classList={{ 'bg-accent': props.on, 'bg-ink/20': !props.on }}
+      onClick={() => props.onChange(!props.on)}
+    >
+      <span
+        class="absolute left-0.5 size-5 rounded-full bg-white shadow-sm transition-transform duration-150 motion-reduce:transition-none"
+        classList={{ 'translate-x-4': props.on }}
+      />
+    </button>
+  )
+}
+
+export function Segmented<T extends string | boolean>(props: {
+  label: string
+  value: T
+  options: { value: T; label: string }[]
+  onChange: (v: T) => void
+}) {
+  return (
+    <div role="group" aria-label={props.label} class="inline-flex max-w-full flex-wrap rounded-lg bg-panel p-0.5 ring-1 ring-line/80">
+      <For each={props.options}>
+        {(o) => (
+          <button
+            type="button"
+            class="h-7 rounded-md px-3 text-[13px]"
+            classList={{
+              'bg-raised font-medium text-ink shadow-sm ring-1 ring-ink/[0.08]': props.value === o.value,
+              'text-mute hover:text-ink': props.value !== o.value,
+            }}
+            aria-pressed={props.value === o.value}
+            onClick={() => props.onChange(o.value)}
+          >
+            {o.label}
+          </button>
+        )}
+      </For>
+    </div>
+  )
+}
+
+export function InlineConfirm(props: {
+  label: string
+  confirmLabel?: string
+  danger?: boolean
+  kind?: BtnKind
+  disabled?: boolean
+  icon?: JSX.Element
+  class?: string
+  title?: string
+  onConfirm: () => Promise<unknown> | void
+}) {
+  const [asking, setAsking] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
+  const go = async () => {
+    if (busy()) return
+    setBusy(true)
+    try {
+      if ((await props.onConfirm()) !== false) setAsking(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Show
+      when={asking()}
+      fallback={
+        <Show
+          when={props.icon}
+          fallback={
+            <Btn
+              small
+              kind={props.kind ?? 'ghost'}
+              class={props.class}
+              title={props.title}
+              disabled={props.disabled}
+              onClick={() => setAsking(true)}
+            >
+              {props.label}
+            </Btn>
+          }
+        >
+          <IconBtn label={props.label} disabled={props.disabled} class="max-md:size-10" onClick={() => setAsking(true)}>
+            {props.icon}
+          </IconBtn>
+        </Show>
+      }
+    >
+      <span class="inline-flex items-center gap-1">
+        <Btn small kind={props.danger ? 'danger' : 'primary'} class={props.class} disabled={busy()} onClick={() => void go()}>
+          {busy() ? '…' : (props.confirmLabel ?? props.label)}
+        </Btn>
+        <Btn small kind="ghost" class={props.class} disabled={busy()} onClick={() => setAsking(false)}>
+          Cancel
+        </Btn>
+      </span>
+    </Show>
+  )
+}
