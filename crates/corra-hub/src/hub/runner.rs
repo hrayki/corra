@@ -911,6 +911,24 @@ impl Hub {
         true
     }
 
+    fn ack_stray(
+        &self,
+        machine: MachineId,
+        thread: ThreadId,
+        seq: i64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+    ) {
+        match self.db.thread(thread) {
+            Ok(t) if t.as_ref().is_none_or(|t| t.machine != Some(machine)) => {
+                tell(tx, HubMsg::Ack { thread, seq });
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(%machine, %thread, "couldn't read the thread of an event: {e:#}");
+            }
+        }
+    }
+
     fn owns(&self, machine: MachineId, thread: ThreadId) -> bool {
         matches!(self.db.thread(thread), Ok(Some(t)) if t.machine == Some(machine))
     }
@@ -1104,7 +1122,7 @@ impl Hub {
             RunnerMsg::Status { thread, status } if self.owns(machine, thread) => {
                 self.set_live_status(thread, status);
             }
-            RunnerMsg::Event { thread, seq, .. } => tell(tx, HubMsg::Ack { thread, seq }),
+            RunnerMsg::Event { thread, seq, .. } => self.ack_stray(machine, thread, seq, tx),
             RunnerMsg::Delta { .. } | RunnerMsg::ThreadStatus { .. } | RunnerMsg::Status { .. } => {
             }
             RunnerMsg::Agents { agents } => self.runner_agents(machine, agents)?,
