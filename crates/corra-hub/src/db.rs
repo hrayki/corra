@@ -222,67 +222,24 @@ impl Db {
         Ok(Ok(offset + data.len() as u64))
     }
 
-    pub fn kv_get(&self, key: &str) -> Result<Option<String>> {
-        self.with(|c| {
-            c.query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
-                .optional()
-        })
-    }
-
-    pub fn kv_set(&self, key: &str, value: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO kv(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )
-            .map(|_| ())
-        })
-    }
-
     pub fn first_send(&self, id: &str, now: i64) -> Result<bool> {
         self.with(|c| {
             let added = c.execute(
-                "INSERT OR IGNORE INTO kv(key, value) VALUES (?1, ?2)",
-                params![format!("sent:{id}"), now.to_string()],
+                "INSERT OR IGNORE INTO client_sends (id, at) VALUES (?1, ?2)",
+                params![id, now],
             )?;
             Ok(added == 1)
         })
     }
 
-    pub fn forget_sends_before(&self, at: i64) -> Result<()> {
+    pub fn forget_stale_records(&self, now: i64) -> Result<()> {
+        const DAY: i64 = 86_400_000;
         self.with(|c| {
-            c.execute(
-                "DELETE FROM kv WHERE key >= 'sent:' AND key < 'sent;' AND CAST(value AS INTEGER) < ?1",
-                [at],
-            )
-            .map(|_| ())
-        })
-    }
-
-    pub fn kv_keys(&self, prefix: &str) -> Result<Vec<String>> {
-        self.with(|c| {
-            let mut st =
-                c.prepare("SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
-            let end = format!("{prefix}\u{10FFFF}");
-            st.query_map(params![prefix, end], |r| r.get(0))?.collect()
-        })
-    }
-
-    pub fn kv_delete(&self, key: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute("DELETE FROM kv WHERE key = ?1", [key])
-                .map(|_| ())
-        })
-    }
-
-    pub fn kv_take(&self, key: &str) -> Result<Option<String>> {
-        self.with(|c| {
-            c.query_row(
-                "DELETE FROM kv WHERE key = ?1 RETURNING value",
-                [key],
-                |r| r.get(0),
-            )
-            .optional()
+            c.execute("DELETE FROM client_sends WHERE at < ?1", [now - DAY])?;
+            c.execute("DELETE FROM push_grants WHERE at < ?1", [now - DAY])?;
+            c.execute("DELETE FROM default_branches WHERE at < ?1", [now - DAY])?;
+            c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
+            Ok(())
         })
     }
 

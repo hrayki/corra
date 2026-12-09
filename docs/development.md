@@ -55,11 +55,11 @@ runner.
 ## Checks
 
 `scripts/check rust-lint` runs `cargo fmt --check` and `scripts/guard rust`. The guard fails on any compiler or Clippy
-warning and holds old debt to per-file counts in `scripts/ratchets.json`: six Clippy lints, code comments, `kv_*` calls
-outside `db.rs`, `"existing"` literals outside `providers/`, checks of which agent a thread runs outside that agent's
-own files, `~/.corra` path literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on
-anything but a module, one dependency at two incompatible versions, and deslop-please findings. A count can only go
-down: when yours does, `scripts/check tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
+warning and holds old debt to per-file counts in `scripts/ratchets.json`: six Clippy lints, code comments, `"existing"`
+literals outside `providers/`, checks of which agent a thread runs outside that agent's own files, `~/.corra` path
+literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on anything but a module, one
+dependency at two incompatible versions, and deslop-please findings. A count can only go down: when yours does,
+`scripts/check tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
@@ -82,8 +82,9 @@ is a function in `MIGRATIONS` there that moves the stored data forward and stays
 --ignored`, after adding rows for what the new version stores.
 
 What a thread keeps (its events, files, queue, messages on their way, reminders and approvals) references the thread's
-row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the same.
-Migrations run with foreign keys off, and the hub checks every reference before it commits them.
+row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the same,
+as a push subscription does with its sign-in. Each kind of hub state has its own table with typed columns; there is no
+key-value table. Migrations run with foreign keys off, and the hub checks every reference before it commits them.
 
 The hub and the Modal helper share `helpers/modal/testdata/contract.json`; a request or reply change updates it and both
 sides together.
@@ -93,7 +94,6 @@ sides together.
 | No code comments in Rust, Go or TypeScript | `scripts/guard` (comment, landmines/no-comments) |
 | Provider-kind checks live in `crates/corra-hub/src/providers/` | `scripts/guard` (existing-literal) |
 | Only an agent's own files (named after it) and its `HarnessInfo` tell agents apart | `scripts/guard` (agent-check) |
-| Hub state goes through typed `db.rs` methods, not raw kv keys | `scripts/guard` (raw-kv) |
 | Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
 | No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
 | One version of each dependency | `scripts/guard` (dependency-split) |

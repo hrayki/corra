@@ -293,17 +293,10 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         .next()
         .unwrap()
         .to_string();
-    let session_keys = state.hub.db.kv_keys("session:").unwrap();
-    assert_eq!(session_keys.len(), 1);
-    let sid = session_keys[0].trim_start_matches("session:").to_string();
-    state
-        .hub
-        .db
-        .kv_set(
-            &format!("push:{sid}"),
-            r#"{"endpoint":"https://example.com"}"#,
-        )
-        .unwrap();
+    let sessions = corra_hub::auth::list_sessions(&state.hub, None).unwrap();
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    let sid = sessions[0]["id"].as_str().unwrap().to_string();
+    subscribe(&state.hub, &sid);
     assert!(corra_hub::notify::subscribed(&state.hub, &sid));
 
     // Logout must delete BOTH session and push subscription AND expire cookie with Path=/
@@ -323,18 +316,13 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         set_cookie.contains("Path=/"),
         "logout Set-Cookie missing Path=/: {set_cookie}"
     );
-    assert!(state.hub.db.kv_keys("session:").unwrap().is_empty());
+    assert!(signed_in(&state.hub).is_empty());
     assert!(!corra_hub::notify::subscribed(&state.hub, &sid));
 
-    // Rotating CORRA_ACCESS_KEY clears all push:* subscriptions too
-    state
-        .hub
-        .db
-        .kv_set(
-            "push:stale-session",
-            r#"{"endpoint":"https://example.com"}"#,
-        )
-        .unwrap();
+    // Rotating CORRA_ACCESS_KEY signs every session out and drops their push subscriptions
+    corra_hub::auth::create_device_session(&state.hub.db, "phone").unwrap();
+    let phone = signed_in(&state.hub).pop().unwrap();
+    subscribe(&state.hub, &phone);
     {
         let mut env = crate::EnvGuard::lock().await;
         env.set(
@@ -344,7 +332,30 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         corra_hub::auth::load_access_key(&state.hub, &state.auth, dir.path()).unwrap();
         env.remove("CORRA_ACCESS_KEY");
     }
-    assert!(state.hub.db.kv_keys("push:").unwrap().is_empty());
+    assert!(signed_in(&state.hub).is_empty());
+    assert!(!corra_hub::notify::subscribed(&state.hub, &phone));
+}
+
+fn signed_in(hub: &corra_hub::hub::HubRef) -> Vec<String> {
+    corra_hub::auth::list_sessions(hub, None)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn subscribe(hub: &corra_hub::hub::HubRef, session: &str) {
+    corra_hub::notify::subscribe(
+        hub,
+        session,
+        &corra_hub::notify::Device::default(),
+        "https://push.example.com/send/1",
+        &corra_hub::webpush::b64(&[4; 65]),
+        &corra_hub::webpush::b64(&[1; 16]),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -431,12 +442,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     assert!(bad_gz.text().await.unwrap().contains("couldn't unpack"));
 
     // Streaming gzipped push to refs/heads/main is parsed and guarded (rejected cleanly without a thread)
-    hub.db
-        .kv_set(
-            "default_branch:acme/app",
-            &json!({ "branch": "main", "at": now_ms() }).to_string(),
-        )
-        .unwrap();
+    crate::seed_default_branch(dir.path(), "acme/app", "main");
     let raw_main = std::fs::read(format!(
         "{}/tests/pushes/main.bin",
         env!("CARGO_MANIFEST_DIR")

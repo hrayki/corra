@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use corra_proto::now_ms;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -128,57 +129,86 @@ pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Res
         .db
         .with(|c| c.query_row("SELECT access_key FROM hub", [], |r| r.get(0)))?;
     if known.as_deref() != Some(hash.as_str()) {
-        for k in hub.db.kv_keys("session:")? {
-            let _ = hub.db.kv_delete(&k);
-        }
-        for k in hub.db.kv_keys("push:")? {
-            let _ = hub.db.kv_delete(&k);
-        }
-        hub.db
-            .with(|c| c.execute("UPDATE hub SET access_key = ?1", [&hash]))?;
+        hub.db.write(|c| {
+            c.execute("DELETE FROM sessions", [])?;
+            c.execute("UPDATE hub SET access_key = ?1", [&hash])
+        })?;
         tracing::info!("the access key is new, so every earlier sign-in was signed out");
     }
     *auth.key_hash.lock().unwrap() = Some(hash);
     Ok(())
 }
 
+struct Session {
+    id: String,
+    kind: String,
+    method: String,
+    name: String,
+    browser: Option<String>,
+    os: Option<String>,
+    form: Option<String>,
+    created_at: i64,
+    used_at: Option<i64>,
+    expires_at: i64,
+}
+
+fn row_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        method: r.get(2)?,
+        name: r.get(3)?,
+        browser: r.get(4)?,
+        os: r.get(5)?,
+        form: r.get(6)?,
+        created_at: r.get(7)?,
+        used_at: r.get(8)?,
+        expires_at: r.get(9)?,
+    })
+}
+
 pub fn session_valid(hub: &HubRef, token: &str) -> bool {
-    let key = format!("session:{}", hash_token(token));
-    match hub.db.kv_get(&key) {
-        Ok(Some(v)) => {
-            let v: Value = serde_json::from_str(&v).unwrap_or_default();
-            v["expires"].as_i64().unwrap_or(0) > now_ms()
-        }
-        _ => false,
-    }
+    let id = hash_token(token);
+    hub.db
+        .with(|c| {
+            c.query_row(
+                "SELECT expires_at > ?2 FROM sessions WHERE id = ?1",
+                params![id, now_ms()],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false)
 }
 
 pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
-    let mut out = vec![];
-    for key in hub.db.kv_keys("session:")? {
-        let Some(v) = hub.db.kv_get(&key)? else {
-            continue;
-        };
-        let v: Value = serde_json::from_str(&v).unwrap_or_default();
-        let id = key.trim_start_matches("session:");
-        if v["expires"].as_i64().unwrap_or(0) <= now_ms() {
-            let _ = hub.db.kv_delete(&key);
-            let _ = crate::notify::unsubscribe(hub, id);
-            continue;
-        }
-        let d = describe_session(&v);
-        out.push(json!({
-            "id": id,
-            "current": current == Some(id),
-            "push": crate::notify::subscribed(hub, id),
-            "method": d.method,
-            "title": d.title,
-            "form": d.form,
-            "created": v["created"],
-            "used": v["used"],
-            "expires": v["expires"],
-        }));
-    }
+    let now = now_ms();
+    let sessions: Vec<Session> = hub.db.write(|c| {
+        c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
+        c.prepare("SELECT id, kind, method, name, browser, os, form, created_at, used_at, expires_at FROM sessions")?
+            .query_map([], row_session)?
+            .collect()
+    })?;
+    let pushed = crate::notify::subscribed_sessions(&hub.db)?;
+    let mut out: Vec<Value> = sessions
+        .iter()
+        .map(|s| {
+            let d = describe_session(s);
+            json!({
+                "id": s.id,
+                "current": current == Some(s.id.as_str()),
+                "push": pushed.contains(&s.id),
+                "method": d.method,
+                "title": d.title,
+                "form": d.form,
+                "created": s.created_at,
+                "used": s.used_at,
+                "expires": s.expires_at,
+            })
+        })
+        .collect();
     out.sort_by_key(|v| {
         (
             !v["current"].as_bool().unwrap_or(false),
@@ -189,24 +219,26 @@ pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
 }
 
 pub fn session_exists(hub: &HubRef, id: &str) -> bool {
-    matches!(hub.db.kv_get(&format!("session:{id}")), Ok(Some(_)))
+    hub.db
+        .with(|c| {
+            c.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
+                .optional()
+        })
+        .is_ok_and(|found| found.is_some())
 }
 
 pub fn touch_session(hub: &HubRef, id: &str) {
-    let key = format!("session:{id}");
-    let Ok(Some(v)) = hub.db.kv_get(&key) else {
-        return;
-    };
-    let Ok(mut v) = serde_json::from_str::<Value>(&v) else {
-        return;
-    };
-    v["used"] = json!(now_ms());
-    let _ = hub.db.kv_set(&key, &v.to_string());
+    let _ = hub.db.with(|c| {
+        c.execute(
+            "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
+            params![id, now_ms()],
+        )
+    });
 }
 
 fn end_session(hub: &HubRef, id: &str) -> Result<()> {
-    let _ = crate::notify::unsubscribe(hub, id);
-    hub.db.kv_delete(&format!("session:{id}"))?;
+    hub.db
+        .with(|c| c.execute("DELETE FROM sessions WHERE id = ?1", [id]))?;
     hub.publish(Outbound::SignedOut(id.to_string()));
     Ok(())
 }
@@ -218,19 +250,35 @@ pub fn revoke_session(hub: &HubRef, id: &str) -> Result<()> {
     end_session(hub, id)
 }
 
+fn insert_session(db: &crate::db::Db, s: &Session) -> Result<()> {
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO sessions (id, kind, method, name, browser, os, form, created_at, used_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                s.id, s.kind, s.method, s.name, s.browser, s.os, s.form, s.created_at, s.used_at,
+                s.expires_at
+            ],
+        )
+        .map(|_| ())
+    })
+}
+
 pub fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
     let token = new_token("cs");
-    let expires = now_ms() + SESSION_DAYS * 86_400_000;
-    db.kv_set(
-        &format!("session:{}", hash_token(&token)),
-        &json!({
-            "kind": "device",
-            "method": "cli",
-            "name": name,
-            "created": now_ms(),
-            "expires": expires,
-        })
-        .to_string(),
+    insert_session(
+        db,
+        &Session {
+            id: hash_token(&token),
+            kind: "device".into(),
+            method: "cli".into(),
+            name: name.to_string(),
+            browser: None,
+            os: None,
+            form: None,
+            created_at: now_ms(),
+            used_at: None,
+            expires_at: now_ms() + SESSION_DAYS * 86_400_000,
+        },
     )?;
     Ok(token)
 }
@@ -250,40 +298,41 @@ fn create_session(
         .collect();
     let device = ua.map(crate::ua::parse_ua).unwrap_or_default();
     let token = new_token("cs");
-    let expires = now_ms() + SESSION_DAYS * 86_400_000;
-    hub.db.kv_set(
-        &format!("session:{}", hash_token(&token)),
-        &json!({
-            "kind": kind,
-            "method": method,
-            "name": name,
-            "browser": device.browser,
-            "os": device.os,
-            "form": device.form,
-            "created": now_ms(),
-            "expires": expires,
-        })
-        .to_string(),
+    insert_session(
+        &hub.db,
+        &Session {
+            id: hash_token(&token),
+            kind: kind.to_string(),
+            method: method.to_string(),
+            name,
+            browser: device.browser.map(String::from),
+            os: device.os.map(String::from),
+            form: device.form.map(String::from),
+            created_at: now_ms(),
+            used_at: None,
+            expires_at: now_ms() + SESSION_DAYS * 86_400_000,
+        },
     )?;
     Ok(token)
 }
 
-pub struct SessionLook {
-    pub method: &'static str,
-    pub title: String,
-    pub form: Option<String>,
+struct SessionLook {
+    method: &'static str,
+    title: String,
+    form: Option<String>,
 }
 
-pub fn describe_session(v: &Value) -> SessionLook {
-    let s = |k: &str| v[k].as_str().filter(|x| !x.is_empty()).map(str::to_string);
-    let method = match v["method"].as_str() {
-        Some("key") => "key",
-        Some("pair") => "pair",
+fn describe_session(s: &Session) -> SessionLook {
+    let text = |v: &Option<String>| v.clone().filter(|x| !x.is_empty());
+    let method = match s.method.as_str() {
+        "key" => "key",
+        "pair" => "pair",
         _ => "cli",
     };
-    let (browser, os) = (s("browser"), s("os"));
-    let title = match (s("name"), &browser, &os) {
-        (Some(name), ..) if v["kind"] == "device" => name,
+    let (browser, os) = (text(&s.browser), text(&s.os));
+    let name = Some(s.name.clone()).filter(|n| !n.is_empty());
+    let title = match (name, &browser, &os) {
+        (Some(name), ..) if s.kind == "device" => name,
         (_, Some(b), Some(o)) => format!("{b} on {o}"),
         (_, None, Some(o)) => o.clone(),
         (_, Some(b), None) => b.clone(),
@@ -293,7 +342,7 @@ pub fn describe_session(v: &Value) -> SessionLook {
     SessionLook {
         method,
         title,
-        form: s("form"),
+        form: text(&s.form),
     }
 }
 

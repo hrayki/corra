@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use corra_proto::app::HubToApp;
 use corra_proto::runner::RunnerRequest;
 use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, UsageWindow, now_ms};
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use crate::hub::{Hub, HubRef, Outbound};
@@ -91,25 +92,34 @@ pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
     });
 }
 
-fn kv_key(agent: AgentKind) -> String {
-    format!("usage:{}", agent.as_str())
-}
-
 fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
-    if let Some(raw) = hub.db.kv_get(&kv_key(agent)).ok().flatten()
-        && let Ok(mut u) = serde_json::from_str::<AgentUsage>(&raw)
-    {
-        u.error = None;
-        u.refreshable = false;
-        canonical(&mut u.windows);
-        return Some(u);
-    }
-    None
+    let raw: String = hub
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT reading FROM usage_readings WHERE agent = ?1",
+                [agent.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()?;
+    let mut u = serde_json::from_str::<AgentUsage>(&raw).ok()?;
+    u.error = None;
+    u.refreshable = false;
+    canonical(&mut u.windows);
+    Some(u)
 }
 
 fn save_stored(hub: &Hub, usage: &AgentUsage) {
     if let Ok(s) = serde_json::to_string(usage) {
-        let _ = hub.db.kv_set(&kv_key(usage.agent), &s);
+        let _ = hub.db.with(|c| {
+            c.execute(
+                "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
+                [usage.agent.as_str(), &s],
+            )
+        });
     }
 }
 

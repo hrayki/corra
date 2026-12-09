@@ -44,7 +44,6 @@ RULES = {
     "comment": "corra keeps no code comments: make the code say it, or put what's worth knowing in docs/ (architecture.md, development.md, providers.md)",
     "agent-check": "don't branch on which agent a thread runs: read what the agent can do from its HarnessInfo, or move the agent's own behaviour into files named after it (like crates/corra-runner/src/agents/codex.rs)",
     "existing-literal": 'use corra_proto::EXISTING_PROVIDER instead of an "existing" literal, and put provider-kind checks in crates/corra-hub/src/providers/ (a Provider method) rather than comparing names here',
-    "raw-kv": "add a typed table or a named method to crates/corra-hub/src/db.rs instead of a raw kv_* call with a string key",
     "corra-dir-literal": "call the function that already builds this ~/.corra path, or add it to the crate's src/paths.rs, the one place .corra path literals belong",
     "test-sleep": "a fixed sleep in a test is slow or flaky: use tokio::time::pause() and let time advance, or wait on the event itself (a channel, Notify, or the state change)",
     "test-elapsed": "wall-clock bounds in a test flake on a loaded runner: assert on the order of events, or use tokio::time::pause() to control time",
@@ -346,14 +345,6 @@ def scan_rust(files):
             else:
                 hooks[p].append(tokens[i].line)
 
-    kv_methods = set()
-    db = ROOT / "crates/corra-hub/src/db.rs"
-    if db in lexed:
-        toks = lexed[db]
-        for i, t in enumerate(toks[:-1]):
-            if t.text == "fn" and toks[i + 1].text.startswith("kv_"):
-                kv_methods.add(toks[i + 1].text)
-
     found = defaultdict(lambda: defaultdict(list))
     for p, tokens in lexed.items():
         r = rel(p)
@@ -391,15 +382,7 @@ def scan_rust(files):
                     found["corra-dir-literal"][r].append(t.line)
             elif t.kind == "ident":
                 last = prev[-1].text if prev[-1] else None
-                if (
-                    t.text in kv_methods
-                    and nxt is not None
-                    and nxt.text == "("
-                    and last != "fn"
-                    and r != "crates/corra-hub/src/db.rs"
-                ):
-                    found["raw-kv"][r].append(t.line)
-                elif t.text == "cfg" and nxt is not None and nxt.text == "!" and not in_test(t.line):
+                if t.text == "cfg" and nxt is not None and nxt.text == "!" and not in_test(t.line):
                     depth = 0
                     for u in tokens[idx + 2 :]:
                         if u.text == "(":

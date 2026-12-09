@@ -16,7 +16,9 @@ use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use corra_proto::*;
 
-use crate::db::NewMachine;
+use rusqlite::OptionalExtension;
+
+use crate::db::{Db, NewMachine};
 use crate::hub::{EphemeralMachine, Hub, hash_token, new_token};
 
 pub const BASE_DOCKERFILE: &str = include_str!("../../../../machines/base.Dockerfile");
@@ -117,6 +119,27 @@ pub fn hub_id(hub: &Hub) -> String {
     hub.db
         .with(|c| c.query_row("SELECT hub_id FROM hub", [], |r| r.get(0)))
         .expect("the hub row is made with the schema")
+}
+
+fn saved_base_image(db: &Db, provider: &str, recipe: &str) -> Result<Option<String>> {
+    db.with(|c| {
+        c.query_row(
+            "SELECT image FROM base_images WHERE provider = ?1 AND recipe = ?2",
+            [provider, recipe],
+            |r| r.get(0),
+        )
+        .optional()
+    })
+}
+
+fn save_base_image(db: &Db, provider: &str, recipe: &str, image: &str) -> Result<()> {
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO base_images (provider, recipe, image) VALUES (?1, ?2, ?3) ON CONFLICT(provider) DO UPDATE SET recipe = excluded.recipe, image = excluded.image",
+            [provider, recipe, image],
+        )
+        .map(|_| ())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

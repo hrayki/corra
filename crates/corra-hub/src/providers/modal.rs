@@ -285,15 +285,12 @@ impl Provider for Modal {
     }
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
-        let key = format!(
-            "modal.base_image:{}",
-            crate::hub::hash_token(BASE_DOCKERFILE)
-        );
-        if let Some(id) = hub.db.kv_get(&key)? {
+        let recipe = crate::hub::hash_token(BASE_DOCKERFILE);
+        if let Some(id) = super::saved_base_image(&hub.db, "modal", &recipe)? {
             return Ok(id);
         }
         let _guard = self.base_image_lock.lock().await;
-        if let Some(id) = hub.db.kv_get(&key)? {
+        if let Some(id) = super::saved_base_image(&hub.db, "modal", &recipe)? {
             return Ok(id);
         }
         let v: ImageReply = self
@@ -306,7 +303,7 @@ impl Provider for Modal {
             )
             .await?;
         let id = v.image_id;
-        hub.db.kv_set(&key, &id)?;
+        super::save_base_image(&hub.db, "modal", &recipe, &id)?;
         Ok(id)
     }
 

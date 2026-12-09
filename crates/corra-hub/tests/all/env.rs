@@ -30,24 +30,6 @@ fn env_of(hub: &HubRef, p: &Project) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn an_env_var_saved_by_name_before_labels_still_reaches_its_projects() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    hub.secrets.set("env.FOO", "1").unwrap();
-    let p = project(&hub, "alpha", &["FOO", "LATER"]);
-    assert_eq!(env_of(&hub, &p), vec![("FOO".into(), "1".into())]);
-    let listed = hub.env_secrets().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(
-        (listed[0].label.as_str(), listed[0].var.as_str()),
-        ("FOO", "FOO")
-    );
-    hub.save_env(Some("FOO"), "Foo — alpha", "FOO", None)
-        .unwrap();
-    assert_eq!(env_of(&hub, &p), vec![("FOO".into(), "1".into())]);
-}
-
-#[tokio::test]
 async fn two_projects_get_the_same_variable_from_different_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path());

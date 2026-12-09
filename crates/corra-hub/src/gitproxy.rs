@@ -7,10 +7,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use futures_util::StreamExt;
+use rusqlite::OptionalExtension;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 use crate::auth::AppState;
+
+const PUSH_GRANT_MS: i64 = 3_600_000;
 
 fn machine_token(headers: &HeaderMap) -> Option<String> {
     let v = headers.get("authorization")?.to_str().ok()?;
@@ -492,11 +495,15 @@ fn rejected(refs: &[(String, String)], sideband: bool) -> Response {
 fn granted(s: &AppState, key: &str) -> bool {
     s.hub
         .db
-        .kv_get(&format!("push_ok:{key}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<i64>().ok())
-        .is_some_and(|at| corra_proto::now_ms() - at < 3_600_000)
+        .with(|c| {
+            c.query_row(
+                "SELECT 1 FROM push_grants WHERE key = ?1 AND at > ?2",
+                rusqlite::params![key, corra_proto::now_ms() - PUSH_GRANT_MS],
+                |_| Ok(()),
+            )
+            .optional()
+        })
+        .is_ok_and(|found| found.is_some())
 }
 
 fn odd_ref(r: &str) -> bool {
@@ -603,13 +610,16 @@ pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
 }
 
 async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String> {
-    let key = format!("default_branch:{full}");
-    if let Some(v) = s.hub.db.kv_get(&key)?
-        && let Ok(c) = serde_json::from_str::<serde_json::Value>(&v)
-        && let (Some(b), Some(at)) = (c["branch"].as_str(), c["at"].as_i64())
-        && corra_proto::now_ms() - at < 86_400_000
-    {
-        return Ok(b.to_string());
+    let cached: Option<String> = s.hub.db.with(|c| {
+        c.query_row(
+            "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
+            rusqlite::params![full, corra_proto::now_ms() - 86_400_000],
+            |r| r.get(0),
+        )
+        .optional()
+    })?;
+    if let Some(b) = cached {
+        return Ok(b);
     }
     let v: serde_json::Value = s
         .hub
@@ -627,9 +637,11 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
         .as_str()
         .ok_or_else(|| anyhow!("no default branch"))?
         .to_string();
-    s.hub.db.kv_set(
-        &key,
-        &serde_json::json!({ "branch": b, "at": corra_proto::now_ms() }).to_string(),
-    )?;
+    s.hub.db.with(|c| {
+        c.execute(
+            "INSERT INTO default_branches (repo, branch, at) VALUES (?1, ?2, ?3) ON CONFLICT(repo) DO UPDATE SET branch = excluded.branch, at = excluded.at",
+            rusqlite::params![full, b, corra_proto::now_ms()],
+        )
+    })?;
     Ok(b)
 }

@@ -77,7 +77,9 @@ pub fn spawn(hub: Arc<Hub>) {
                 if let Err(e) = hub.auto_settle(now) {
                     tracing::warn!("auto-settling idle threads failed: {e:#}");
                 }
-                let _ = hub.db.forget_sends_before(now - 24 * 3600 * 1000);
+                if let Err(e) = hub.db.forget_stale_records(now) {
+                    tracing::warn!("forgetting stale records failed: {e:#}");
+                }
                 hub.forget_deliveries_before(now - 24 * 3600 * 1000);
                 let swept = hub
                     .db

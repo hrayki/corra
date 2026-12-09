@@ -1,13 +1,11 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
-use serde::{Deserialize, Serialize};
+use rusqlite::OptionalExtension;
 
 use super::Hub;
 
 const SECRET: &str = "env.";
-const META: &str = "env_meta:";
 
-#[derive(Serialize, Deserialize)]
 struct Meta {
     label: String,
     var: String,
@@ -21,52 +19,46 @@ fn valid_var(var: &str) -> bool {
 }
 
 impl Hub {
-    fn env_meta(&self, key: &str) -> Meta {
+    fn env_meta(&self, key: &str) -> Option<Meta> {
         self.db
-            .kv_get(&format!("{META}{key}"))
+            .with(|c| {
+                c.query_row(
+                    "SELECT label, var FROM env_vars WHERE key = ?1",
+                    [key],
+                    |r| {
+                        Ok(Meta {
+                            label: r.get(0)?,
+                            var: r.get(1)?,
+                        })
+                    },
+                )
+                .optional()
+            })
             .ok()
             .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| Meta {
-                label: key.to_string(),
-                var: key.to_string(),
-            })
-    }
-
-    fn env_keys(&self) -> Result<Vec<String>> {
-        Ok(self
-            .secrets
-            .names()?
-            .into_iter()
-            .filter_map(|n| n.strip_prefix(SECRET).map(String::from))
-            .collect())
     }
 
     fn env_exists(&self, key: &str) -> bool {
-        self.secrets
-            .get(&format!("{SECRET}{key}"))
-            .ok()
-            .flatten()
-            .is_some()
+        self.env_meta(key).is_some()
     }
 
     pub fn env_var_of(&self, key: &str) -> String {
-        self.env_meta(key).var
+        self.env_meta(key)
+            .map_or_else(|| key.to_string(), |m| m.var)
     }
 
     pub fn env_secrets(&self) -> Result<Vec<EnvSecret>> {
-        let mut out: Vec<EnvSecret> = self
-            .env_keys()?
-            .into_iter()
-            .map(|key| {
-                let m = self.env_meta(&key);
-                EnvSecret {
-                    label: m.label,
-                    var: m.var,
-                    key,
-                }
-            })
-            .collect();
+        let mut out: Vec<EnvSecret> = self.db.with(|c| {
+            c.prepare("SELECT key, label, var FROM env_vars")?
+                .query_map([], |r| {
+                    Ok(EnvSecret {
+                        key: r.get(0)?,
+                        label: r.get(1)?,
+                        var: r.get(2)?,
+                    })
+                })?
+                .collect()
+        })?;
         out.sort_by_key(|e| (e.label.to_lowercase(), e.key.clone()));
         Ok(out)
     }
@@ -120,7 +112,8 @@ impl Hub {
                     bail!(
                         "{} already gets {var} from {}",
                         p.name,
-                        self.env_meta(other).label
+                        self.env_meta(other)
+                            .map_or_else(|| other.clone(), |m| m.label)
                     );
                 }
             }
@@ -128,13 +121,12 @@ impl Hub {
         if let Some(v) = value {
             self.secrets.set(&format!("{SECRET}{key}"), v)?;
         }
-        self.db.kv_set(
-            &format!("{META}{key}"),
-            &serde_json::to_string(&Meta {
-                label: label.to_string(),
-                var: var.to_string(),
-            })?,
-        )?;
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO env_vars (key, label, var) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET label = excluded.label, var = excluded.var",
+                [&key, label, var],
+            )
+        })?;
         self.env_secrets()?
             .into_iter()
             .find(|e| e.key == key)
@@ -143,7 +135,8 @@ impl Hub {
 
     pub fn delete_env(&self, key: &str) -> Result<()> {
         self.secrets.delete(&format!("{SECRET}{key}"))?;
-        self.db.kv_delete(&format!("{META}{key}"))?;
+        self.db
+            .with(|c| c.execute("DELETE FROM env_vars WHERE key = ?1", [key]))?;
         for mut p in self.db.projects()? {
             if p.env.iter().any(|e| e == key) {
                 p.env.retain(|e| e != key);

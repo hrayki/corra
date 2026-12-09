@@ -384,6 +384,32 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
         .unwrap();
 }
 
+fn fixture_hub_records(hub: &HubRef) {
+    let token = corra_hub::auth::create_device_session(&hub.db, "fixture phone").unwrap();
+    corra_hub::notify::subscribe(
+        hub,
+        &corra_hub::hub::hash_token(&token),
+        &corra_hub::notify::Device::default(),
+        "https://push.example.com/fixture",
+        &corra_hub::webpush::b64(&[4; 65]),
+        &corra_hub::webpush::b64(&[1; 16]),
+    )
+    .unwrap();
+    hub.save_env(None, "Fixture key", "FIXTURE_KEY", Some("fixture"))
+        .unwrap();
+    assert!(hub.first_send("fixture-send"));
+    corra_hub::usage::ingest_usage(
+        hub,
+        AgentUsage {
+            agent: AgentKind::Claude,
+            updated_at: 1_764_000_000_000,
+            windows: vec![],
+            error: None,
+            refreshable: false,
+        },
+    );
+}
+
 #[tokio::test]
 #[ignore]
 async fn make_the_schema_fixture() {
@@ -418,6 +444,7 @@ async fn make_the_schema_fixture() {
     .unwrap();
     fixture_thread_records(&hub, &lead, &worker).await;
     fixture_machine_records(&hub, &p, &laptop, &lead);
+    fixture_hub_records(&hub);
     for change in [
         corra_proto::app::SettingChange::RetentionDays(Some(10)),
         corra_proto::app::SettingChange::AutoCompactWindow(corra_proto::app::AutoCompact::Tokens(
@@ -726,8 +753,6 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
             rusqlite::params![tid, seq],
         )
         .unwrap();
-        c.execute("INSERT INTO kv(key, value) VALUES ('usage', '{}')", [])
-            .unwrap();
         c.execute_batch("COMMIT").unwrap();
         tid.parse::<ThreadId>().unwrap()
     };
@@ -793,7 +818,6 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
             .collect::<Vec<_>>(),
         [("Count files", "Count them.", true)]
     );
-    assert_eq!(hub.db.kv_get("usage").unwrap(), None);
 }
 
 #[tokio::test]
@@ -1128,4 +1152,118 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
         .unwrap();
     drop(hub);
     assert_eq!(migrate(dir.path()).settings().retention_days, None);
+}
+
+fn put_hub_records_in_kv(path: &Path) -> MachineId {
+    let c = rusqlite::Connection::open(path).unwrap();
+    let laptop: String = c
+        .query_row("SELECT id FROM machines WHERE name = 'laptop'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let now = now_ms();
+    let session = |name: &str, expires: i64| {
+        json!({ "kind": "browser", "method": "key", "name": name, "browser": "Firefox", "os": "Linux", "form": "desktop", "created": now - 1_000, "expires": expires }).to_string()
+    };
+    let push = |client: &str| {
+        json!({ "endpoint": "https://push.example.com/1", "p256dh": "k", "auth": "a", "device": { "client": client, "os": "Linux", "form": "desktop" }, "at": now }).to_string()
+    };
+    let rows = [
+        (format!("session:{}", "a".repeat(64)), session("", now + 86_400_000)),
+        (format!("session:{}", "b".repeat(64)), session("", now - 1)),
+        (format!("push:{}", "a".repeat(64)), push("desktop")),
+        (format!("push:{}", "b".repeat(64)), push("browser")),
+        (format!("push:{}", "c".repeat(64)), push("browser")),
+        (format!("secret:machine_token.{laptop}"), "n.c".into()),
+        (format!("secret:machine_token.{}", new_id()), "n.c".into()),
+        ("secret:env.k1".into(), "n.c".into()),
+        ("secret:env.k2".into(), "n.c".into()),
+        ("env_meta:k1".into(), json!({ "label": "Stripe", "var": "STRIPE_KEY" }).to_string()),
+        ("env_meta:k3".into(), json!({ "label": "Gone", "var": "GONE" }).to_string()),
+        (
+            "usage:claude".into(),
+            json!({ "agent": "claude", "updated_at": now, "windows": [{ "key": "five_hour", "label": "5-hour", "used_pct": 40.0, "resets_at": now + 3_600_000, "blocked": false }], "refreshable": false }).to_string(),
+        ),
+        ("sent:fresh".into(), now.to_string()),
+        ("sent:stale".into(), (now - 2 * 86_400_000).to_string()),
+        ("push_ok:fresh".into(), now.to_string()),
+        ("push_ok:stale".into(), (now - 2 * 3_600_000).to_string()),
+        ("default_branch:o/r".into(), json!({ "branch": "trunk", "at": now }).to_string()),
+        ("modal.base_image:old".into(), "im-old".into()),
+        ("modal.base_image:new".into(), "im-new".into()),
+        ("digitalocean.base_image:x".into(), "123".into()),
+        ("phone.template".into(), "{}".into()),
+        ("setup_code".into(), "1234".into()),
+        ("backup_last".into(), now.to_string()),
+    ];
+    for (key, value) in rows {
+        c.execute(
+            "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+    laptop.parse().unwrap()
+}
+
+#[tokio::test]
+async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
+    let dir = fixture_of("corra-v23.db");
+    let path = dir.path().join("corra.db");
+    let laptop = put_hub_records_in_kv(&path);
+    let hub = migrate(dir.path());
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let strings = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert!(strings("SELECT name FROM sqlite_master WHERE name = 'kv'").is_empty());
+
+    let signed_in = corra_hub::auth::list_sessions(&hub, None).unwrap();
+    let signed_in = signed_in.as_array().unwrap();
+    assert_eq!(signed_in.len(), 1);
+    assert_eq!(signed_in[0]["title"], "Firefox on Linux");
+    assert_eq!(signed_in[0]["push"], true);
+    assert_eq!(
+        strings("SELECT client FROM push_subscriptions"),
+        ["desktop"]
+    );
+
+    let tokens = strings(
+        "SELECT name FROM secrets WHERE name LIKE 'machine~_token.%' ESCAPE '~' ORDER BY name",
+    );
+    assert_eq!(tokens, [format!("machine_token.{laptop}")]);
+    let env: Vec<_> = hub
+        .env_secrets()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.key.starts_with('k'))
+        .map(|e| (e.key, e.label, e.var))
+        .collect();
+    assert_eq!(
+        env,
+        [
+            ("k2".to_string(), "k2".to_string(), "k2".to_string()),
+            ("k1".into(), "Stripe".into(), "STRIPE_KEY".into()),
+        ]
+    );
+
+    let now = now_ms();
+    let reading = corra_hub::usage::load(&hub, AgentKind::Claude, now).unwrap();
+    assert_eq!(reading.windows[0].used_pct, Some(40.0));
+    assert!(!hub.first_send("fresh"));
+    assert!(hub.first_send("stale"));
+    assert_eq!(strings("SELECT key FROM push_grants"), ["fresh"]);
+    assert_eq!(
+        strings("SELECT branch FROM default_branches WHERE repo = 'o/r'"),
+        ["trunk"]
+    );
+    assert_eq!(
+        strings("SELECT provider || ' ' || recipe || ' ' || image FROM base_images"),
+        ["modal new im-new"]
+    );
 }

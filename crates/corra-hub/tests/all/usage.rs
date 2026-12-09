@@ -24,24 +24,21 @@ fn test_hub() -> (tempfile::TempDir, HubRef) {
 
 #[tokio::test]
 async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_error() {
-    let (_dir, hub) = test_hub();
+    let (dir, hub) = test_hub();
     let now = now_ms();
     let reset_5h = now + 3_600_000;
     let reset_7d = now + 5 * 86_400_000;
 
-    hub.db
-        .kv_set(
-            "usage:claude",
-            &serde_json::to_string(&AgentUsage {
-                agent: AgentKind::Claude,
-                updated_at: now - 60_000,
-                windows: vec![],
-                error: Some("Claude token wasn't accepted by the usage endpoint".into()),
-                refreshable: true,
-            })
-            .unwrap(),
-        )
-        .unwrap();
+    store(
+        &dir,
+        &AgentUsage {
+            agent: AgentKind::Claude,
+            updated_at: now - 60_000,
+            windows: vec![],
+            error: Some("Claude token wasn't accepted by the usage endpoint".into()),
+            refreshable: true,
+        },
+    );
     assert!(usage::load(&hub, AgentKind::Claude, now).is_none());
 
     let mut rx = hub.apps.subscribe();
@@ -88,26 +85,23 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     assert_eq!(loaded.windows[0].used_pct, Some(34.0));
     assert_eq!(loaded.windows[1].used_pct, Some(77.0));
 
-    hub.db
-        .kv_set(
-            "usage:antigravity",
-            &serde_json::to_string(&AgentUsage {
-                agent: AgentKind::Antigravity,
-                updated_at: now - 30_000,
-                windows: vec![UsageWindow {
-                    key: "gemini-5h".into(),
-                    label: "Gemini · 5-hour".into(),
-                    used_pct: Some(63.0),
-                    resets_at: Some(reset_5h),
-                    blocked: false,
-                    detail: None,
-                }],
-                error: Some("machine did not answer in time".into()),
-                refreshable: true,
-            })
-            .unwrap(),
-        )
-        .unwrap();
+    store(
+        &dir,
+        &AgentUsage {
+            agent: AgentKind::Antigravity,
+            updated_at: now - 30_000,
+            windows: vec![UsageWindow {
+                key: "gemini-5h".into(),
+                label: "Gemini · 5-hour".into(),
+                used_pct: Some(63.0),
+                resets_at: Some(reset_5h),
+                blocked: false,
+                detail: None,
+            }],
+            error: Some("machine did not answer in time".into()),
+            refreshable: true,
+        },
+    );
     let agy_loaded = usage::load(&hub, AgentKind::Antigravity, now).unwrap();
     assert!(!agy_loaded.refreshable);
     assert_eq!(agy_loaded.error, None);
@@ -199,6 +193,15 @@ async fn one_agents_limit_leaves_the_others_alone() {
     assert!(claude_after.windows[0].blocked);
 }
 
+fn store(dir: &tempfile::TempDir, u: &AgentUsage) {
+    crate::db_file(dir.path())
+        .execute(
+            "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
+            [u.agent.as_str(), &serde_json::to_string(u).unwrap()],
+        )
+        .unwrap();
+}
+
 fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
     UsageWindow {
         key: key.into(),
@@ -273,26 +276,23 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
 
 #[tokio::test]
 async fn old_fable_windows_merge_and_per_model_windows_leave_after_their_reset() {
-    let (_dir, hub) = test_hub();
+    let (dir, hub) = test_hub();
     let now = now_ms();
     let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
-    hub.db
-        .kv_set(
-            "usage:claude",
-            &serde_json::to_string(&reading(vec![
-                window("five_hour", "5-hour", 60.0, h5),
-                window("seven_day", "Weekly", 30.0, d7),
-                window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
-                window(
-                    "seven_day_overage_included",
-                    "Weekly (Overage Included)",
-                    1.0,
-                    d7,
-                ),
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
+    store(
+        &dir,
+        &reading(vec![
+            window("five_hour", "5-hour", 60.0, h5),
+            window("seven_day", "Weekly", 30.0, d7),
+            window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
+            window(
+                "seven_day_overage_included",
+                "Weekly (Overage Included)",
+                1.0,
+                d7,
+            ),
+        ]),
+    );
     let fable: Vec<_> = shown(&hub, now)
         .into_iter()
         .filter(|w| w.0 != "five_hour" && w.0 != "seven_day")

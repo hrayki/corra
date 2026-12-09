@@ -289,16 +289,16 @@ impl Provider for Daytona {
     }
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
-        let key = format!(
-            "daytona.base_image:{}:{}",
+        let recipe = format!(
+            "{}:{}",
             self.base(hub)?,
             crate::hub::hash_token(BASE_DOCKERFILE)
         );
-        if let Some(id) = hub.db.kv_get(&key)? {
+        if let Some(id) = super::saved_base_image(&hub.db, "daytona", &recipe)? {
             return Ok(id);
         }
         let _guard = self.building.lock().await;
-        if let Some(id) = hub.db.kv_get(&key)? {
+        if let Some(id) = super::saved_base_image(&hub.db, "daytona", &recipe)? {
             return Ok(id);
         }
         let op = self
@@ -341,7 +341,7 @@ impl Provider for Daytona {
             }
             tokio::time::sleep(self.waits.poll).await;
         }
-        hub.db.kv_set(&key, &id)?;
+        super::save_base_image(&hub.db, "daytona", &recipe, &id)?;
         Ok(id)
     }
 

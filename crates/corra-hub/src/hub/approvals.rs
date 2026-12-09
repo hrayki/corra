@@ -324,9 +324,12 @@ impl Hub {
         tokio::spawn(async move {
             let result = match answer.await {
                 Ok(RequestResponse::Allow { .. }) => {
-                    let _ = hub
-                        .db
-                        .kv_set(&format!("push_ok:{key}"), &now_ms().to_string());
+                    let _ = hub.db.with(|c| {
+                        c.execute(
+                            "INSERT INTO push_grants (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at",
+                            rusqlite::params![key, now_ms()],
+                        )
+                    });
                     Ok(())
                 }
                 Ok(RequestResponse::Deny { message }) => Err(message

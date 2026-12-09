@@ -43,6 +43,21 @@ impl Drop for EnvGuard {
     }
 }
 
+pub(crate) fn db_file(data: &std::path::Path) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open(data.join("corra.db")).unwrap();
+    c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    c
+}
+
+pub(crate) fn seed_default_branch(data: &std::path::Path, repo: &str, branch: &str) {
+    db_file(data)
+        .execute(
+            "INSERT INTO default_branches (repo, branch, at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![repo, branch, corra_proto::now_ms()],
+        )
+        .unwrap();
+}
+
 mod all {
     mod antigravity;
     mod approvals;

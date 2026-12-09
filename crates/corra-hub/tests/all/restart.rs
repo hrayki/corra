@@ -610,10 +610,16 @@ fn push_body() -> Vec<u8> {
     .unwrap()
 }
 
-fn push_grant(hub: &HubRef) -> Option<String> {
+fn push_grant(rig: &Rig) -> Option<i64> {
+    use rusqlite::OptionalExtension;
     let commands = corra_hub::gitproxy::push_commands(&push_body()).unwrap();
     let key = corra_hub::gitproxy::approval_key("o/r", &commands, "main");
-    hub.db.kv_get(&format!("push_ok:{key}")).unwrap()
+    crate::db_file(rig.dir.path())
+        .query_row("SELECT at FROM push_grants WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()
+        .unwrap()
 }
 
 fn push(rig: &Rig, url: &str) -> tokio::task::JoinHandle<String> {
@@ -636,12 +642,7 @@ async fn asked(hub: &HubRef, thread: ThreadId) -> String {
 }
 
 async fn pushed_before_restart(rig: &Rig, url: &str, hub: HubRef) -> (String, String, HubRef) {
-    hub.db
-        .kv_set(
-            "default_branch:o/r",
-            &json!({ "branch": "main", "at": now_ms() }).to_string(),
-        )
-        .unwrap();
+    crate::seed_default_branch(rig.dir.path(), "o/r", "main");
     let first = push(rig, url);
     let request = asked(&hub, rig.thread).await;
     let (url, hub) = restart(rig, hub).await;
@@ -661,7 +662,7 @@ async fn pushed_before_restart(rig: &Rig, url: &str, hub: HubRef) -> (String, St
 async fn a_yes_after_a_hub_restart_lets_the_same_push_through() {
     let (rig, url, hub) = rig().await;
     let (request, _, hub) = pushed_before_restart(&rig, &url, hub).await;
-    assert_eq!(push_grant(&hub), None);
+    assert_eq!(push_grant(&rig), None);
     hub.respond(
         rig.thread,
         request,
@@ -669,7 +670,7 @@ async fn a_yes_after_a_hub_restart_lets_the_same_push_through() {
     )
     .unwrap();
     for _ in 0..100 {
-        if push_grant(&hub).is_some() {
+        if push_grant(&rig).is_some() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -701,7 +702,7 @@ async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
         .unwrap()
         .unwrap();
     assert!(said.contains("not before the release"), "{said}");
-    assert_eq!(push_grant(&hub), None);
+    assert_eq!(push_grant(&rig), None);
     let asked: usize = hub
         .db
         .events_after(rig.thread, 0, 1000)

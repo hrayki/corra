@@ -135,6 +135,7 @@ const MIGRATIONS: &[Migration] = &[
     thread_records,
     machine_and_project_records,
     hub_settings,
+    hub_records,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
@@ -725,6 +726,109 @@ fn hub_settings(tx: &Transaction) -> Result<()> {
             s.notify.failed
         ],
     )?;
+    Ok(())
+}
+
+const HUB_RECORDS: &str = r#"
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    method TEXT NOT NULL,
+    name TEXT NOT NULL,
+    browser TEXT,
+    os TEXT,
+    form TEXT,
+    created_at INTEGER NOT NULL,
+    used_at INTEGER,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE push_subscriptions (
+    session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    endpoint TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    client TEXT NOT NULL,
+    os TEXT,
+    form TEXT,
+    at INTEGER NOT NULL
+);
+CREATE TABLE secrets (
+    name TEXT PRIMARY KEY,
+    sealed TEXT NOT NULL
+);
+CREATE TABLE env_vars (
+    key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    var TEXT NOT NULL
+);
+CREATE TABLE usage_readings (
+    agent TEXT PRIMARY KEY,
+    reading TEXT NOT NULL
+);
+CREATE TABLE client_sends (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
+CREATE TABLE push_grants (
+    key TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
+CREATE TABLE default_branches (
+    repo TEXT PRIMARY KEY,
+    branch TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE TABLE base_images (
+    provider TEXT PRIMARY KEY,
+    recipe TEXT NOT NULL,
+    image TEXT NOT NULL
+);
+INSERT INTO sessions (id, kind, method, name, browser, os, form, created_at, used_at, expires_at)
+  SELECT substr(key, 9), COALESCE(json_extract(value, '$.kind'), 'device'),
+    COALESCE(json_extract(value, '$.method'), 'cli'), COALESCE(json_extract(value, '$.name'), ''),
+    json_extract(value, '$.browser'), json_extract(value, '$.os'), json_extract(value, '$.form'),
+    COALESCE(json_extract(value, '$.created'), 0), json_extract(value, '$.used'), json_extract(value, '$.expires')
+  FROM kv WHERE key >= 'session:' AND key < 'session;' AND json_valid(value)
+    AND json_type(value, '$.expires') = 'integer' AND json_extract(value, '$.expires') > unixepoch() * 1000;
+INSERT INTO push_subscriptions (session, endpoint, p256dh, auth, client, os, form, at)
+  SELECT substr(key, 6), json_extract(value, '$.endpoint'), json_extract(value, '$.p256dh'),
+    json_extract(value, '$.auth'), COALESCE(json_extract(value, '$.device.client'), 'browser'),
+    json_extract(value, '$.device.os'), json_extract(value, '$.device.form'), COALESCE(json_extract(value, '$.at'), 0)
+  FROM kv WHERE key >= 'push:' AND key < 'push;' AND json_valid(value)
+    AND json_extract(value, '$.endpoint') IS NOT NULL AND json_extract(value, '$.p256dh') IS NOT NULL
+    AND json_extract(value, '$.auth') IS NOT NULL AND substr(key, 6) IN (SELECT id FROM sessions);
+INSERT INTO secrets (name, sealed)
+  SELECT substr(key, 8), value FROM kv WHERE key >= 'secret:' AND key < 'secret;';
+DELETE FROM secrets WHERE name >= 'machine_token.' AND name < 'machine_token/'
+  AND substr(name, 15) NOT IN (SELECT id FROM machines WHERE status != 'destroyed');
+INSERT INTO env_vars (key, label, var)
+  SELECT substr(s.name, 5), COALESCE(json_extract(m.value, '$.label'), substr(s.name, 5)),
+    COALESCE(json_extract(m.value, '$.var'), substr(s.name, 5))
+  FROM secrets s LEFT JOIN kv m ON m.key = 'env_meta:' || substr(s.name, 5) AND json_valid(m.value)
+  WHERE s.name >= 'env.' AND s.name < 'env/';
+INSERT INTO usage_readings (agent, reading)
+  SELECT substr(key, 7), value FROM kv WHERE key >= 'usage:' AND key < 'usage;' AND json_valid(value);
+INSERT INTO client_sends (id, at)
+  SELECT substr(key, 6), CAST(value AS INTEGER) FROM kv
+  WHERE key >= 'sent:' AND key < 'sent;' AND CAST(value AS INTEGER) > unixepoch() * 1000 - 86400000;
+INSERT INTO push_grants (key, at)
+  SELECT substr(key, 9), CAST(value AS INTEGER) FROM kv
+  WHERE key >= 'push_ok:' AND key < 'push_ok;' AND CAST(value AS INTEGER) > unixepoch() * 1000 - 3600000;
+INSERT INTO default_branches (repo, branch, at)
+  SELECT substr(key, 16), json_extract(value, '$.branch'), json_extract(value, '$.at') FROM kv
+  WHERE key >= 'default_branch:' AND key < 'default_branch;' AND json_valid(value)
+    AND json_type(value, '$.branch') = 'text' AND json_type(value, '$.at') = 'integer';
+INSERT INTO base_images (provider, recipe, image)
+  SELECT 'modal', substr(key, 18), value FROM kv
+  WHERE key >= 'modal.base_image:' AND key < 'modal.base_image;' ORDER BY rowid DESC LIMIT 1;
+INSERT INTO base_images (provider, recipe, image)
+  SELECT 'daytona', substr(key, 20), value FROM kv
+  WHERE key >= 'daytona.base_image:' AND key < 'daytona.base_image;' ORDER BY rowid DESC LIMIT 1;
+DROP TABLE kv;
+"#;
+
+fn hub_records(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(HUB_RECORDS)?;
     Ok(())
 }
 

@@ -6,6 +6,8 @@ use base64::engine::general_purpose::STANDARD;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
+use rusqlite::OptionalExtension;
+
 use crate::db::Db;
 
 pub struct Secrets {
@@ -90,14 +92,24 @@ impl Secrets {
             .cipher
             .encrypt(&XNonce::from(nonce), value.as_bytes())
             .map_err(|_| anyhow!("encryption failed"))?;
-        self.db.kv_set(
-            &format!("secret:{name}"),
-            &format!("{}.{}", STANDARD.encode(nonce), STANDARD.encode(ct)),
-        )
+        let sealed = format!("{}.{}", STANDARD.encode(nonce), STANDARD.encode(ct));
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed",
+                [name, &sealed],
+            )
+            .map(|_| ())
+        })
     }
 
     pub fn get(&self, name: &str) -> Result<Option<String>> {
-        let Some(v) = self.db.kv_get(&format!("secret:{name}"))? else {
+        let sealed: Option<String> = self.db.with(|c| {
+            c.query_row("SELECT sealed FROM secrets WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()
+        })?;
+        let Some(v) = sealed else {
             return Ok(None);
         };
         let (n, c) = v
@@ -113,16 +125,17 @@ impl Secrets {
     }
 
     pub fn delete(&self, name: &str) -> Result<()> {
-        self.db.kv_delete(&format!("secret:{name}"))
+        self.db.with(|c| {
+            c.execute("DELETE FROM secrets WHERE name = ?1", [name])
+                .map(|_| ())
+        })
     }
 
     pub fn names(&self) -> Result<Vec<String>> {
-        Ok(self
-            .db
-            .kv_keys("secret:")?
-            .into_iter()
-            .map(|k| k.trim_start_matches("secret:").to_string())
-            .filter(|n| n != "key-check")
-            .collect())
+        self.db.with(|c| {
+            c.prepare("SELECT name FROM secrets WHERE name != 'key-check' ORDER BY name")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
     }
 }

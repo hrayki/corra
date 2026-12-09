@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::*;
 use p256::SecretKey;
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, Outbound};
@@ -35,21 +35,33 @@ impl Notice {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ClientKind {
     #[default]
     Browser,
     Desktop,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+impl ClientKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ClientKind::Browser => "browser",
+            ClientKind::Desktop => "desktop",
+        }
+    }
+
+    fn parse(s: &str) -> ClientKind {
+        match s {
+            "desktop" => ClientKind::Desktop,
+            _ => ClientKind::Browser,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Device {
-    #[serde(default)]
     pub client: ClientKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
 }
 
@@ -61,10 +73,7 @@ impl Device {
             (form, _) => form,
         };
         Device {
-            client: match client {
-                Some("desktop") => ClientKind::Desktop,
-                _ => ClientKind::Browser,
-            },
+            client: ClientKind::parse(client.unwrap_or_default()),
             os: ua.os.map(String::from),
             form: form.map(String::from),
         }
@@ -292,16 +301,14 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
     let only = session.map(String::from);
     let desktops = open_desktops(&hub);
     rt.spawn(async move {
-        for (s, sub) in subscriptions(&hub) {
-            if only.as_ref().is_some_and(|o| *o != s) {
+        for sub in subscriptions(&hub) {
+            if only.as_ref().is_some_and(|o| *o != sub.session) {
                 continue;
             }
-            let device =
-                serde_json::from_value::<Device>(sub["device"].clone()).unwrap_or_default();
-            if only.is_none() && covered(&device, &desktops) {
+            if only.is_none() && covered(&sub.device, &desktops) {
                 continue;
             }
-            if let Err(e) = send(&hub, &s, &sub, &payload, urgent, &topic).await {
+            if let Err(e) = send(&hub, &sub, &payload, urgent, &topic).await {
                 tracing::warn!("couldn't send a notification: {e:#}");
             }
         }
@@ -325,8 +332,12 @@ pub fn public_key(hub: &Hub) -> Result<String> {
     )))
 }
 
-fn sub_key(session: &str) -> String {
-    format!("push:{session}")
+pub struct Subscription {
+    session: String,
+    endpoint: String,
+    p256dh: String,
+    auth: String,
+    device: Device,
 }
 
 pub fn subscribe(
@@ -344,45 +355,83 @@ pub fn subscribe(
     if crate::webpush::unb64(p256dh)?.len() != 65 || crate::webpush::unb64(auth)?.len() != 16 {
         bail!("the browser's push keys have the wrong length");
     }
-    hub.db.kv_set(
-        &sub_key(session),
-        &json!({ "endpoint": endpoint, "p256dh": p256dh, "auth": auth, "device": device, "at": now_ms() })
-            .to_string(),
-    )
+    let saved = hub.db.with(|c| {
+        c.execute(
+            "INSERT INTO push_subscriptions (session, endpoint, p256dh, auth, client, os, form, at) SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1 ON CONFLICT(session) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth, client = excluded.client, os = excluded.os, form = excluded.form, at = excluded.at",
+            params![
+                session,
+                endpoint,
+                p256dh,
+                auth,
+                device.client.as_str(),
+                device.os,
+                device.form,
+                now_ms()
+            ],
+        )
+    })?;
+    if saved == 0 {
+        bail!("notifications need a signed-in session");
+    }
+    Ok(())
 }
 
 pub fn unsubscribe(hub: &Hub, session: &str) -> Result<()> {
-    hub.db.kv_delete(&sub_key(session))
+    hub.db.with(|c| {
+        c.execute(
+            "DELETE FROM push_subscriptions WHERE session = ?1",
+            [session],
+        )
+        .map(|_| ())
+    })
 }
 
 pub fn subscribed(hub: &Hub, session: &str) -> bool {
-    matches!(hub.db.kv_get(&sub_key(session)), Ok(Some(_)))
+    subscribed_sessions(&hub.db).is_ok_and(|s| s.contains(session))
 }
 
-fn subscriptions(hub: &Hub) -> Vec<(String, Value)> {
-    let Ok(keys) = hub.db.kv_keys("push:") else {
-        return vec![];
-    };
-    keys.into_iter()
-        .filter_map(|k| {
-            let session = k.strip_prefix("push:")?.to_string();
-            let v: Value = serde_json::from_str(&hub.db.kv_get(&k).ok()??).ok()?;
-            Some((session, v))
+pub fn subscribed_sessions(db: &crate::db::Db) -> Result<HashSet<String>> {
+    db.with(|c| {
+        c.prepare("SELECT session FROM push_subscriptions")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    })
+}
+
+fn subscriptions(hub: &Hub) -> Vec<Subscription> {
+    hub.db
+        .with(|c| {
+            c.prepare(
+                "SELECT session, endpoint, p256dh, auth, client, os, form FROM push_subscriptions",
+            )?
+            .query_map([], |r| {
+                Ok(Subscription {
+                    session: r.get(0)?,
+                    endpoint: r.get(1)?,
+                    p256dh: r.get(2)?,
+                    auth: r.get(3)?,
+                    device: Device {
+                        client: ClientKind::parse(&r.get::<_, String>(4)?),
+                        os: r.get(5)?,
+                        form: r.get(6)?,
+                    },
+                })
+            })?
+            .collect()
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 async fn send(
     hub: &Hub,
-    session: &str,
-    sub: &Value,
+    sub: &Subscription,
     payload: &str,
     urgent: bool,
     topic: &str,
 ) -> Result<()> {
-    let endpoint = sub["endpoint"].as_str().context("no endpoint")?;
-    let ua = crate::webpush::unb64(sub["p256dh"].as_str().unwrap_or_default())?;
-    let auth = crate::webpush::unb64(sub["auth"].as_str().unwrap_or_default())?;
+    let endpoint = sub.endpoint.as_str();
+    let ua = crate::webpush::unb64(&sub.p256dh)?;
+    let auth = crate::webpush::unb64(&sub.auth)?;
     let key = vapid_key(hub)?;
     let body = crate::webpush::encrypt(
         &ua,
@@ -409,7 +458,7 @@ async fn send(
     let status = res.status();
     if status.as_u16() == 404 || status.as_u16() == 410 {
         tracing::info!("a browser's push subscription has ended; dropping it");
-        let _ = unsubscribe(hub, session);
+        let _ = unsubscribe(hub, &sub.session);
         return Ok(());
     }
     if !status.is_success() {
@@ -573,7 +622,7 @@ mod tests {
         let linux = desktop_os(&[app(LINUX_APP), browser(MAC_CHROME)]);
         let none = desktop_os(&[browser(MAC_CHROME), browser(IPHONE)]);
 
-        let cases: [(&str, Device, &HashSet<String>, bool); 12] = [
+        let cases: [(&str, Device, &HashSet<String>, bool); 11] = [
             (
                 "mac chrome beside the mac app",
                 browser(MAC_CHROME),
@@ -627,12 +676,6 @@ mod tests {
             (
                 "a browser with no user agent",
                 Device::new(None, None, None),
-                &mac,
-                false,
-            ),
-            (
-                "a subscription saved before devices were recorded",
-                serde_json::from_value::<Device>(Value::Null).unwrap_or_default(),
                 &mac,
                 false,
             ),
