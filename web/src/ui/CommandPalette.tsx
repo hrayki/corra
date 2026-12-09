@@ -11,11 +11,11 @@ import { liveStatus, state } from '../lib/store'
 import { paletteOpen, setPaletteOpen } from '../lib/toast'
 import { route } from '../lib/route'
 import { unread } from '../lib/seen'
-import { shownStatus, type Shown } from '../lib/status'
+import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, setChoice, type ThemeChoice } from '../lib/theme'
-import { StatusMark, statusWord } from './bits'
+import { StatusMark } from './bits'
 
 type PaletteEntry = {
   id: string
@@ -108,7 +108,7 @@ export function CommandPalette() {
       const proj = state.projects[t.project]?.name ?? ''
       if (!matches(t.title, proj, t.agent)) continue
       const shown = shownStatus(liveStatus(t), unread(t), t.id === cur)
-      const word = statusWord[shown]
+      const word = statusWord(shown)
       out.push({
         id: `t:${t.id}`,
         section: 'Threads',

@@ -30,6 +30,7 @@ import type { InputPart } from '../proto/InputPart'
 import type { Thread } from '../proto/Thread'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
+import { needsYou, toneText } from '../lib/status'
 
 type Target =
   | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
@@ -273,15 +274,15 @@ export function NewThread(props: { project?: string; machine?: string }) {
   const ready = loaded
   const hasAnyTarget = () => names().length > 0 || personalMachines().length > 0
 
-  const needsYou = createMemo(() =>
+  const asking = createMemo(() =>
     Object.values(state.threads)
-      .filter((t) => !t.hidden_at && !t.settled_at && (t.status === 'waiting' || t.status === 'error'))
+      .filter((t) => !t.hidden_at && !t.settled_at && needsYou(t.status))
       .sort((a, b) => b.updated_at - a.updated_at),
   )
   const recentHere = createMemo(() => {
     const t = target()
     if (!t) return []
-    const shown = new Set(needsYou().map((x) => x.id))
+    const shown = new Set(asking().map((x) => x.id))
     return Object.values(state.threads)
       .filter((th) => {
         if (th.hidden_at || shown.has(th.id)) return false
@@ -355,7 +356,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
                     }
                   >
                     {(m) => (
-                      <span class={`flex min-w-0 items-center gap-1 font-medium ${machineLook(m()).tone}`}>
+                      <span class={`flex min-w-0 items-center gap-1 font-medium ${toneText[machineLook(m()).tone]}`}>
                         <ProviderIcon provider={m().provider} mono size={14} class="shrink-0" />
                         <span class="truncate">
                           {target()!.kind === 'machine' ? machineLook(m()).word : target()!.laptop ? m().name : machineLook(m()).word}
@@ -560,14 +561,14 @@ export function NewThread(props: { project?: string; machine?: string }) {
             </Show>
           </div>
           <div class="space-y-6 max-md:order-1 max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pb-4 md:mt-10">
-            <Show when={needsYou().length}>
+            <Show when={asking().length}>
               <section>
                 <h2 class="mb-2 flex items-center gap-2 px-1 text-[13px] font-semibold">
                   Needs you
-                  <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{needsYou().length}</span>
+                  <span class="num rounded-md bg-warn/15 px-1.5 py-px text-[11.5px] font-medium text-warn">{asking().length}</span>
                 </h2>
                 <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
-                  <For each={needsYou()}>{(t) => <ThreadLine t={t} project />}</For>
+                  <For each={asking()}>{(t) => <ThreadLine t={t} project />}</For>
                 </div>
               </section>
             </Show>

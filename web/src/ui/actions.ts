@@ -4,6 +4,7 @@ import { markUnread, unread } from '../lib/seen'
 import type { MenuItem } from './bits'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { openRename } from '../lib/toast'
+import { holdsTurn } from '../lib/status'
 
 export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError((e as Error).message))
@@ -33,7 +34,7 @@ export function threadActions(t: Thread, onError: (message: string) => void): Me
     const project = state.projects[t.project]
     const machine = t.machine ? state.machines[t.machine] : undefined
     const targets: MenuItem[] = []
-    const idle = t.status === 'idle' || t.status === 'error'
+    const idle = !holdsTurn(t.status)
     const move = (to?: string) => run(call({ op: 'move_thread', thread: t.id, machine: to }))
     if (project && providerOf(project.provider)?.creates_machines && machine && paired(machine.provider)) {
       targets.push({

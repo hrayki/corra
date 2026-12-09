@@ -5,24 +5,36 @@ import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
 import type { Project } from '../proto/Project'
 import type { Thread } from '../proto/Thread'
+import type { Tone } from './status'
 
-const WORD: Partial<Record<MachineStatus, string>> = {
-  connected: 'Awake',
-  asleep: 'Asleep',
-  creating: 'Starting',
-  offline: 'Not answering',
-  failed: 'Failed',
-  destroying: 'Being removed',
+export type MachineState = 'awake' | 'dozing' | 'asleep' | 'starting' | 'away' | 'failed' | 'removing' | 'removed'
+
+const STATE: Record<MachineStatus, MachineState> = {
+  connected: 'awake',
+  asleep: 'asleep',
+  creating: 'starting',
+  offline: 'away',
+  failed: 'failed',
+  destroying: 'removing',
+  destroyed: 'removed',
 }
 
-export const machineWord = (m: Machine) => (m.sleeping ? 'Going to sleep' : (WORD[m.status] ?? m.status))
+export const machineState = (m: Machine): MachineState => (m.sleeping ? 'dozing' : STATE[m.status])
 
-export function machineLook(m: Machine) {
-  return {
-    word: machineWord(m),
-    tone: m.status === 'connected' && !m.sleeping ? 'text-ok' : m.status === 'failed' ? 'text-bad' : 'text-mute',
-  }
+const LOOK: Record<MachineState, { word: string; tone: Tone }> = {
+  awake: { word: 'Awake', tone: 'ok' },
+  dozing: { word: 'Going to sleep', tone: 'off' },
+  asleep: { word: 'Asleep', tone: 'off' },
+  starting: { word: 'Starting', tone: 'off' },
+  away: { word: 'Not answering', tone: 'off' },
+  failed: { word: 'Failed', tone: 'bad' },
+  removing: { word: 'Being removed', tone: 'off' },
+  removed: { word: 'Removed', tone: 'off' },
 }
+
+export const machineLook = (m: Machine) => LOOK[machineState(m)]
+
+export const isAwake = (m: Machine) => machineState(m) === 'awake'
 
 export const seenAgo = (ts: number) => `seen ${agoText(ts)}`
 

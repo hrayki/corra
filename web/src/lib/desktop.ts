@@ -2,6 +2,7 @@ import { createEffect, createSignal } from 'solid-js'
 import { route } from './route'
 import { desktop, type DesktopUpdateState } from './bridge'
 import { localConnected, state } from './store'
+import { working } from './status'
 
 const [desktopUpdate, setDesktopUpdate] = createSignal<DesktopUpdateState | null>(null)
 
@@ -36,7 +37,7 @@ export function initDesktopBridge(): void {
 
   createEffect(() => {
     const all = Object.values(state.threads).filter((t) => !t.hidden_at && !t.settled_at)
-    const working = all.filter((t) => t.status === 'running' || t.status === 'starting').length
+    const busy = all.filter((t) => working(t.status)).length
     const waitingList = all
       .filter((t) => t.status === 'waiting')
       .sort((a, b) => b.updated_at - a.updated_at)
@@ -45,7 +46,7 @@ export function initDesktopBridge(): void {
       .setTrayStats({
         hubConnected: state.conn === 'open',
         localConnected: localConnected(),
-        working,
+        working: busy,
         waiting: waitingList.length,
         waitingThreads: waitingList,
       })

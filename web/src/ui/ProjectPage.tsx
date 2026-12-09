@@ -17,7 +17,8 @@ import { RepoPicker } from './RepoPicker'
 import { Btn, Menu, ProviderIcon } from './bits'
 import { InlineConfirm } from './settings/shared'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
-import { machineLook, projectMachine, seenAgo } from '../lib/machines'
+import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
+import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
 import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
@@ -75,7 +76,7 @@ export function ProjectPage(props: { id: string }) {
   const kinds = () => providerOf(p()?.provider)?.kinds ?? []
   const kind = () => kindOf(p()?.provider, p()?.kind)
   const canWake = () => makes() && (!machine() || machine()!.status === 'asleep' || machine()!.status === 'failed')
-  const canSleep = () => makes() && machine()?.status === 'connected' && !machine()?.sleeping
+  const canSleep = () => makes() && awake()
 
   const deleteProject = () =>
     run(async () => {
@@ -88,6 +89,7 @@ export function ProjectPage(props: { id: string }) {
     return makes() ? `${l} machine` : l
   }
   const look = () => (machine() ? machineLook(machine()!) : undefined)
+  const awake = () => !!machine() && isAwake(machine()!)
   const versions = () => (machine() ? agentVersions(machine()!, state.harnesses) : [])
   const details = () => {
     const m = machine()
@@ -149,8 +151,8 @@ export function ProjectPage(props: { id: string }) {
               <span
                 class="flex size-10 shrink-0 items-center justify-center rounded-lg"
                 classList={{
-                  'bg-ok/10 text-ok': machine()?.status === 'connected' && !machine()?.sleeping,
-                  'bg-ink/[0.05] text-mute': machine()?.status !== 'connected' || !!machine()?.sleeping,
+                  'bg-ok/10 text-ok': awake(),
+                  'bg-ink/[0.05] text-mute': !awake(),
                 }}
               >
                 <ProviderIcon provider={machine()?.provider ?? p()?.provider ?? ''} size={18} />
@@ -260,7 +262,7 @@ export function ProjectPage(props: { id: string }) {
                   <Show when={look()}>
                     {(l) => (
                       <>
-                        <span class={`font-medium ${l().tone}`}>{l().word}</span>
+                        <span class={`font-medium ${toneText[l().tone]}`}>{l().word}</span>
                         {' · '}
                       </>
                     )}

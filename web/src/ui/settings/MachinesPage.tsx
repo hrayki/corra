@@ -6,12 +6,12 @@ import Plus from 'lucide-solid/icons/plus'
 import { backgroundOn, call, state, updateSettings } from '../../lib/store'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, machineWord, projectMachine, seenAgo, type PairingCode } from '../../lib/machines'
+import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo, type PairingCode } from '../../lib/machines'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
 import { Btn, ProviderIcon } from '../bits'
 import { RepoPicker } from '../RepoPicker'
-import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
+import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle } from './shared'
 
 const code = 'font-mono text-[12px]'
 
@@ -25,7 +25,7 @@ export function MachinesPage() {
       .filter((m) => m.status !== 'destroyed')
       .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at),
   )
-  const awake = () => list().filter((m) => m.status === 'connected' && !m.sleeping).length
+  const awake = () => list().filter(isAwake).length
   const startPair = async () => {
     setError('')
     setBusy(true)
@@ -107,20 +107,6 @@ function PairingCard(props: { code: PairingCode; busy: boolean; onNew: () => voi
   )
 }
 
-function machineTone(m: Machine): Tone {
-  if (m.sleeping) return 'off'
-  switch (m.status) {
-    case 'connected':
-      return 'ok'
-    case 'failed':
-      return 'bad'
-    case 'offline':
-      return 'warn'
-    default:
-      return 'off'
-  }
-}
-
 function Machines(props: { list: Machine[] }) {
   const [error, setError] = createSignal('')
   return (
@@ -191,7 +177,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         title={
           <>
             <span class="min-w-0 truncate">{m().name}</span>
-            <Dot tone={machineTone(m())} text={machineWord(m())} />
+            <Dot tone={machineLook(m()).tone} text={machineLook(m()).word} />
             <Show when={m().ephemeral}>
               <span class="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mute">Temporary</span>
             </Show>
@@ -323,7 +309,7 @@ function Projects() {
                       {p.name}
                     </a>
                     <Show when={m()} fallback={<Dot tone="off" text="No machine yet" />}>
-                      {(mm) => <Dot tone={machineTone(mm())} text={machineWord(mm())} />}
+                      {(mm) => <Dot tone={machineLook(mm()).tone} text={machineLook(mm()).word} />}
                     </Show>
                   </>
                 }

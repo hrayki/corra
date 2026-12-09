@@ -5,13 +5,13 @@ import FolderOpen from 'lucide-solid/icons/folder-open'
 import type { Thread } from '../../proto/Thread'
 import { harnessOf, liveStatus, state } from '../../lib/store'
 import { unread } from '../../lib/seen'
-import { shownStatus, type Shown } from '../../lib/status'
+import { shownStatus, statusTone, statusWord, type Shown } from '../../lib/status'
 import { swarms, swarmTally } from '../../lib/swarm'
 import { EFFORTS } from '../../lib/choices'
-import { AgentIcon, StatusMark, statusTone, statusWord } from '../bits'
+import { AgentIcon, StatusMark } from '../bits'
 
 const shownOf = (t: Thread): Shown => shownStatus(liveStatus(t), unread(t), false)
-const wordOf = (s: Shown) => (s === 'idle' ? 'Finished' : statusWord[s])
+const wordOf = (s: Shown) => (s === 'idle' ? 'Finished' : statusWord(s))
 
 export function SwarmPanel(props: { workers: Thread[] }) {
   return (

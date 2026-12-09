@@ -12,7 +12,8 @@ import { EFFORTS, modelLabel } from '../lib/choices'
 import { agentInfo, findCall, isAgentCall, kidsOf, runningWork, startedThread, type AgentInfo } from '../lib/agents'
 import type { ItemView } from '../lib/timeline'
 import { toolSummary } from './tools'
-import { Btn, StatusMark, statusWord } from './bits'
+import { Btn, StatusMark } from './bits'
+import { statusWord } from '../lib/status'
 
 export function useLiveClock(active: () => boolean) {
   const [now, setNow] = createSignal(Date.now())
@@ -240,7 +241,7 @@ export function ThreadRow(props: { item: ItemView }) {
             {(th) => (
               <>
                 <StatusMark status={liveStatus(th())} />
-                <span class="num">{statusWord[liveStatus(th())] || `Updated ${ago(th().updated_at)}`}</span>
+                <span class="num">{statusWord(liveStatus(th())) || `Updated ${ago(th().updated_at)}`}</span>
               </>
             )}
           </Show>

@@ -294,26 +294,6 @@ export function StatusMark(props: { status: Shown; class?: string }) {
   )
 }
 
-export const statusTone: Record<Shown, string> = {
-  waiting: 'text-warn',
-  error: 'text-bad',
-  running: 'text-accent',
-  starting: 'text-accent',
-  done: 'text-done',
-  background: 'text-mute',
-  idle: '',
-}
-
-export const statusWord: Record<Shown, string> = {
-  idle: '',
-  done: 'Done',
-  background: 'Waiting',
-  starting: 'Starting',
-  running: 'Working',
-  waiting: 'Needs you',
-  error: 'Failed',
-}
-
 export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
 
 type BtnProps = {

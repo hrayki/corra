@@ -11,13 +11,13 @@ import { closeThread, liveStatus, loadEarlier, loaded, openThread, state, thread
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
-import { machineLook, threadFolderLabel, threadMachine } from '../lib/machines'
+import { isAwake, machineLook, threadFolderLabel, threadMachine } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
 import { isCompactCommand, type TurnView } from '../lib/timeline'
-import { IconBtn, Menu, ProviderIcon, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
+import { IconBtn, Menu, ProviderIcon, StatusMark, Thumbs, type MenuItem } from './bits'
 import { SidePanel } from './Panel'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
@@ -26,6 +26,7 @@ import { limitedNow } from '../lib/usage'
 import { paired } from '../lib/catalog'
 import { FindBar, createFind } from './Find'
 import { ThreadUsage } from './ThreadUsage'
+import { statusWord, toneText } from '../lib/status'
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -239,7 +240,7 @@ export function ThreadPane(props: { id: string }) {
                 >
                   {(m) => (
                     <span
-                      class={`inline-flex items-center gap-1 ${machineLook(m()).tone}`}
+                      class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
                       title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
                     >
                       <ProviderIcon provider={m().provider} mono size={12} />
@@ -287,16 +288,14 @@ export function ThreadPane(props: { id: string }) {
                     </a>
                   )}
                 </Show>
-                <Show when={statusWord[liveStatus(thread()!)]}>
+                <Show when={statusWord(liveStatus(thread()!))}>
                   <span class="text-faint">·</span>
                   <span classList={{ 'text-warn': thread()!.status === 'waiting', 'text-bad': thread()!.status === 'error' }}>
-                    {thread()!.status === 'error' && limitedNow(state.usage[thread()!.agent])
-                      ? 'Limited'
-                      : thread()!.status === 'running' && compacting()
-                        ? 'Compacting'
-                        : liveStatus(thread()!) === 'background'
-                          ? waitingWord(thread()!)
-                          : statusWord[liveStatus(thread()!)]}
+                    {statusWord(liveStatus(thread()!), {
+                      limited: limitedNow(state.usage[thread()!.agent]),
+                      compacting: compacting(),
+                      waited: liveStatus(thread()!) === 'background' ? waitingWord(thread()!) : undefined,
+                    })}
                   </span>
                 </Show>
                 <Show when={context()}>
@@ -440,11 +439,7 @@ export function ThreadPane(props: { id: string }) {
                 <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">
                   <span class="size-2 rounded-full bg-accent pulse" />
                   {state.projectStatus[thread()!.project]?.stage ??
-                    (machine()?.status === 'connected' && !machine()?.sleeping
-                      ? 'Starting the agent'
-                      : machine()
-                        ? 'Waking the machine'
-                        : 'Starting a machine')}
+                    (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')}
                 </div>
               </Show>
               <Show

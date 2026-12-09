@@ -1,15 +1,15 @@
 import { Show } from 'solid-js'
 import { liveStatus, state } from '../lib/store'
-import { shownStatus } from '../lib/status'
+import { shownStatus, statusTone, statusWord } from '../lib/status'
 import { unread } from '../lib/seen'
 import { ago } from '../lib/format'
 import { personalMachineOf, threadFolderLabel } from '../lib/machines'
 import type { Thread } from '../proto/Thread'
-import { AgentIcon, StatusMark, statusTone, statusWord } from './bits'
+import { AgentIcon, StatusMark } from './bits'
 
 export function ThreadLine(props: { t: Thread; project?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), false)
-  const word = () => (props.t.settled_at && shown() === 'idle' ? 'Settled' : statusWord[shown()])
+  const word = () => statusWord(shown(), { settled: !!props.t.settled_at })
   const label = () => {
     const pm = personalMachineOf(props.t)
     const proj = state.projects[props.t.project]?.name ?? 'Other'

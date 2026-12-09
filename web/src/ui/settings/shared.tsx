@@ -1,6 +1,7 @@
 import { For, Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
 import { call, state } from '../../lib/store'
+import type { Tone } from '../../lib/status'
 import { refreshCatalog } from '../../lib/catalog'
 import { Btn, IconBtn, inputClass, type BtnKind } from '../bits'
 
@@ -104,8 +105,6 @@ export function AddRow(props: { label: string; disabled?: boolean; onClick: () =
     </button>
   )
 }
-
-export type Tone = 'ok' | 'warn' | 'bad' | 'accent' | 'off'
 
 export function Dot(props: { tone: Tone; text: JSX.Element }) {
   return (

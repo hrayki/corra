@@ -16,7 +16,7 @@ import { harnessOf, hubConfigured, hubDown, liveStatus, loaded, localConnected, 
 import { pushToast, setPaletteOpen } from '../lib/toast'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentIcon, ProviderIcon, StatusMark, openContextMenu, statusTone, statusWord } from './bits'
+import { AgentIcon, ProviderIcon, StatusMark, openContextMenu } from './bits'
 import { UsageMeter } from './UsagePopover'
 import { UpdateButton } from './UpdateButton'
 import { threadActions } from './actions'
@@ -25,7 +25,7 @@ import { route } from '../lib/route'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
-import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
+import { mostUrgent, needsYou, shownStatus, statusTone, statusWord, toneText, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { lastSentBy, newestSentFirst } from '../lib/order'
@@ -355,7 +355,7 @@ function MachineTag(props: { m: Machine; showStatus?: boolean }) {
   const look = () => machineLook(props.m)
   const tip = () => `${laptop() ? props.m.name : `${providerLabel(props.m.provider)} machine`}: ${look().word}`
   return (
-    <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${look().tone}`} title={tip()}>
+    <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${toneText[look().tone]}`} title={tip()}>
       <ProviderIcon provider={props.m.provider} mono size={13} class="shrink-0" />
       <span class="truncate">{laptop() && !props.showStatus ? props.m.name : look().word}</span>
     </span>
@@ -482,11 +482,10 @@ function SwarmToggle(props: { workers: Thread[]; shown: (t: Thread) => Shown; op
 function Row(props: { t: Thread; active: boolean; project?: string; num?: number; aside?: boolean; nested?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () =>
-    shown() === 'error' && limitedNow(state.usage[props.t.agent])
-      ? 'Limited'
-      : shown() === 'background'
-        ? waitingWord(props.t)
-        : statusWord[shown()]
+    statusWord(shown(), {
+      limited: shown() === 'error' && limitedNow(state.usage[props.t.agent]),
+      waited: shown() === 'background' ? waitingWord(props.t) : undefined,
+    })
   const strong = () => shown() === 'waiting' || shown() === 'done'
   return (
     <a

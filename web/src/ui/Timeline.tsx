@@ -28,6 +28,7 @@ import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
+import { holdsTurn } from '../lib/status'
 
 export { Markdown }
 
@@ -428,7 +429,7 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
       op: 'send',
       thread: props.thread,
       input: props.input,
-      queue: s === 'running' || s === 'waiting' || s === 'starting',
+      queue: !!s && holdsTurn(s),
       client_id: crypto.randomUUID(),
     })
       .then(() => setSent(true))
@@ -461,7 +462,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
   const texts = () => props.turn.input.filter((p) => p.type === 'text')
   const busy = () => {
     const s = state.threads[props.thread]?.status
-    return s === 'running' || s === 'waiting' || s === 'starting'
+    return !!s && holdsTurn(s)
   }
   const [whole, setWhole] = createSignal(false)
   const [confirmRewind, setConfirmRewind] = createSignal(false)

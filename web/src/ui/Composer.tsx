@@ -20,6 +20,7 @@ import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/
 import { paired } from '../lib/catalog'
 import { clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
+import { holdsTurn } from '../lib/status'
 
 export { SettingsPickers }
 
@@ -389,7 +390,7 @@ export function Composer(props: { thread: Thread }) {
   const [error, setError] = createSignal('')
   const upload = useUpload()
   const uploading = () => !!upload.progress()
-  const busy = () => props.thread.status === 'running' || props.thread.status === 'waiting' || props.thread.status === 'starting'
+  const busy = () => holdsTurn(props.thread.status)
   createEffect(() => {
     if (!state.restore[props.thread.id]?.texts.length) return
     const back = takeRestored(props.thread.id)

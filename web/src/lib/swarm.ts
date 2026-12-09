@@ -1,5 +1,5 @@
 import type { Thread } from '../proto/Thread.ts'
-import { mostUrgent, type Shown } from './status.ts'
+import { mostUrgent, working, type Shown } from './status.ts'
 
 const byAge = (a: Thread, b: Thread) => a.created_at - b.created_at || a.id.localeCompare(b.id)
 
@@ -35,8 +35,6 @@ export function swarms(workers: Thread[]) {
     .map(([id, list]) => ({ id, workers: list, finished: list.every((w) => w.worker!.finished) }))
     .sort((a, b) => Number(a.finished) - Number(b.finished) || b.workers[0].created_at - a.workers[0].created_at)
 }
-
-const working = (s: Shown) => s === 'running' || s === 'starting' || s === 'background'
 
 export function swarmMark(shown: Shown[]): Shown {
   return mostUrgent(shown) ?? (shown.some(working) ? 'running' : 'idle')
