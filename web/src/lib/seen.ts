@@ -2,10 +2,6 @@ import { createSignal } from 'solid-js'
 import type { Thread } from '../proto/Thread'
 import { call } from './store'
 
-try {
-  localStorage.removeItem('corra:seen')
-} catch {}
-
 const looking = () => document.visibilityState === 'visible' && document.hasFocus()
 const [isLooking, setLooking] = createSignal(looking())
 window.addEventListener('focus', () => setLooking(looking()))

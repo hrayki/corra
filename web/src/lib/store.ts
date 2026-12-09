@@ -431,31 +431,6 @@ function setPicks(picks: AgentPick[]) {
   setState('picks', reconcile(Object.fromEntries(picks.map((p) => [p.agent, p]))))
 }
 
-const DEVICE_MODE_KEYS: Partial<Record<AgentKind, string>> = {
-  claude: 'corra_last_settings',
-  antigravity: 'corra_last_settings_antigravity',
-}
-
-function adoptDeviceModes() {
-  for (const [agent, key] of Object.entries(DEVICE_MODE_KEYS) as [AgentKind, string][]) {
-    const saved = localStorage.getItem(key)
-    if (saved === null) continue
-    let mode: string | undefined
-    try {
-      mode = (JSON.parse(saved) as AgentSettings | null)?.permission_mode
-    } catch {
-      mode = undefined
-    }
-    if (!mode || state.picks[agent]?.permission_mode) {
-      localStorage.removeItem(key)
-      continue
-    }
-    void call({ op: 'set_pick', agent, settings: { permission_mode: mode } })
-      .then(() => localStorage.removeItem(key))
-      .catch(() => {})
-  }
-}
-
 export async function refreshCatalogState() {
   if (state.conn !== 'open') return
   setState('providers', await call<ProviderInfo[]>({ op: 'list_providers' }).catch(() => state.providers))
@@ -520,7 +495,6 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
         hubSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
         recomputeMerged('hub', { settings: m.settings, providers: m.providers })
         setPicks(m.picks)
-        adoptDeviceModes()
         if (m.harnesses?.length) setState('harnesses', m.harnesses)
       } else {
         localSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }

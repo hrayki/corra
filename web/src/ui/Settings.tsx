@@ -15,19 +15,11 @@ type PageKey = 'general' | 'keys' | 'machines' | 'hub'
 
 const SAVED = 'corra_settings_page'
 
-const ALIASES: Record<string, PageKey> = {
+const PAGES: Record<string, PageKey> = {
   general: 'general',
-  app: 'general',
   keys: 'keys',
-  secrets: 'keys',
-  tools: 'keys',
-  env: 'keys',
   machines: 'machines',
-  providers: 'machines',
-  setup: 'machines',
   hub: 'hub',
-  devices: 'hub',
-  data: 'hub',
 }
 
 export function Settings() {
@@ -44,12 +36,12 @@ export function Settings() {
   const wanted = (): PageKey => {
     const r = route()
     const asked = r.kind === 'settings' ? r.page : undefined
-    return ALIASES[asked ?? ''] ?? ALIASES[localStorage.getItem(SAVED) ?? ''] ?? 'general'
+    return PAGES[asked ?? ''] ?? PAGES[localStorage.getItem(SAVED) ?? ''] ?? 'general'
   }
   const on = () => (pages().some((p) => p.key === wanted()) ? wanted() : 'general')
   createEffect(() => {
     const r = route()
-    if (r.kind === 'settings' && r.page && ALIASES[r.page]) localStorage.setItem(SAVED, ALIASES[r.page])
+    if (r.kind === 'settings' && r.page && PAGES[r.page]) localStorage.setItem(SAVED, PAGES[r.page])
   })
   const go = (k: PageKey) => location.replace(`#/settings/${k}`)
   const link = (k: PageKey) => (e: MouseEvent) => {

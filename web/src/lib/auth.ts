@@ -19,12 +19,11 @@ function tokenKey(): string {
 }
 
 export function deviceToken(): string | null {
-  return localStorage.getItem(tokenKey()) ?? (activeHubOrigin ? localStorage.getItem('corra_token') : null)
+  return localStorage.getItem(tokenKey())
 }
 
 export function clearDeviceToken() {
   localStorage.removeItem(tokenKey())
-  if (activeHubOrigin) localStorage.removeItem('corra_token')
 }
 
 function saveDeviceToken(token: string) {
