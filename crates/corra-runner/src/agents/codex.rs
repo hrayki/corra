@@ -1,16 +1,76 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use corra_proto::{Event, NoticeLevel};
+use corra_proto::{AgentKind, Event, NoticeLevel};
+use futures_util::future::BoxFuture;
 use tokio::process::Command;
 
 use super::SessionCtx;
+use super::acp::AcpAgent;
+use super::harness::Harness;
+
+pub struct Codex;
+
+impl Harness for Codex {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Codex
+    }
+
+    fn installed(&self) -> Option<PathBuf> {
+        installed()
+    }
+
+    fn session_base(&self, _cwd: &Path) -> PathBuf {
+        store_dir()
+    }
+
+    fn session_files(&self, _cwd: &Path, session: &str) -> Vec<PathBuf> {
+        session_files(session)
+    }
+
+    fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
+        Box::pin(super::acp::run(ctx, self))
+    }
+}
+
+impl AcpAgent for Codex {
+    fn program(&self) -> &'static str {
+        "codex-acp"
+    }
+
+    fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
+        Box::pin(install(ctx))
+    }
+
+    fn args(&self, cmd: &mut Command, _ctx: &SessionCtx, _bypass: bool) {
+        cmd.env("NO_BROWSER", "1");
+    }
+
+    fn bypass_mode(&self) -> Option<&'static str> {
+        Some("agent-full-access")
+    }
+
+    fn auth_method(&self, ctx: &SessionCtx) -> Option<&'static str> {
+        if given(ctx, &[TOKEN]) {
+            return None;
+        }
+        given(ctx, &KEYS).then_some("api-key")
+    }
+
+    fn signed_out(&self) -> String {
+        SIGN_IN.into()
+    }
+
+    fn sign_in_refused(&self) -> String {
+        REFUSED.into()
+    }
+}
 
 pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex's ACP server yourself with `npm install -g @agentclientprotocol/codex-acp`.";
 
-pub const SIGN_IN: &str = "Codex needs a sign-in on this machine: add an OpenAI API key or a Codex access token in Settings › Keys, or run `codex login --device-auth` there.";
+const SIGN_IN: &str = "Codex needs a sign-in on this machine: add an OpenAI API key or a Codex access token in Settings › Keys, or run `codex login --device-auth` there.";
 
-pub const REFUSED: &str = "Codex couldn't sign in to OpenAI: check the OpenAI API key or Codex access token in Settings › Keys, or run `codex login --device-auth` on this machine.";
+const REFUSED: &str = "Codex couldn't sign in to OpenAI: check the OpenAI API key or Codex access token in Settings › Keys, or run `codex login --device-auth` on this machine.";
 
 const KEYS: [&str; 2] = ["CODEX_API_KEY", "OPENAI_API_KEY"];
 
@@ -27,7 +87,7 @@ pub fn installed() -> Option<PathBuf> {
     super::on_path("codex-acp")
 }
 
-pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
@@ -40,10 +100,6 @@ pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     super::updates::install_missing_codex(&places, &version).await
 }
 
-pub fn args(cmd: &mut Command) {
-    cmd.env("NO_BROWSER", "1");
-}
-
 fn given(ctx: &SessionCtx, names: &[&str]) -> bool {
     ctx.spec
         .agent_env
@@ -54,20 +110,13 @@ fn given(ctx: &SessionCtx, names: &[&str]) -> bool {
             .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
 }
 
-pub fn auth_method(ctx: &SessionCtx) -> Option<&'static str> {
-    if given(ctx, &[TOKEN]) {
-        return None;
-    }
-    given(ctx, &KEYS).then_some("api-key")
-}
-
-pub fn store_dir() -> PathBuf {
+fn store_dir() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::files::home().join(".codex"))
 }
 
-pub fn session_files(session: &str) -> Vec<PathBuf> {
+fn session_files(session: &str) -> Vec<PathBuf> {
     let mut out = vec![];
     let mut stack = vec![store_dir().join("sessions")];
     while let Some(d) = stack.pop() {

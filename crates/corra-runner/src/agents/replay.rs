@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use super::harness::Harness;
 use super::{AgentOut, HubCall, SessionCmd, SessionCtx};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -1077,7 +1078,7 @@ async fn record_with(
             text: prompt.into(),
         }]),
     };
-    let session = tokio::spawn(super::claude::run(ctx));
+    let session = tokio::spawn(super::claude::Claude.run(ctx));
     let mut steps = steps.into_iter();
     let mut step = steps.next();
     let mut last_request = None;
@@ -1213,7 +1214,7 @@ async fn session_left_with_a_background_command(
             text: "Use the Bash tool with run_in_background set to true to run `sleep 300 && echo SLEPT`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn.".into(),
         }]),
     };
-    let run = tokio::spawn(super::claude::run(ctx));
+    let run = tokio::spawn(super::claude::Claude.run(ctx));
     let mut session = None;
     while let Ok(Some(o)) = tokio::time::timeout(Duration::from_secs(120), out_rx.recv()).await {
         if let AgentOut::Event(Event::Session { session_id, .. }) = &o {

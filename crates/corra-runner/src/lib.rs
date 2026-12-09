@@ -425,7 +425,7 @@ fn detect_agents(cached: Option<&[AgentAvailability]>) -> Vec<AgentAvailability>
         .into_iter()
         .filter_map(|kind| {
             let harness = HarnessInfo::of(kind);
-            let found = pick(kind, agents::installed(kind));
+            let found = pick(kind, agents::harness(kind).installed());
             let found = match found {
                 None if harness.installs_itself => Some(AgentAvailability {
                     kind,
@@ -1014,7 +1014,11 @@ impl Runner {
     fn sync_thread(&self, thread: ThreadId) -> Option<tokio::task::JoinHandle<()>> {
         let s = self.sessions.get(&thread)?;
         let sid = s.session_id.clone()?;
-        let (base, files) = agents::session_files(s.agent, &s.cwd, &sid);
+        let harness = agents::harness(s.agent);
+        let (base, files) = (
+            harness.session_base(&s.cwd),
+            harness.session_files(&s.cwd, &sid),
+        );
         if files.is_empty() {
             return None;
         }

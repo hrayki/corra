@@ -125,16 +125,9 @@ pub async fn handle_with_git_proxy(
             let path = crate::secrets::write(&dir, &name, &value)?;
             Ok(json!({ "path": path.to_string_lossy() }))
         }
-        RunnerRequest::AgentUsage { agent } => match agent {
-            corra_proto::AgentKind::Antigravity => {
-                let u = crate::agents::antigravity::fetch_usage().await?;
-                Ok(serde_json::to_value(u)?)
-            }
-            corra_proto::AgentKind::Claude => {
-                bail!("Claude usage updates automatically during turns")
-            }
-            other => bail!("{} doesn't report its usage to corra", other.name()),
-        },
+        RunnerRequest::AgentUsage { agent } => Ok(serde_json::to_value(
+            crate::agents::harness(agent).usage().await?,
+        )?),
         RunnerRequest::TermOpen { .. }
         | RunnerRequest::TermAttach { .. }
         | RunnerRequest::Stop { .. }

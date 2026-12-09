@@ -4,6 +4,7 @@ mod child;
 pub mod claude;
 pub mod claude_proxy;
 pub mod codex;
+pub mod harness;
 pub mod import;
 pub mod mcp;
 pub mod opencode;
@@ -14,6 +15,22 @@ pub mod updates;
 
 use corra_proto::*;
 use tokio::sync::mpsc;
+
+use harness::Harness;
+
+const HARNESSES: [&dyn Harness; 4] = [
+    &claude::Claude,
+    &antigravity::Antigravity,
+    &codex::Codex,
+    &opencode::Opencode,
+];
+
+pub fn harness(kind: AgentKind) -> &'static dyn Harness {
+    HARNESSES
+        .into_iter()
+        .find(|h| h.kind() == kind)
+        .expect("every agent has a harness")
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,10 +223,7 @@ pub fn spawn(mut ctx: SessionCtx) {
                 }
             }
         }
-        match acp::Adapter::of(ctx.spec.agent) {
-            None => claude::run(ctx).await,
-            Some(adapter) => acp::run(ctx, adapter).await,
-        }
+        harness(ctx.spec.agent).run(ctx).await;
     });
 }
 
@@ -218,13 +232,6 @@ pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&path)
         .map(|d| d.join(name))
         .find(|p| p.is_file())
-}
-
-pub fn installed(kind: AgentKind) -> Option<std::path::PathBuf> {
-    match acp::Adapter::of(kind) {
-        None => Some(std::path::PathBuf::from(claude::find_bin())),
-        Some(a) => a.installed(),
-    }
 }
 
 fn notice(ctx: &SessionCtx, level: NoticeLevel, text: String) {
@@ -272,7 +279,7 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
             ),
         }
     }
-    let base = session_base(ctx.spec.agent, &ctx.cwd);
+    let base = harness(ctx.spec.agent).session_base(&ctx.cwd);
     let mut sources = vec![];
     if ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some() {
         sources.push(thread);
@@ -290,30 +297,22 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     }
 }
 
-pub fn session_files(
-    agent: AgentKind,
-    cwd: &std::path::Path,
-    session_id: &str,
-) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
-    match acp::Adapter::of(agent) {
-        None => (
-            claude::session_base(cwd),
-            claude::session_files(cwd, session_id),
-        ),
-        Some(a) => (a.store_dir(), a.session_files(session_id)),
-    }
-}
-
-pub fn session_base(agent: AgentKind, cwd: &std::path::Path) -> std::path::PathBuf {
-    match acp::Adapter::of(agent) {
-        None => claude::session_base(cwd),
-        Some(a) => a.store_dir(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_agent_has_exactly_one_harness() {
+        for kind in AgentKind::ALL {
+            assert_eq!(
+                HARNESSES.iter().filter(|h| h.kind() == kind).count(),
+                1,
+                "{kind:?}"
+            );
+            assert_eq!(harness(kind).kind(), kind);
+        }
+        assert_eq!(HARNESSES.len(), AgentKind::ALL.len());
+    }
 
     const PNG: [u8; 6] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a];
 

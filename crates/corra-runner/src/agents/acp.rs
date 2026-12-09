@@ -9,9 +9,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::antigravity::parse_rfc3339_ms;
+use futures_util::future::BoxFuture;
+
 use super::child::{JsonlChild, with_output};
-use super::{AgentOut, SessionCmd, SessionCtx, antigravity, codex, mcp, opencode};
+use super::harness::Harness;
+use super::{AgentOut, SessionCmd, SessionCtx, mcp};
 
 #[cfg(not(test))]
 const WAKE_QUIET: Duration = Duration::from_secs(5);
@@ -21,201 +23,129 @@ const WAKE_MID_REPLY: Duration = Duration::from_secs(120);
 const WAKE_TOOL_HOLD: Duration = Duration::from_secs(30 * 60);
 const BYPASS: &str = "bypassPermissions";
 const PLAN: &str = "plan";
-const FULL_ACCESS: &str = "agent-full-access";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Adapter {
-    Antigravity,
-    Codex,
-    Opencode,
+pub trait AcpAgent: Harness {
+    fn program(&self) -> &'static str;
+
+    fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>>;
+
+    fn args(&self, cmd: &mut Command, ctx: &SessionCtx, bypass: bool);
+
+    fn env(&self, _cmd: &mut Command, _ctx: &SessionCtx) {}
+
+    fn bypass_flag(&self) -> bool {
+        false
+    }
+
+    fn bypass_mode(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn reply_ends_with_usage(&self) -> bool {
+        false
+    }
+
+    fn auth_method(&self, _ctx: &SessionCtx) -> Option<&'static str> {
+        None
+    }
+
+    fn login(&self, _bin: &Path, _ctx: &SessionCtx) -> Option<Command> {
+        None
+    }
+
+    fn signed_out(&self) -> String;
+
+    fn sign_in_refused(&self) -> String {
+        self.signed_out()
+    }
+
+    fn key_refused(&self, code: i64, msg: &str) -> String {
+        format!(
+            "{} didn't take its API key ({code}): {msg}",
+            self.kind().name()
+        )
+    }
+
+    fn is_steps(&self, _u: &Value) -> bool {
+        false
+    }
+
+    fn background_after(&self, _input: &Value) -> Option<Duration> {
+        None
+    }
+
+    fn wait_of(&self, _name: &str, _input: &Value) -> Option<Duration> {
+        None
+    }
+
+    fn subagent(&self, _name: &str, _input: &Value) -> Option<Subagent> {
+        None
+    }
+
+    fn child_of(&self, _u: &Value) -> Option<(String, Option<String>)> {
+        None
+    }
+
+    fn backgrounded(&self, _u: &Value) -> Option<String> {
+        None
+    }
+
+    fn child_update(&self, _method: &str, _params: &Value) -> Option<ChildNotice> {
+        None
+    }
+
+    fn client_meta(&self) -> Option<Value> {
+        None
+    }
+
+    fn watch(&self, _session: &str) -> Option<Watch> {
+        None
+    }
+
+    fn limit_in_reply(&self, _reply: &str, _now: i64) -> Option<(String, Option<i64>)> {
+        None
+    }
+
+    fn approval_warning(&self, _options: &[Value]) -> Option<String> {
+        None
+    }
+
+    fn asks_question(&self, _tool_call: &str) -> bool {
+        false
+    }
 }
 
-impl Adapter {
-    pub fn of(kind: AgentKind) -> Option<Adapter> {
-        match kind {
-            AgentKind::Claude => None,
-            AgentKind::Antigravity => Some(Adapter::Antigravity),
-            AgentKind::Codex => Some(Adapter::Codex),
-            AgentKind::Opencode => Some(Adapter::Opencode),
-        }
-    }
+#[derive(Debug, PartialEq)]
+pub struct ChildNotice {
+    pub child: String,
+    pub title: Option<String>,
+    pub what: ChildUpdate,
+}
 
-    pub fn kind(self) -> AgentKind {
-        match self {
-            Adapter::Antigravity => AgentKind::Antigravity,
-            Adapter::Codex => AgentKind::Codex,
-            Adapter::Opencode => AgentKind::Opencode,
-        }
-    }
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChildUpdate {
+    Running,
+    Ended { failed: bool },
+    Update(Value),
+}
 
-    fn label(self) -> &'static str {
-        self.kind().name()
+fn command(agent: &dyn AcpAgent, bin: &Path, ctx: &SessionCtx, bypass: bool) -> Command {
+    let mut cmd = Command::new(bin);
+    agent.args(&mut cmd, ctx, bypass);
+    cmd.current_dir(&ctx.cwd)
+        .env_remove("CORRA_TOKEN")
+        .env_remove("CORRA_TOKEN_FILE");
+    for (k, v) in &ctx.spec.agent_env {
+        cmd.env(k, v);
     }
-
-    fn program(self) -> &'static str {
-        match self {
-            Adapter::Antigravity => "agy",
-            Adapter::Codex => "codex-acp",
-            Adapter::Opencode => "opencode",
-        }
-    }
-
-    pub fn installed(self) -> Option<PathBuf> {
-        match self {
-            Adapter::Antigravity => antigravity::installed(),
-            Adapter::Codex => codex::installed(),
-            Adapter::Opencode => opencode::installed(),
-        }
-    }
-
-    async fn binary(self, ctx: &SessionCtx) -> Result<PathBuf> {
-        match self {
-            Adapter::Antigravity => antigravity::install(ctx).await,
-            Adapter::Codex => codex::install(ctx).await,
-            Adapter::Opencode => opencode::install(ctx).await,
-        }
-    }
-
-    fn command(self, bin: &Path, ctx: &SessionCtx, bypass: bool) -> Command {
-        let mut cmd = Command::new(bin);
-        match self {
-            Adapter::Antigravity => antigravity::args(&mut cmd, ctx, bypass),
-            Adapter::Codex => codex::args(&mut cmd),
-            Adapter::Opencode => opencode::args(&mut cmd),
-        }
-        cmd.current_dir(&ctx.cwd)
-            .env_remove("CORRA_TOKEN")
-            .env_remove("CORRA_TOKEN_FILE");
-        for (k, v) in &ctx.spec.agent_env {
-            cmd.env(k, v);
-        }
-        if self == Adapter::Opencode {
-            opencode::context(&mut cmd, ctx);
-        }
-        crate::git::apply_git_env(
-            &mut cmd,
-            &ctx.hub_url,
-            ctx.git_proxy.as_deref(),
-            Some(ctx.spec.thread),
-        );
-        cmd
-    }
-
-    fn bypass_flag(self) -> bool {
-        self == Adapter::Antigravity
-    }
-
-    fn reply_ends_with_usage(self) -> bool {
-        self == Adapter::Antigravity
-    }
-
-    fn auth_method(self, ctx: &SessionCtx) -> Option<&'static str> {
-        match self {
-            Adapter::Antigravity => Some(antigravity::auth_method(ctx)),
-            Adapter::Codex => codex::auth_method(ctx),
-            Adapter::Opencode => None,
-        }
-    }
-
-    fn login(self, bin: &Path, ctx: &SessionCtx) -> Option<Command> {
-        match self {
-            Adapter::Antigravity => Some(antigravity::login(bin, ctx)),
-            Adapter::Codex | Adapter::Opencode => None,
-        }
-    }
-
-    fn signed_out(self) -> String {
-        match self {
-            Adapter::Antigravity => "Antigravity needs a Google sign-in on this machine".into(),
-            Adapter::Codex => codex::SIGN_IN.into(),
-            Adapter::Opencode => opencode::SIGN_IN.into(),
-        }
-    }
-
-    fn sign_in_refused(self) -> String {
-        match self {
-            Adapter::Antigravity => self.signed_out(),
-            Adapter::Codex => codex::REFUSED.into(),
-            Adapter::Opencode => opencode::REFUSED.into(),
-        }
-    }
-
-    fn key_refused(self, code: i64, msg: &str) -> String {
-        match self {
-            Adapter::Antigravity => antigravity::key_refused(code, msg),
-            _ => format!("{} didn't take its API key ({code}): {msg}", self.label()),
-        }
-    }
-
-    fn is_steps(self, u: &Value) -> bool {
-        self == Adapter::Antigravity && antigravity::is_steps(u)
-    }
-
-    fn background_after(self, input: &Value) -> Option<Duration> {
-        match self {
-            Adapter::Antigravity => antigravity::background_after(input),
-            _ => None,
-        }
-    }
-
-    fn wait_of(self, name: &str, input: &Value) -> Option<Duration> {
-        match self {
-            Adapter::Antigravity => antigravity::wait_of(name, input),
-            _ => None,
-        }
-    }
-
-    fn subagent(self, name: &str, input: &Value) -> Option<Subagent> {
-        match self {
-            Adapter::Antigravity => antigravity::subagent(name, input),
-            Adapter::Opencode => opencode::subagent(name, input),
-            Adapter::Codex => None,
-        }
-    }
-
-    fn child_of(self, u: &Value) -> Option<(String, Option<String>)> {
-        match self {
-            Adapter::Opencode => opencode::child_of(u),
-            _ => None,
-        }
-    }
-
-    fn backgrounded(self, u: &Value) -> Option<String> {
-        match self {
-            Adapter::Opencode => opencode::backgrounded(u),
-            _ => None,
-        }
-    }
-
-    fn client_meta(self) -> Option<Value> {
-        match self {
-            Adapter::Opencode => Some(opencode::client_meta()),
-            _ => None,
-        }
-    }
-
-    fn watch(self, session: &str) -> Option<Watch> {
-        match self {
-            Adapter::Antigravity => Some(antigravity::watch(session)),
-            _ => None,
-        }
-    }
-
-    pub fn store_dir(self) -> PathBuf {
-        match self {
-            Adapter::Antigravity => antigravity::store_dir(),
-            Adapter::Codex => codex::store_dir(),
-            Adapter::Opencode => opencode::store_dir(),
-        }
-    }
-
-    pub fn session_files(self, session: &str) -> Vec<PathBuf> {
-        match self {
-            Adapter::Antigravity => antigravity::session_files(session),
-            Adapter::Codex => codex::session_files(session),
-            Adapter::Opencode => vec![],
-        }
-    }
+    agent.env(&mut cmd, ctx);
+    crate::git::apply_git_env(
+        &mut cmd,
+        &ctx.hub_url,
+        ctx.git_proxy.as_deref(),
+        Some(ctx.spec.thread),
+    );
+    cmd
 }
 
 pub struct WatchCall {
@@ -277,8 +207,8 @@ impl std::fmt::Display for EndedTurn {
 
 impl std::error::Error for EndedTurn {}
 
-pub async fn run(mut ctx: SessionCtx, adapter: Adapter) {
-    let failed = drive(&mut ctx, adapter).await.err();
+pub async fn run(mut ctx: SessionCtx, agent: &'static dyn AcpAgent) {
+    let failed = drive(&mut ctx, agent).await.err();
     let shown = failed.as_ref().is_some_and(|e| e.is::<EndedTurn>());
     let error = failed.map(|e| format!("{e:#}"));
     if let Some(e) = error.as_ref().filter(|_| !shown) {
@@ -286,7 +216,7 @@ pub async fn run(mut ctx: SessionCtx, adapter: Adapter) {
             &ctx,
             Event::Notice {
                 level: NoticeLevel::Error,
-                text: format!("{} stopped: {e}", adapter.label()),
+                text: format!("{} stopped: {e}", agent.kind().name()),
             },
         );
     }
@@ -307,17 +237,17 @@ struct Acp {
 }
 
 impl Acp {
-    fn spawn(adapter: Adapter, bin: &Path, ctx: &SessionCtx, bypass: bool) -> Result<Acp> {
-        let bypass = bypass && adapter.bypass_flag();
-        let cmd = adapter.command(bin, ctx, bypass);
+    fn spawn(agent: &dyn AcpAgent, bin: &Path, ctx: &SessionCtx, bypass: bool) -> Result<Acp> {
+        let bypass = bypass && agent.bypass_flag();
+        let cmd = command(agent, bin, ctx, bypass);
         let rec = super::record::Recorder::open(
             ctx.spec.thread,
-            json!({ "agent": adapter.kind().as_str(), "settings": ctx.spec.settings, "bypass": bypass }),
+            json!({ "agent": agent.kind().as_str(), "settings": ctx.spec.settings, "bypass": bypass }),
         );
         let io = JsonlChild::spawn(
             cmd,
-            &format!("{} acp", adapter.program()),
-            adapter.kind().as_str(),
+            &format!("{} acp", agent.program()),
+            agent.kind().as_str(),
             rec,
         )?;
         Ok(Acp {
@@ -326,7 +256,7 @@ impl Acp {
             early: VecDeque::new(),
             bypass_flag: bypass,
             can_respawn: true,
-            program: adapter.program(),
+            program: agent.program(),
         })
     }
 
@@ -427,6 +357,7 @@ impl Acp {
 
 #[derive(Default)]
 struct Choices {
+    bypass_mode: Option<&'static str>,
     model: Option<(String, Vec<Choice>, String)>,
     effort: Option<(String, Vec<Choice>, String)>,
     mode: Option<(String, Vec<Choice>, String)>,
@@ -561,7 +492,7 @@ impl Choices {
         let mut out: Vec<Choice> = raw
             .into_iter()
             .map(|mut c| {
-                c.id = mode_to_corra(&c.id);
+                c.id = self.to_corra(&c.id);
                 c
             })
             .collect();
@@ -612,19 +543,21 @@ impl Choices {
         }
     }
 
+    fn to_corra(&self, id: &str) -> String {
+        if self.bypass_mode == Some(id) {
+            return BYPASS.into();
+        }
+        match id {
+            "accept-edits" => "acceptEdits".into(),
+            other => other.to_string(),
+        }
+    }
+
     fn mode_ids(&self) -> Vec<String> {
         match &self.mode {
             Some((_, c, _)) => c.iter().map(|c| c.id.clone()).collect(),
             None => self.modes.iter().map(|c| c.id.clone()).collect(),
         }
-    }
-}
-
-fn mode_to_corra(id: &str) -> String {
-    match id {
-        "accept-edits" => "acceptEdits".into(),
-        FULL_ACCESS => BYPASS.into(),
-        other => other.to_string(),
     }
 }
 
@@ -733,11 +666,11 @@ struct State {
     wake_until: Option<tokio::time::Instant>,
     slash: Vec<String>,
     step_calls: HashSet<String>,
-    warning: Option<String>,
+    last_reply: Option<String>,
     saw_usage: bool,
     reply_open: bool,
     turn_usage: Option<Usage>,
-    adapter: Adapter,
+    agent: &'static dyn AcpAgent,
     harness: HarnessInfo,
     inject: Inject,
     servers: Vec<String>,
@@ -752,11 +685,14 @@ struct State {
 }
 
 impl State {
-    fn new(ctx: &SessionCtx, adapter: Adapter, servers: &[Value]) -> State {
+    fn new(ctx: &SessionCtx, agent: &'static dyn AcpAgent, servers: &[Value]) -> State {
         State {
             session: String::new(),
             settings: ctx.spec.settings.clone(),
-            choices: Choices::default(),
+            choices: Choices {
+                bypass_mode: agent.bypass_mode(),
+                ..Default::default()
+            },
             bypass: ctx.spec.settings.permission_mode.as_deref() == Some(BYPASS),
             needs_respawn: false,
             turn: None,
@@ -776,12 +712,12 @@ impl State {
             wake_until: None,
             slash: vec![],
             step_calls: HashSet::new(),
-            warning: None,
+            last_reply: None,
             saw_usage: false,
             reply_open: false,
             turn_usage: None,
-            adapter,
-            harness: HarnessInfo::of(adapter.kind()),
+            agent,
+            harness: HarnessInfo::of(agent.kind()),
             inject: Inject::None,
             servers: servers
                 .iter()
@@ -799,8 +735,8 @@ impl State {
     }
 }
 
-async fn drive(ctx: &mut SessionCtx, adapter: Adapter) -> Result<()> {
-    let bin = adapter.binary(ctx).await?;
+async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()> {
+    let bin = agent.install(ctx).await?;
     let turn = mcp::CurrentTurn::default();
     let server = if ctx.spec.tools.is_empty() {
         None
@@ -823,8 +759,8 @@ async fn drive(ctx: &mut SessionCtx, adapter: Adapter) -> Result<()> {
     }
     servers.extend(mcp::acp_shared_servers(&mcp::shared_mcp_path()));
     let start_bypass = ctx.spec.settings.permission_mode.as_deref() == Some(BYPASS);
-    let mut acp = Acp::spawn(adapter, &bin, ctx, start_bypass)?;
-    let result = talk(ctx, &mut acp, adapter, &bin, servers, turn).await;
+    let mut acp = Acp::spawn(agent, &bin, ctx, start_bypass)?;
+    let result = talk(ctx, &mut acp, agent, &bin, servers, turn).await;
     acp.kill().await;
     drop(server);
     match result {
@@ -839,7 +775,7 @@ async fn drive(ctx: &mut SessionCtx, adapter: Adapter) -> Result<()> {
 
 async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
     let mut caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "subagents": {} });
-    if let Some(meta) = st.adapter.client_meta() {
+    if let Some(meta) = st.agent.client_meta() {
         caps["_meta"] = meta;
     }
     let init = acp
@@ -858,7 +794,7 @@ async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> {
         acp.program,
         init["agentInfo"]["version"].as_str().unwrap_or("?")
     );
-    st.harness = HarnessInfo::of(st.adapter.kind()).with_acp_capabilities(&init);
+    st.harness = HarnessInfo::of(st.agent.kind()).with_acp_capabilities(&init);
     st.inject = inject_of(&init);
     Ok(())
 }
@@ -987,7 +923,7 @@ async fn respawn_without_bypass(
     }
     acp.kill().await;
     st.pending.clear();
-    *acp = Acp::spawn(st.adapter, bin, ctx, false)?;
+    *acp = Acp::spawn(st.agent, bin, ctx, false)?;
     initialize_acp(acp, st).await?;
     authenticate(ctx, acp, bin, st).await?;
     let params = session_params(ctx, st, servers, Some(&st.session));
@@ -999,7 +935,7 @@ async fn respawn_without_bypass(
         Err((_, m)) => {
             bail!(
                 "{} couldn't reopen the session after leaving bypass mode: {m}",
-                st.adapter.label()
+                st.agent.kind().name()
             )
         }
     }
@@ -1011,12 +947,12 @@ async fn respawn_without_bypass(
 async fn talk(
     ctx: &mut SessionCtx,
     acp: &mut Acp,
-    adapter: Adapter,
+    agent: &'static dyn AcpAgent,
     bin: &Path,
     servers: Vec<Value>,
     current: mcp::CurrentTurn,
 ) -> Result<()> {
-    let mut st = State::new(ctx, adapter, &servers);
+    let mut st = State::new(ctx, agent, &servers);
     initialize_acp(acp, &mut st).await?;
     let initial = ctx.initial.take();
     if let Some(input) = &initial {
@@ -1049,7 +985,7 @@ async fn talk(
         idle(ctx, &st);
         return Err(EndedTurn(text).into());
     }
-    st.watch = adapter.watch(&st.session);
+    st.watch = agent.watch(&st.session);
     apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await?;
     announce(ctx, &st);
     while let Some(msg) = acp.early.pop_front() {
@@ -1117,7 +1053,7 @@ async fn authenticate(
     bin: &Path,
     st: &mut State,
 ) -> Result<()> {
-    let Some(method) = st.adapter.auth_method(ctx) else {
+    let Some(method) = st.agent.auth_method(ctx) else {
         return Ok(());
     };
     loop {
@@ -1127,11 +1063,11 @@ async fn authenticate(
         {
             Ok(_) => return Ok(()),
             Err((code, msg)) if method.contains("api-key") => {
-                bail!(st.adapter.key_refused(code, &msg))
+                bail!(st.agent.key_refused(code, &msg))
             }
             Err(_) => {
                 if !sign_in(ctx, bin, st).await? {
-                    bail!(st.adapter.signed_out());
+                    bail!(st.agent.signed_out());
                 }
             }
         }
@@ -1139,13 +1075,13 @@ async fn authenticate(
 }
 
 async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) -> Result<bool> {
-    let Some(mut cmd) = st.adapter.login(bin, ctx) else {
+    let Some(mut cmd) = st.agent.login(bin, ctx) else {
         return Ok(false);
     };
-    let label = st.adapter.label();
+    let label = st.agent.kind().name();
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("starting {} acp --login", st.adapter.program()))?;
+        .with_context(|| format!("starting {} acp --login", st.agent.program()))?;
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     let mut out = BufReader::new(child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?).lines();
     let url = tokio::time::timeout(Duration::from_secs(60), async {
@@ -1159,7 +1095,7 @@ async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) -> Result<boo
     .await
     .ok()
     .flatten()
-    .ok_or_else(|| anyhow!("{} didn't print a sign-in link", st.adapter.program()))?;
+    .ok_or_else(|| anyhow!("{} didn't print a sign-in link", st.agent.program()))?;
     let turn = match &st.turn {
         Some(t) => t.clone(),
         None => {
@@ -1272,7 +1208,7 @@ async fn open_session(
     st: &mut State,
     servers: &[Value],
 ) -> Result<()> {
-    let label = st.adapter.label();
+    let label = st.agent.kind().name();
     if let Some(id) = &ctx.spec.resume_session {
         let params = session_params(ctx, st, servers, Some(id));
         match reopen_session(acp, params).await? {
@@ -1316,7 +1252,7 @@ async fn open_session(
     let r = match acp.call("session/new", params).await? {
         Ok(r) => r,
         Err((_, m)) if m.to_ascii_lowercase().contains("auth") => {
-            bail!("{} ({m})", st.adapter.signed_out())
+            bail!("{} ({m})", st.agent.signed_out())
         }
         Err((_, m)) => bail!("{label} didn't open a conversation: {m}"),
     };
@@ -1359,7 +1295,7 @@ fn announce(ctx: &SessionCtx, st: &State) {
             permission_mode: if st.bypass {
                 Some(BYPASS.into())
             } else {
-                st.choices.mode_current().map(|m| mode_to_corra(&m))
+                st.choices.mode_current().map(|m| st.choices.to_corra(&m))
             },
             models,
             efforts: pick(&st.choices.effort),
@@ -1402,16 +1338,13 @@ async fn set_option_wait(
         }
         Err((_, m)) => {
             if first {
-                tracing::warn!(
-                    "{} didn't set {config} to {value}: {m}",
-                    st.adapter.program()
-                );
+                tracing::warn!("{} didn't set {config} to {value}: {m}", st.agent.program());
             } else {
                 emit(
                     ctx,
                     Event::Notice {
                         level: NoticeLevel::Warning,
-                        text: format!("{} didn't change {config}: {m}", st.adapter.label()),
+                        text: format!("{} didn't change {config}: {m}", st.agent.kind().name()),
                     },
                 );
             }
@@ -1479,16 +1412,24 @@ async fn apply_settings(
     }
     let mut mode_changed = false;
     if let Some(p) = &s.permission_mode {
-        let norm = mode_to_corra(p);
-        let cur = st.settings.permission_mode.as_deref().map(mode_to_corra);
+        let norm = st.choices.to_corra(p);
+        let cur = st
+            .settings
+            .permission_mode
+            .as_deref()
+            .map(|m| st.choices.to_corra(m));
         if norm == BYPASS {
             if first || !st.bypass {
                 st.bypass = true;
                 st.needs_respawn = false;
                 set_collab(ctx, acp, st, false, await_reply, first).await?;
                 let ids = st.choices.mode_ids();
-                if ids.iter().any(|m| m == FULL_ACCESS) {
-                    set_acp_mode(ctx, acp, st, FULL_ACCESS, await_reply, first).await?;
+                if let Some(full) = st
+                    .agent
+                    .bypass_mode()
+                    .filter(|m| ids.iter().any(|i| i == m))
+                {
+                    set_acp_mode(ctx, acp, st, full, await_reply, first).await?;
                 } else if st.choices.mode_current().as_deref() == Some(PLAN) {
                     let target =
                         mode_for("acceptEdits", &ids).or_else(|| mode_for("default", &ids));
@@ -1532,14 +1473,15 @@ async fn apply_settings(
                     mode_changed = true;
                 }
             } else if was_bypass {
-                changed.permission_mode = st.choices.mode_current().map(|m| mode_to_corra(&m));
+                changed.permission_mode =
+                    st.choices.mode_current().map(|m| st.choices.to_corra(&m));
                 mode_changed = true;
             }
         }
     }
     let mut normalized = s;
     if let Some(p) = normalized.permission_mode.take() {
-        normalized.permission_mode = Some(mode_to_corra(&p));
+        normalized.permission_mode = Some(st.choices.to_corra(&p));
     }
     st.settings.merge(&normalized);
     if !first && changed != AgentSettings::default() {
@@ -1626,16 +1568,16 @@ async fn set_acp_mode(
                     }
                     Err((_, m)) => {
                         if first {
-                            tracing::warn!(
-                                "{} didn't set mode to {mode}: {m}",
-                                st.adapter.program()
-                            );
+                            tracing::warn!("{} didn't set mode to {mode}: {m}", st.agent.program());
                         } else {
                             emit(
                                 ctx,
                                 Event::Notice {
                                     level: NoticeLevel::Warning,
-                                    text: format!("{} didn't change mode: {m}", st.adapter.label()),
+                                    text: format!(
+                                        "{} didn't change mode: {m}",
+                                        st.agent.kind().name()
+                                    ),
                                 },
                             );
                         }
@@ -1764,7 +1706,7 @@ fn rearm_wake(st: &mut State) {
     }
     let wait = if !st.tools.is_empty() {
         WAKE_TOOL_HOLD
-    } else if st.saw_usage && st.reply_open && st.adapter.reply_ends_with_usage() {
+    } else if st.saw_usage && st.reply_open && st.agent.reply_ends_with_usage() {
         WAKE_MID_REPLY
     } else {
         WAKE_QUIET
@@ -1790,12 +1732,7 @@ fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
         return;
     };
     if !thought {
-        st.warning = text
-            .lines()
-            .map(str::trim)
-            .rfind(|l| !l.is_empty())
-            .filter(|l| l.starts_with('⚠'))
-            .map(String::from);
+        st.last_reply = Some(text.clone());
     }
     let body = if thought {
         ItemBody::Reasoning { text }
@@ -1821,9 +1758,9 @@ fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Op
         return;
     };
     let limit = st
-        .warning
+        .last_reply
         .take()
-        .and_then(|w| quota_reached(&w, now_ms()))
+        .and_then(|r| st.agent.limit_in_reply(&r, now_ms()))
         .filter(|_| outcome == TurnOutcome::Completed);
     let (outcome, error, resets_at) = match limit {
         Some((text, resets_at)) => (TurnOutcome::Failed, Some(text), resets_at),
@@ -1910,59 +1847,6 @@ fn turn_usage(st: &mut State) -> Usage {
         }];
     }
     usage
-}
-
-fn quota_reached(line: &str, now: i64) -> Option<(String, Option<i64>)> {
-    let text = line.trim_start_matches('⚠').trim();
-    let lower = text.to_ascii_lowercase();
-    if !(lower.contains("quota")
-        || lower.contains("resource_exhausted")
-        || lower.contains("(code 429)"))
-    {
-        return None;
-    }
-    let resets_at = text
-        .find("quotaResetTimeStamp:")
-        .and_then(|i| {
-            let rest = &text[i + "quotaResetTimeStamp:".len()..];
-            let end = rest
-                .find(|c: char| c.is_whitespace() || c == ']')
-                .unwrap_or(rest.len());
-            parse_rfc3339_ms(&rest[..end])
-        })
-        .or_else(|| {
-            let i = text.find("Resets in ")?;
-            go_duration_ms(&text[i + "Resets in ".len()..]).map(|ms| now + ms)
-        });
-    Some((text.to_string(), resets_at))
-}
-
-fn go_duration_ms(s: &str) -> Option<i64> {
-    let mut total = 0f64;
-    let mut rest = s;
-    let mut any = false;
-    while rest.starts_with(|c: char| c.is_ascii_digit()) {
-        let num_len = rest
-            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(rest.len());
-        let n: f64 = rest[..num_len].parse().ok()?;
-        rest = &rest[num_len..];
-        let (unit, ms) = [
-            ("ms", 1.0),
-            ("us", 0.001),
-            ("µs", 0.001),
-            ("ns", 0.000_001),
-            ("h", 3_600_000.0),
-            ("m", 60_000.0),
-            ("s", 1000.0),
-        ]
-        .into_iter()
-        .find(|(u, _)| rest.starts_with(u))?;
-        total += n * ms;
-        rest = &rest[unit.len()..];
-        any = true;
-    }
-    any.then_some(total.round() as i64)
 }
 
 fn show_message(ctx: &SessionCtx, turn: &str, id: &str, input: &[InputPart]) {
@@ -2309,7 +2193,7 @@ async fn on_message(
             let sid = msg["params"]["sessionId"].as_str().unwrap_or_default();
             if sid != st.session && st.children.contains_key(sid) {
                 on_child(ctx, st, sid, None, u);
-            } else if let Some((child, title)) = st.adapter.child_of(u) {
+            } else if let Some((child, title)) = st.agent.child_of(u) {
                 on_child(ctx, st, &child, title, u);
             } else {
                 on_update(ctx, st, u);
@@ -2329,7 +2213,7 @@ async fn on_message(
                     level: NoticeLevel::Info,
                     text: format!(
                         "{} asked something corra can't show yet: {}",
-                        st.adapter.label(),
+                        st.agent.kind().name(),
                         msg["params"]["message"].as_str().unwrap_or("")
                     ),
                 },
@@ -2339,10 +2223,11 @@ async fn on_message(
             acp.write(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("corra doesn't handle {other}") } }))
                 .await?;
         }
-        (Some(opencode::CHILD_UPDATE), None) if st.adapter == Adapter::Opencode => {
-            on_child_update(ctx, st, &msg["params"]);
+        (Some(method), None) => {
+            if let Some(notice) = st.agent.child_update(method, &msg["params"]) {
+                on_child_update(ctx, st, notice);
+            }
         }
-        (Some(_), None) => {}
         (None, Some(id)) => {
             let Some(id) = id.as_u64() else {
                 return Ok(());
@@ -2356,7 +2241,7 @@ async fn on_message(
                         .unwrap_or("the prompt failed")
                         .to_string();
                     let text = if text.starts_with("Authentication required") {
-                        format!("{} ({text})", st.adapter.sign_in_refused())
+                        format!("{} ({text})", st.agent.sign_in_refused())
                     } else {
                         text
                     };
@@ -2377,7 +2262,7 @@ async fn on_message(
                                 level: NoticeLevel::Warning,
                                 text: format!(
                                     "{} didn't take a message: {text}",
-                                    st.adapter.label()
+                                    st.agent.kind().name()
                                 ),
                             },
                         );
@@ -2404,12 +2289,12 @@ async fn on_message(
                             TurnOutcome::Failed,
                             Some(format!(
                                 "{} refused or ran out of quota for this request.",
-                                st.adapter.label()
+                                st.agent.kind().name()
                             )),
                         ),
                         (Some("max_tokens"), _) => (
                             TurnOutcome::Failed,
-                            Some(format!("{} hit its output limit.", st.adapter.label())),
+                            Some(format!("{} hit its output limit.", st.agent.kind().name())),
                         ),
                         _ => (TurnOutcome::Completed, None),
                     };
@@ -2432,7 +2317,7 @@ async fn on_message(
                             level: NoticeLevel::Warning,
                             text: format!(
                                 "{} didn't change {what}: {}",
-                                st.adapter.label(),
+                                st.agent.kind().name(),
                                 e["message"].as_str().unwrap_or("")
                             ),
                         },
@@ -2497,7 +2382,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             });
         }
         "tool_call" | "tool_call_update"
-            if st.adapter.is_steps(u)
+            if st.agent.is_steps(u)
                 || u["toolCallId"]
                     .as_str()
                     .is_some_and(|id| st.step_calls.contains(id)) =>
@@ -2531,13 +2416,13 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 return;
             };
             close_text(ctx, st);
-            st.warning = None;
+            st.last_reply = None;
             let turn = current(ctx, st);
             let kind = u["kind"].as_str().unwrap_or("").to_string();
             let (name, input, subagent) = tool_view(st, &kind, u);
             let status = u["status"].as_str().unwrap_or("pending");
             st.homes.insert(id.to_string(), turn.clone());
-            if let Some(after) = st.adapter.background_after(&input) {
+            if let Some(after) = st.agent.background_after(&input) {
                 st.timers
                     .push((tokio::time::Instant::now() + after, id.to_string()));
             }
@@ -2592,7 +2477,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 }
             }
             let raw = u["name"].as_str().unwrap_or_default();
-            if let Some(wait) = st.adapter.wait_of(raw, &u["rawInput"]) {
+            if let Some(wait) = st.agent.wait_of(raw, &u["rawInput"]) {
                 let until = now_ms() + wait.as_millis() as i64;
                 st.timers
                     .push((tokio::time::Instant::now() + wait, id.to_string()));
@@ -2617,7 +2502,7 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 return;
             };
             let turn = current(ctx, st);
-            let adapter = st.adapter;
+            let agent = st.agent;
             let Some(t) = st.tools.get_mut(id) else {
                 return;
             };
@@ -2649,11 +2534,11 @@ fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 t.output = out;
             }
             let child = matches!(u["status"].as_str(), Some("completed"))
-                .then(|| adapter.backgrounded(u))
+                .then(|| agent.backgrounded(u))
                 .flatten()
                 .filter(|_| t.subagent.is_some());
             if grew && let Some(old) = &t.subagent {
-                let fresh = adapter.subagent(&t.raw, &t.input).map(|s| Subagent {
+                let fresh = agent.subagent(&t.raw, &t.input).map(|s| Subagent {
                     session: old.session.clone(),
                     background: old.background,
                     ..s
@@ -2795,17 +2680,15 @@ fn send_to_background(ctx: &SessionCtx, st: &mut State, tool: &str, child: &str)
     );
 }
 
-fn on_child_update(ctx: &SessionCtx, st: &mut State, params: &Value) {
-    let Some((child, title, what)) = opencode::child_update(params) else {
-        return;
-    };
+fn on_child_update(ctx: &SessionCtx, st: &mut State, notice: ChildNotice) {
+    let ChildNotice { child, title, what } = notice;
     match what {
-        opencode::ChildUpdate::Update(u) => on_child(ctx, st, &child, title, &u),
-        opencode::ChildUpdate::Running => {
+        ChildUpdate::Update(u) => on_child(ctx, st, &child, title, &u),
+        ChildUpdate::Running => {
             adopt(ctx, st, &child, title, None);
             child_state(ctx, st, &child, &json!({ "state": "running" }));
         }
-        opencode::ChildUpdate::Ended { failed } => {
+        ChildUpdate::Ended { failed } => {
             adopt(ctx, st, &child, title, None);
             let stop = if failed { "error" } else { "end_turn" };
             child_state(
@@ -2834,7 +2717,7 @@ fn tool_view(st: &State, kind: &str, u: &Value) -> (String, Value, Option<Subage
         _ => json!({}),
     };
     if let Some(n) = named
-        && let Some(sub) = st.adapter.subagent(n, raw)
+        && let Some(sub) = st.agent.subagent(n, raw)
     {
         let mut input = input();
         input["description"] = json!(sub.description);
@@ -3416,21 +3299,6 @@ fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &str, failed:
     }
 }
 
-fn security_warning(options: &[Value]) -> Option<String> {
-    let warned = options
-        .iter()
-        .find(|o| o["kind"] == "allow_always")
-        .into_iter()
-        .chain(options.iter())
-        .map(|o| &o["_meta"]["agy.security.warning"])
-        .find(|w| w.is_object())?;
-    warned["message"]
-        .as_str()
-        .or_else(|| warned["title"].as_str())
-        .filter(|m| !m.trim().is_empty())
-        .map(|m| m.chars().take(512).collect())
-}
-
 fn form_fields(params: &Value) -> Option<Vec<(FormField, Question)>> {
     let props = params["requestedSchema"]["properties"].as_object()?;
     let mut keys: Vec<(u64, &String)> = props
@@ -3559,7 +3427,7 @@ async fn on_permission(
     let call = &p["toolCall"];
     let tool_call = call["toolCallId"].as_str().unwrap_or_default().to_string();
     let options: Vec<Value> = p["options"].as_array().cloned().unwrap_or_default();
-    let question = tool_call.starts_with("interaction_");
+    let question = st.agent.asks_question(&tool_call);
     if st.bypass && !question {
         let chosen = ["allow_always", "allow_once"].into_iter().find_map(|k| {
             options
@@ -3641,7 +3509,7 @@ async fn on_permission(
         AgentRequest::ToolApproval {
             tool,
             input,
-            reason: security_warning(&options),
+            reason: st.agent.approval_warning(&options),
             tool_call: Some(tool_call),
         }
     };
@@ -3661,6 +3529,9 @@ async fn on_permission(
 
 #[cfg(test)]
 mod tests {
+    use super::super::antigravity::{self, Antigravity};
+    use super::super::codex::Codex;
+    use super::super::opencode::Opencode;
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::sync::mpsc;
@@ -3792,14 +3663,14 @@ mod tests {
         mpsc::UnboundedReceiver<AgentOut>,
         mpsc::UnboundedSender<SessionCmd>,
     ) {
-        launch(Adapter::Antigravity, vec![], |spec| {
+        launch(&Antigravity, vec![], |spec| {
             spec.settings = settings;
             spec.resume_session = resume_session;
         })
     }
 
     fn launch(
-        adapter: Adapter,
+        agent: &'static dyn AcpAgent,
         servers: Vec<Value>,
         edit: impl FnOnce(&mut StartSpec),
     ) -> (
@@ -3822,7 +3693,7 @@ mod tests {
             sync: None,
             spec: StartSpec {
                 thread: new_id(),
-                agent: adapter.kind(),
+                agent: agent.kind(),
                 cwd: "/tmp".into(),
                 extra_dirs: vec![],
                 resume_session: None,
@@ -3851,8 +3722,8 @@ mod tests {
             let r = talk(
                 &mut ctx,
                 &mut acp,
-                adapter,
-                &PathBuf::from(adapter.program()),
+                agent,
+                &PathBuf::from(agent.program()),
                 servers,
                 Default::default(),
             )
@@ -4592,32 +4463,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_quota_warnings_count_as_a_limit_and_their_resets_parse() {
-        assert_eq!(
-            quota_reached("⚠ NOT_FOUND (code 404): Requested entity was not found.", 0),
-            None
-        );
-        assert_eq!(
-            quota_reached(
-                "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s.",
-                1000
-            ),
-            Some((
-                "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s.".into(),
-                Some(41_000)
-            ))
-        );
-        assert_eq!(
-            quota_reached("⚠ Error 429, Message: x, Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]", 0).and_then(|q| q.1),
-            parse_rfc3339_ms("2026-11-09T01:05:00Z")
-        );
-        assert_eq!(
-            go_duration_ms("102h19m11s."),
-            Some((102 * 3600 + 19 * 60 + 11) * 1000)
-        );
-    }
-
     #[tokio::test]
     async fn an_approval_shows_the_warning_agy_puts_on_allow_always() {
         let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
@@ -5128,7 +4973,7 @@ mod tests {
             cmds: cmd_rx,
             initial: None,
         };
-        let mut st = State::new(&ctx, Adapter::Antigravity, &[]);
+        let mut st = State::new(&ctx, &Antigravity, &[]);
         start_turn(&ctx, &mut st, "t1".into(), vec![]);
         on_update(
             &ctx,
@@ -5200,7 +5045,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fork_asks_the_agent_to_fork_the_parent_session() {
-        let (mut agy, mut rx, _cmd) = launch(Adapter::Antigravity, vec![], |spec| {
+        let (mut agy, mut rx, _cmd) = launch(&Antigravity, vec![], |spec| {
             spec.fork_of = Some(ForkSource {
                 session: "parent-sid".into(),
                 at_message: None,
@@ -5265,7 +5110,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_signs_in_with_its_key_appends_context_and_maps_mcp_calls_and_child_sessions() {
-        let (mut cx, mut rx, _cmd) = launch(Adapter::Codex, vec![], |spec| {
+        let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |spec| {
             spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
             spec.context = Some("Corra runtime for this thread:\n- Project: web.\n".into());
         });
@@ -5367,7 +5212,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_without_a_key_skips_authenticate_and_explains_a_missing_sign_in() {
-        let (mut cx, mut rx, _cmd) = launch(Adapter::Codex, vec![], |_| {});
+        let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |_| {});
         let init = cx.expect("initialize").await;
         cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())
             .await;
@@ -5391,7 +5236,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() {
-        let (mut cx, mut rx, cmd) = launch(Adapter::Codex, vec![], |spec| {
+        let (mut cx, mut rx, cmd) = launch(&Codex, vec![], |spec| {
             spec.agent_env = vec![("CODEX_ACCESS_TOKEN".into(), "token".into())];
             spec.settings.permission_mode = Some("plan".into());
         });
@@ -5476,7 +5321,7 @@ mod tests {
     async fn opencode_backgrounds_its_subagent_and_reports_the_child_when_it_finishes() {
         let servers =
             vec![json!({ "name": "corra", "command": "corra-runner", "args": [], "env": [] })];
-        let (mut oc, mut rx, cmd) = launch(Adapter::Opencode, servers, |_| {});
+        let (mut oc, mut rx, cmd) = launch(&Opencode, servers, |_| {});
         let init = oc.expect("initialize").await;
         assert_eq!(
             init["params"]["clientCapabilities"]["_meta"]["opencode/child-session-updates"],
@@ -5644,7 +5489,7 @@ mod tests {
 
     #[tokio::test]
     async fn opencode_without_the_child_opt_in_still_nests_inline_child_updates() {
-        let (mut oc, mut rx, _cmd) = launch(Adapter::Opencode, vec![], |_| {});
+        let (mut oc, mut rx, _cmd) = launch(&Opencode, vec![], |_| {});
         let init = oc.expect("initialize").await;
         oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
             .await;

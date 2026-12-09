@@ -1,14 +1,45 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::child::{JsonlChild, with_output};
+use super::harness::Harness;
 use super::{AgentOut, SessionCmd, SessionCtx};
 
-pub async fn run(mut ctx: SessionCtx) {
+pub struct Claude;
+
+impl Harness for Claude {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn installed(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(claude_bin()))
+    }
+
+    fn session_base(&self, cwd: &Path) -> PathBuf {
+        session_base(cwd)
+    }
+
+    fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf> {
+        session_files(cwd, session)
+    }
+
+    fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
+        Box::pin(run(ctx))
+    }
+
+    fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
+        Box::pin(async { bail!("Claude usage updates automatically during turns") })
+    }
+}
+
+async fn run(mut ctx: SessionCtx) {
     let result = drive(&mut ctx).await;
     finish(&ctx, result);
 }
@@ -175,10 +206,6 @@ fn spawn_claude(
     );
     let io = JsonlChild::spawn(cmd, "claude", "claude", rec)?;
     Ok(Proc { io, next_req: 0 })
-}
-
-pub fn find_bin() -> String {
-    claude_bin()
 }
 
 pub async fn title(prompt: &str, env: Vec<(String, String)>) -> Result<String> {

@@ -10,6 +10,8 @@ use serde_json::Value;
 use sha2::Digest;
 use tokio::io::AsyncWriteExt;
 
+use super::harness::Harness;
+
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 const AGY_MANIFESTS: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -117,13 +119,13 @@ pub struct Found {
 
 impl Found {
     pub fn here() -> Found {
-        let claude = PathBuf::from(super::claude::find_bin());
+        let claude = super::claude::Claude.installed().unwrap_or_default();
         Found {
             claude: (claude.is_absolute() && claude.is_file()).then_some(claude),
             claude_pinned: std::env::var_os("CORRA_CLAUDE_BIN").is_some(),
-            agy: super::antigravity::installed(),
-            codex: super::codex::installed(),
-            opencode: super::opencode::installed(),
+            agy: super::antigravity::Antigravity.installed(),
+            codex: super::codex::Codex.installed(),
+            opencode: super::opencode::Opencode.installed(),
         }
     }
 }
