@@ -26,6 +26,24 @@ export function machineLook(m: Machine) {
 
 export const seenAgo = (ts: number) => `seen ${agoText(ts)}`
 
+export function projectOf(thread: string): Project | undefined {
+  const t = state.threads[thread]
+  return t ? state.projects[t.project] : undefined
+}
+
+export function threadMachine(thread: string): Machine | undefined {
+  const t = state.threads[thread]
+  if (!t) return undefined
+  const own = t.machine ? state.machines[t.machine] : undefined
+  if (own) return own
+  const p = state.projects[t.project]
+  return p ? projectMachine(p) : undefined
+}
+
+export function machineAway(thread: string): boolean {
+  return threadMachine(thread)?.status !== 'connected'
+}
+
 export function projectMachine(p: Project): Machine | undefined {
   if (paired(p.provider)) {
     const m = p.default_machine ? state.machines[p.default_machine] : undefined

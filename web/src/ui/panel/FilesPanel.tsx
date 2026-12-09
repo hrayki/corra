@@ -12,7 +12,8 @@ import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../bits'
 import { CodeBlock } from '../tools'
 import { Markdown } from '../Markdown'
-import { WakeNotice, machineAway, projectOf } from '../Panel'
+import { machineAway, projectOf } from '../../lib/machines'
+import { WakeNotice } from './WakeNotice'
 
 type Entry = { name: string; dir: boolean; size: number }
 type Opened = { path: string; line?: number; find?: boolean }

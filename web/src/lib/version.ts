@@ -1,5 +1,5 @@
 import { persistDrafts } from './drafts'
-import { desktop } from './desktop'
+import { desktop } from './bridge'
 
 const RELOADED = 'corra:reloaded-at'
 

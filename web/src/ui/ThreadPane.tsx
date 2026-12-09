@@ -8,10 +8,10 @@ import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, liveStatus, loadEarlier, loaded, openThread, state, threadHarness } from '../lib/store'
-import { desktop } from '../lib/desktop'
+import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
-import { machineLook, projectMachine, threadFolderLabel } from '../lib/machines'
+import { machineLook, threadFolderLabel, threadMachine } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -60,8 +60,7 @@ export function ThreadPane(props: { id: string }) {
     return last?.type === 'item' && last.item.body.type === 'compaction' ? !last.item.done : isCompactCommand(t.input) && !t.entries.length
   }
   const project = () => (thread() ? state.projects[thread()!.project] : undefined)
-  const machine = () =>
-    (thread()?.machine ? state.machines[thread()!.machine!] : undefined) ?? (project() ? projectMachine(project()!) : undefined)
+  const machine = () => threadMachine(props.id)
   const cwd = () => {
     const c = thread()?.cwd ?? ''
     const home = machine()?.info?.home

@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js'
-import { desktop } from './desktop'
+import { desktop } from './bridge'
 
 const CTRL_ALONE_MS = 300
 

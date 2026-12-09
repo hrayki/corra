@@ -279,11 +279,6 @@
     "web/src/ui/panel/SwarmPanel.tsx": 1,
     "web/src/ui/settings/MachinesPage.tsx": 4
   },
-  "import-cycle": {
-    "web/src/lib/auth.ts,web/src/lib/desktop.ts,web/src/lib/store.ts,web/src/lib/version.ts": 1,
-    "web/src/ui/Agents.tsx,web/src/ui/Timeline.tsx": 1,
-    "web/src/ui/Panel.tsx,web/src/ui/Terminal.tsx,web/src/ui/panel/DiffPanel.tsx,web/src/ui/panel/FilesPanel.tsx": 1
-  },
   "keydown-listener": {
     "web/src/lib/jump.ts": 1,
     "web/src/lib/layout.ts": 1,

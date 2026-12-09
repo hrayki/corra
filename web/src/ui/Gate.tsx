@@ -1,6 +1,7 @@
 import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
 import { hubOrigin, pairDevice, signInWithKey } from '../lib/auth'
-import { desktop, localConnected } from '../lib/desktop'
+import { desktop } from '../lib/bridge'
+import { localConnected } from '../lib/store'
 import { Btn, inputClass } from './bits'
 
 function codeFromHash() {

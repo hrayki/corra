@@ -13,8 +13,20 @@ import { NewProject } from './ui/NewProject'
 import { ImportSession } from './ui/ImportSession'
 import { ProjectPage } from './ui/ProjectPage'
 import { hubOrigin } from './lib/auth'
-import { boot, canLeaveHubSetup, closeHubSetup, enterOfflineMode, hubDown, openHubSetup, state } from './lib/store'
-import { desktop, hubConfigured, initDesktopBridge, localConnected, localUnsynced } from './lib/desktop'
+import {
+  boot,
+  canLeaveHubSetup,
+  closeHubSetup,
+  enterOfflineMode,
+  hubConfigured,
+  hubDown,
+  localConnected,
+  localUnsynced,
+  openHubSetup,
+  state,
+} from './lib/store'
+import { desktop } from './lib/bridge'
+import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/route'
 import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'

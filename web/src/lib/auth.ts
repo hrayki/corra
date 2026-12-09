@@ -1,4 +1,4 @@
-import { desktop } from './desktop'
+import { desktop } from './bridge'
 
 let activeHubOrigin = ''
 

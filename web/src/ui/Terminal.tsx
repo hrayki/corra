@@ -2,7 +2,8 @@ import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-
 import { init, Terminal, FitAddon } from 'ghostty-web'
 import { b64bytes, call, listenTerm } from '../lib/store'
 import { mode } from '../lib/theme'
-import { WakeNotice, machineAway } from './Panel'
+import { machineAway } from '../lib/machines'
+import { WakeNotice } from './panel/WakeNotice'
 
 let ready: Promise<void> | undefined
 

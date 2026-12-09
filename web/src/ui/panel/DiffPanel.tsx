@@ -5,7 +5,8 @@ import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals, type ChangedFile } from '../../lib/changes'
 import { agoText } from '../../lib/format'
-import { WakeNotice, machineAway, machineOf } from '../Panel'
+import { machineAway, threadMachine } from '../../lib/machines'
+import { WakeNotice } from './WakeNotice'
 
 type Range = { repo: string; from: string; to: string }
 
@@ -34,7 +35,7 @@ export function DiffPanel(props: { thread: string; turn?: string; file?: string 
 function Uncommitted(props: { thread: string; focus?: string }) {
   const c = () => changesOf(props.thread)
   const count = () => totals(props.thread).files
-  const connected = () => machineOf(props.thread)?.status === 'connected'
+  const connected = () => threadMachine(props.thread)?.status === 'connected'
   const away = () => machineAway(props.thread)
   createEffect(
     on(connected, (ok) => {

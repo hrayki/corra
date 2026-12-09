@@ -1,8 +1,8 @@
 import { For, Show, createSignal, onMount } from 'solid-js'
 import Laptop from 'lucide-solid/icons/laptop'
 import Trash2 from 'lucide-solid/icons/trash'
-import { desktop, localConnected, type HubProfile } from '../lib/desktop'
-import { enterOfflineMode } from '../lib/store'
+import { desktop, type HubProfile } from '../lib/bridge'
+import { enterOfflineMode, localConnected } from '../lib/store'
 import { Btn, inputClass } from './bits'
 
 function labelForUrl(raw: string): string {

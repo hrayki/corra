@@ -5,7 +5,7 @@ import type { InputPart } from '../proto/InputPart'
 import { createStore, produce, reconcile } from 'solid-js/store'
 import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin } from './auth'
 import { Conn, deviceQuery, type ConnState } from './conn'
-import { desktop, localConnected, setHubConfigured, setLocalConnected, setLocalUnsynced } from './desktop'
+import { desktop } from './bridge'
 import { computerLink, mergeSources, pickTransport, withLocal, type ComputerLink, type SourceSnapshot } from './dual'
 import { checkBuild } from './version'
 import { apply, applyDelta, buildView, emptyView, patchItemDetail, type ThreadView } from './timeline'
@@ -113,6 +113,11 @@ const [state, setState] = createStore<State>({
   restore: {},
 })
 export { state }
+
+const [localConnected, setLocalConnected] = createSignal(false)
+const [localUnsynced, setLocalUnsynced] = createSignal(0)
+const [hubConfigured, setHubConfigured] = createSignal(true)
+export { localConnected, localUnsynced, hubConfigured }
 
 export const loaded = () => state.hubLoaded || (state.hubFailed && (state.localLoaded || !localConnected()))
 

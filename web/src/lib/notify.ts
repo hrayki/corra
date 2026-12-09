@@ -1,5 +1,5 @@
 import { createEffect, createRoot } from 'solid-js'
-import { desktop } from './desktop'
+import { desktop } from './bridge'
 import { call, listenNotices, state } from './store'
 
 const focused = () => document.visibilityState === 'visible' && document.hasFocus()
