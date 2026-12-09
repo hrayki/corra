@@ -775,6 +775,14 @@ fn working_message(thread: ThreadId, b: &super::Background) -> HubToApp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Session {
+    Live,
+    Gone,
+    NoRunner,
+    Unknown,
+}
+
 pub struct RunnerConn {
     tx: mpsc::UnboundedSender<HubMsg>,
     live: HashSet<ThreadId>,
@@ -859,12 +867,13 @@ impl Hub {
         }
     }
 
-    pub(super) fn live_on(&self, machine: MachineId, thread: ThreadId) -> Option<bool> {
-        self.runners
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .map(|c| c.live.contains(&thread))
+    pub(super) fn session_on(&self, machine: MachineId, thread: ThreadId) -> Session {
+        match self.runners.lock().unwrap().get(&machine) {
+            None => Session::NoRunner,
+            Some(c) if !c.ready => Session::Unknown,
+            Some(c) if c.live.contains(&thread) => Session::Live,
+            Some(_) => Session::Gone,
+        }
     }
 
     pub(super) fn no_longer_live(&self, machine: MachineId, thread: ThreadId) -> Option<bool> {

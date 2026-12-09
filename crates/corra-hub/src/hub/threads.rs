@@ -9,6 +9,7 @@ use corra_proto::*;
 
 use rusqlite::{OptionalExtension, params};
 
+use super::runner::Session;
 use super::{Delivery, History, Hub, Outbound, title_from};
 use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
@@ -281,10 +282,10 @@ impl Hub {
             }
             match t.status {
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting => {
-                    let live = t.machine.and_then(|m| self.live_on(m, t.id));
-                    let gone = match live {
-                        Some(live) => !live,
-                        None => t.status == ThreadStatus::Starting,
+                    let gone = match t.machine.map(|m| self.session_on(m, t.id)) {
+                        Some(Session::Live | Session::Unknown) => false,
+                        Some(Session::Gone) => true,
+                        Some(Session::NoRunner) | None => t.status == ThreadStatus::Starting,
                     };
                     if gone {
                         self.runner_status(t.id, ThreadStatus::Idle)?;
@@ -969,11 +970,10 @@ impl Hub {
             })?
             .ok_or_else(|| anyhow!("no such thread"))?;
         self.publish_thread(&t);
-        if let Some(m) = t.machine {
-            let live = self.live_on(m, thread).unwrap_or(false);
-            if live {
-                self.send_runner(m, HubMsg::Settings { thread, settings })?;
-            }
+        if let Some(m) = t.machine
+            && self.session_on(m, thread) == Session::Live
+        {
+            self.send_runner(m, HubMsg::Settings { thread, settings })?;
         }
         Ok(())
     }
