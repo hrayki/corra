@@ -29,17 +29,20 @@ export function openFile(ref: { path: string; line?: number }) {
 
 const CHAT_MIN = 480
 const sidebar = () => (sidebarCollapsed() ? 48 : sidebarWidth())
+const [windowWidth, setWindowWidth] = createSignal(window.innerWidth)
+window.addEventListener('resize', () => setWindowWidth(window.innerWidth))
+export { windowWidth }
 
 export function panelWidth() {
-  return Math.max(360, Math.min(panelWidthSignal(), window.innerWidth - sidebar() - CHAT_MIN))
+  return Math.max(360, Math.min(panelWidthSignal(), windowWidth() - sidebar() - CHAT_MIN))
 }
 
 export function panelOverlays() {
-  return window.innerWidth >= 768 && window.innerWidth - sidebar() - CHAT_MIN < 360
+  return windowWidth() >= 768 && windowWidth() - sidebar() - CHAT_MIN < 360
 }
 
 export function setPanelWidth(w: number) {
-  const v = Math.max(360, Math.min(w, window.innerWidth - sidebar() - CHAT_MIN))
+  const v = Math.max(360, Math.min(w, windowWidth() - sidebar() - CHAT_MIN))
   setPanelWidthSignal(v)
   localStorage.setItem('corra_panel_w', String(v))
 }

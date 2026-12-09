@@ -8,7 +8,7 @@ import Bot from 'lucide-solid/icons/bot'
 import Network from 'lucide-solid/icons/network'
 import { call, state } from '../lib/store'
 import { lazyPart } from '../lib/version'
-import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth } from '../lib/panel'
+import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
 import { providerOf } from '../lib/catalog'
 import { AgentPanel } from './Agents'
@@ -145,7 +145,7 @@ export function SidePanel(props: { thread: string }) {
     <aside
       class="relative flex min-w-0 flex-col border-line bg-bg max-md:flex-1 md:shrink-0 md:border-l"
       classList={{ 'md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays() }}
-      style={{ width: window.innerWidth >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
+      style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
       <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">
