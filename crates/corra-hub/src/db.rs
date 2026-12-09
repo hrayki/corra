@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use corra_proto::*;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::swarm::wake::{Member, Outcome, Step, Wake};
 use crate::swarm::{Stepped, Worker};
@@ -14,7 +14,7 @@ pub struct Db {
 }
 
 const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS projects (
+CREATE TABLE projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     repos TEXT NOT NULL DEFAULT '[]',
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS projects (
     trusted INTEGER NOT NULL DEFAULT 0,
     kind TEXT
 );
-CREATE TABLE IF NOT EXISTS machines (
+CREATE TABLE machines (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     provider TEXT NOT NULL,
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS machines (
     sleep_ref TEXT,
     kind TEXT
 );
-CREATE TABLE IF NOT EXISTS threads (
+CREATE TABLE threads (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -69,8 +69,8 @@ CREATE TABLE IF NOT EXISTS threads (
     last_reply_seq INTEGER NOT NULL DEFAULT 0,
     seen_seq INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS threads_by_project ON threads(project, updated_at);
-CREATE TABLE IF NOT EXISTS events (
+CREATE INDEX threads_by_project ON threads(project, updated_at);
+CREATE TABLE events (
     thread TEXT NOT NULL,
     seq INTEGER NOT NULL,
     ts INTEGER NOT NULL,
@@ -78,19 +78,19 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL,
     PRIMARY KEY (thread, seq)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS events_by_kind ON events(thread, kind, seq);
-CREATE TABLE IF NOT EXISTS kv (
+CREATE INDEX events_by_kind ON events(thread, kind, seq);
+CREATE TABLE kv (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS swarms (
+CREATE TABLE swarms (
     id TEXT PRIMARY KEY,
     coordinator TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     finished_at INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_open_swarm ON swarms(coordinator) WHERE finished_at IS NULL;
-CREATE TABLE IF NOT EXISTS swarm_workers (
+CREATE UNIQUE INDEX one_open_swarm ON swarms(coordinator) WHERE finished_at IS NULL;
+CREATE TABLE swarm_workers (
     thread TEXT PRIMARY KEY,
     swarm TEXT NOT NULL,
     role TEXT NOT NULL,
@@ -105,18 +105,39 @@ CREATE TABLE IF NOT EXISTS swarm_workers (
     created_at INTEGER NOT NULL,
     UNIQUE (swarm, role)
 );
-CREATE INDEX IF NOT EXISTS swarm_workers_by_batch ON swarm_workers(batch);
-CREATE TABLE IF NOT EXISTS thread_files (
+CREATE INDEX swarm_workers_by_batch ON swarm_workers(batch);
+CREATE TABLE thread_files (
     thread TEXT NOT NULL,
     path TEXT NOT NULL,
     part INTEGER NOT NULL,
     data BLOB NOT NULL,
     PRIMARY KEY (thread, path, part)
 ) WITHOUT ROWID;
+CREATE TABLE usage_turns (
+    turn TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    project TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    turns INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    compactions INTEGER NOT NULL,
+    PRIMARY KEY (turn, ts, model)
+) WITHOUT ROWID;
+CREATE INDEX usage_turns_by_ts ON usage_turns(ts);
+CREATE INDEX usage_turns_by_thread ON usage_turns(thread, ts);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 18;
-const OLDEST_VERSION: i64 = 12;
+const FIRST_VERSION: i64 = 18;
+type Migration = fn(&Transaction) -> Result<()>;
+const MIGRATIONS: &[Migration] = &[];
+pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
 
 #[derive(Debug)]
@@ -150,87 +171,39 @@ pub fn schema_of(path: &Path) -> Result<Option<i64>> {
     )?))
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
-    let v: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if v > SCHEMA_VERSION {
-        return Err(NewerDatabase(v).into());
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(NewerDatabase(found).into());
     }
-    let fresh: bool = conn.query_row(
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut at = found;
+    let empty: bool = tx.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects')",
         [],
         |r| r.get(0),
     )?;
-    if !fresh && v < OLDEST_VERSION {
-        anyhow::bail!(
-            "this database is from a corra older than its schema version {OLDEST_VERSION} (it's at {v}), which this hub can't open"
+    if at == 0 && empty {
+        tx.execute_batch(SCHEMA)?;
+        at = FIRST_VERSION;
+    }
+    if at < FIRST_VERSION {
+        bail!(
+            "the database is at schema version {at}, older than {FIRST_VERSION}, the oldest this hub opens"
         );
     }
-    conn.execute_batch(SCHEMA)?;
-    conn.execute_batch(crate::usage_stats::SCHEMA)?;
-    if !fresh && v < 13 {
-        conn.execute_batch(
-            "ALTER TABLE projects ADD COLUMN kind TEXT;
-             ALTER TABLE machines ADD COLUMN kind TEXT;",
-        )?;
-    }
-    if !fresh && v < 14 {
-        conn.execute_batch(
-            "ALTER TABLE threads ADD COLUMN started_by TEXT;
-             ALTER TABLE threads ADD COLUMN follower TEXT;
-             UPDATE threads SET started_by = (SELECT value FROM kv WHERE kv.key = 'thread:' || threads.id || ':started_by')
-               WHERE EXISTS (SELECT 1 FROM kv WHERE kv.key = 'thread:' || threads.id || ':started_by');
-             UPDATE threads SET follower = (SELECT value FROM kv WHERE kv.key = 'thread:' || threads.id || ':follower')
-               WHERE EXISTS (SELECT 1 FROM kv WHERE kv.key = 'thread:' || threads.id || ':follower');
-             DELETE FROM kv WHERE key LIKE 'thread:%:started_by' OR key LIKE 'thread:%:follower';",
-        )?;
-    }
-    if !fresh && v < 15 {
-        for agent in AgentKind::ALL {
-            conn.execute(
-                "INSERT OR IGNORE INTO kv(key, value)
-                 SELECT ?1, k.value FROM kv k
-                 LEFT JOIN (SELECT project, MAX(updated_at) AS used FROM threads WHERE agent = ?2 GROUP BY project) t
-                   ON k.key = 'pick:' || t.project || ':' || ?2
-                 WHERE k.key LIKE 'pick:%:' || ?2
-                 ORDER BY t.used IS NULL, t.used DESC
-                 LIMIT 1",
-                params![pick_key(agent), agent.as_str()],
-            )?;
-        }
-        conn.execute("DELETE FROM kv WHERE key LIKE 'pick:%:%'", [])?;
-    }
-    if !fresh && v < 16 {
-        conn.execute_batch(
-            "ALTER TABLE threads ADD COLUMN last_reply_seq INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
-             UPDATE threads SET last_reply_seq = COALESCE((SELECT MAX(seq) FROM events
-               WHERE events.thread = threads.id AND events.kind = 'turn_completed'
-                 AND json_extract(events.data, '$.outcome') = 'completed'), 0);
-             UPDATE threads SET seen_seq = last_reply_seq;",
-        )?;
-    }
-    if !fresh && v < 17 {
-        conn.execute_batch("BEGIN IMMEDIATE")?;
-        match crate::usage_stats::backfill(conn) {
-            Ok(()) => conn.execute_batch("COMMIT")?,
-            Err(e) => {
-                conn.execute_batch("ROLLBACK")?;
-                return Err(e).context("adding up the usage of past turns");
-            }
+    for (migration, to) in MIGRATIONS.iter().zip(FIRST_VERSION + 1..) {
+        if at < to {
+            migration(&tx)
+                .with_context(|| format!("moving the database to schema version {to}"))?;
+            at = to;
         }
     }
-    conn.execute_batch(
-        "UPDATE machines SET provider = 'existing' WHERE provider = 'local';
-         UPDATE projects SET provider = 'existing' WHERE provider = 'local';",
-    )?;
-    if v < SCHEMA_VERSION {
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    if at != found {
+        tx.pragma_update(None, "user_version", at)?;
     }
+    tx.commit()?;
     Ok(())
-}
-
-pub fn pick_key(agent: AgentKind) -> String {
-    format!("pick:{}", agent.as_str())
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -268,11 +241,12 @@ pub struct MachineAuth {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut conn =
+            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        migrate(&conn)?;
+        migrate(&mut conn)?;
         Ok(Db {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -1535,16 +1509,15 @@ mod tests {
     }
 
     #[test]
-    fn a_v16_database_adds_up_its_past_turns_once() {
+    fn usage_adds_up_each_turn_by_model_thread_and_range() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corra.db");
         let now = now_ms();
         let hour = 3_600_000;
         let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
+        let db = Db::open(&path).unwrap();
         {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(SCHEMA).unwrap();
-            conn.pragma_update(None, "user_version", 16).unwrap();
+            let conn = db.conn.lock().unwrap();
             conn.execute(
                 "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
                 [project.to_string()],
@@ -1582,22 +1555,14 @@ mod tests {
                 (c, 3, now - 39 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390999-0","input":[],"settings":{},"cause":"Continued on its own."}"#.into()),
                 (c, 4, now - 39 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390999-0","outcome":"completed"}"#.into()),
             ];
-            for (thread, seq, ts, kind, data) in rows {
-                conn.execute(
-                    "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![thread.to_string(), seq, ts, kind, data],
-                )
-                .unwrap();
-                conn.execute(
-                    "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
-                    params![thread.to_string(), seq],
-                )
-                .unwrap();
+            drop(conn);
+            for (thread, seq, ts, _, data) in rows {
+                let event: Event = serde_json::from_str(&data).unwrap();
+                let stored = db.append_event(thread, None, ts, &event).unwrap().unwrap();
+                assert_eq!(stored.seq, seq);
             }
         }
 
-        let db = Db::open(&path).unwrap();
-        assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
         let all = usage(&db, app::UsageRange::All);
         assert_eq!(all.totals.turns, 4);
         assert_eq!(all.totals.compactions, 1);
@@ -1631,9 +1596,6 @@ mod tests {
         let day = usage(&db, app::UsageRange::Day);
         assert_eq!(day.totals.turns, 2);
         assert!((day.totals.cost_usd - 0.75).abs() < 1e-9);
-
-        db.with(crate::usage_stats::backfill).unwrap();
-        assert_eq!(usage(&db, app::UsageRange::All), all);
 
         db.append_event(
             b,
@@ -1695,7 +1657,6 @@ mod tests {
         );
         drop(db);
         let db = Db::open(&path).unwrap();
-        db.with(crate::usage_stats::backfill).unwrap();
         assert_eq!(usage(&db, app::UsageRange::All).totals, after.totals);
     }
 

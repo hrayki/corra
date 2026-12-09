@@ -6,28 +6,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::prices::price_of;
 
-pub const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS usage_turns (
-    turn TEXT NOT NULL,
-    ts INTEGER NOT NULL,
-    model TEXT NOT NULL,
-    thread TEXT NOT NULL,
-    project TEXT NOT NULL,
-    agent TEXT NOT NULL,
-    input_tokens INTEGER NOT NULL,
-    output_tokens INTEGER NOT NULL,
-    cache_read_tokens INTEGER NOT NULL,
-    cache_write_tokens INTEGER NOT NULL,
-    cost_usd REAL,
-    turns INTEGER NOT NULL,
-    duration_ms INTEGER NOT NULL,
-    compactions INTEGER NOT NULL,
-    PRIMARY KEY (turn, ts, model)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS usage_turns_by_ts ON usage_turns(ts);
-CREATE INDEX IF NOT EXISTS usage_turns_by_thread ON usage_turns(thread, ts);
-"#;
-
 const MAX_THREADS: usize = 500;
 
 pub fn record(
@@ -146,30 +124,6 @@ fn attributed_model(asked: Option<&str>, session: Option<&str>, choices: &[Choic
         .find(|c| c.id == id)
         .and_then(|c| c.resolved_model.clone())
         .unwrap_or_else(|| id.to_string())
-}
-
-pub fn backfill(c: &Connection) -> rusqlite::Result<()> {
-    let threads: Vec<String> = c
-        .prepare("SELECT id FROM threads ORDER BY created_at, id")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut turns = c.prepare(
-        "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' ORDER BY seq",
-    )?;
-    for id in threads {
-        let Ok(thread) = id.parse::<ThreadId>() else {
-            continue;
-        };
-        let rows: Vec<(i64, i64, String)> = turns
-            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (seq, ts, data) in rows {
-            if let Ok(event) = serde_json::from_str::<Event>(&data) {
-                record(c, thread, seq, ts, &event)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn report(

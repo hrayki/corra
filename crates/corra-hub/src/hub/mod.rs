@@ -21,7 +21,7 @@ pub use approvals::{Approval, CallRef, CallRoute, Waiter};
 pub use runner::LocalThreadSync;
 pub use threads::Cwd;
 
-use crate::db::{Db, MachineAuth, pick_key};
+use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
 
 const AUTO_SETTLE_DAYS: i64 = 3;
@@ -862,6 +862,10 @@ impl Hub {
     pub fn auto_settle_days(&self) -> Option<i64> {
         self.days_setting("auto_settle_days", AUTO_SETTLE_DAYS)
     }
+}
+
+fn pick_key(agent: AgentKind) -> String {
+    format!("pick:{}", agent.as_str())
 }
 
 pub fn input_text(input: &[InputPart]) -> String {
