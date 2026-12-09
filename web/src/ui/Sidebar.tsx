@@ -34,6 +34,7 @@ import { prefs } from '../lib/prefs'
 import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
 import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
 import { href } from '../lib/route'
+import { keyLabel } from '../lib/keymap'
 
 const SHOWN = 6
 
@@ -172,11 +173,11 @@ export function Sidebar() {
           <button
             type="button"
             aria-label="Open quick switcher"
-            title="Quick switcher (Ctrl+K)"
+            title={`Quick switcher (${keyLabel('mod+k')})`}
             onClick={() => setPaletteOpen(true)}
             class="shrink-0 rounded border border-line/80 bg-raised/70 px-1.5 py-px font-mono text-[11px] text-faint hover:border-faint hover:text-ink max-md:hidden"
           >
-            ⌘K
+            {keyLabel('mod+k')}
           </button>
         </div>
       </div>
@@ -281,7 +282,7 @@ export function Sidebar() {
           <button
             class={`${headBtn} max-md:hidden`}
             aria-label="Hide the sidebar"
-            title="Hide the sidebar (Ctrl+B)"
+            title={`Hide the sidebar (${keyLabel('mod+b')})`}
             onClick={() => toggleSidebar(true)}
           >
             <PanelLeftClose size={17} />
@@ -537,7 +538,7 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         >
           <kbd
             class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
-            title={jumpNeedsShift() ? `Ctrl+Shift+${props.num}` : `Ctrl+${props.num}`}
+            title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}
           >
             <Show when={hints() === 'ctrl' && jumpNeedsShift()}>
               <ArrowBigUp size={11} class="mr-px text-mute" aria-label="Shift" />

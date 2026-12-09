@@ -7,6 +7,7 @@ import { eventsOf, findIn, loadEarlier, loadingEarlier, state } from '../lib/sto
 import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, total } from '../lib/find'
 import type { FindHit } from '../proto/FindHit'
 import { IconBtn } from './bits'
+import { bind, pressed } from '../lib/keymap'
 
 export const [findTarget, setFindTarget] = createSignal<{ thread: string; item: string } | null>(null, { equals: false })
 
@@ -254,13 +255,15 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     clear()
   }
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f') return
-    if (open() && document.activeElement === input) return
-    e.preventDefault()
-    show()
-  }
-  window.addEventListener('keydown', onKey)
+  const unbind = bind(
+    'global',
+    (e) => {
+      if (!pressed(e, 'mod+f') || (open() && document.activeElement === input)) return false
+      show()
+      return true
+    },
+    { yields: true },
+  )
 
   let seen = 0
   let refresh: number | undefined
@@ -297,7 +300,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   })
 
   onCleanup(() => {
-    window.removeEventListener('keydown', onKey)
+    unbind()
     clearTimeout(typing)
     clearTimeout(refresh)
     clearTimeout(repaint)

@@ -39,6 +39,7 @@ import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
 import { href } from './lib/route'
+import { keyLabel } from './lib/keymap'
 
 export default function App() {
   onMount(() => {
@@ -113,7 +114,12 @@ function Main() {
             <SettingsIcon size={16} />
           </a>
           <div class="mt-1 flex h-[52px] w-full items-center justify-center border-t border-line">
-            <button class={rail} aria-label="Show the sidebar" title="Show the sidebar (Ctrl+B)" onClick={() => toggleSidebar(false)}>
+            <button
+              class={rail}
+              aria-label="Show the sidebar"
+              title={`Show the sidebar (${keyLabel('mod+b')})`}
+              onClick={() => toggleSidebar(false)}
+            >
               <PanelLeftOpen size={16} />
             </button>
           </div>

@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal, onCleanup } from 'solid-js'
+import { For, Match, Show, Switch, createSignal, onCleanup } from 'solid-js'
 import GitMerge from 'lucide-solid/icons/git-merge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
@@ -9,6 +9,7 @@ import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './bits'
 import { ToolDetail, toolSummary } from './tools'
 import { Markdown } from './Markdown'
+import { useKeys } from '../lib/keymap'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
@@ -108,23 +109,24 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   let card: HTMLDivElement | undefined
   const allowEnter = () => pending() && req().type === 'tool_approval'
   const allowEscape = () => pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn()))
-  createEffect(() => {
-    if (!allowEscape()) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
-      if (card !== document.querySelector('[data-approval]')) return
+  useKeys(
+    'approval',
+    (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return false
+      if (card !== document.querySelector('[data-approval]')) return false
       const target = e.target instanceof Element ? e.target : null
       if (e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)) {
-        e.preventDefault()
         respond({ type: 'allow', always: false })
-      } else if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
-        e.preventDefault()
-        respond({ type: 'deny' })
+        return true
       }
-    }
-    window.addEventListener('keydown', onKey)
-    onCleanup(() => window.removeEventListener('keydown', onKey))
-  })
+      if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
+        respond({ type: 'deny' })
+        return true
+      }
+      return false
+    },
+    { when: allowEscape },
+  )
   return (
     <Show
       when={pending()}

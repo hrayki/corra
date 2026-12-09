@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js'
 import { prefs } from './prefs'
+import { bind, pressed } from './keymap'
 
 export const SIDEBAR_MIN = 216
 export const SIDEBAR_MAX = 440
@@ -23,9 +24,8 @@ export function toggleSidebar(on?: boolean) {
   prefs.sidebarCollapsed.set(v)
 }
 
-window.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
-    e.preventDefault()
-    toggleSidebar()
-  }
+bind('global', (e) => {
+  if (!pressed(e, 'mod+b')) return false
+  toggleSidebar()
+  return true
 })

@@ -10,7 +10,8 @@ import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
 import { desktop } from '../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
-import { Btn, escapeCloses } from './bits'
+import { Btn } from './bits'
+import { escapeCloses } from '../lib/keymap'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
 
 export function UpdateButton() {
@@ -117,12 +118,8 @@ export function UpdateButton() {
     }
   }
 
-  const close = () => {
-    setOpen(false)
-    document.removeEventListener('keydown', onKey)
-  }
-  const onKey = escapeCloses(close)
-  onCleanup(() => document.removeEventListener('keydown', onKey))
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
   const toggle = () => {
     if (open()) return close()
     setError('')
@@ -130,7 +127,6 @@ export function UpdateButton() {
     const r = btn.getBoundingClientRect()
     setPos({ x: r.left, y: r.top, h: r.height })
     setOpen(true)
-    document.addEventListener('keydown', onKey)
   }
   createEffect(() => {
     if (found() && updateCount() > 0 && btn) {

@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js'
 import { desktop } from './bridge'
+import { bind, watchKeys } from './keymap'
 
 const CTRL_ALONE_MS = 300
 
@@ -14,6 +15,11 @@ function hide() {
   clearTimeout(timer)
   timer = undefined
   setHints(null)
+}
+
+const jumpTo = (e: KeyboardEvent) => {
+  const n = /^Digit([1-9])$/.exec(e.code)
+  return n && e.ctrlKey && !e.altKey && !e.metaKey && (e.shiftKey || !jumpNeedsShift()) ? Number(n[1]) : null
 }
 
 export function jumpKeys(order: () => string[], go: (id: string) => void) {
@@ -31,27 +37,27 @@ export function jumpKeys(order: () => string[], go: (id: string) => void) {
       }
       return
     }
-    const n = /^Digit([1-9])$/.exec(e.code)
-    if (n && e.ctrlKey && (e.shiftKey || !jumpNeedsShift())) {
-      e.preventDefault()
-      e.stopPropagation()
-      const id = order()[Number(n[1]) - 1]
-      if (id) go(id)
-      return
-    }
-    hide()
+    if (!jumpTo(e)) hide()
   }
+  const unbind = bind('global', (e) => {
+    const n = jumpTo(e)
+    if (!n) return false
+    const id = order()[n - 1]
+    if (id) go(id)
+    return true
+  })
   const up = (e: KeyboardEvent) => {
     if (e.key === 'Control') hide()
     else if (e.key === 'Shift' && hints() === 'ctrl-shift') setHints('ctrl')
   }
-  window.addEventListener('keydown', down, true)
+  const unwatch = watchKeys(down)
   window.addEventListener('keyup', up, true)
   window.addEventListener('blur', hide)
   document.addEventListener('visibilitychange', hide)
   return () => {
     hide()
-    window.removeEventListener('keydown', down, true)
+    unwatch()
+    unbind()
     window.removeEventListener('keyup', up, true)
     window.removeEventListener('blur', hide)
     document.removeEventListener('visibilitychange', hide)

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Search from 'lucide-solid/icons/search'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -16,6 +16,7 @@ import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, setChoice, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './bits'
+import { escapeCloses, keyLabel, pressed, useKeys } from '../lib/keymap'
 
 type PaletteEntry = {
   id: string
@@ -32,16 +33,12 @@ export function CommandPalette() {
   const [selected, setSelected] = createSignal(0)
   let inputRef: HTMLInputElement | undefined
 
-  createEffect(() => {
-    const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPaletteOpen((v) => !v)
-      }
-    }
-    window.addEventListener('keydown', onGlobalKey)
-    onCleanup(() => window.removeEventListener('keydown', onGlobalKey))
+  useKeys('global', (e) => {
+    if (!pressed(e, 'mod+k')) return false
+    setPaletteOpen((v) => !v)
+    return true
   })
+  escapeCloses(paletteOpen, () => setPaletteOpen(false), 'dialog')
 
   createEffect(() => {
     if (!paletteOpen()) return
@@ -82,7 +79,7 @@ export function CommandPalette() {
         id: 'act:sidebar',
         section: 'Actions',
         label: 'Toggle sidebar',
-        hint: 'Ctrl+B',
+        hint: keyLabel('mod+b'),
         icon: 'sidebar',
         run: () => toggleSidebar(),
       },

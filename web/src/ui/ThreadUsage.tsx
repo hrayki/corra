@@ -1,10 +1,10 @@
-import { Show, createMemo, createResource, createSignal, onCleanup, type JSX } from 'solid-js'
+import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { state } from '../lib/store'
 import { tokens } from '../lib/format'
 import { allTokens, modelName, money } from '../lib/usageStats'
 import { Breakdown, UsageFigures, usageReport } from './UsageStats'
-import { escapeCloses } from './bits'
+import { escapeCloses } from '../lib/keymap'
 
 export function ThreadUsage(props: { thread: string }) {
   const finished = createMemo(() => state.views[props.thread]?.turns.filter((t) => t.outcome).length ?? 0)
@@ -15,18 +15,13 @@ export function ThreadUsage(props: { thread: string }) {
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
-  const close = () => {
-    setOpen(false)
-    document.removeEventListener('keydown', onKey)
-  }
-  const onKey = escapeCloses(close)
-  onCleanup(() => document.removeEventListener('keydown', onKey))
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
   const toggle = () => {
     if (open()) return close()
     const r = btn.getBoundingClientRect()
     setPos({ x: r.right, y: r.top, h: r.height })
     setOpen(true)
-    document.addEventListener('keydown', onKey)
   }
   const style = (): JSX.CSSProperties => {
     const p = pos()

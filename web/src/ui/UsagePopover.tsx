@@ -1,10 +1,11 @@
-import { For, Show, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createMemo, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
 import { loaded, refreshUsage, state } from '../lib/store'
 import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
-import { AgentIcon, escapeCloses } from './bits'
+import { AgentIcon } from './bits'
+import { escapeCloses } from '../lib/keymap'
 
 const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
   state.harnesses.filter((h) => h.supports_usage).map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
@@ -17,12 +18,8 @@ export function UsageMeter() {
 
   const anyBlocked = createMemo(() => providers().some((p) => limitedNow(state.usage[p.agent], now())))
 
-  const close = () => {
-    setOpen(false)
-    document.removeEventListener('keydown', onKey)
-  }
-  const onKey = escapeCloses(close)
-  onCleanup(() => document.removeEventListener('keydown', onKey))
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
 
   const toggle = () => {
     if (open()) return close()
@@ -31,7 +28,6 @@ export function UsageMeter() {
     setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
     setOpen(true)
     void refreshUsage().catch(() => {})
-    document.addEventListener('keydown', onKey)
   }
 
   const style = (): JSX.CSSProperties => {

@@ -21,6 +21,7 @@ import { paired } from '../lib/catalog'
 import { clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
+import { keyLabel } from '../lib/keymap'
 
 export { SettingsPickers }
 
@@ -383,7 +384,6 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
 }
 
 const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
-const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
 export function Composer(props: { thread: Thread }) {
   const input = useInput(() => props.thread.id)
@@ -529,7 +529,7 @@ export function Composer(props: { thread: Thread }) {
                 ? 'Queue a message'
                 : 'Ask anything'
               : busy()
-                ? `Enter queues it for when the agent is done, ${MOD}+Enter sends it now`
+                ? `Enter queues it for when the agent is done, ${keyLabel('mod+enter')} sends it now`
                 : 'Ask anything. Shift+Enter for a new line, / for commands'
           }
           onSubmit={(now) => void send(now)}

@@ -256,20 +256,6 @@
     "crates/corra-hub/tests/all/titles.rs": 3,
     "crates/corra-hub/tests/all/uploads.rs": 3
   },
-  "keydown-listener": {
-    "web/src/lib/jump.ts": 1,
-    "web/src/lib/layout.ts": 1,
-    "web/src/lib/tooltip.ts": 1,
-    "web/src/lib/typeto.ts": 1,
-    "web/src/ui/CommandPalette.tsx": 1,
-    "web/src/ui/Find.tsx": 1,
-    "web/src/ui/Overlays.tsx": 1,
-    "web/src/ui/Requests.tsx": 1,
-    "web/src/ui/ThreadUsage.tsx": 1,
-    "web/src/ui/UpdateButton.tsx": 1,
-    "web/src/ui/UsagePopover.tsx": 1,
-    "web/src/ui/bits.tsx": 3
-  },
   "landmines/no-cold-start-in-test": {
     "desktop/tests/desktop.test.ts": 9
   },

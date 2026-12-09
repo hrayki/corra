@@ -28,6 +28,7 @@ import { FindBar, createFind } from './Find'
 import { ThreadUsage } from './ThreadUsage'
 import { statusWord, toneText } from '../lib/status'
 import { href } from '../lib/route'
+import { keyLabel } from '../lib/keymap'
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -190,7 +191,9 @@ export function ThreadPane(props: { id: string }) {
   const [error, setError] = createSignal('')
   const find = createFind({ thread: props.id, scroller: () => scroller, unstick: () => setStick(false) })
   const menu = createMemo<MenuItem[]>(() =>
-    thread() ? [{ label: 'Find in thread', hint: 'Ctrl+F', onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)] : [],
+    thread()
+      ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
+      : [],
   )
 
   const [background, setBackground] = createSignal(false)
@@ -308,7 +311,7 @@ export function ThreadPane(props: { id: string }) {
                 <ThreadUsage thread={props.id} />
               </div>
             </div>
-            <IconBtn label="Find in thread (Ctrl+F)" class="max-md:hidden" active={find.open()} onClick={find.toggle}>
+            <IconBtn label={`Find in thread (${keyLabel('mod+f')})`} class="max-md:hidden" active={find.open()} onClick={find.toggle}>
               <Search size={16} />
             </IconBtn>
             <Show when={desktop()}>

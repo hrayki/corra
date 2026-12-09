@@ -1,3 +1,5 @@
+import { bind } from './keymap'
+
 const PASSIVE = new Set(['BODY', 'BUTTON', 'A', 'SUMMARY'])
 
 const passive = (el: HTMLElement) =>
@@ -13,17 +15,17 @@ function composer(): HTMLTextAreaElement | null {
   return null
 }
 
-window.addEventListener('keydown', (e) => {
-  if (e.defaultPrevented || e.isComposing) return
+bind('composer', (e) => {
   const paste = pasting(e)
-  if (!paste && (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1)) return
+  if (!paste && (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1)) return false
   const at = document.activeElement as HTMLElement | null
-  if (at && !passive(at)) return
-  if (e.key === ' ' && at && at.tagName !== 'BODY') return
-  if (document.querySelector('[role="menu"], [role="dialog"]')) return
+  if (at && !passive(at)) return false
+  if (e.key === ' ' && at && at.tagName !== 'BODY') return false
+  if (document.querySelector('[role="menu"], [role="dialog"]')) return false
   const ta = composer()
-  if (!ta) return
+  if (!ta) return false
   ta.focus()
   const caret = paste ? ta.selectionEnd : ta.value.length
   ta.setSelectionRange(caret, caret)
+  return false
 })

@@ -1,3 +1,5 @@
+import { watchKeys } from './keymap'
+
 const tip = document.createElement('div')
 tip.setAttribute('role', 'tooltip')
 tip.className =
@@ -65,7 +67,7 @@ document.addEventListener('pointerout', (e) => {
   if (target && !(e.relatedTarget instanceof Node && target.contains(e.relatedTarget))) hide()
 })
 document.addEventListener('pointerdown', hide, true)
-document.addEventListener('keydown', hide, true)
+watchKeys(hide)
 document.addEventListener('scroll', hide, true)
 document.addEventListener('focusin', (e) => {
   const el = e.target as HTMLElement
