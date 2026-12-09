@@ -219,18 +219,54 @@ fn broken_references(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn table_sql(c: &Connection, name: &str) -> Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+
+fn same_shape(a: &str, b: &str) -> bool {
+    let tokens = |s: &str| {
+        let spaced: String = s
+            .chars()
+            .flat_map(|c| match c {
+                '(' | ')' | ',' => vec![' ', c, ' '],
+                c => vec![c],
+            })
+            .collect();
+        spaced
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+    };
+    tokens(a) == tokens(b)
+}
+
 fn rewrite_table(tx: &Transaction, name: &str, sql: &str) -> Result<()> {
+    let first = Connection::open_in_memory()?;
+    first.execute_batch(SCHEMA)?;
+    let Some(expected) = table_sql(&first, name)? else {
+        bail!("the starting schema has no table {name}");
+    };
+    let Some(found) = table_sql(tx, name)? else {
+        bail!("no table {name} to rewrite");
+    };
+    if !same_shape(&found, &expected) {
+        bail!(
+            "table {name} isn't in the shape this migration rewrites, so it was left as it is: {found}"
+        );
+    }
     let version: i64 = tx.pragma_query_value(None, "schema_version", |r| r.get(0))?;
     tx.pragma_update(None, "writable_schema", true)?;
-    let changed = tx.execute(
+    tx.execute(
         "UPDATE sqlite_schema SET sql = ?2 WHERE type = 'table' AND name = ?1",
         params![name, sql],
     )?;
     tx.pragma_update(None, "schema_version", version + 1)?;
     tx.pragma_update(None, "writable_schema", false)?;
-    if changed != 1 {
-        bail!("no table {name} to rewrite");
-    }
     Ok(())
 }
 

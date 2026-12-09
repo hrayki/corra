@@ -998,6 +998,48 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
     assert!(hub.holds_finish(worker));
 }
 
+fn recreate_thread_files(path: &Path, create: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!(
+            "ALTER TABLE thread_files RENAME TO old_files;
+             {create};
+             INSERT INTO thread_files SELECT * FROM old_files;
+             DROP TABLE old_files;"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn the_tables_rewritten_in_place_are_checked_first() {
+    let dir = fixture_of("corra-v20.db");
+    let path = dir.path().join("corra.db");
+    recreate_thread_files(
+        &path,
+        "CREATE TABLE thread_files (thread TEXT NOT NULL, path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (thread, path, part)) WITHOUT ROWID",
+    );
+    drop(Db::open(&path).unwrap());
+    assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
+
+    let dir = fixture_of("corra-v20.db");
+    let path = dir.path().join("corra.db");
+    recreate_thread_files(
+        &path,
+        "CREATE TABLE thread_files (thread TEXT NOT NULL, path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (thread, path, part))",
+    );
+    let err = Db::open(&path).err().unwrap();
+    assert!(
+        format!("{err:#}").contains("table thread_files isn't in the shape"),
+        "{err:#}"
+    );
+    assert_eq!(schema_of(&path).unwrap(), Some(20));
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let ok: String = c
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "ok");
+}
+
 #[tokio::test]
 async fn machine_and_project_records_move_into_their_rows() {
     let dir = fixture_of("corra-v21.db");
