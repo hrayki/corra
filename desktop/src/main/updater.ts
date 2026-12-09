@@ -30,10 +30,17 @@ export function validVersion(v: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(v);
 }
 
+function builtAt(version: string): string | null {
+  const m = /^(\d{4})\.(\d{2})\.(\d{2})-(\d{6})-[0-9a-f]{7,40}$/.exec(version);
+  return m ? m.slice(1).join("") : null;
+}
+
 export function isNewer(latest: string, current: string): boolean {
-  if (!validVersion(latest)) return false;
+  const built = builtAt(latest);
+  if (built === null) return false;
   if (current === "dev") return true;
-  return latest > current;
+  const now = builtAt(current);
+  return now !== null && built > now;
 }
 
 function shaFromVersion(v: string): string | null {

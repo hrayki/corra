@@ -58,8 +58,28 @@ pub fn valid_version(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
+fn built_at(version: &str) -> Option<(u32, u32, u32, u32)> {
+    let mut parts = version.splitn(3, '-');
+    let (date, time, hash) = (parts.next()?, parts.next()?, parts.next()?);
+    let number = |s: &str, width: usize| {
+        (s.len() == width && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    };
+    let mut ymd = date.split('.');
+    let built = (
+        number(ymd.next()?, 4)?,
+        number(ymd.next()?, 2)?,
+        number(ymd.next()?, 2)?,
+        number(time, 6)?,
+    );
+    let named =
+        ymd.next().is_none() && hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    named.then_some(built)
+}
+
 pub fn newer(latest: &str, current: &str) -> bool {
-    current == "dev" || latest > current
+    built_at(latest).is_some_and(|latest| {
+        current == "dev" || built_at(current).is_some_and(|current| latest > current)
+    })
 }
 
 pub fn spawn(hub: HubRef) {
@@ -275,10 +295,26 @@ mod tests {
 
     #[test]
     fn only_a_later_release_is_an_update() {
-        assert!(newer("2026.11.27-0900-bbbbbbb", "2026.11.26-1432-aaaaaaa"));
-        assert!(!newer("2026.11.26-1432-aaaaaaa", "2026.11.26-1432-aaaaaaa"));
-        assert!(!newer("2026.11.25-2359-ccccccc", "2026.11.26-0000-aaaaaaa"));
-        assert!(newer("2026.11.25-2359-ccccccc", "dev"));
+        assert!(newer(
+            "2026.11.27-090000-bbbbbbb",
+            "2026.11.26-143200-aaaaaaa"
+        ));
+        assert!(!newer(
+            "2026.11.26-143200-aaaaaaa",
+            "2026.11.26-143200-aaaaaaa"
+        ));
+        assert!(!newer(
+            "2026.11.25-235900-ccccccc",
+            "2026.11.26-000000-aaaaaaa"
+        ));
+        assert!(newer("2026.11.25-235900-ccccccc", "dev"));
+        assert!(!newer("nightly", "2026.11.30-235959-aaaaaaa"));
+        assert!(!newer(
+            "2026.12.1-000000-fffffff",
+            "2026.11.30-235959-aaaaaaa"
+        ));
+        assert!(!newer("2026.11.30-235959-aaaaaaa", "nightly"));
+        assert!(!newer("nightly", "dev"));
     }
 
     #[test]

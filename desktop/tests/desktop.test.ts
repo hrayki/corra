@@ -720,6 +720,12 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     isNewer("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
     false,
   );
+  assert.equal(isNewer("nightly", "2026.12.05-120000-1234567"), false);
+  assert.equal(
+    isNewer("2026.12.1-120000-abcdef1", "2026.11.30-120000-1234567"),
+    false,
+  );
+  assert.equal(isNewer("2026.12.06-120000-abcdef1", "dev"), true);
   assert.equal(
     compareUrl("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
     "https://github.com/hrayki/corra/compare/1234567...abcdef1",
