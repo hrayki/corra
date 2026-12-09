@@ -48,8 +48,6 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
             live: Default::default(),
             prepared: [project.id].into_iter().collect(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
     let thread = Thread {
@@ -189,7 +187,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         .unwrap()
         .unwrap();
     let input = match msg {
-        HubMsg::Prompt { input, .. } | HubMsg::Send { input, .. } => input,
+        HubMsg::Prompt { input, .. } => input,
         other => panic!("unexpected msg: {other:?}"),
     };
     assert_eq!(
@@ -245,8 +243,6 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
             live: Default::default(),
             prepared: [project.id].into_iter().collect(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
     let thread = Thread {

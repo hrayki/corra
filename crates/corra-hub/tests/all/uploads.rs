@@ -76,8 +76,6 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
 

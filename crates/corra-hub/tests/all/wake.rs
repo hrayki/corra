@@ -327,8 +327,6 @@ async fn fresh_runner(url: &str, token: &str) -> Ws {
             protocol: PROTOCOL_VERSION,
             info: MachineInfo::default(),
             threads: vec![],
-            takes: true,
-            prompt: true,
             waiting: vec![],
         },
     )
@@ -416,7 +414,7 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
                 id,
                 body: RunnerRequest::Prepare { .. },
             } => break id,
-            HubMsg::Prompt { .. } | HubMsg::Start { .. } | HubMsg::Send { .. } => {
+            HubMsg::Prompt { .. } => {
                 panic!("the message reached the machine before its setup")
             }
             _ => {}
@@ -424,9 +422,7 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
     };
     let early = tokio::time::timeout(Duration::from_millis(500), async {
         loop {
-            if let HubMsg::Prompt { .. } | HubMsg::Start { .. } | HubMsg::Send { .. } =
-                heard(&mut ws).await
-            {
+            if let HubMsg::Prompt { .. } = heard(&mut ws).await {
                 return;
             }
         }

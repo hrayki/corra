@@ -86,8 +86,6 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         protocol,
         info,
         threads,
-        takes,
-        prompt,
         waiting,
     } = serde_json::from_str(&text)?
     else {
@@ -144,8 +142,6 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             live,
             prepared: HashSet::new(),
             conn_id,
-            takes,
-            prompt,
         },
     );
     drop(old);
@@ -157,9 +153,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         managed: hub.makes_machine(machine),
     });
     hub.runner_up.notify_waiters();
-    if takes {
-        hub.redeliver_to(machine);
-    }
+    hub.redeliver_to(machine);
     hub.touch_machine(machine);
     hub.publish_machine(machine);
     tracing::info!(%machine, host = %info.hostname, "runner connected");
@@ -336,7 +330,7 @@ async fn handle_runner_msg(
                 ));
             }
         }
-        RunnerMsg::Took { delivery, taken } => hub.took(machine, delivery, taken),
+        RunnerMsg::Took { delivery } => hub.took(&delivery),
         RunnerMsg::ThreadEnded { thread, error } => {
             if let Some(c) = hub.runners.lock().unwrap().get_mut(&machine) {
                 c.live.remove(&thread);

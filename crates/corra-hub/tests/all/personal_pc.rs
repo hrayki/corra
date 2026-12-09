@@ -21,8 +21,6 @@ fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<H
             live: HashSet::new(),
             prepared: HashSet::new(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
     rx

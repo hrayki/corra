@@ -523,8 +523,6 @@ async fn run_connection(
         protocol: PROTOCOL_VERSION,
         info,
         threads: runner.hello_threads(),
-        takes: true,
-        prompt: true,
         waiting: runner.calls.waiting(),
     };
     sink.send(Message::Text(serde_json::to_string(&hello)?.into()))
@@ -811,56 +809,13 @@ impl Runner {
                     Some(s) => {
                         s.idle_since = None;
                         let _ = s.cmds.send(SessionCmd::Send { input, settings });
-                        self.took(delivery, true, Some(out));
+                        self.took(delivery, Some(out));
                     }
                     None => {
                         self.mirror_hub_thread(&spec);
                         self.start(*spec, Some(input), Some(out));
-                        self.took(delivery, true, Some(out));
+                        self.took(delivery, Some(out));
                     }
-                }
-            }
-            HubMsg::Start {
-                spec,
-                input,
-                delivery,
-            } => {
-                self.switch_at = None;
-                if self.seen(&delivery, out) {
-                    return;
-                }
-                let thread = spec.thread;
-                self.parked.remove(&thread);
-                if self.held_contains(thread, &delivery) {
-                    return;
-                }
-                if let Some(s) = self.sessions.get_mut(&thread)
-                    && (s.parking || s.stopping)
-                {
-                    if let Some(input) = input {
-                        s.held.push((input, Some(spec.settings.clone()), delivery));
-                    }
-                    s.restart = Some(*spec);
-                    return;
-                }
-                self.mirror_hub_thread(&spec);
-                self.start(*spec, input, Some(out));
-                self.took(delivery, true, Some(out));
-            }
-            HubMsg::Send {
-                thread,
-                input,
-                settings,
-                delivery,
-            } => {
-                self.switch_at = None;
-                if self.seen(&delivery, out) || self.held_contains(thread, &delivery) {
-                    return;
-                }
-                match self.send_to_session(thread, input, settings, delivery.clone(), Some(out)) {
-                    Ok(true) => self.took(delivery, true, Some(out)),
-                    Ok(false) => {}
-                    Err(_) => self.took(delivery, false, Some(out)),
                 }
             }
             HubMsg::Interrupt { thread } => self.cmd(thread, SessionCmd::Interrupt),
@@ -1282,23 +1237,20 @@ impl Runner {
         }
         out.send(RunnerMsg::Took {
             delivery: d.clone(),
-            taken: true,
         });
         true
     }
 
-    fn took(&mut self, delivery: Option<String>, taken: bool, out: Option<&OutTx>) {
+    fn took(&mut self, delivery: Option<String>, out: Option<&OutTx>) {
         let Some(d) = delivery else {
             return;
         };
-        if taken {
-            if self.took.len() >= 500 {
-                self.took.pop_front();
-            }
-            self.took.push_back(d.clone());
+        if self.took.len() >= 500 {
+            self.took.pop_front();
         }
+        self.took.push_back(d.clone());
         if let Some(out) = out {
-            out.send(RunnerMsg::Took { delivery: d, taken });
+            out.send(RunnerMsg::Took { delivery: d });
         }
     }
 
@@ -2111,10 +2063,10 @@ impl Runner {
                         }
                         let out = OutTx(self.bg_tx.clone());
                         self.start(spec, Some(input), Some(&out));
-                        self.took(delivery, true, tx);
+                        self.took(delivery, tx);
                         for (input, settings, delivery) in held {
                             self.cmd(thread, SessionCmd::Send { input, settings });
-                            self.took(delivery, true, tx);
+                            self.took(delivery, tx);
                         }
                         return;
                     }

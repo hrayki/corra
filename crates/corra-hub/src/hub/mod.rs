@@ -40,8 +40,6 @@ pub struct RunnerConn {
     pub live: HashSet<ThreadId>,
     pub prepared: HashSet<ProjectId>,
     pub conn_id: u64,
-    pub takes: bool,
-    pub prompt: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

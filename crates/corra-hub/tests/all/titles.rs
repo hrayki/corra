@@ -55,8 +55,6 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: false,
-            prompt: true,
         },
     );
     (p.id, m.id, rx)

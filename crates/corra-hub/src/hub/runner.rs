@@ -747,34 +747,23 @@ impl Hub {
         Ok(())
     }
 
-    pub fn runner_supports_prompt(&self, machine: MachineId) -> bool {
-        self.runners
+    pub async fn stop_session(&self, machine: MachineId, thread: ThreadId) {
+        let was_live = self
+            .runners
             .lock()
             .unwrap()
-            .get(&machine)
-            .is_some_and(|c| c.prompt)
-    }
-
-    pub async fn stop_session(&self, machine: MachineId, thread: ThreadId) {
-        let supports_prompt = {
-            let mut runners = self.runners.lock().unwrap();
-            let Some(c) = runners.get_mut(&machine) else {
-                return;
-            };
-            c.live.remove(&thread);
-            c.prompt
-        };
-        if supports_prompt {
-            let _ = self
-                .runner_request_timeout(
-                    machine,
-                    RunnerRequest::Stop { thread },
-                    Duration::from_secs(12),
-                )
-                .await;
-        } else {
-            let _ = self.send_runner(machine, HubMsg::Stop { thread });
+            .get_mut(&machine)
+            .map(|c| c.live.remove(&thread));
+        if was_live.is_none() {
+            return;
         }
+        let _ = self
+            .runner_request_timeout(
+                machine,
+                RunnerRequest::Stop { thread },
+                Duration::from_secs(12),
+            )
+            .await;
     }
 
     pub fn stop_live(&self, t: &Thread) {

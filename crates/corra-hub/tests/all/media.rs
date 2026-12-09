@@ -104,8 +104,6 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
 

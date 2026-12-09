@@ -233,8 +233,6 @@ async fn runner(addr: &str, token: &str) -> Ws {
         protocol: PROTOCOL_VERSION,
         info: MachineInfo::default(),
         threads: vec![],
-        takes: true,
-        prompt: true,
         waiting: vec![],
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

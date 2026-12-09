@@ -13,10 +13,6 @@ pub enum RunnerMsg {
         protocol: u32,
         info: MachineInfo,
         threads: Vec<RunningThread>,
-        #[serde(default)]
-        takes: bool,
-        #[serde(default)]
-        prompt: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waiting: Vec<WaitingCall>,
     },
@@ -62,7 +58,6 @@ pub enum RunnerMsg {
     },
     Took {
         delivery: String,
-        taken: bool,
     },
     Reply {
         id: u64,
@@ -129,21 +124,6 @@ pub enum HubMsg {
     },
     Prompt {
         spec: Box<StartSpec>,
-        input: Vec<InputPart>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        settings: Option<AgentSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delivery: Option<String>,
-    },
-    Start {
-        spec: Box<StartSpec>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        input: Option<Vec<InputPart>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delivery: Option<String>,
-    },
-    Send {
-        thread: ThreadId,
         input: Vec<InputPart>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<AgentSettings>,

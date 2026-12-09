@@ -250,15 +250,7 @@ async fn stop_sessions(hub: &Arc<Hub>, machine: MachineId) {
     if threads.is_empty() {
         return;
     }
-    if hub.runner_supports_prompt(machine) {
-        futures_util::future::join_all(threads.iter().map(|t| hub.stop_session(machine, t.id)))
-            .await;
-    } else {
-        for t in &threads {
-            hub.stop_live(t);
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
+    futures_util::future::join_all(threads.iter().map(|t| hub.stop_session(machine, t.id))).await;
 }
 
 fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {

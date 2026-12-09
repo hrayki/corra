@@ -169,8 +169,6 @@ async fn an_approval_left_open_while_the_runner_reported_running_is_closed_too()
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: false,
-            prompt: false,
         },
     );
     let mut t = hub.db.thread(thread).unwrap().unwrap();
@@ -370,8 +368,6 @@ async fn connect(rig: &Rig, url: &str, waiting: Vec<WaitingCall>) -> (Ws, Vec<Hu
                 agents: None,
                 commands: None,
             }],
-            takes: false,
-            prompt: false,
             waiting,
         },
     )

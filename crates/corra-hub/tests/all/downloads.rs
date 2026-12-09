@@ -77,8 +77,6 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
 
@@ -215,8 +213,6 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
 

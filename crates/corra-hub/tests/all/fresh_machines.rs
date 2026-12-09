@@ -55,8 +55,6 @@ impl Provider for FakeCloud {
                 live: Default::default(),
                 prepared: Default::default(),
                 conn_id: 1,
-                takes: true,
-                prompt: true,
             },
         );
         let _ = hub.db.set_machine_status(id, MachineStatus::Connected);

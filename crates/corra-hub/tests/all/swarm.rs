@@ -45,8 +45,6 @@ fn setup() -> Setup {
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 1,
-            takes: true,
-            prompt: true,
         },
     );
     let p = hub
@@ -121,9 +119,6 @@ async fn next_for(
         let msg = tokio::time::timeout(left, rx.recv()).await.ok()??;
         match msg {
             HubMsg::Prompt { spec, input, .. } if spec.thread == thread => return text_of(input),
-            HubMsg::Send {
-                thread: t, input, ..
-            } if t == thread => return text_of(input),
             _ => {}
         }
     }
@@ -965,8 +960,6 @@ fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::Unbounded
             live: Default::default(),
             prepared: Default::default(),
             conn_id: 2,
-            takes: true,
-            prompt: true,
         },
     );
     (hub, rx)

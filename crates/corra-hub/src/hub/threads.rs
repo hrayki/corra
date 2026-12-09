@@ -180,7 +180,7 @@ impl Hub {
             .collect()
     }
 
-    pub fn took(self: &Arc<Self>, machine: MachineId, delivery: String, taken: bool) {
+    pub fn took(&self, delivery: &str) {
         let key = format!("delivery:{delivery}");
         let d = self
             .db
@@ -188,23 +188,13 @@ impl Hub {
             .ok()
             .flatten()
             .and_then(|s| serde_json::from_str::<Delivery>(&s).ok());
-        if taken {
-            let _ = self.db.kv_delete(&key);
-            if let Some(d) = d {
-                let _ = self
-                    .db
-                    .kv_delete(&format!("thread:{}:moved_from", d.thread));
-                let _ = self.db.kv_delete(&format!("thread:{}:resume_at", d.thread));
-            }
-            return;
+        let _ = self.db.kv_delete(&key);
+        if let Some(d) = d {
+            let _ = self
+                .db
+                .kv_delete(&format!("thread:{}:moved_from", d.thread));
+            let _ = self.db.kv_delete(&format!("thread:{}:resume_at", d.thread));
         }
-        let Some(d) = d else {
-            return;
-        };
-        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-            c.live.remove(&d.thread);
-        }
-        self.redeliver(delivery, d);
     }
 
     pub fn redeliver_to(self: &Arc<Self>, machine: MachineId) {
@@ -782,125 +772,37 @@ impl Hub {
             env.extend(given);
             env
         };
-        let mark = crate::follow::spec_mark(&tools, &agent_env, &context);
-        let (takes, prompt) = self
-            .runners
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .map(|c| (c.takes, c.prompt))
-            .unwrap_or((false, false));
-        if !takes && let Some(d) = &delivery {
-            let _ = self.db.kv_delete(&format!("delivery:{d}"));
-        }
-        let delivery = delivery.filter(|_| takes);
-        if prompt {
-            let moved_from = if takes {
-                self.thread_kv(thread, "moved_from")
-            } else {
-                self.take_thread_kv(thread, "moved_from")
-            };
-            let resume_at = if takes {
-                self.thread_kv(thread, "resume_at")
-            } else {
-                self.take_thread_kv(thread, "resume_at")
-            };
-            let spec = StartSpec {
-                thread,
-                agent: t.agent,
-                cwd: t.cwd.clone(),
-                extra_dirs: vec![],
-                resume_session: t.session_id.clone(),
-                settings: t.settings.clone(),
-                next_seq: self.db.runner_seq(thread)? + 1,
-                tools,
-                repos: p.repos.clone(),
-                agent_env,
-                moved_from,
-                fork_of: self
-                    .thread_kv(thread, "fork_of")
-                    .and_then(|s| serde_json::from_str(&s).ok()),
-                resume_at,
-                context: Some(context.clone()),
-            };
-            self.send_runner(
-                machine,
-                HubMsg::Prompt {
-                    spec: Box::new(spec),
-                    input,
-                    settings,
-                    delivery,
-                },
-            )?;
-            self.set_thread_kv(thread, "spec", &mark);
-            if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-                c.live.insert(thread);
-            }
-            return Ok(());
-        }
-        let mut live = self.thread_live(machine, thread);
-        let idle = matches!(t.status, ThreadStatus::Idle | ThreadStatus::Error);
-        if live && idle && self.thread_kv(thread, "spec").as_deref() != Some(mark.as_str()) {
-            self.send_runner(machine, HubMsg::Stop { thread })?;
-            for _ in 0..30 {
-                if !self.thread_live(machine, thread) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            live = false;
-        }
-        if live {
-            self.send_runner(
-                machine,
-                HubMsg::Send {
-                    thread,
-                    input,
-                    settings,
-                    delivery,
-                },
-            )?;
-        } else {
-            let spec = StartSpec {
-                thread,
-                agent: t.agent,
-                cwd: t.cwd.clone(),
-                extra_dirs: vec![],
-                resume_session: t.session_id.clone(),
-                settings: t.settings.clone(),
-                next_seq: self.db.runner_seq(thread)? + 1,
-                tools,
-                repos: p.repos.clone(),
-                agent_env,
-                moved_from: self.take_thread_kv(thread, "moved_from"),
-                fork_of: self
-                    .thread_kv(thread, "fork_of")
-                    .and_then(|s| serde_json::from_str(&s).ok()),
-                resume_at: self.take_thread_kv(thread, "resume_at"),
-                context: Some(context),
-            };
-            self.send_runner(
-                machine,
-                HubMsg::Start {
-                    spec: Box::new(spec),
-                    input: Some(input),
-                    delivery,
-                },
-            )?;
-            self.set_thread_kv(thread, "spec", &mark);
-            if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
-                c.live.insert(thread);
-            }
+        let spec = StartSpec {
+            thread,
+            agent: t.agent,
+            cwd: t.cwd.clone(),
+            extra_dirs: vec![],
+            resume_session: t.session_id.clone(),
+            settings: t.settings.clone(),
+            next_seq: self.db.runner_seq(thread)? + 1,
+            tools,
+            repos: p.repos.clone(),
+            agent_env,
+            moved_from: self.thread_kv(thread, "moved_from"),
+            fork_of: self
+                .thread_kv(thread, "fork_of")
+                .and_then(|s| serde_json::from_str(&s).ok()),
+            resume_at: self.thread_kv(thread, "resume_at"),
+            context: Some(context),
+        };
+        self.send_runner(
+            machine,
+            HubMsg::Prompt {
+                spec: Box::new(spec),
+                input,
+                settings,
+                delivery,
+            },
+        )?;
+        if let Some(c) = self.runners.lock().unwrap().get_mut(&machine) {
+            c.live.insert(thread);
         }
         Ok(())
-    }
-
-    fn thread_live(&self, machine: MachineId, thread: ThreadId) -> bool {
-        self.runners
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .is_some_and(|c| c.live.contains(&thread))
     }
 
     pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
@@ -1186,12 +1088,7 @@ impl Hub {
         if let Some(m) = t.machine
             && self.runner_connected(m)
         {
-            if self.runner_supports_prompt(m) {
-                self.stop_session(m, thread).await;
-            } else {
-                self.stop_live(&t);
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-            }
+            self.stop_session(m, thread).await;
             self.runner_request_timeout(
                 m,
                 RunnerRequest::SaveWork {

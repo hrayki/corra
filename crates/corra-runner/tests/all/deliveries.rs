@@ -25,7 +25,7 @@ async fn send(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>
 }
 
 #[tokio::test]
-async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_dropped() {
+async fn a_stop_for_a_thread_the_runner_doesnt_have_is_answered() {
     let home = tempfile::tempdir().unwrap();
     let mut env = crate::EnvGuard::lock().await;
     env.set("HOME", home.path());
@@ -42,11 +42,9 @@ async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_droppe
     }));
     let (sock, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
-    let RunnerMsg::Hello { takes, prompt, .. } = next(&mut ws).await else {
+    let RunnerMsg::Hello { .. } = next(&mut ws).await else {
         panic!("no hello");
     };
-    assert!(takes);
-    assert!(prompt);
     send(
         &mut ws,
         &HubMsg::Welcome {
@@ -58,24 +56,6 @@ async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_droppe
         },
     )
     .await;
-    for _ in 0..2 {
-        send(
-            &mut ws,
-            &HubMsg::Send {
-                thread: new_id(),
-                input: vec![InputPart::Text { text: "hi".into() }],
-                settings: None,
-                delivery: Some("d1".into()),
-            },
-        )
-        .await;
-        let took = loop {
-            if let RunnerMsg::Took { delivery, taken } = next(&mut ws).await {
-                break (delivery, taken);
-            }
-        };
-        assert_eq!(took, ("d1".to_string(), false));
-    }
     send(
         &mut ws,
         &HubMsg::Request {
