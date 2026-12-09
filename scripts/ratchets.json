@@ -90,7 +90,7 @@
     "crates/corra-runner/src/secrets.rs": 2,
     "crates/corra-runner/src/sync.rs": 2,
     "crates/corra-runner/src/term.rs": 7,
-    "crates/corra-runner/src/update.rs": 4,
+    "crates/corra-runner/src/update.rs": 2,
     "crates/corra-runner/src/worktree.rs": 6,
     "crates/corra-runner/tests/all/reliability.rs": 17
   },

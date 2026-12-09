@@ -87,9 +87,11 @@ async fn fetch_verified(
                     bail!("the downloaded runner doesn't match the signed SHA256SUMS");
                 }
                 if let Some(parent) = marker.parent() {
-                    let _ = tokio::fs::create_dir_all(parent).await;
+                    tokio::fs::create_dir_all(parent).await?;
                 }
-                let _ = tokio::fs::write(marker, b"1\n").await;
+                tokio::fs::write(marker, b"1\n")
+                    .await
+                    .context("couldn't record that this hub signs its runner updates")?;
             }
             (None, None) if !enforce => {}
             _ => bail!("the hub's runner update isn't signed"),
@@ -227,6 +229,21 @@ mod tests {
             .unwrap();
         assert_eq!(got, bin);
         assert!(marker.exists());
+
+        let blocked = dir.path().join("not-a-folder");
+        std::fs::write(&blocked, b"").unwrap();
+        assert!(
+            fetch_verified(
+                &hub,
+                "tok",
+                &hash,
+                Some(&keys.public),
+                false,
+                &blocked.join("runner-signed")
+            )
+            .await
+            .is_err()
+        );
 
         {
             let mut st = state.lock().unwrap();
