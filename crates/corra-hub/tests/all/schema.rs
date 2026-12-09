@@ -589,6 +589,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
+        c.execute_batch("BEGIN").unwrap();
         let mut seq = last;
         let mut put = |data: serde_json::Value| {
             seq += 1;
@@ -604,6 +605,13 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
             )
             .unwrap();
         };
+        for i in 0..1200 {
+            put(json!({
+                "kind": "item_started",
+                "turn": "t0",
+                "item": { "id": format!("early-{i}"), "type": "tool_call", "name": "acp:execute", "input": {}, "status": "running" }
+            }));
+        }
         for (i, (name, input)) in stored.iter().enumerate() {
             put(json!({
                 "kind": "item_completed",
@@ -624,6 +632,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
         .unwrap();
         c.execute("INSERT INTO kv(key, value) VALUES ('usage', '{}')", [])
             .unwrap();
+        c.execute_batch("COMMIT").unwrap();
         tid.parse::<ThreadId>().unwrap()
     };
 
@@ -631,7 +640,19 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
     assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
     let mut names = vec![];
     let mut subagents = vec![];
-    for e in hub.db.events_after(thread, 0, 1000).unwrap() {
+    let mut early = vec![];
+    for e in hub.db.events_after(thread, 0, 10_000).unwrap() {
+        if let Event::ItemStarted {
+            item:
+                Item {
+                    body: ItemBody::ToolCall { name, .. },
+                    ..
+                },
+            ..
+        } = &e.event
+        {
+            early.push(name.clone());
+        }
         if let Event::ItemCompleted {
             item:
                 Item {
@@ -668,6 +689,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
             "approval Bash"
         ]
     );
+    assert_eq!(early, vec!["Bash"; 1200]);
     assert_eq!(
         subagents
             .iter()

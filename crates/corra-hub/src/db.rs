@@ -219,12 +219,11 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
         "switch_mode" => Some("SwitchMode"),
         _ => None,
     };
-    let renamed = |name: &str, input: &serde_json::Value| {
+    let renamed = |name: &str, title: Option<&str>| {
         let to = match name.strip_prefix("acp:") {
             Some(kind) => acp(kind).map_or_else(
                 || {
-                    input["title"]
-                        .as_str()
+                    title
                         .filter(|t| !t.trim().is_empty())
                         .map_or_else(|| "Tool".to_string(), canonical_tool_name)
                 },
@@ -234,40 +233,76 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
         };
         (to != name).then_some(to)
     };
-    let rows: Vec<(String, i64, String)> = tx
-        .prepare(
-            "SELECT thread, seq, data FROM events
-             WHERE (kind IN ('item_started', 'item_completed') AND json_extract(data, '$.item.type') = 'tool_call')
-                OR (kind = 'request' AND json_extract(data, '$.request.type') = 'tool_approval')",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let mut batch = tx.prepare(
+        "SELECT thread, seq, item_name, COALESCE(item_name, request_tool, ''), title, needs_subagent FROM (
+           SELECT thread, seq,
+             CASE WHEN json_type(data, '$.item.name') = 'text' THEN json_extract(data, '$.item.name') END AS item_name,
+             CASE WHEN json_type(data, '$.request.tool') = 'text' THEN json_extract(data, '$.request.tool') END AS request_tool,
+             CASE WHEN json_type(data, '$.item.name') = 'text'
+               THEN CASE WHEN json_type(data, '$.item.input.title') = 'text' THEN json_extract(data, '$.item.input.title') END
+               ELSE CASE WHEN json_type(data, '$.request.input.title') = 'text' THEN json_extract(data, '$.request.input.title') END
+             END AS title,
+             json_extract(data, '$.item.type') IS 'tool_call' AND COALESCE(json_type(data, '$.item.subagent'), 'null') = 'null' AS needs_subagent
+           FROM events
+           WHERE (thread > ?1 OR (thread = ?1 AND seq > ?2))
+             AND ((kind IN ('item_started', 'item_completed') AND json_extract(data, '$.item.type') = 'tool_call')
+               OR (kind = 'request' AND json_extract(data, '$.request.type') = 'tool_approval'))
+           ORDER BY thread, seq
+           LIMIT ?3
+         )",
+    )?;
+    let mut input_of = tx.prepare(
+        "SELECT CASE WHEN json_type(data, '$.item.name') = 'text' THEN json_extract(data, '$.item.input') ELSE json_extract(data, '$.request.input') END
+         FROM events WHERE thread = ?1 AND seq = ?2",
+    )?;
     let mut update = tx.prepare(
         "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2",
     )?;
     let mut add_subagent = tx.prepare(
         "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2",
     )?;
-    for (thread, seq, data) in rows {
-        let v: serde_json::Value = serde_json::from_str(&data)
-            .with_context(|| format!("reading event {seq} of thread {thread}"))?;
-        let (path, name, input) = match v["item"]["name"].as_str() {
-            Some(name) => ("$.item.name", name, &v["item"]["input"]),
-            None => (
-                "$.request.tool",
-                v["request"]["tool"].as_str().unwrap_or_default(),
-                &v["request"]["input"],
-            ),
+    let mut after = (String::new(), 0_i64);
+    loop {
+        type Row = (String, i64, bool, String, Option<String>, bool);
+        let rows: Vec<Row> = batch
+            .query_map(params![after.0, after.1, 500], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, Option<String>>(2)?.is_some(),
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(last) = rows.last() else {
+            break;
         };
-        let to = renamed(name, input);
-        if let Some(to) = &to {
-            update.execute(params![thread, seq, path, to])?;
-        }
-        if v["item"]["type"] == "tool_call"
-            && v["item"]["subagent"].is_null()
-            && let Some(sub) = Subagent::of_agent_call(to.as_deref().unwrap_or(name), input)
-        {
-            add_subagent.execute(params![thread, seq, json(&sub)])?;
+        after = (last.0.clone(), last.1);
+        for (thread, seq, is_item, name, title, needs_subagent) in rows {
+            let to = renamed(&name, title.as_deref());
+            if let Some(to) = &to {
+                let path = if is_item {
+                    "$.item.name"
+                } else {
+                    "$.request.tool"
+                };
+                update.execute(params![thread, seq, path, to])?;
+            }
+            let name = to.as_deref().unwrap_or(&name);
+            if !needs_subagent || !matches!(name, "Agent" | "Task") {
+                continue;
+            }
+            let input: Option<String> = input_of.query_row(params![thread, seq], |r| r.get(0))?;
+            let input: serde_json::Value = match input {
+                Some(s) => serde_json::from_str(&s)
+                    .with_context(|| format!("reading event {seq} of thread {thread}"))?,
+                None => serde_json::Value::Null,
+            };
+            if let Some(sub) = Subagent::of_agent_call(name, &input) {
+                add_subagent.execute(params![thread, seq, json(&sub)])?;
+            }
         }
     }
     tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
