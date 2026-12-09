@@ -449,9 +449,12 @@ export function Composer(props: { thread: Thread }) {
       dropPending(props.thread.id, pending)
       setError((e as Error).message)
       const t = parts.find((p) => p.type === 'text')
-      if (t && t.type === 'text') input.setText(t.text)
+      if (t && t.type === 'text') {
+        const typed = input.text().trimEnd()
+        input.setText(typed ? `${t.text}\n\n${typed}` : t.text)
+      }
       input.setImages((xs) => [...sent.images, ...xs])
-      input.setUploaded([...before, ...saved.filter((f) => !f.media_type)])
+      input.setUploaded((xs) => [...before, ...saved.filter((f) => !f.media_type), ...xs])
     }
   }
   const waking = () => {
