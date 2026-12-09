@@ -385,21 +385,27 @@ impl Hub {
     }
 
     pub fn close_open_turn(&self, thread: ThreadId) -> Result<bool> {
+        self.end_turn(thread, true)
+    }
+
+    fn end_turn(&self, thread: ThreadId, with_hub_cards: bool) -> Result<bool> {
         let open = self.db.open_turn(thread)?;
         for id in self.open_request_ids(thread)? {
-            if let Some(hub_id) = RequestId::hub_id(&id) {
-                self.cancel_hub_request(thread, hub_id)?;
-                continue;
+            match RequestId::hub_id(&id) {
+                Some(hub_id) if with_hub_cards => self.cancel_hub_request(thread, hub_id)?,
+                Some(_) => {}
+                None => {
+                    self.append(
+                        thread,
+                        None,
+                        now_ms(),
+                        Event::RequestResolved {
+                            id,
+                            response: RequestResponse::Cancelled,
+                        },
+                    )?;
+                }
             }
-            self.append(
-                thread,
-                None,
-                now_ms(),
-                Event::RequestResolved {
-                    id,
-                    response: RequestResponse::Cancelled,
-                },
-            )?;
         }
         let Some(turn) = open else {
             return Ok(false);
@@ -423,7 +429,7 @@ impl Hub {
     pub fn runner_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
         let mut status = status;
         if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
-            if self.close_stray_turn(thread)? {
+            if self.end_turn(thread, false)? {
                 self.hub_notice(
                     thread,
                     NoticeLevel::Warning,
@@ -437,41 +443,6 @@ impl Hub {
             }
         }
         self.set_thread_status(thread, status)
-    }
-
-    fn close_stray_turn(&self, thread: ThreadId) -> Result<bool> {
-        for e in self.db.open_requests(thread)? {
-            if let Event::Request { id, .. } = e.event
-                && !RequestId::parse(&id).is_hubs()
-            {
-                self.append(
-                    thread,
-                    None,
-                    now_ms(),
-                    Event::RequestResolved {
-                        id,
-                        response: RequestResponse::Cancelled,
-                    },
-                )?;
-            }
-        }
-        let Some(turn) = self.db.open_turn(thread)? else {
-            return Ok(false);
-        };
-        self.append(
-            thread,
-            None,
-            now_ms(),
-            Event::TurnCompleted {
-                turn,
-                outcome: TurnOutcome::Interrupted,
-                usage: None,
-                error: None,
-                anchor: None,
-                resets_at: None,
-            },
-        )?;
-        Ok(true)
     }
 
     pub fn stop_task(&self, thread: ThreadId, tool: String) -> Result<()> {
