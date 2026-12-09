@@ -39,6 +39,17 @@ calls back into `calls.rs`. A machine's status moves only along its lifecycle (`
 how an event moves a thread's status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders,
 the machine sweep, compaction, housekeeping) runs as its own task, so a slow one holds up none of the others.
 
+## Inside the runner
+
+`agents/` runs the harnesses. Each is a `Harness` (in `agents/mod.rs`): where it's installed, how it updates, where its
+session files are, and how it runs a session. Claude Code has its own driver in `agents/claude/`; Antigravity, Codex and
+OpenCode share the ACP driver in `agents/acp/` and add what's particular to each through `AcpAgent` in their own file.
+Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer corra's tools
+from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
+socket; a message from either reaches a session by one path, `commands.rs`. Every event goes into one log, the local
+store (`runner/log.rs`). The hub gets each event from it until it acks it, and Desktop reads its threads from it; a
+runner Desktop doesn't use keeps only the events the hub hasn't acked, in `events.db` beside `local.db`.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its
@@ -180,7 +191,9 @@ the turn ends, one per turn. The queue survives restarts and shows on every devi
 nothing runs after it, and anything queued or unread goes back to the composer.
 
 The hub keeps each message it sends a machine until the runner confirms it, and each carries an id from the app, so one
-sent twice goes once. A turn whose machine restarts or sleeps is closed as stopped.
+sent twice goes once. The runner keeps each event until the hub acks it and sends it again when it reconnects, even
+after a restart, so events from before a machine slept still arrive. A turn whose machine restarts or sleeps is closed
+as stopped.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row. With Auto-resume after usage limit off in Settings, the hub plans no continues and

@@ -25,13 +25,13 @@ Code on machines the hub made. One you installed yourself is used instead and le
 it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so their
 login commands work in the machine's terminal.
 
-Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp.rs`); what differs between them is in
-each one's own file, behind the `AcpAgent` trait. Each
-harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission
-modes), and the app shows only what the thread's harness supports. Forking a thread from Antigravity, Codex or OpenCode
-forks their whole session, so it's offered on the last turn only. Subagents, background commands and waits reach the app
-in one shape whichever harness ran them, and corra's MCP tools are named `corra.<tool>` in the timeline whatever name
-the harness gave them.
+Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each
+one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.
+Each harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort,
+permission modes), and the app shows only what the thread's harness supports. Forking a thread from Antigravity, Codex
+or OpenCode forks their whole session, so it's offered on the last turn only. Subagents, background commands and waits
+reach the app in one shape whichever harness ran them, and corra's MCP tools are named `corra.<tool>` in the timeline
+whatever name the harness gave them.
 
 ## Sandboxes
 
