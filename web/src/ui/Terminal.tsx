@@ -1,6 +1,7 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { init, Terminal, FitAddon } from 'ghostty-web'
 import { b64bytes, call, listenTerm } from '../lib/store'
+import { mode } from '../lib/theme'
 import { WakeNotice, machineAway } from './Panel'
 
 let ready: Promise<void> | undefined
@@ -112,6 +113,15 @@ export function TerminalPanel(props: { thread: string }) {
     on(needsWake, (sleeping, prev) => {
       if (prev && !sleeping) void start(false)
     }),
+  )
+  createEffect(
+    on(
+      mode,
+      () => {
+        if (status() === 'open') void start(false)
+      },
+      { defer: true },
+    ),
   )
   onCleanup(() => {
     stop?.()
