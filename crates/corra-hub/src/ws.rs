@@ -1125,20 +1125,8 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
             crate::auth::revoke_session(hub, &session)?;
             Value::Null
         }
-        AppCall::GetSettings => hub.settings(),
-        AppCall::SetSettings { settings } => {
-            let mut cur = hub.settings();
-            if let (Some(c), Some(n)) = (cur.as_object_mut(), settings.as_object()) {
-                for (k, v) in n {
-                    c.insert(k.clone(), v.clone());
-                }
-            }
-            hub.db.kv_set("settings", &cur.to_string())?;
-            hub.publish(Outbound::All(HubToApp::Settings {
-                settings: cur.clone(),
-            }));
-            cur
-        }
+        AppCall::GetSettings => serde_json::to_value(hub.settings())?,
+        AppCall::SetSettings { settings } => serde_json::to_value(hub.change_setting(settings)?)?,
         AppCall::SetPick { agent, settings } => {
             serde_json::to_value(hub.set_pick(agent, &settings)?)?
         }

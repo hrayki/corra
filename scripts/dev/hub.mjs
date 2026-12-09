@@ -596,8 +596,7 @@ function putMachine(db, m, now, build) {
     r.sleep_ref,
     r.kind,
   )
-  db.prepare('DELETE FROM kv WHERE key IN (?, ?)').run(`awake_since:${r.id}`, `starting_since:${r.id}`)
-  if (m.status === 'connected') db.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run(`awake_since:${r.id}`, String(now - 20 * MIN))
+  db.prepare('UPDATE machines SET awake_since = ? WHERE id = ?').run(m.status === 'connected' ? now - 20 * MIN : null, r.id)
 }
 
 function threadEvents(t, now) {
@@ -834,15 +833,15 @@ function seed() {
   const db = open()
   const now = Date.now()
   db.exec('BEGIN IMMEDIATE')
+  db.exec('PRAGMA defer_foreign_keys = ON')
   try {
     for (const p of PROJECTS) {
       const pid = id('b', p.n)
       const m = MACHINES.find((x) => x.n === p.machine) ?? { provider: 'modal', kind: 'vm' }
       const clash = db.prepare('SELECT id FROM projects WHERE name = ? AND id != ?').get(p.name, pid)
       if (clash) throw new Error(`a project named ${p.name} already exists (${clash.id}); seed into a fresh dev hub`)
-      db.prepare('DELETE FROM projects WHERE id = ?').run(pid)
       db.prepare(
-        'INSERT INTO projects (id, name, repos, default_machine, provider, size, settings, created_at, trusted, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO projects (id, name, repos, default_machine, provider, size, settings, created_at, trusted, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, repos = excluded.repos, default_machine = excluded.default_machine, provider = excluded.provider, size = excluded.size, settings = excluded.settings, created_at = excluded.created_at, trusted = excluded.trusted, kind = excluded.kind',
       ).run(
         pid,
         p.name,

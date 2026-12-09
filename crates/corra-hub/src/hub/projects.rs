@@ -10,9 +10,6 @@ use super::{Hub, NewProject, Outbound};
 
 impl Hub {
     pub fn default_provider(&self) -> String {
-        if let Some(p) = self.setting_str("default_provider") {
-            return p;
-        }
         self.providers
             .info(self)
             .into_iter()

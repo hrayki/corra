@@ -186,9 +186,10 @@ list-price table in `crates/corra-hub/src/prices.rs`, and the app marks that par
 thread keeps its usage counted, and a fork doesn't count the turns it copied.
 
 Claude's prompt cache lasts about an hour on a subscription and five minutes with an API key, and a thread used after
-that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle thread
-over the token threshold after the configured `auto_compact_window` (default 50 minutes), unless a usage limit is in
-force.
+that reads its whole history again at full price. So, when on in Settings, the hub sends `/compact` to an idle Claude
+thread over `compact_over` tokens (default 200,000) shortly before its cache expires, unless a usage limit is in force.
+Settings are one typed row (`HubSettings` in `crates/corra-proto/src/app.rs`), cached in the hub and changed one field
+at a time.
 
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
 follower gets a short message. Cross-project follow notes carry status only, without reply text. A thread started with

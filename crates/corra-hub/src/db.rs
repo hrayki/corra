@@ -1,7 +1,8 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
+use corra_proto::app::{HubSettings, SettingChange};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -14,6 +15,30 @@ use crate::swarm::{Stepped, Worker};
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    settings: Arc<RwLock<HubSettings>>,
+}
+
+fn read_settings(c: &Connection) -> Result<HubSettings> {
+    Ok(c.query_row(
+        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, setup_repo, notify_needs, notify_done, notify_failed FROM settings WHERE id = 1",
+        [],
+        |r| {
+            Ok(HubSettings {
+                retention_days: r.get(0)?,
+                auto_settle_days: r.get(1)?,
+                auto_resume: r.get(2)?,
+                compact_idle: r.get(3)?,
+                compact_over: r.get::<_, i64>(4)? as u64,
+                auto_compact_window: crate::schema::compact_window_of(r.get(5)?),
+                setup_repo: r.get(6)?,
+                notify: corra_proto::app::NotifyKinds {
+                    needs: r.get(7)?,
+                    done: r.get(8)?,
+                    failed: r.get(9)?,
+                },
+            })
+        },
+    )?)
 }
 
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> String {
@@ -73,8 +98,10 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         crate::schema::migrate(&mut conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let settings = read_settings(&conn)?;
         Ok(Db {
             conn: Arc::new(Mutex::new(conn)),
+            settings: Arc::new(RwLock::new(settings)),
         })
     }
 
@@ -92,6 +119,33 @@ impl Db {
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    pub fn settings(&self) -> HubSettings {
+        self.settings.read().unwrap().clone()
+    }
+
+    pub fn change_setting(&self, change: SettingChange) -> Result<HubSettings> {
+        let conn = self.conn.lock().unwrap();
+        let mut next = self.settings();
+        next.change(change).map_err(anyhow::Error::msg)?;
+        conn.execute(
+            "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, setup_repo = ?7, notify_needs = ?8, notify_done = ?9, notify_failed = ?10 WHERE id = 1",
+            params![
+                next.retention_days,
+                next.auto_settle_days,
+                next.auto_resume,
+                next.compact_idle,
+                next.compact_over as i64,
+                crate::schema::compact_window_column(next.auto_compact_window),
+                next.setup_repo,
+                next.notify.needs,
+                next.notify.done,
+                next.notify.failed
+            ],
+        )?;
+        *self.settings.write().unwrap() = next.clone();
+        Ok(next)
     }
 
     pub fn size_bytes(&self) -> Result<i64> {

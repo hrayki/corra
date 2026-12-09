@@ -378,7 +378,7 @@ function Setup() {
             </>
           }
         >
-          <RepoPicker compact value={String(state.settings.setup_repo ?? '')} placeholder="Pick a repo" onPick={(r) => void save(r)} />
+          <RepoPicker compact value={state.settings?.setup_repo ?? ''} placeholder="Pick a repo" onPick={(r) => void save(r)} />
         </Row>
       </Card>
       <Problem text={error()} />

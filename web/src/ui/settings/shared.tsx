@@ -354,14 +354,15 @@ const WHOLE = /^[1-9][0-9]*$/
 
 export function DaysField(props: {
   label: string
-  saved: string
+  saved: number | null
   invalid: string
-  save: (v: string) => Promise<unknown>
+  save: (v: number | null) => Promise<unknown>
   onError: (e: string) => void
 }) {
   const [draft, setDraft] = createSignal<string | null>(null)
   let seq = 0
-  const shown = () => draft() ?? props.saved
+  const saved = () => (props.saved === null ? '' : String(props.saved))
+  const shown = () => draft() ?? saved()
   const commit = async (v: string) => {
     if (v && !WHOLE.test(v)) {
       props.onError(props.invalid)
@@ -371,7 +372,7 @@ export function DaysField(props: {
     const mine = ++seq
     setDraft(v)
     try {
-      await props.save(v)
+      await props.save(v ? Number(v) : null)
       if (mine === seq) setDraft(null)
     } catch (e) {
       props.onError((e as Error).message)
@@ -380,12 +381,12 @@ export function DaysField(props: {
   const typed = () => {
     const v = draft()?.trim()
     if (v === undefined) return
-    if (v === props.saved) setDraft(null)
+    if (v === saved()) setDraft(null)
     else void commit(v)
   }
   const step = (by: number) => {
     const v = shown().trim()
-    const base = WHOLE.test(v) ? Number(v) : WHOLE.test(props.saved) ? Number(props.saved) : 0
+    const base = WHOLE.test(v) ? Number(v) : (props.saved ?? 0)
     const next = base + by
     void commit(next < 1 ? '' : String(next))
   }

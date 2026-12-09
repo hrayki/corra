@@ -23,6 +23,8 @@ import type { AgentKind } from '../proto/AgentKind'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { ProviderInfo } from '../proto/ProviderInfo'
 import type { AgentPick } from '../proto/AgentPick'
+import type { HubSettings } from '../proto/HubSettings'
+import type { SettingChange } from '../proto/SettingChange'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { BackgroundWork } from '../proto/BackgroundWork'
@@ -75,7 +77,7 @@ type State = {
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   github: GithubSignIn | null
-  settings: Record<string, unknown>
+  settings: HubSettings | null
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
   harnesses: HarnessInfo[]
@@ -103,7 +105,7 @@ const [state, setState] = createStore<State>({
   sent: {},
   hubUpdate: null,
   github: null,
-  settings: {},
+  settings: null,
   picks: {},
   providers: [],
   harnesses: [],
@@ -415,9 +417,9 @@ export async function refreshUsage(agent?: AgentKind) {
   return list
 }
 
-export async function updateSettings(patch: Record<string, unknown>) {
-  const next = await call<Record<string, unknown>>({ op: 'set_settings', settings: patch })
-  if (next && typeof next === 'object') setState('settings', next)
+export async function updateSettings(change: SettingChange) {
+  const next = await call<HubSettings>({ op: 'set_settings', settings: change })
+  setState('settings', next)
   return next
 }
 
@@ -446,7 +448,7 @@ function putThread(t: Thread) {
   })
 }
 
-function recomputeMerged(source: 'hub' | 'local', extra?: { settings?: Record<string, unknown>; providers?: ProviderInfo[] }) {
+function recomputeMerged(source: 'hub' | 'local', extra?: { settings?: HubSettings; providers?: ProviderInfo[] }) {
   const merged = mergeSources(hubSnap, localSnap)
   localMachineId = merged.localMachineId
   localProjectId = merged.localProjectId
@@ -467,7 +469,7 @@ function recomputeMerged(source: 'hub' | 'local', extra?: { settings?: Record<st
         for (const k of Object.keys(s.threads)) if (!keep.has(k)) delete s.threads[k]
         for (const p of merged.projects) s.projects[p.id] = p
         for (const x of merged.machines) s.machines[x.id] = x
-        if (extra?.settings && typeof extra.settings === 'object') s.settings = extra.settings
+        if (extra?.settings) s.settings = extra.settings
         if (Array.isArray(extra?.providers)) s.providers = extra.providers
         if (source === 'hub') s.hubLoaded = true
         else s.localLoaded = true
@@ -492,7 +494,7 @@ function onMessage(m: HubToApp, source: 'hub' | 'local' = 'hub') {
       if (source === 'hub') {
         checkBuild(m.build)
         hubSnap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
-        recomputeMerged('hub', { settings: m.settings, providers: m.providers })
+        recomputeMerged('hub', { settings: m.settings as HubSettings, providers: m.providers })
         setPicks(m.picks)
         if (m.harnesses?.length) setState('harnesses', m.harnesses)
       } else {

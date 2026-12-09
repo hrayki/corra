@@ -376,7 +376,7 @@ function Data() {
           <span class="text-mute">after</span>
           <DaysField
             label="Empty the trash after days"
-            saved={String(state.settings.retention_days ?? '30')}
+            saved={state.settings?.retention_days ?? null}
             invalid="A whole number of days, or blank to keep them."
             save={(v) => updateSettings({ retention_days: v })}
             onError={setError}

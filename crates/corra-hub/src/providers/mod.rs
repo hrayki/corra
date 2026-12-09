@@ -114,12 +114,9 @@ pub fn check_limits(limits: &SizeLimits, size: &str) -> Result<()> {
 }
 
 pub fn hub_id(hub: &Hub) -> String {
-    if let Ok(Some(id)) = hub.db.kv_get("hub_id") {
-        return id;
-    }
-    let id = new_id().simple().to_string();
-    let _ = hub.db.kv_set("hub_id", &id);
-    id
+    hub.db
+        .with(|c| c.query_row("SELECT hub_id FROM hub", [], |r| r.get(0)))
+        .expect("the hub row is made with the schema")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

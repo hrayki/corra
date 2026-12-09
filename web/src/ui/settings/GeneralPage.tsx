@@ -11,6 +11,8 @@ import { versionName } from '../../lib/hubversion'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import { Btn, inputClass } from '../bits'
 import { Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Segmented, Toggle, type Tone } from './shared'
+import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
+import type { NotifyKinds } from '../../proto/NotifyKinds'
 
 export function GeneralPage() {
   const hubUp = () => state.conn === 'open'
@@ -45,7 +47,7 @@ function Theme() {
   )
 }
 
-const KINDS = [
+const KINDS: { key: keyof NotifyKinds; label: string }[] = [
   { key: 'needs', label: 'Needs you' },
   { key: 'done', label: 'Finishes' },
   { key: 'failed', label: 'Fails' },
@@ -55,8 +57,8 @@ function Notifications() {
   const [push, { refetch: recheck }] = createResource<PushState>(() => pushState())
   const [busy, setBusy] = createSignal(false)
   const [note, setNote] = createSignal('')
-  const kinds = () => (state.settings.notify ?? {}) as Record<string, boolean>
-  const setKind = async (k: string, on: boolean) => {
+  const kinds = (): NotifyKinds => state.settings?.notify ?? { needs: true, done: true, failed: true }
+  const setKind = async (k: keyof NotifyKinds, on: boolean) => {
     setNote('')
     try {
       await updateSettings({ notify: { ...kinds(), [k]: on } })
@@ -101,7 +103,7 @@ function Notifications() {
                   <input
                     type="checkbox"
                     class="size-3.5 accent-[var(--accent)]"
-                    checked={kinds()[k.key] ?? true}
+                    checked={kinds()[k.key]}
                     onChange={(e) => void setKind(k.key, e.currentTarget.checked)}
                   />
                   {k.label}
@@ -143,7 +145,7 @@ function Threads() {
           <span class="text-mute">after</span>
           <DaysField
             label="Auto-settle idle threads after days"
-            saved={String(state.settings.auto_settle_days ?? '3')}
+            saved={state.settings?.auto_settle_days ?? null}
             invalid="A whole number of days, or blank to never auto-settle."
             save={(v) => updateSettings({ auto_settle_days: v })}
             onError={setError}
@@ -186,19 +188,15 @@ type CompactMode = 'auto' | 'custom' | 'off'
 function AutoCompact(props: { onError: (e: string) => void }) {
   const [draft, setDraft] = createSignal<string | null>(null)
   const parsed = (): { mode: CompactMode; tokens: number } => {
-    const v = state.settings.auto_compact_window
-    if (v === 'off' || v === 'never' || v === false) return { mode: 'off', tokens: 400_000 }
-    if (typeof v === 'number' && v >= 100_000) return { mode: 'custom', tokens: v }
-    if (typeof v === 'string') {
-      const n = parseWindowTokens(v)
-      if (n !== null) return { mode: 'custom', tokens: n }
-    }
-    return { mode: 'auto', tokens: 400_000 }
+    const v = state.settings?.auto_compact_window ?? 'auto'
+    if (v === 'off') return { mode: 'off', tokens: 400_000 }
+    if (v === 'auto') return { mode: 'auto', tokens: 400_000 }
+    return { mode: 'custom', tokens: v.tokens }
   }
   const mode = () => parsed().mode
   const tokens = () => parsed().tokens
   const shown = () => draft() ?? tokens().toLocaleString('en-US')
-  const setValue = async (v: string | number) => {
+  const setValue = async (v: AutoCompactSetting) => {
     props.onError('')
     try {
       await updateSettings({ auto_compact_window: v })
@@ -209,7 +207,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   }
   const setMode = (next: CompactMode) => {
     if (next === mode()) return
-    void setValue(next === 'custom' ? tokens() : next)
+    void setValue(next === 'custom' ? { tokens: tokens() } : next)
   }
   const commit = () => {
     const d = draft()
@@ -220,7 +218,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
       return
     }
     if (n === tokens()) setDraft(null)
-    else void setValue(n)
+    else void setValue({ tokens: n })
   }
   const options: { value: CompactMode; label: string }[] = [
     { value: 'auto', label: 'Auto' },
@@ -246,7 +244,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
                     'border-line bg-raised text-mute hover:border-faint hover:text-ink': tokens() !== p.value || draft() !== null,
                   }}
                   aria-pressed={tokens() === p.value && draft() === null}
-                  onClick={() => void setValue(p.value)}
+                  onClick={() => void setValue({ tokens: p.value })}
                 >
                   {p.label}
                 </button>
@@ -273,13 +271,13 @@ function AutoCompact(props: { onError: (e: string) => void }) {
 
 function CompactIdle(props: { onError: (e: string) => void }) {
   const [over, setOver] = createSignal<string | null>(null)
-  const enabled = () => state.settings.compact_idle !== 'never' && state.settings.compact_idle !== false
-  const saved = () => Number(state.settings.compact_over ?? 200000)
+  const enabled = () => state.settings?.compact_idle !== false
+  const saved = () => state.settings?.compact_over ?? 200000
   const shown = () => over() ?? saved().toLocaleString('en-US')
   const setEnabled = async (on: boolean) => {
     props.onError('')
     try {
-      await updateSettings({ compact_idle: on ? 'before' : 'never' })
+      await updateSettings({ compact_idle: on })
     } catch (e) {
       props.onError((e as Error).message)
     }
@@ -298,7 +296,7 @@ function CompactIdle(props: { onError: (e: string) => void }) {
       return
     }
     try {
-      await updateSettings({ compact_over: v })
+      await updateSettings({ compact_over: Number(v) })
       setOver(null)
     } catch (e) {
       props.onError((e as Error).message)
@@ -328,7 +326,7 @@ function CompactIdle(props: { onError: (e: string) => void }) {
 }
 
 function AutoResume(props: { onError: (e: string) => void }) {
-  const on = () => state.settings.auto_resume !== false
+  const on = () => state.settings?.auto_resume !== false
   const set = async (v: boolean) => {
     props.onError('')
     try {

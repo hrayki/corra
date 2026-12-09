@@ -214,7 +214,12 @@ pub fn notice(t: &Thread, event: &Event, facts: &Facts) -> Option<Notice> {
 }
 
 pub fn enabled(hub: &Hub, kind: &str) -> bool {
-    hub.settings()["notify"][kind].as_bool().unwrap_or(true)
+    let notify = hub.settings().notify;
+    match kind {
+        "needs" => notify.needs,
+        "done" => notify.done,
+        _ => notify.failed,
+    }
 }
 
 pub fn set_presence(hub: &Hub, conn: u64, focused: bool) {

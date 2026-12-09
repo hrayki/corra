@@ -174,8 +174,7 @@ pub enum AppCall {
     },
     GetSettings,
     SetSettings {
-        #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
-        settings: Value,
+        settings: SettingChange,
     },
     SetPick {
         agent: AgentKind,
@@ -418,6 +417,105 @@ pub enum AppCall {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct HubSettings {
+    pub retention_days: Option<u32>,
+    pub auto_settle_days: Option<u32>,
+    pub auto_resume: bool,
+    pub compact_idle: bool,
+    pub compact_over: u64,
+    pub auto_compact_window: AutoCompact,
+    pub setup_repo: Option<String>,
+    pub notify: NotifyKinds,
+}
+
+impl Default for HubSettings {
+    fn default() -> Self {
+        HubSettings {
+            retention_days: Some(30),
+            auto_settle_days: Some(3),
+            auto_resume: true,
+            compact_idle: true,
+            compact_over: 200_000,
+            auto_compact_window: AutoCompact::Auto,
+            setup_repo: None,
+            notify: NotifyKinds {
+                needs: true,
+                done: true,
+                failed: true,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum AutoCompact {
+    Auto,
+    Off,
+    Tokens(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct NotifyKinds {
+    pub needs: bool,
+    pub done: bool,
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum SettingChange {
+    RetentionDays(Option<u32>),
+    AutoSettleDays(Option<u32>),
+    AutoResume(bool),
+    CompactIdle(bool),
+    CompactOver(u64),
+    AutoCompactWindow(AutoCompact),
+    SetupRepo(Option<String>),
+    Notify(NotifyKinds),
+}
+
+pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
+
+impl HubSettings {
+    pub fn change(&mut self, change: SettingChange) -> Result<(), String> {
+        let days = |d: Option<u32>| match d {
+            Some(0) => Err("a number of days is at least 1, or nothing to turn it off".to_string()),
+            d => Ok(d),
+        };
+        match change {
+            SettingChange::RetentionDays(d) => self.retention_days = days(d)?,
+            SettingChange::AutoSettleDays(d) => self.auto_settle_days = days(d)?,
+            SettingChange::AutoResume(on) => self.auto_resume = on,
+            SettingChange::CompactIdle(on) => self.compact_idle = on,
+            SettingChange::CompactOver(0) => return Err("compact over at least 1 token".into()),
+            SettingChange::CompactOver(n) => self.compact_over = n,
+            SettingChange::AutoCompactWindow(AutoCompact::Tokens(n))
+                if n < MIN_AUTO_COMPACT_WINDOW =>
+            {
+                return Err(format!(
+                    "an auto-compact window is at least {MIN_AUTO_COMPACT_WINDOW} tokens"
+                ));
+            }
+            SettingChange::AutoCompactWindow(w) => self.auto_compact_window = w,
+            SettingChange::SetupRepo(r) => {
+                self.setup_repo = r.map(|r| r.trim().to_string()).filter(|r| !r.is_empty())
+            }
+            SettingChange::Notify(kinds) => self.notify = kinds,
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
@@ -544,8 +642,7 @@ pub enum HubToApp {
         harnesses: Vec<crate::HarnessInfo>,
     },
     Settings {
-        #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
-        settings: Value,
+        settings: HubSettings,
     },
     Picks {
         picks: Vec<AgentPick>,

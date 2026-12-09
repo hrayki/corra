@@ -1,8 +1,10 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use corra_proto::app::{AutoCompact, HubSettings, MIN_AUTO_COMPACT_WINDOW, NotifyKinds};
 use corra_proto::*;
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde_json::Value;
 
 const SCHEMA: &str = r#"
 CREATE TABLE projects (
@@ -132,6 +134,7 @@ const MIGRATIONS: &[Migration] = &[
     upgrade_sessions,
     thread_records,
     machine_and_project_records,
+    hub_settings,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
@@ -663,6 +666,158 @@ fn machine_and_project_records(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+const HUB_TABLES: &str = r#"
+CREATE TABLE settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    retention_days INTEGER,
+    auto_settle_days INTEGER,
+    auto_resume INTEGER NOT NULL,
+    compact_idle INTEGER NOT NULL,
+    compact_over INTEGER NOT NULL,
+    auto_compact_window INTEGER,
+    setup_repo TEXT,
+    notify_needs INTEGER NOT NULL,
+    notify_done INTEGER NOT NULL,
+    notify_failed INTEGER NOT NULL
+);
+CREATE TABLE hub (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    hub_id TEXT NOT NULL,
+    access_key TEXT,
+    retention_last INTEGER
+);
+INSERT INTO hub (id, hub_id, access_key, retention_last) VALUES (1,
+  COALESCE((SELECT value FROM kv WHERE key = 'hub_id'), lower(hex(randomblob(16)))),
+  (SELECT value FROM kv WHERE key = 'access_key'),
+  (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'retention_last'));
+CREATE TABLE agent_picks (
+    agent TEXT PRIMARY KEY,
+    settings TEXT NOT NULL
+);
+INSERT INTO agent_picks (agent, settings)
+  SELECT substr(key, 6), json_remove(value, '$.agent') FROM kv WHERE key LIKE 'pick:%' AND json_valid(value);
+DELETE FROM kv WHERE key IN ('settings', 'hub_id', 'access_key', 'retention_last') OR key LIKE 'pick:%';
+"#;
+
+fn hub_settings(tx: &Transaction) -> Result<()> {
+    let old: Option<String> = tx
+        .query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let old = old
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let s = settings_of(&old);
+    tx.execute_batch(HUB_TABLES)?;
+    tx.execute(
+        "INSERT INTO settings (id, retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, setup_repo, notify_needs, notify_done, notify_failed) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            s.retention_days,
+            s.auto_settle_days,
+            s.auto_resume,
+            s.compact_idle,
+            s.compact_over as i64,
+            compact_window_column(s.auto_compact_window),
+            s.setup_repo,
+            s.notify.needs,
+            s.notify.done,
+            s.notify.failed
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn compact_window_column(w: AutoCompact) -> Option<i64> {
+    match w {
+        AutoCompact::Auto => None,
+        AutoCompact::Off => Some(0),
+        AutoCompact::Tokens(n) => Some(n as i64),
+    }
+}
+
+pub(crate) fn compact_window_of(column: Option<i64>) -> AutoCompact {
+    match column {
+        None => AutoCompact::Auto,
+        Some(0) => AutoCompact::Off,
+        Some(n) => AutoCompact::Tokens(n as u64),
+    }
+}
+
+fn settings_of(old: &Value) -> HubSettings {
+    let d = HubSettings::default();
+    let days = |key: &str, default: Option<u32>| {
+        let v = &old[key];
+        if v.is_null() {
+            return default;
+        }
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .filter(|d| *d > 0)
+            .and_then(|d| u32::try_from(d).ok())
+    };
+    let on = |key: &str| old["notify"][key].as_bool().unwrap_or(true);
+    HubSettings {
+        retention_days: days("retention_days", d.retention_days),
+        auto_settle_days: days("auto_settle_days", d.auto_settle_days),
+        auto_resume: old["auto_resume"].as_bool().unwrap_or(d.auto_resume),
+        compact_idle: match &old["compact_idle"] {
+            Value::Bool(b) => *b,
+            Value::String(s) => s != "never",
+            Value::Null | Value::Number(_) | Value::Array(_) | Value::Object(_) => d.compact_idle,
+        },
+        compact_over: old["compact_over"]
+            .as_u64()
+            .or_else(|| {
+                old["compact_over"]
+                    .as_str()
+                    .and_then(|s| s.trim().parse().ok())
+            })
+            .filter(|n| *n > 0)
+            .unwrap_or(d.compact_over),
+        auto_compact_window: old_auto_compact(&old["auto_compact_window"]),
+        setup_repo: old["setup_repo"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        notify: NotifyKinds {
+            needs: on("needs"),
+            done: on("done"),
+            failed: on("failed"),
+        },
+    }
+}
+
+fn old_auto_compact(v: &Value) -> AutoCompact {
+    let tokens = |n: Option<u64>| {
+        n.filter(|n| *n >= MIN_AUTO_COMPACT_WINDOW)
+            .map_or(AutoCompact::Auto, AutoCompact::Tokens)
+    };
+    match v {
+        Value::Bool(false) => AutoCompact::Off,
+        Value::Number(n) => tokens(n.as_u64()),
+        Value::String(s) => {
+            let s = s.trim().to_ascii_lowercase();
+            if s == "off" || s == "never" {
+                return AutoCompact::Off;
+            }
+            let digits: String = s
+                .chars()
+                .filter(|c| !matches!(c, ',' | '_' | ' '))
+                .collect();
+            tokens(if let Some(n) = digits.strip_suffix('k') {
+                n.parse::<u64>().ok().and_then(|n| n.checked_mul(1_000))
+            } else if let Some(n) = digits.strip_suffix('m') {
+                n.parse::<u64>().ok().and_then(|n| n.checked_mul(1_000_000))
+            } else {
+                digits.parse().ok()
+            })
+        }
+        Value::Null | Value::Bool(true) | Value::Array(_) | Value::Object(_) => AutoCompact::Auto,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,5 +837,53 @@ mod tests {
         let err = Db::open(&path).err().unwrap();
         assert!(is_newer_database(&err), "{err:#}");
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION + 1));
+    }
+
+    #[test]
+    fn settings_saved_in_any_old_shape_read_as_typed_values() {
+        use serde_json::json;
+        let windows = [
+            (json!(null), AutoCompact::Auto),
+            (json!("auto"), AutoCompact::Auto),
+            (json!("off"), AutoCompact::Off),
+            (json!("Never"), AutoCompact::Off),
+            (json!(false), AutoCompact::Off),
+            (json!(400_000), AutoCompact::Tokens(400_000)),
+            (json!("1m"), AutoCompact::Tokens(1_000_000)),
+            (json!("350k"), AutoCompact::Tokens(350_000)),
+            (json!("250,000"), AutoCompact::Tokens(250_000)),
+            (json!(50_000), AutoCompact::Auto),
+            (json!("bogus"), AutoCompact::Auto),
+        ];
+        for (v, want) in windows {
+            assert_eq!(old_auto_compact(&v), want, "{v}");
+        }
+        let s = settings_of(&json!({
+            "auto_compact_window": 600000,
+            "auto_settle_days": "3",
+            "compact_idle": "never",
+            "compact_over": "150000",
+            "retention_days": "",
+            "setup_repo": " hrayki/atelier ",
+            "notify": { "done": false }
+        }));
+        assert_eq!(
+            s,
+            HubSettings {
+                retention_days: None,
+                auto_settle_days: Some(3),
+                auto_resume: true,
+                compact_idle: false,
+                compact_over: 150_000,
+                auto_compact_window: AutoCompact::Tokens(600_000),
+                setup_repo: Some("hrayki/atelier".into()),
+                notify: NotifyKinds {
+                    needs: true,
+                    done: false,
+                    failed: true
+                },
+            }
+        );
+        assert_eq!(settings_of(&Value::Null), HubSettings::default());
     }
 }

@@ -49,7 +49,7 @@ fn entry_header(src: &tar::Header, size: u64) -> tar::Header {
 }
 
 pub async fn current(hub: &Hub) -> Result<Option<Arc<Kit>>> {
-    let Some(repo) = hub.setting_str("setup_repo") else {
+    let Some(repo) = hub.settings().setup_repo else {
         return Ok(None);
     };
     let repo = repo.trim_end_matches(".git").to_string();

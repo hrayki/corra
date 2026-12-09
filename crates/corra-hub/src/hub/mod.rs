@@ -24,9 +24,6 @@ pub use threads::Cwd;
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
 
-const AUTO_SETTLE_DAYS: i64 = 3;
-const RETENTION_DAYS: i64 = 30;
-
 pub enum Outbound {
     All(HubToApp),
     Notice(HubToApp),
@@ -537,26 +534,48 @@ impl Hub {
         self.publish(Outbound::All(HubToApp::Project { project: p.clone() }));
     }
 
-    pub fn pick(&self, agent: AgentKind) -> Option<AgentPick> {
-        let v = self.db.kv_get(&pick_key(agent)).ok()??;
-        serde_json::from_str(&v).ok()
-    }
-
     pub fn picks(&self) -> Vec<AgentPick> {
+        let picks = self.db.with(|c| {
+            c.prepare("SELECT agent, settings FROM agent_picks ORDER BY agent")?
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
+        let picks = picks.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read the agents' last picks: {e:#}");
+            vec![]
+        });
         AgentKind::ALL
             .into_iter()
-            .filter_map(|a| self.pick(a))
+            .filter_map(|agent| {
+                picks
+                    .iter()
+                    .find(|(a, _)| a == agent.as_str())
+                    .map(|(_, settings)| AgentPick {
+                        agent,
+                        settings: settings.clone(),
+                    })
+            })
             .collect()
     }
 
+    pub fn pick(&self, agent: AgentKind) -> Option<AgentPick> {
+        self.picks().into_iter().find(|p| p.agent == agent)
+    }
+
     pub fn set_pick(&self, agent: AgentKind, s: &AgentSettings) -> Result<Vec<AgentPick>> {
-        let mut pick = self.pick(agent).unwrap_or(AgentPick {
-            agent,
-            settings: AgentSettings::default(),
-        });
-        pick.settings.merge(s);
-        self.db
-            .kv_set(&pick_key(agent), &serde_json::to_string(&pick)?)?;
+        let mut settings = self.pick(agent).map(|p| p.settings).unwrap_or_default();
+        settings.merge(s);
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO agent_picks (agent, settings) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET settings = excluded.settings",
+                rusqlite::params![agent.as_str(), crate::db::json(&settings)],
+            )
+        })?;
         let picks = self.picks();
         self.publish(Outbound::All(HubToApp::Picks {
             picks: picks.clone(),
@@ -564,29 +583,19 @@ impl Hub {
         Ok(picks)
     }
 
-    pub fn settings(&self) -> Value {
-        self.db
-            .kv_get("settings")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| serde_json::json!({}))
+    pub fn settings(&self) -> corra_proto::app::HubSettings {
+        self.db.settings()
     }
 
-    pub fn set_setting(&self, key: &str, value: Value) -> Result<()> {
-        let mut cur = self.settings();
-        if let Some(c) = cur.as_object_mut() {
-            c.insert(key.to_string(), value);
-        }
-        self.db.kv_set("settings", &cur.to_string())
-    }
-
-    pub fn setting_str(&self, key: &str) -> Option<String> {
-        self.settings()[key]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
+    pub fn change_setting(
+        &self,
+        change: corra_proto::app::SettingChange,
+    ) -> Result<corra_proto::app::HubSettings> {
+        let settings = self.db.change_setting(change)?;
+        self.publish(Outbound::All(HubToApp::Settings {
+            settings: settings.clone(),
+        }));
+        Ok(settings)
     }
 
     pub fn trusted_env(&self) -> Vec<(String, String)> {
@@ -625,7 +634,7 @@ impl Hub {
             machines,
             threads: self.db.threads()?,
             build: crate::web::build(),
-            settings: self.settings(),
+            settings: serde_json::to_value(self.settings()).unwrap_or_default(),
             providers: self.providers.info(self),
             tools: crate::tools::info(self),
             picks: self.picks(),
@@ -747,12 +756,12 @@ impl Hub {
             }
         }
         if agent == AgentKind::Claude {
-            match crate::schedule::auto_compact_window(self) {
-                crate::schedule::AutoCompactWindow::Auto => {}
-                crate::schedule::AutoCompactWindow::Off => {
+            match self.settings().auto_compact_window {
+                corra_proto::app::AutoCompact::Auto => {}
+                corra_proto::app::AutoCompact::Off => {
                     env.push(("DISABLE_AUTO_COMPACT".to_string(), "1".to_string()));
                 }
-                crate::schedule::AutoCompactWindow::Tokens(n) => {
+                corra_proto::app::AutoCompact::Tokens(n) => {
                     env.push(("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), n.to_string()));
                 }
             }
@@ -798,27 +807,13 @@ impl Hub {
         })
     }
 
-    fn days_setting(&self, key: &str, default: i64) -> Option<i64> {
-        match &self.settings()[key] {
-            Value::Null => Some(default),
-            v => v
-                .as_i64()
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-                .filter(|d| *d > 0),
-        }
-    }
-
     pub fn retention_days(&self) -> Option<i64> {
-        self.days_setting("retention_days", RETENTION_DAYS)
+        self.settings().retention_days.map(i64::from)
     }
 
     pub fn auto_settle_days(&self) -> Option<i64> {
-        self.days_setting("auto_settle_days", AUTO_SETTLE_DAYS)
+        self.settings().auto_settle_days.map(i64::from)
     }
-}
-
-fn pick_key(agent: AgentKind) -> String {
-    format!("pick:{}", agent.as_str())
 }
 
 pub fn input_text(input: &[InputPart]) -> String {

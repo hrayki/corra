@@ -748,7 +748,7 @@ function ResumeChip(props: { thread: string }) {
     }
   }
   return (
-    <Show when={at() > now() && state.settings.auto_resume !== false}>
+    <Show when={at() > now() && state.settings?.auto_resume !== false}>
       <button
         type="button"
         aria-pressed={!off()}

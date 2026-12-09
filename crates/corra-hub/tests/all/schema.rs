@@ -418,6 +418,19 @@ async fn make_the_schema_fixture() {
     .unwrap();
     fixture_thread_records(&hub, &lead, &worker).await;
     fixture_machine_records(&hub, &p, &laptop, &lead);
+    for change in [
+        corra_proto::app::SettingChange::RetentionDays(Some(10)),
+        corra_proto::app::SettingChange::AutoCompactWindow(corra_proto::app::AutoCompact::Tokens(
+            600_000,
+        )),
+        corra_proto::app::SettingChange::Notify(corra_proto::app::NotifyKinds {
+            needs: true,
+            done: false,
+            failed: true,
+        }),
+    ] {
+        hub.change_setting(change).unwrap();
+    }
 
     let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
     if out.exists() {
@@ -1050,4 +1063,69 @@ async fn machine_and_project_records_move_into_their_rows() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(!left.iter().any(|c| c == "can_manage" || c == "rules"));
+}
+
+#[tokio::test]
+async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
+    let dir = fixture_of("corra-v22.db");
+    let path = dir.path().join("corra.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let settings = json!({
+            "auto_compact_window": 600000,
+            "auto_settle_days": "3",
+            "compact_idle": "before",
+            "compact_over": "200000",
+            "retention_days": "10",
+            "setup_repo": "o/kit",
+            "default_provider": "modal"
+        });
+        for (key, value) in [
+            ("settings", settings.to_string()),
+            ("hub_id", "0123456789abcdef0123456789abcdef".to_string()),
+            ("retention_last", "1764000000000".to_string()),
+        ] {
+            c.execute(
+                "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+    }
+    let hub = migrate(dir.path());
+    assert_eq!(
+        hub.settings(),
+        corra_proto::app::HubSettings {
+            retention_days: Some(10),
+            auto_settle_days: Some(3),
+            auto_resume: true,
+            compact_idle: true,
+            compact_over: 200_000,
+            auto_compact_window: corra_proto::app::AutoCompact::Tokens(600_000),
+            setup_repo: Some("o/kit".into()),
+            notify: corra_proto::app::NotifyKinds {
+                needs: true,
+                done: true,
+                failed: true,
+            },
+        }
+    );
+    assert_eq!(
+        corra_hub::providers::hub_id(&hub),
+        "0123456789abcdef0123456789abcdef"
+    );
+    let pick = hub.pick(AgentKind::Claude).unwrap();
+    assert_eq!(
+        (
+            pick.settings.model.as_deref(),
+            pick.settings.effort.as_deref()
+        ),
+        (Some("opus"), Some("high"))
+    );
+    drop(hub);
+    let hub = migrate(dir.path());
+    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(None))
+        .unwrap();
+    drop(hub);
+    assert_eq!(migrate(dir.path()).settings().retention_days, None);
 }

@@ -11,7 +11,7 @@ const AFTER_RESET_MS: i64 = 60 * 1000;
 const MAX_TRIES: u32 = 2;
 
 pub fn auto_resume(hub: &Hub) -> bool {
-    hub.settings()["auto_resume"].as_bool().unwrap_or(true)
+    hub.settings().auto_resume
 }
 
 fn set_continue(db: &Db, thread: ThreadId, resets_at: Option<i64>) -> Result<()> {
@@ -166,76 +166,7 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
 }
 
 pub const COMPACT: &str = "/compact";
-const DEFAULT_OVER: u64 = 200_000;
-const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
 const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoCompactWindow {
-    Auto,
-    Off,
-    Tokens(u64),
-}
-
-pub fn parse_auto_compact_window(v: &serde_json::Value) -> AutoCompactWindow {
-    match v {
-        serde_json::Value::Bool(false) => AutoCompactWindow::Off,
-        serde_json::Value::Number(n) => match n.as_u64() {
-            Some(tokens) if tokens >= MIN_AUTO_COMPACT_WINDOW => AutoCompactWindow::Tokens(tokens),
-            _ => AutoCompactWindow::Auto,
-        },
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("never") {
-                return AutoCompactWindow::Off;
-            }
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-                return AutoCompactWindow::Auto;
-            }
-            let cleaned: String = trimmed
-                .chars()
-                .filter(|c| !matches!(c, ',' | '_' | ' '))
-                .collect();
-            let lower = cleaned.to_ascii_lowercase();
-            let parsed = if let Some(num) = lower.strip_suffix('k') {
-                num.parse::<u64>().ok().and_then(|n| n.checked_mul(1_000))
-            } else if let Some(num) = lower.strip_suffix('m') {
-                num.parse::<u64>()
-                    .ok()
-                    .and_then(|n| n.checked_mul(1_000_000))
-            } else {
-                lower.parse::<u64>().ok()
-            };
-            match parsed {
-                Some(tokens) if tokens >= MIN_AUTO_COMPACT_WINDOW => {
-                    AutoCompactWindow::Tokens(tokens)
-                }
-                _ => AutoCompactWindow::Auto,
-            }
-        }
-        _ => AutoCompactWindow::Auto,
-    }
-}
-
-pub fn auto_compact_window(hub: &Hub) -> AutoCompactWindow {
-    parse_auto_compact_window(&hub.settings()["auto_compact_window"])
-}
-
-pub fn compact_idle_enabled(hub: &Hub) -> bool {
-    match &hub.settings()["compact_idle"] {
-        serde_json::Value::Bool(b) => *b,
-        serde_json::Value::String(s) => s != "never",
-        _ => true,
-    }
-}
-
-pub fn compact_over(hub: &Hub) -> u64 {
-    let v = &hub.settings()["compact_over"];
-    v.as_u64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_OVER)
-}
 
 pub fn cache_ttl(hub: &Hub) -> i64 {
     let has = |k: &str| hub.secrets.get(k).ok().flatten().is_some();
@@ -324,7 +255,8 @@ pub fn take_quiet_turn(hub: &Hub, thread: ThreadId) -> bool {
 }
 
 pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
-    if !compact_idle_enabled(hub) {
+    let settings = hub.settings();
+    if !settings.compact_idle {
         return Ok(());
     }
     let ttl = cache_ttl(hub);
@@ -333,7 +265,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
     } else {
         (12 * 60 * 1000, 30_000)
     };
-    let over = compact_over(hub);
+    let over = settings.compact_over;
     if crate::usage::blocked(hub, AgentKind::Claude, now) {
         return Ok(());
     }
@@ -384,51 +316,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parses_auto_compact_window_settings() {
-        assert_eq!(
-            parse_auto_compact_window(&json!(null)),
-            AutoCompactWindow::Auto
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!("auto")),
-            AutoCompactWindow::Auto
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!("off")),
-            AutoCompactWindow::Off
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!(false)),
-            AutoCompactWindow::Off
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!(400_000)),
-            AutoCompactWindow::Tokens(400_000)
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!("1m")),
-            AutoCompactWindow::Tokens(1_000_000)
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!("350k")),
-            AutoCompactWindow::Tokens(350_000)
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!("250,000")),
-            AutoCompactWindow::Tokens(250_000)
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!(50_000)),
-            AutoCompactWindow::Auto
-        );
-        assert_eq!(
-            parse_auto_compact_window(&json!("bogus")),
-            AutoCompactWindow::Auto
-        );
-    }
+    use corra_proto::app::{AutoCompact, SettingChange};
 
     #[tokio::test]
     async fn claude_agent_env_reflects_auto_compact_window_setting() {
@@ -443,9 +331,10 @@ mod tests {
 
         assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
 
-        hub.db
-            .kv_set("settings", r#"{"auto_compact_window":600000}"#)
-            .unwrap();
+        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
+            600_000,
+        )))
+        .unwrap();
         assert_eq!(
             hub.agent_env(AgentKind::Claude).unwrap(),
             vec![(
@@ -455,16 +344,14 @@ mod tests {
         );
         assert!(hub.agent_env(AgentKind::Antigravity).unwrap().is_empty());
 
-        hub.db
-            .kv_set("settings", r#"{"auto_compact_window":"off"}"#)
+        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Off))
             .unwrap();
         assert_eq!(
             hub.agent_env(AgentKind::Claude).unwrap(),
             vec![("DISABLE_AUTO_COMPACT".to_string(), "1".to_string())]
         );
 
-        hub.db
-            .kv_set("settings", r#"{"auto_compact_window":"auto"}"#)
+        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Auto))
             .unwrap();
         assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
     }
@@ -482,9 +369,10 @@ mod tests {
 
         hub.secrets.set("claude.token", "hub-claude").unwrap();
         hub.secrets.set("gemini.api_key", "hub-gemini").unwrap();
-        hub.db
-            .kv_set("settings", r#"{"auto_compact_window":500000}"#)
-            .unwrap();
+        hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
+            500_000,
+        )))
+        .unwrap();
 
         let machine = hub
             .db

@@ -1,6 +1,5 @@
 use corra_hub::hub::HubRef;
 use corra_proto::*;
-use serde_json::json;
 
 const DAY: i64 = 86_400_000;
 
@@ -97,8 +96,7 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     }
     let fork = hub.fork_thread(parent, None).await.unwrap().id;
 
-    hub.db
-        .kv_set("settings", &json!({ "retention_days": "30" }).to_string())
+    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(Some(30)))
         .unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
@@ -147,15 +145,16 @@ async fn a_trash_set_to_never_keeps_everything() {
     let now = now_ms();
     let old = thread(&hub, p, Some(400), now);
 
-    hub.db
-        .kv_set("settings", &json!({ "retention_days": "" }).to_string())
+    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(None))
         .unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 0);
     assert!(hub.db.thread(old).unwrap().is_some());
 
-    hub.set_setting("retention_days", json!("500")).unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(Some(500)))
+        .unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 0);
-    hub.set_setting("retention_days", json!(null)).unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::RetentionDays(Some(30)))
+        .unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
 }

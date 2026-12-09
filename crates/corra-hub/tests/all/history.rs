@@ -392,7 +392,8 @@ async fn auto_settle_settles_old_unpinned_idle_threads_after_3_days_by_default()
     assert!(!settled(&hub, old_pinned));
     assert!(!settled(&hub, old_running));
 
-    hub.set_setting("auto_settle_days", json!("1")).unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::AutoSettleDays(Some(1)))
+        .unwrap();
     assert_eq!(hub.auto_settle(now).unwrap(), 1);
     assert!(settled(&hub, two_days));
 }
@@ -411,8 +412,7 @@ async fn auto_settle_saved_as_never_stays_off() {
     let now = 100 * 86_400_000_i64;
     let old_idle = settle_thread(&hub, p, now, 90, ThreadStatus::Idle, false);
 
-    hub.db
-        .kv_set("settings", &json!({ "auto_settle_days": "" }).to_string())
+    hub.change_setting(corra_proto::app::SettingChange::AutoSettleDays(None))
         .unwrap();
     assert_eq!(hub.auto_settle(now).unwrap(), 0);
     assert!(!settled(&hub, old_idle));

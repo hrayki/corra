@@ -390,11 +390,9 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         t.id
     };
     let minutes = |m: i64| now_ms() + m * 60 * 1000;
-    hub.db
-        .kv_set(
-            "settings",
-            r#"{"compact_idle":"never","compact_over":"100000"}"#,
-        )
+    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(false))
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
         .unwrap();
     note_cache_use(&hub, thread, 150_000, now_ms());
     note_cache_use(&hub, small, 90_000, now_ms());
@@ -405,11 +403,9 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         "compacted when disabled"
     );
 
-    hub.db
-        .kv_set(
-            "settings",
-            r#"{"compact_idle":"before","compact_over":"100000"}"#,
-        )
+    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
         .unwrap();
     compact_idle(&hub, minutes(30)).await.unwrap();
     assert_eq!(
@@ -527,11 +523,9 @@ async fn no_thread_compacts_while_claude_is_limited() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
     let minutes = |m: i64| now_ms() + m * 60 * 1000;
-    hub.db
-        .kv_set(
-            "settings",
-            r#"{"compact_idle":"before","compact_over":"100000"}"#,
-        )
+    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
         .unwrap();
     note_cache_use(&hub, thread, 150_000, now_ms());
 
@@ -551,11 +545,9 @@ async fn no_thread_compacts_while_claude_is_limited() {
 
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path());
-    hub.db
-        .kv_set(
-            "settings",
-            r#"{"compact_idle":"before","compact_over":"100000"}"#,
-        )
+    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
         .unwrap();
     note_cache_use(&hub, thread, 150_000, now_ms());
     record_limit_hit(&hub, AgentKind::Claude, Some(minutes(53)), None);
@@ -786,7 +778,8 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
 
     limited(&hub, thread, "a", reset);
     assert_eq!(planned_continue(&hub, thread), Some(reset));
-    hub.set_setting("auto_resume", false.into()).unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::AutoResume(false))
+        .unwrap();
     continue_limited(&hub, now_ms()).await.unwrap();
     assert_eq!(
         planned_continue(&hub, thread),
@@ -804,7 +797,8 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
         "a limit planned a continue with auto-resume off"
     );
 
-    hub.set_setting("auto_resume", true.into()).unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::AutoResume(true))
+        .unwrap();
     limited(&hub, thread, "c", reset);
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 1);

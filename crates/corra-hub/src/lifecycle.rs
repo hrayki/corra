@@ -81,10 +81,9 @@ pub fn spawn(hub: Arc<Hub>) {
                 hub.forget_deliveries_before(now - 24 * 3600 * 1000);
                 let swept = hub
                     .db
-                    .kv_get("retention_last")
+                    .with(|c| c.query_row("SELECT retention_last FROM hub", [], |r| r.get(0)))
                     .ok()
                     .flatten()
-                    .and_then(|v| v.parse::<i64>().ok())
                     .unwrap_or(0);
                 if now - swept > 86_400_000 {
                     match hub.sweep_hidden(now).await {
@@ -94,7 +93,12 @@ pub fn spawn(hub: Arc<Hub>) {
                                     "deleted {n} threads hidden longer than the retention setting"
                                 );
                             }
-                            let _ = hub.db.kv_set("retention_last", &now.to_string());
+                            if let Err(e) = hub
+                                .db
+                                .with(|c| c.execute("UPDATE hub SET retention_last = ?1", [now]))
+                            {
+                                tracing::warn!("couldn't record when the trash was emptied: {e:#}");
+                            }
                         }
                         Err(e) => tracing::warn!("couldn't delete old hidden threads: {e:#}"),
                     }

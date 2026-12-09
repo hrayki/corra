@@ -124,14 +124,18 @@ pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Res
         }
     };
     let hash = hash_token(&key);
-    if hub.db.kv_get("access_key")?.as_deref() != Some(hash.as_str()) {
+    let known: Option<String> = hub
+        .db
+        .with(|c| c.query_row("SELECT access_key FROM hub", [], |r| r.get(0)))?;
+    if known.as_deref() != Some(hash.as_str()) {
         for k in hub.db.kv_keys("session:")? {
             let _ = hub.db.kv_delete(&k);
         }
         for k in hub.db.kv_keys("push:")? {
             let _ = hub.db.kv_delete(&k);
         }
-        hub.db.kv_set("access_key", &hash)?;
+        hub.db
+            .with(|c| c.execute("UPDATE hub SET access_key = ?1", [&hash]))?;
         tracing::info!("the access key is new, so every earlier sign-in was signed out");
     }
     *auth.key_hash.lock().unwrap() = Some(hash);
