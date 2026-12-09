@@ -718,16 +718,15 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
         None
     } else {
         Some(mcp::serve(
-            ctx.spec.thread,
-            ctx.spec.tools.clone(),
-            ctx.hub.clone(),
+            mcp::Tools::new(ctx.spec.thread, ctx.spec.tools.clone(), ctx.hub.clone()),
             turn.clone(),
+            &mcp::socket_dir(),
         )?)
     };
     let mut servers = vec![];
     if let Some(s) = &server {
         servers.push(json!({
-            "name": "corra",
+            "name": mcp::SERVER,
             "command": std::env::current_exe()?.to_string_lossy(),
             "args": ["mcp-bridge", s.path.to_string_lossy()],
             "env": [],

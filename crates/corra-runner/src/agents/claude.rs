@@ -9,6 +9,7 @@ use tokio::process::Command;
 
 use super::child::{JsonlChild, with_output};
 use super::harness::Harness;
+use super::mcp::{self, Answer};
 use super::session::{self, Asks, Turns};
 use super::{SessionCmd, SessionCtx};
 
@@ -154,12 +155,12 @@ fn spawn_claude(
     let mut allowed = vec![];
     if !ctx.spec.tools.is_empty() {
         servers.insert(
-            "corra".into(),
-            json!({ "type": "sdk", "name": "corra", "alwaysLoad": true }),
+            mcp::SERVER.into(),
+            json!({ "type": "sdk", "name": mcp::SERVER, "alwaysLoad": true }),
         );
-        allowed.push("mcp__corra__*");
+        allowed.push(format!("mcp__{}__*", mcp::SERVER));
     }
-    let shared_mcp = super::mcp::shared_mcp_path();
+    let shared_mcp = mcp::shared_mcp_path();
     if !servers.is_empty() || shared_mcp.exists() {
         cmd.arg("--mcp-config")
             .arg(json!({ "mcpServers": servers }).to_string());
@@ -362,6 +363,7 @@ struct State {
     anchor: Option<String>,
     moved_note: Option<String>,
     permissions: Asks<PendingPermission>,
+    mcp: mcp::Tools,
     tools: HashMap<String, ToolInfo>,
     streams: HashMap<Option<String>, StreamState>,
     message_blocks: HashMap<String, usize>,
@@ -403,6 +405,7 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         anchor: None,
         moved_note: None,
         permissions: Asks::default(),
+        mcp: mcp::Tools::new(ctx.spec.thread, ctx.spec.tools.clone(), ctx.hub.clone()),
         tools: HashMap::new(),
         streams: HashMap::new(),
         message_blocks: HashMap::new(),
@@ -491,7 +494,7 @@ async fn talk(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Result<(
 async fn converse(ctx: &mut SessionCtx, st: &mut State, proc: &mut Proc) -> Result<()> {
     let mut init = json!({ "subtype": "initialize", "perTaskStopAffordance": true });
     if !ctx.spec.tools.is_empty() {
-        init["sdkMcpServers"] = json!(["corra"]);
+        init["sdkMcpServers"] = json!([mcp::SERVER]);
     }
     st.init_request = Some(proc.control(init).await?);
     ctx.out.event(Event::Status {
@@ -1934,8 +1937,8 @@ async fn on_control_request(
                 },
             );
         }
-        "mcp_message" if req["server_name"] == "corra" => {
-            on_mcp(ctx, st, proc, id, req["message"].clone()).await?;
+        "mcp_message" if req["server_name"] == mcp::SERVER => {
+            on_mcp(st, proc, id, req["message"].clone()).await?;
         }
         other => {
             proc.write(&json!({
@@ -2044,75 +2047,30 @@ async fn resolve_permission(
     Ok(())
 }
 
-async fn on_mcp(
-    ctx: &SessionCtx,
-    st: &mut State,
-    proc: &mut Proc,
-    req_id: String,
-    msg: Value,
-) -> Result<()> {
-    let method = msg["method"].as_str().unwrap_or("");
-    let rpc_id = msg["id"].clone();
-    let reply = move |result: Value| {
+async fn on_mcp(st: &mut State, proc: &mut Proc, request_id: String, msg: Value) -> Result<()> {
+    let wrap = move |answer: Value| {
         json!({
             "type": "control_response",
-            "response": { "subtype": "success", "request_id": req_id.clone(), "response": {
-                "mcp_response": { "jsonrpc": "2.0", "id": if rpc_id.is_null() { json!(0) } else { rpc_id.clone() }, "result": result }
-            }}
+            "response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": answer } }
         })
     };
-    match method {
-        "initialize" => {
-            let version = msg["params"]["protocolVersion"]
-                .as_str()
-                .unwrap_or("2025-06-18");
-            proc.write(&reply(json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "corra", "version": env!("CARGO_PKG_VERSION") }
-            })))
-            .await?;
+    match st
+        .mcp
+        .answer(&msg, || st.turns.open().cloned().unwrap_or_default())
+    {
+        Answer::Now(v) => proc.write(&wrap(v)).await?,
+        Answer::Nothing => {
+            proc.write(&wrap(json!({ "jsonrpc": "2.0", "id": 0, "result": {} })))
+                .await?
         }
-        "tools/list" => {
-            let tools: Vec<Value> = ctx
-                .spec
-                .tools
-                .iter()
-                .map(|t| json!({ "name": t.mcp_name(), "description": t.description, "inputSchema": t.input_schema }))
-                .collect();
-            proc.write(&reply(json!({ "tools": tools }))).await?;
-        }
-        "tools/call" => {
-            let name = msg["params"]["name"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            let args = msg["params"]["arguments"].clone();
-            let Some(def) = ctx.spec.tools.iter().find(|t| t.mcp_name() == name) else {
-                proc.write(&reply(json!({ "content": [{ "type": "text", "text": format!("unknown tool {name}") }], "isError": true })))
-                    .await?;
-                return Ok(());
-            };
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let _ = ctx.hub.send(super::HubCall {
-                thread: ctx.spec.thread,
-                turn: st.turns.open().cloned().unwrap_or_default(),
-                action: def.action.clone(),
-                input: if args.is_null() { json!({}) } else { args },
-                reply: tx,
-            });
+        Answer::Later(answer) => {
             let deferred = st.deferred.clone();
-            let respond = move |result: Value| {
-                if let Some(d) = &deferred {
-                    let _ = d.send(reply(result));
-                }
-            };
             tokio::spawn(async move {
-                respond(super::mcp::tool_result(rx.await));
+                let v = wrap(answer.await);
+                if deferred.is_none_or(|d| d.send(v).is_err()) {
+                    tracing::debug!("Claude Code went away before a corra tool answered");
+                }
             });
-        }
-        _ => {
-            proc.write(&reply(json!({}))).await?;
         }
     }
     Ok(())

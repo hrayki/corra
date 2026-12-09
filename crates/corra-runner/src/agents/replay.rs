@@ -434,6 +434,120 @@ fn committed_recordings_hold_no_account_details() {
     }
 }
 
+async fn written(
+    lines: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    ty: &str,
+) -> Value {
+    loop {
+        let line = tokio::time::timeout(WAIT, lines.next_line())
+            .await
+            .expect("the runner went quiet")
+            .unwrap()
+            .expect("the runner closed");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["type"] == ty {
+            return v;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and_answers() {
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (hub_tx, mut hub_rx) = mpsc::unbounded_channel::<HubCall>();
+    let thread = new_id();
+    let ctx = SessionCtx {
+        baseline: Default::default(),
+        hub_url: String::new(),
+        git_token: String::new(),
+        git_proxy: None,
+        hub: hub_tx,
+        sync: None,
+        spec: StartSpec {
+            thread,
+            agent: AgentKind::Claude,
+            cwd: "/tmp".into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![ToolDef {
+                action: "threads.list".into(),
+                description: "List threads".into(),
+                input_schema: json!({ "type": "object" }),
+            }],
+            repos: vec![],
+            agent_env: vec![],
+            moved_from: None,
+            resume_at: None,
+            fork_of: None,
+            context: None,
+        },
+        cwd: "/tmp".into(),
+        extra_dirs: vec![],
+        out: super::session::Out::new(out_tx),
+        cmds: cmd_rx,
+        initial: Some(vec![InputPart::Text {
+            text: "list my threads".into(),
+        }]),
+    };
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (runner_reads, runner_writes) = tokio::io::split(theirs);
+    let (claude_reads, mut claude_writes) = tokio::io::split(ours);
+    let session = tokio::spawn(super::claude::replay(
+        ctx,
+        Box::new(runner_reads),
+        Box::new(runner_writes),
+    ));
+    let mut from_runner = BufReader::new(claude_reads).lines();
+    let init = written(&mut from_runner, "control_request").await;
+    assert_eq!(init["request"]["sdkMcpServers"], json!(["corra"]));
+    let turn = written(&mut from_runner, "user").await["uuid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mcp = |id: &str, message: Value| {
+        let mut l = json!({ "type": "control_request", "request_id": id, "request": { "subtype": "mcp_message", "server_name": "corra", "message": message } }).to_string();
+        l.push('\n');
+        l
+    };
+    claude_writes
+        .write_all(mcp("m1", json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "threads_list", "arguments": { "project": "p" } } })).as_bytes())
+        .await
+        .unwrap();
+    let call = tokio::time::timeout(WAIT, hub_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((call.thread, call.turn.as_str()), (thread, turn.as_str()));
+    assert_eq!(call.input, json!({ "project": "p" }));
+    call.reply.send(Ok(json!("two threads"))).unwrap();
+    let answer = written(&mut from_runner, "control_response").await;
+    assert_eq!(answer["response"]["request_id"], "m1");
+    let rpc = &answer["response"]["response"]["mcp_response"];
+    assert_eq!(rpc["id"], 4);
+    assert_eq!(rpc["result"]["content"][0]["text"], "two threads");
+    claude_writes
+        .write_all(
+            mcp(
+                "m2",
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let ack = written(&mut from_runner, "control_response").await;
+    assert_eq!(ack["response"]["request_id"], "m2");
+    assert_eq!(
+        ack["response"]["response"]["mcp_response"],
+        json!({ "jsonrpc": "2.0", "id": 0, "result": {} })
+    );
+    drop(cmd_tx);
+    tokio::time::timeout(WAIT, session).await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn a_background_agent_joins_its_turn_and_wakes_the_thread_once() {
     let out = replay("background_agent").await;
