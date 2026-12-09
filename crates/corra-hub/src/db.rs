@@ -16,7 +16,7 @@ pub struct Db {
     conn: Arc<Mutex<Connection>>,
 }
 
-fn json<T: serde::Serialize>(v: &T) -> String {
+pub(crate) fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "null".into())
 }
 
@@ -25,11 +25,20 @@ fn parse<T: serde::de::DeserializeOwned + Default>(s: Option<String>) -> T {
         .unwrap_or_default()
 }
 
-fn uuid(s: String) -> uuid::Uuid {
+pub(crate) fn from_json<T: serde::de::DeserializeOwned>(
+    column: usize,
+    s: String,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(&s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+pub(crate) fn uuid(s: String) -> uuid::Uuid {
     s.parse().unwrap_or_default()
 }
 
-fn opt_uuid(s: Option<String>) -> Option<uuid::Uuid> {
+pub(crate) fn opt_uuid(s: Option<String>) -> Option<uuid::Uuid> {
     s.and_then(|s| s.parse().ok())
 }
 
@@ -55,16 +64,28 @@ impl Db {
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
         crate::schema::migrate(&mut conn)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(Db {
             conn: Arc::new(Mutex::new(conn)),
         })
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let conn = self.conn.lock().unwrap();
         Ok(f(&conn)?)
+    }
+
+    pub(crate) fn write<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
     }
 
     pub fn size_bytes(&self) -> Result<i64> {
@@ -966,26 +987,6 @@ impl Db {
 
     pub fn delete_thread(&self, thread: ThreadId) -> Result<()> {
         self.with(|c| {
-            c.execute("DELETE FROM events WHERE thread = ?1", [thread.to_string()])?;
-            c.execute(
-                "DELETE FROM thread_files WHERE thread = ?1",
-                [thread.to_string()],
-            )?;
-            c.execute(
-                "DELETE FROM kv WHERE key >= ?1 AND key < ?2",
-                [
-                    format!("thread:{thread}:"),
-                    format!("thread:{thread}:\u{10FFFF}"),
-                ],
-            )?;
-            c.execute(
-                "DELETE FROM swarm_workers WHERE thread = ?1 OR swarm IN (SELECT id FROM swarms WHERE coordinator = ?1)",
-                [thread.to_string()],
-            )?;
-            c.execute(
-                "DELETE FROM swarms WHERE coordinator = ?1",
-                [thread.to_string()],
-            )?;
             c.execute("DELETE FROM threads WHERE id = ?1", [thread.to_string()])
                 .map(|_| ())
         })

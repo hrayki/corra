@@ -16,13 +16,7 @@ fn hub(dir: &std::path::Path) -> HubRef {
 }
 
 fn project(hub: &HubRef) -> ProjectId {
-    hub.create_project(corra_hub::hub::NewProject {
-        name: "p".into(),
-        provider: Some("existing".into()),
-        ..Default::default()
-    })
-    .unwrap()
-    .id
+    project_named(hub, "p")
 }
 
 fn thread(hub: &HubRef, project: ProjectId, hidden_days_ago: Option<i64>, now: i64) -> ThreadId {
@@ -60,7 +54,8 @@ fn thread(hub: &HubRef, project: ProjectId, hidden_days_ago: Option<i64>, now: i
     )
     .unwrap();
     hub.db.file_replace(t.id, "session.jsonl", b"{}").unwrap();
-    hub.set_thread_kv(t.id, "moved_from", "~/old");
+    hub.enqueue(t.id, vec![], None).unwrap();
+    corra_hub::reminders::schedule(hub, t.id, now + 60_000, "look again", now).unwrap();
     t.id
 }
 
@@ -68,7 +63,8 @@ fn gone(hub: &HubRef, t: ThreadId) -> bool {
     hub.db.thread(t).unwrap().is_none()
         && hub.db.events_after(t, 0, 10).unwrap().is_empty()
         && hub.db.file_sizes(t).unwrap().is_empty()
-        && hub.thread_kv(t, "moved_from").is_none()
+        && hub.queued(t).is_empty()
+        && corra_hub::reminders::list(hub, t).unwrap().is_empty()
 }
 
 #[tokio::test]
@@ -81,25 +77,36 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
     let recent = thread(&hub, p, Some(5), now);
     let visible = thread(&hub, p, None, now);
     let parent = thread(&hub, p, Some(40), now);
-    let fork = thread(&hub, p, None, now);
-    let mut f = hub.db.thread(fork).unwrap().unwrap();
-    f.session_id = None;
-    hub.db.update_thread(&f).unwrap();
-    hub.set_thread_kv(
-        fork,
-        "fork_of",
-        &json!({ "session": "s", "thread": parent }).to_string(),
-    );
+    for event in [
+        Event::TurnStarted {
+            turn: "t1".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Event::TurnCompleted {
+            turn: "t1".into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+        },
+    ] {
+        hub.append(parent, None, now, event).unwrap();
+    }
+    let fork = hub.fork_thread(parent, None).await.unwrap().id;
 
     hub.db
         .kv_set("settings", &json!({ "retention_days": "30" }).to_string())
         .unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
-    for t in [recent, visible, parent, fork] {
+    for t in [recent, visible, parent] {
         assert!(hub.db.thread(t).unwrap().is_some());
         assert!(!hub.db.file_sizes(t).unwrap().is_empty());
     }
+    assert!(hub.db.thread(fork).unwrap().is_some());
 
     let mut f = hub.db.thread(fork).unwrap().unwrap();
     f.session_id = Some("forked".into());
@@ -151,4 +158,29 @@ async fn a_trash_set_to_never_keeps_everything() {
     hub.set_setting("retention_days", json!(null)).unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old));
+}
+
+#[tokio::test]
+async fn a_project_row_takes_its_threads_and_all_they_kept_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path());
+    let p = project(&hub);
+    let now = now_ms();
+    let t = thread(&hub, p, None, now);
+    let other = project_named(&hub, "q");
+    let kept = thread(&hub, other, None, now);
+    hub.db.delete_project(p).unwrap();
+    assert!(gone(&hub, t));
+    assert!(hub.db.thread(kept).unwrap().is_some());
+    assert_eq!(hub.queued(kept).len(), 1);
+}
+
+fn project_named(hub: &HubRef, name: &str) -> ProjectId {
+    hub.create_project(corra_hub::hub::NewProject {
+        name: name.into(),
+        provider: Some(EXISTING_PROVIDER.into()),
+        ..Default::default()
+    })
+    .unwrap()
+    .id
 }

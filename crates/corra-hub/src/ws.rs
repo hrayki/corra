@@ -960,7 +960,7 @@ async fn exec_call_inner(hub: &HubRef, call: AppCall) -> Result<Value> {
         }
         AppCall::Unqueue { thread, item, send } => {
             let queued = hub
-                .unqueue(thread, &item)
+                .unqueue(thread, &item)?
                 .ok_or_else(|| anyhow!("that message already went"))?;
             if send {
                 hub.send(thread, queued.input, None, false).await?;

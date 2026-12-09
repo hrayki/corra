@@ -676,7 +676,7 @@ async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
             hub.db.update_thread(&t)?;
             hub.publish_thread(&t);
             if from != t.cwd {
-                hub.set_thread_kv(t.id, "moved_from", &from);
+                hub.set_moved_from(t.id, &from)?;
             }
         }
     }

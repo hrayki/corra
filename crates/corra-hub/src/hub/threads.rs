@@ -7,7 +7,10 @@ use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 
+use rusqlite::{OptionalExtension, params};
+
 use super::{Delivery, History, Hub, Outbound, title_from};
+use crate::db::{from_json, json, opt_uuid, uuid};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
@@ -159,7 +162,19 @@ impl Hub {
 
     pub fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
-            || self.deliveries().iter().any(|(_, d)| d.thread == thread)
+            || self
+                .db
+                .with(|c| {
+                    c.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
+                        [thread.to_string()],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap_or_else(|e| {
+                    tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
+                    false
+                })
     }
 
     pub fn start_pending(&self, t: &Thread) -> Result<bool> {
@@ -169,31 +184,52 @@ impl Hub {
     }
 
     pub fn deliveries(&self) -> Vec<(String, Delivery)> {
-        self.db
-            .kv_keys("delivery:")
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|k| {
-                let d = serde_json::from_str(&self.db.kv_get(&k).ok()??).ok()?;
-                Some((k.trim_start_matches("delivery:").to_string(), d))
-            })
-            .collect()
+        let found = self.db.with(|c| {
+            c.prepare("SELECT id, thread, input, settings, at FROM deliveries ORDER BY at")?
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        Delivery {
+                            thread: uuid(r.get(1)?),
+                            input: from_json(2, r.get(2)?)?,
+                            settings: r
+                                .get::<_, Option<String>>(3)?
+                                .map(|s| from_json(3, s))
+                                .transpose()?,
+                            at: r.get(4)?,
+                        },
+                    ))
+                })?
+                .collect()
+        });
+        found.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read the messages on their way: {e:#}");
+            vec![]
+        })
     }
 
     pub fn took(&self, delivery: &str) {
-        let key = format!("delivery:{delivery}");
-        let d = self
-            .db
-            .kv_get(&key)
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<Delivery>(&s).ok());
-        let _ = self.db.kv_delete(&key);
-        if let Some(d) = d {
-            let _ = self
-                .db
-                .kv_delete(&format!("thread:{}:moved_from", d.thread));
-            let _ = self.db.kv_delete(&format!("thread:{}:resume_at", d.thread));
+        let taken = self.db.write(|tx| {
+            let thread: Option<String> = tx
+                .query_row(
+                    "DELETE FROM deliveries WHERE id = ?1 RETURNING thread",
+                    [delivery],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(thread) = thread {
+                tx.execute(
+                    "UPDATE threads SET moved_from = NULL, resume_at = NULL WHERE id = ?1",
+                    [thread],
+                )?;
+            }
+            Ok(())
+        });
+        if let Err(e) = taken {
+            tracing::warn!(
+                delivery,
+                "couldn't record that a runner took a message: {e:#}"
+            );
         }
     }
 
@@ -236,10 +272,11 @@ impl Hub {
     }
 
     pub fn forget_deliveries_before(&self, at: i64) {
-        for (id, d) in self.deliveries() {
-            if d.at < at {
-                let _ = self.db.kv_delete(&format!("delivery:{id}"));
-            }
+        if let Err(e) = self
+            .db
+            .with(|c| c.execute("DELETE FROM deliveries WHERE at < ?1", [at]))
+        {
+            tracing::warn!("couldn't forget old messages on their way: {e:#}");
         }
     }
 
@@ -547,24 +584,46 @@ fn title_prompt(text: &str) -> String {
 
 impl Hub {
     pub fn queued(&self, thread: ThreadId) -> Vec<Queued> {
-        self.thread_kv(thread, "queue")
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        self.db.with(|c| queue_of(c, thread)).unwrap_or_else(|e| {
+            tracing::warn!(%thread, "couldn't read the queue: {e:#}");
+            vec![]
+        })
     }
 
-    pub(crate) fn set_queued(&self, thread: ThreadId, items: &[Queued]) {
-        if items.is_empty() {
-            let _ = self.db.kv_delete(&format!("thread:{thread}:queue"));
-        } else if let Ok(s) = serde_json::to_string(items) {
-            self.set_thread_kv(thread, "queue", &s);
+    fn publish_queue(&self, thread: ThreadId, items: Vec<Queued>) {
+        self.publish(Outbound::Thread(thread, HubToApp::Queue { thread, items }));
+    }
+
+    pub(crate) fn take_queue(&self, thread: ThreadId) -> Result<Vec<Queued>> {
+        let items = self.db.write(|tx| {
+            let items = queue_of(tx, thread)?;
+            tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
+            Ok(items)
+        })?;
+        if !items.is_empty() {
+            self.publish_queue(thread, vec![]);
         }
-        self.publish(Outbound::Thread(
-            thread,
-            HubToApp::Queue {
-                thread,
-                items: items.to_vec(),
-            },
-        ));
+        Ok(items)
+    }
+
+    fn take_queued(&self, thread: ThreadId, id: Option<&str>) -> Result<Option<Queued>> {
+        let taken = self.db.write(|tx| {
+            let item = tx
+                .query_row(
+                    "DELETE FROM queue WHERE seq = (SELECT seq FROM queue WHERE thread = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY seq LIMIT 1) RETURNING id, input, at",
+                    params![thread.to_string(), id],
+                    row_queued,
+                )
+                .optional()?;
+            Ok(match item {
+                Some(item) => Some((item, queue_of(tx, thread)?)),
+                None => None,
+            })
+        })?;
+        Ok(taken.map(|(item, items)| {
+            self.publish_queue(thread, items);
+            item
+        }))
     }
 
     pub fn busy(&self, thread: ThreadId) -> bool {
@@ -577,37 +636,45 @@ impl Hub {
         )
     }
 
-    pub fn enqueue(&self, thread: ThreadId, input: Vec<InputPart>, id: Option<String>) -> Queued {
+    pub fn enqueue(
+        &self,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+        id: Option<String>,
+    ) -> Result<Queued> {
         let item = Queued {
             id: id.unwrap_or_else(|| new_id().to_string()),
             input,
             at: now_ms(),
         };
-        let mut items = self.queued(thread);
-        items.push(item.clone());
-        self.set_queued(thread, &items);
-        item
+        let items = self.db.write(|tx| {
+            tx.execute(
+                "INSERT INTO queue (thread, id, input, at) VALUES (?1, ?2, ?3, ?4)",
+                params![thread.to_string(), item.id, json(&item.input), item.at],
+            )?;
+            queue_of(tx, thread)
+        })?;
+        self.publish_queue(thread, items);
+        Ok(item)
     }
 
     pub fn first_send(&self, id: &str) -> bool {
         self.db.first_send(id, now_ms()).unwrap_or(true)
     }
 
-    pub fn unqueue(&self, thread: ThreadId, id: &str) -> Option<Queued> {
-        let mut items = self.queued(thread);
-        let at = items.iter().position(|q| q.id == id)?;
-        let item = items.remove(at);
-        self.set_queued(thread, &items);
-        Some(item)
+    pub fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
+        self.take_queued(thread, Some(id))
     }
 
     pub(crate) fn send_next_queued(&self, thread: ThreadId) {
-        let mut items = self.queued(thread);
-        if items.is_empty() {
-            return;
-        }
-        let next = items.remove(0);
-        self.set_queued(thread, &items);
+        let next = match self.take_queued(thread, None) {
+            Ok(Some(next)) => next,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't take the next queued message: {e:#}");
+                return;
+            }
+        };
         let Some(hub) = self.me.upgrade() else {
             return;
         };
@@ -647,7 +714,7 @@ impl Hub {
             self.compact_woke.lock().unwrap().remove(&m);
         }
         if queue && self.busy(thread) {
-            self.enqueue(thread, input, client_id);
+            self.enqueue(thread, input, client_id)?;
             return Ok(true);
         }
         let hub = self.clone();
@@ -680,9 +747,18 @@ impl Hub {
             settings,
             at: now_ms(),
         };
-        if let Ok(s) = serde_json::to_string(&d) {
-            self.db.kv_set(&format!("delivery:{id}"), &s)?;
-        }
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO deliveries (id, thread, input, settings, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id,
+                    thread.to_string(),
+                    json(&d.input),
+                    d.settings.as_ref().map(json),
+                    d.at
+                ],
+            )
+        })?;
         self.deliver_tracked(id, d).await
     }
 
@@ -692,8 +768,12 @@ impl Hub {
         let r = self
             .deliver_now(thread, d.input, d.settings, Some(id.clone()))
             .await;
-        if r.is_err() {
-            let _ = self.db.kv_delete(&format!("delivery:{id}"));
+        if r.is_err()
+            && let Err(e) = self
+                .db
+                .with(|c| c.execute("DELETE FROM deliveries WHERE id = ?1", [&id]))
+        {
+            tracing::warn!(%thread, "couldn't drop a message that failed to go: {e:#}");
         }
         let mut d = self.delivering.lock().unwrap();
         if let Some(n) = d.get_mut(&thread) {
@@ -761,6 +841,7 @@ impl Hub {
             env.extend(given);
             env
         };
+        let notes = self.launch_notes(thread)?;
         let spec = StartSpec {
             thread,
             agent: t.agent,
@@ -772,11 +853,9 @@ impl Hub {
             tools,
             repos: p.repos.clone(),
             agent_env,
-            moved_from: self.thread_kv(thread, "moved_from"),
-            fork_of: self
-                .thread_kv(thread, "fork_of")
-                .and_then(|s| serde_json::from_str(&s).ok()),
-            resume_at: self.thread_kv(thread, "resume_at"),
+            moved_from: notes.moved_from,
+            fork_of: notes.fork_of,
+            resume_at: notes.resume_at,
             context: Some(context),
         };
         self.send_runner(
@@ -947,12 +1026,11 @@ impl Hub {
             return Ok(0);
         };
         let threads = self.db.threads()?;
-        let needed: HashSet<ThreadId> = threads
-            .iter()
-            .filter(|t| t.session_id.is_none())
-            .filter_map(|t| self.thread_kv(t.id, "fork_of"))
-            .filter_map(|s| serde_json::from_str::<ForkSource>(&s).ok()?.thread)
-            .collect();
+        let needed: HashSet<ThreadId> = self.db.with(|c| {
+            c.prepare("SELECT fork_thread FROM threads WHERE session_id IS NULL AND fork_thread IS NOT NULL")?
+                .query_map([], |r| Ok(uuid(r.get(0)?)))?
+                .collect()
+        })?;
         let mut n = 0;
         for t in threads {
             let old = t.hidden_at.is_some_and(|at| now - at > days * 86_400_000);
@@ -1026,7 +1104,6 @@ impl Hub {
         self.db.delete_thread(thread)?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);
-        self.drop_held_finish(thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
         Ok(())
     }
@@ -1106,7 +1183,7 @@ impl Hub {
         self.db.update_thread(&t)?;
         self.publish_thread(&t);
         if from_cwd != t.cwd {
-            self.set_thread_kv(thread, "moved_from", &from_cwd);
+            self.set_moved_from(thread, &from_cwd)?;
         }
         Ok(t)
     }
@@ -1147,15 +1224,12 @@ impl Hub {
         };
         self.db.insert_thread(&n)?;
         self.db.copy_events(thread, n.id, seq)?;
-        self.set_thread_kv(
-            n.id,
-            "fork_of",
-            &serde_json::to_string(&ForkSource {
-                session,
-                at_message: anchor,
-                thread: Some(thread),
-            })?,
-        );
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
+                params![n.id.to_string(), session, anchor, thread.to_string()],
+            )
+        })?;
         let n = self
             .db
             .thread(n.id)?
@@ -1214,7 +1288,7 @@ impl Hub {
         .await?;
         self.db.delete_events_after(thread, seq)?;
         match anchor {
-            Some(a) => self.set_thread_kv(thread, "resume_at", &a),
+            Some(a) => self.set_resume_at(thread, &a)?,
             None => {
                 let mut t2 = self
                     .db
@@ -1367,4 +1441,70 @@ pub fn slim_events(events: &mut [StoredEvent]) {
             _ => {}
         }
     }
+}
+
+pub struct LaunchNotes {
+    pub moved_from: Option<String>,
+    pub fork_of: Option<ForkSource>,
+    pub resume_at: Option<String>,
+}
+
+impl Hub {
+    pub fn launch_notes(&self, thread: ThreadId) -> Result<LaunchNotes> {
+        self.db.with(|c| {
+            c.query_row(
+                "SELECT moved_from, fork_session, fork_message, fork_thread, resume_at FROM threads WHERE id = ?1",
+                [thread.to_string()],
+                |r| {
+                    let fork_of = match r.get::<_, Option<String>>(1)? {
+                        Some(session) => Some(ForkSource {
+                            session,
+                            at_message: r.get(2)?,
+                            thread: opt_uuid(r.get(3)?),
+                        }),
+                        None => None,
+                    };
+                    Ok(LaunchNotes {
+                        moved_from: r.get(0)?,
+                        fork_of,
+                        resume_at: r.get(4)?,
+                    })
+                },
+            )
+        })
+    }
+
+    pub fn set_moved_from(&self, thread: ThreadId, from: &str) -> Result<()> {
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE threads SET moved_from = ?2 WHERE id = ?1",
+                params![thread.to_string(), from],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_resume_at(&self, thread: ThreadId, message: &str) -> Result<()> {
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE threads SET resume_at = ?2 WHERE id = ?1",
+                params![thread.to_string(), message],
+            )
+            .map(|_| ())
+        })
+    }
+}
+
+fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {
+    Ok(Queued {
+        id: r.get(0)?,
+        input: from_json(1, r.get(1)?)?,
+        at: r.get(2)?,
+    })
+}
+
+fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<Queued>> {
+    c.prepare("SELECT id, input, at FROM queue WHERE thread = ?1 ORDER BY seq")?
+        .query_map([thread.to_string()], row_queued)?
+        .collect()
 }

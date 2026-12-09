@@ -225,7 +225,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     let due_at = fourth["at"].as_i64().unwrap();
     let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
     side.execute_batch(&format!(
-        "CREATE TRIGGER keep_reminders BEFORE DELETE ON kv WHEN old.key LIKE '%:{}' \
+        "CREATE TRIGGER keep_reminders BEFORE DELETE ON reminders WHEN old.id = '{}' \
          BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
         third["id"].as_str().unwrap()
     ))

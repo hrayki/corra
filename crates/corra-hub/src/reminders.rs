@@ -1,17 +1,18 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
+use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::db::uuid;
 use crate::hub::{Hub, HubRef};
 
-const PREFIX: &str = "reminder:";
 const MAX_PER_THREAD: usize = 20;
 const MIN_DELAY_MS: i64 = 10 * 1000;
 const MAX_DELAY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MAX_MESSAGE_CHARS: usize = 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reminder {
     pub id: String,
     pub thread: ThreadId,
@@ -20,35 +21,46 @@ pub struct Reminder {
     pub created_at: i64,
 }
 
-fn key(thread: ThreadId, id: &str) -> String {
-    format!("{PREFIX}{thread}:{id}")
+const COLUMNS: &str = "SELECT id, thread, at, message, created_at FROM reminders";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Reminder> {
+    Ok(Reminder {
+        id: r.get(0)?,
+        thread: uuid(r.get(1)?),
+        at: r.get(2)?,
+        message: r.get(3)?,
+        created_at: r.get(4)?,
+    })
 }
 
 pub fn list(hub: &Hub, thread: ThreadId) -> Result<Vec<Reminder>> {
-    let prefix = format!("{PREFIX}{thread}:");
-    let mut out = Vec::new();
-    for k in hub.db.kv_keys(&prefix)? {
-        if let Some(raw) = hub.db.kv_get(&k)?
-            && let Ok(r) = serde_json::from_str::<Reminder>(&raw)
-        {
-            out.push(r);
-        }
-    }
-    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
-    Ok(out)
+    hub.db.with(|c| {
+        c.prepare(&format!("{COLUMNS} WHERE thread = ?1 ORDER BY at, id"))?
+            .query_map([thread.to_string()], row)?
+            .collect()
+    })
 }
 
 pub fn all(hub: &Hub) -> Result<Vec<Reminder>> {
-    let mut out = Vec::new();
-    for k in hub.db.kv_keys(PREFIX)? {
-        if let Some(raw) = hub.db.kv_get(&k)?
-            && let Ok(r) = serde_json::from_str::<Reminder>(&raw)
-        {
-            out.push(r);
-        }
-    }
-    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
-    Ok(out)
+    hub.db.with(|c| {
+        c.prepare(&format!("{COLUMNS} ORDER BY at, id"))?
+            .query_map([], row)?
+            .collect()
+    })
+}
+
+fn due(hub: &Hub, now: i64) -> Result<Vec<Reminder>> {
+    hub.db.with(|c| {
+        c.prepare(&format!("{COLUMNS} WHERE at <= ?1 ORDER BY at, id"))?
+            .query_map([now], row)?
+            .collect()
+    })
+}
+
+fn remove(hub: &Hub, id: &str) -> Result<bool> {
+    hub.db
+        .with(|c| c.execute("DELETE FROM reminders WHERE id = ?1", [id]))
+        .map(|n| n > 0)
 }
 
 pub fn publish(hub: &Hub, thread: ThreadId) {
@@ -80,10 +92,18 @@ pub fn schedule(hub: &Hub, thread: ThreadId, at: i64, message: &str, now: i64) -
         message: message.to_string(),
         created_at: now,
     };
-    hub.db.kv_set(
-        &key(thread, &reminder.id),
-        &serde_json::to_string(&reminder)?,
-    )?;
+    hub.db.with(|c| {
+        c.execute(
+            "INSERT INTO reminders (id, thread, at, message, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                reminder.id,
+                thread.to_string(),
+                reminder.at,
+                reminder.message,
+                reminder.created_at
+            ],
+        )
+    })?;
     publish(hub, thread);
     Ok(reminder)
 }
@@ -130,34 +150,36 @@ pub fn cancel(hub: &Hub, thread: ThreadId, id: &str) -> Result<bool> {
     if id.is_empty() {
         bail!("id is required");
     }
-    let k = key(thread, id);
-    let existed = hub.db.kv_get(&k)?.is_some();
+    let existed = hub.db.with(|c| {
+        c.execute(
+            "DELETE FROM reminders WHERE thread = ?1 AND id = ?2",
+            params![thread.to_string(), id],
+        )
+    })? > 0;
     if existed {
-        hub.db.kv_delete(&k)?;
         publish(hub, thread);
     }
     Ok(existed)
 }
 
 pub fn clear_thread(hub: &Hub, thread: ThreadId) {
-    let prefix = format!("{PREFIX}{thread}:");
-    let Ok(keys) = hub.db.kv_keys(&prefix) else {
-        return;
-    };
-    if keys.is_empty() {
-        return;
+    match hub.db.with(|c| {
+        c.execute(
+            "DELETE FROM reminders WHERE thread = ?1",
+            [thread.to_string()],
+        )
+    }) {
+        Ok(0) => {}
+        Ok(_) => publish(hub, thread),
+        Err(e) => tracing::warn!(%thread, "couldn't clear the thread's reminders: {e:#}"),
     }
-    for k in keys {
-        let _ = hub.db.kv_delete(&k);
-    }
-    publish(hub, thread);
 }
 
 fn take(hub: &Hub, r: &Reminder) -> Option<Thread> {
     let removed = hub
         .db
         .thread(r.thread)
-        .and_then(|t| hub.db.kv_delete(&key(r.thread, &r.id)).map(|_| t));
+        .and_then(|t| Ok(remove(hub, &r.id)?.then_some(t).flatten()));
     match removed {
         Ok(t) => {
             publish(hub, r.thread);
@@ -171,7 +193,7 @@ fn take(hub: &Hub, r: &Reminder) -> Option<Thread> {
 }
 
 pub async fn fire_due(hub: &HubRef, now: i64) -> Result<usize> {
-    let due: Vec<Reminder> = all(hub)?.into_iter().filter(|r| r.at <= now).collect();
+    let due = due(hub, now)?;
     let mut fired = 0;
     for r in due {
         let Some(t) = take(hub, &r) else {

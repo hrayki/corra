@@ -42,11 +42,10 @@ pub struct RunnerConn {
     pub conn_id: u64,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone)]
 pub struct Delivery {
     pub thread: ThreadId,
     pub input: Vec<InputPart>,
-    #[serde(default)]
     pub settings: Option<AgentSettings>,
     pub at: i64,
 }
@@ -800,47 +799,34 @@ impl Hub {
         self.agent_env_with_keys(agent, self.machine_prefs(machine).use_hub_claude)
     }
 
-    pub fn thread_kv(&self, thread: ThreadId, key: &str) -> Option<String> {
-        self.db
-            .kv_get(&format!("thread:{thread}:{key}"))
-            .ok()
-            .flatten()
-    }
-
-    pub fn set_thread_kv(&self, thread: ThreadId, key: &str, value: &str) {
-        let _ = self.db.kv_set(&format!("thread:{thread}:{key}"), value);
-    }
-
     pub fn note_sent(&self, thread: ThreadId) {
         let at = now_ms();
-        self.set_thread_kv(thread, "sent", &at.to_string());
+        if let Err(e) = self.db.with(|c| {
+            c.execute(
+                "UPDATE threads SET sent_at = ?2 WHERE id = ?1",
+                rusqlite::params![thread.to_string(), at],
+            )
+        }) {
+            tracing::warn!(%thread, "couldn't record when a message was last sent: {e:#}");
+        }
         self.publish(Outbound::All(HubToApp::Sent { thread, at }));
     }
 
     pub fn sent_messages(&self) -> Vec<HubToApp> {
-        self.db
-            .kv_keys("thread:")
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|key| {
-                let thread = key
-                    .strip_prefix("thread:")?
-                    .strip_suffix(":sent")?
-                    .parse()
-                    .ok()?;
-                let at = self.db.kv_get(&key).ok()??.parse().ok()?;
-                Some(HubToApp::Sent { thread, at })
-            })
-            .collect()
-    }
-
-    pub fn take_thread_kv(&self, thread: ThreadId, key: &str) -> Option<String> {
-        let k = format!("thread:{thread}:{key}");
-        let v = self.db.kv_get(&k).ok().flatten();
-        if v.is_some() {
-            let _ = self.db.kv_delete(&k);
-        }
-        v
+        let sent = self.db.with(|c| {
+            c.prepare("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
+                .query_map([], |r| {
+                    Ok(HubToApp::Sent {
+                        thread: crate::db::uuid(r.get(0)?),
+                        at: r.get(1)?,
+                    })
+                })?
+                .collect()
+        });
+        sent.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read when messages were last sent: {e:#}");
+            vec![]
+        })
     }
 
     fn days_setting(&self, key: &str, default: i64) -> Option<i64> {

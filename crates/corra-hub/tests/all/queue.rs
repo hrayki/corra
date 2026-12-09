@@ -109,8 +109,8 @@ async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
     assert_eq!(tried_to_send(&hub, thread).await, 1, "sent mid-turn");
 
     let second = hub.queued(thread)[1].id.clone();
-    assert!(hub.unqueue(thread, &second).is_some());
-    assert!(hub.unqueue(thread, &second).is_none());
+    assert!(hub.unqueue(thread, &second).unwrap().is_some());
+    assert!(hub.unqueue(thread, &second).unwrap().is_none());
 
     turn(&hub, thread, "a", Some(TurnOutcome::Completed));
     assert_eq!(waiting(&hub, thread), ["third"]);

@@ -89,9 +89,11 @@ async fn a_fork_ends_at_the_turn_it_was_made_from() {
 
     let f = hub.fork_thread(t.id, Some("t2".into())).await.unwrap();
     assert_eq!(completed_turn(&hub, f.id).as_deref(), Some("t2"));
-    let fork_of: ForkSource =
-        serde_json::from_str(&hub.thread_kv(f.id, "fork_of").unwrap()).unwrap();
-    assert_eq!(fork_of.at_message.as_deref(), Some("a2"));
+    let fork_of = hub.launch_notes(f.id).unwrap().fork_of.unwrap();
+    assert_eq!(
+        (fork_of.at_message.as_deref(), fork_of.thread),
+        (Some("a2"), Some(t.id))
+    );
 
     let f = hub.fork_thread(t.id, None).await.unwrap();
     assert_eq!(completed_turn(&hub, f.id).as_deref(), Some("t3"));

@@ -127,7 +127,7 @@ CREATE INDEX usage_turns_by_thread ON usage_turns(thread, ts);
 
 const FIRST_VERSION: i64 = 18;
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, upgrade_sessions];
+const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, upgrade_sessions, thread_records];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 pub const NEWER_DATABASE: i32 = 65;
 
@@ -191,9 +191,36 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         }
     }
     if at != found {
+        broken_references(&tx)?;
         tx.pragma_update(None, "user_version", at)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn broken_references(tx: &Transaction) -> Result<()> {
+    let broken: Vec<(String, String)> = tx
+        .prepare("SELECT \"table\", parent FROM pragma_foreign_key_check GROUP BY 1, 2")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some((table, parent)) = broken.first() {
+        bail!("rows of {table} point at {parent} rows that don't exist");
+    }
+    Ok(())
+}
+
+fn rewrite_table(tx: &Transaction, name: &str, sql: &str) -> Result<()> {
+    let version: i64 = tx.pragma_query_value(None, "schema_version", |r| r.get(0))?;
+    tx.pragma_update(None, "writable_schema", true)?;
+    let changed = tx.execute(
+        "UPDATE sqlite_schema SET sql = ?2 WHERE type = 'table' AND name = ?1",
+        params![name, sql],
+    )?;
+    tx.pragma_update(None, "schema_version", version + 1)?;
+    tx.pragma_update(None, "writable_schema", false)?;
+    if changed != 1 {
+        bail!("no table {name} to rewrite");
+    }
     Ok(())
 }
 
@@ -356,6 +383,190 @@ fn upgrade_sessions(tx: &Transaction) -> Result<()> {
 
 fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+}
+
+const THREAD_RECORDS: &str = r#"
+DELETE FROM threads WHERE project NOT IN (SELECT id FROM projects);
+UPDATE threads SET started_by = NULL WHERE started_by NOT IN (SELECT id FROM threads);
+UPDATE threads SET follower = NULL WHERE follower NOT IN (SELECT id FROM threads);
+CREATE TABLE new_threads (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    machine TEXT,
+    session_id TEXT,
+    cwd TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    runner_seq INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    pinned_at INTEGER,
+    settled_at INTEGER,
+    hidden_at INTEGER,
+    started_by TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    follower TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    last_reply_seq INTEGER NOT NULL DEFAULT 0,
+    seen_seq INTEGER NOT NULL DEFAULT 0,
+    sent_at INTEGER,
+    moved_from TEXT,
+    resume_at TEXT,
+    fork_session TEXT,
+    fork_message TEXT,
+    fork_thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    held_finish TEXT,
+    limit_resets_at INTEGER,
+    resume_off INTEGER NOT NULL DEFAULT 0,
+    resumes INTEGER NOT NULL DEFAULT 0,
+    cache_tokens INTEGER,
+    cache_at INTEGER,
+    cache_tried INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO new_threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq,
+    created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, follower, last_reply_seq, seen_seq)
+  SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq,
+    created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, follower, last_reply_seq, seen_seq
+  FROM threads;
+CREATE TEMP TABLE thread_kv AS
+  SELECT substr(key, 8, 36) AS thread, substr(key, 45) AS name, value FROM kv
+  WHERE key LIKE 'thread:%' AND substr(key, 44, 1) = ':';
+UPDATE new_threads SET
+  sent_at = (SELECT CAST(value AS INTEGER) FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'sent'),
+  moved_from = (SELECT value FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'moved_from'),
+  resume_at = (SELECT value FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'resume_at'),
+  resumes = COALESCE((SELECT CAST(value AS INTEGER) FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'continues'), 0),
+  fork_session = (SELECT json_extract(value, '$.session') FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'fork_of'),
+  fork_message = (SELECT json_extract(value, '$.at_message') FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'fork_of'),
+  fork_thread = (SELECT json_extract(value, '$.thread') FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'fork_of'),
+  held_finish = (SELECT value FROM kv WHERE key = 'held_finish:' || new_threads.id),
+  limit_resets_at = (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'continue:' || new_threads.id),
+  resume_off = EXISTS (SELECT 1 FROM kv WHERE key = 'continue_off:' || new_threads.id),
+  cache_tokens = (SELECT json_extract(value, '$.tokens') FROM kv WHERE key = 'cache:' || new_threads.id),
+  cache_at = (SELECT json_extract(value, '$.at') FROM kv WHERE key = 'cache:' || new_threads.id),
+  cache_tried = COALESCE((SELECT json_extract(value, '$.tried') FROM kv WHERE key = 'cache:' || new_threads.id), 0);
+UPDATE new_threads SET fork_thread = NULL WHERE fork_thread NOT IN (SELECT id FROM new_threads);
+UPDATE new_threads SET limit_resets_at = NULL, resume_off = 0 WHERE limit_resets_at IS NULL;
+CREATE TABLE queue (
+    seq INTEGER PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    input TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    UNIQUE (thread, id)
+);
+INSERT INTO queue (thread, id, input, at)
+  SELECT k.thread, json_extract(q.value, '$.id'), json(json_extract(q.value, '$.input')), json_extract(q.value, '$.at')
+  FROM temp.thread_kv k JOIN new_threads t ON t.id = k.thread, json_each(k.value) q
+  WHERE k.name = 'queue'
+  ORDER BY k.thread, q.key;
+CREATE TABLE deliveries (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    input TEXT NOT NULL,
+    settings TEXT,
+    at INTEGER NOT NULL
+);
+CREATE INDEX deliveries_by_thread ON deliveries(thread);
+INSERT INTO deliveries (id, thread, input, settings, at)
+  SELECT substr(key, 10), json_extract(value, '$.thread'), json(json_extract(value, '$.input')),
+    CASE WHEN json_type(value, '$.settings') = 'object' THEN json(json_extract(value, '$.settings')) END,
+    json_extract(value, '$.at')
+  FROM kv WHERE key LIKE 'delivery:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
+CREATE TABLE reminders (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX reminders_by_thread ON reminders(thread, at);
+INSERT INTO reminders (id, thread, at, message, created_at)
+  SELECT json_extract(value, '$.id'), json_extract(value, '$.thread'), json_extract(value, '$.at'),
+    json_extract(value, '$.message'), json_extract(value, '$.created_at')
+  FROM kv WHERE key LIKE 'reminder:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
+CREATE TABLE approvals (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    machine TEXT,
+    turn TEXT NOT NULL,
+    action TEXT NOT NULL,
+    input TEXT NOT NULL,
+    call INTEGER
+);
+CREATE INDEX approvals_by_thread ON approvals(thread);
+INSERT INTO approvals (id, thread, machine, turn, action, input, call)
+  SELECT substr(key, 10), json_extract(value, '$.thread'), json_extract(value, '$.machine'), json_extract(value, '$.turn'),
+    json_extract(value, '$.action'), COALESCE(json(json_extract(value, '$.input')), 'null'), json_extract(value, '$.call')
+  FROM kv WHERE key LIKE 'approval:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
+DELETE FROM kv WHERE key LIKE 'thread:%' OR key LIKE 'held_finish:%' OR key LIKE 'continue:%' OR key LIKE 'continue_off:%'
+  OR key LIKE 'cache:%' OR key LIKE 'delivery:%' OR key LIKE 'reminder:%' OR key LIKE 'approval:%';
+DROP TABLE temp.thread_kv;
+DROP TABLE threads;
+ALTER TABLE new_threads RENAME TO threads;
+CREATE INDEX threads_by_project ON threads(project, updated_at);
+CREATE INDEX threads_by_machine ON threads(machine);
+DELETE FROM swarm_workers WHERE thread NOT IN (SELECT id FROM threads) OR swarm NOT IN (SELECT id FROM swarms WHERE coordinator IN (SELECT id FROM threads));
+DELETE FROM swarms WHERE coordinator NOT IN (SELECT id FROM threads);
+CREATE TABLE new_swarms (
+    id TEXT PRIMARY KEY,
+    coordinator TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    finished_at INTEGER
+);
+INSERT INTO new_swarms SELECT id, coordinator, created_at, finished_at FROM swarms;
+CREATE TABLE new_swarm_workers (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    swarm TEXT NOT NULL REFERENCES swarms(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    branch TEXT,
+    worktree TEXT,
+    batch TEXT NOT NULL,
+    wake TEXT NOT NULL,
+    outcome TEXT,
+    error TEXT,
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (swarm, role)
+);
+INSERT INTO new_swarm_workers
+  SELECT thread, swarm, role, workspace, branch, worktree, batch, wake, outcome, error, summary, created_at
+  FROM swarm_workers ORDER BY rowid;
+DROP TABLE swarm_workers;
+DROP TABLE swarms;
+ALTER TABLE new_swarms RENAME TO swarms;
+ALTER TABLE new_swarm_workers RENAME TO swarm_workers;
+CREATE UNIQUE INDEX one_open_swarm ON swarms(coordinator) WHERE finished_at IS NULL;
+CREATE INDEX swarms_by_coordinator ON swarms(coordinator);
+CREATE INDEX swarm_workers_by_batch ON swarm_workers(batch);
+DELETE FROM events WHERE thread NOT IN (SELECT id FROM threads);
+DELETE FROM thread_files WHERE thread NOT IN (SELECT id FROM threads);
+"#;
+
+const EVENTS_WITH_THREAD: &str = "CREATE TABLE events (
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (thread, seq)
+) WITHOUT ROWID";
+
+const FILES_WITH_THREAD: &str = "CREATE TABLE thread_files (
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (thread, path, part)
+) WITHOUT ROWID";
+
+fn thread_records(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(THREAD_RECORDS)?;
+    rewrite_table(tx, "events", EVENTS_WITH_THREAD)?;
+    rewrite_table(tx, "thread_files", FILES_WITH_THREAD)?;
+    Ok(())
 }
 
 #[cfg(test)]

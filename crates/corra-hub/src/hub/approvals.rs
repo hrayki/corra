@@ -5,27 +5,43 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use corra_proto::runner::{HubMsg, WaitingCall};
 use corra_proto::*;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::Hub;
+use crate::db::{from_json, json, opt_uuid, uuid};
 
 const RESTARTED: &str = "The hub restarted while this waited for a yes, so the request was cancelled. Ask the agent to try again.";
 const DROPPED: &str = "The agent stopped waiting for this when its machine lost the connection to the hub, so the request was cancelled. Ask the agent to try again.";
 const NOT_BACK: &str = "The agent's machine hasn't reconnected since the hub restarted, so this can't go through yet. Try again in a moment.";
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Approval {
     pub thread: ThreadId,
-    #[serde(default)]
     pub machine: Option<MachineId>,
     pub turn: String,
     pub action: String,
-    #[serde(default)]
     pub input: Value,
-    #[serde(default)]
     pub call: Option<u64>,
 }
+
+fn row_approval(r: &rusqlite::Row) -> rusqlite::Result<(String, Approval)> {
+    Ok((
+        r.get(0)?,
+        Approval {
+            thread: uuid(r.get(1)?),
+            machine: opt_uuid(r.get(2)?),
+            turn: r.get(3)?,
+            action: r.get(4)?,
+            input: from_json(5, r.get(5)?)?,
+            call: r.get::<_, Option<i64>>(6)?.map(|c| c as u64),
+        },
+    ))
+}
+
+const APPROVAL_COLUMNS: &str =
+    "SELECT id, thread, machine, turn, action, input, call FROM approvals";
 
 pub struct CallRoute {
     pub machine: MachineId,
@@ -72,35 +88,39 @@ pub enum Waiter {
 
 pub type PushAnswer = watch::Receiver<Option<Result<(), String>>>;
 
-fn record_key(id: &str) -> String {
-    format!("approval:{id}")
-}
-
 impl Hub {
     pub fn approval(&self, id: &str) -> Option<Approval> {
-        self.db
-            .kv_get(&record_key(id))
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str(&v).ok())
+        let found = self.db.with(|c| {
+            c.query_row(
+                &format!("{APPROVAL_COLUMNS} WHERE id = ?1"),
+                [id],
+                row_approval,
+            )
+            .optional()
+        });
+        found
+            .unwrap_or_else(|e| {
+                tracing::warn!(approval = id, "couldn't read an approval: {e:#}");
+                None
+            })
+            .map(|(_, a)| a)
     }
 
     fn approvals(&self) -> Result<Vec<(String, Approval)>> {
-        let prefix = record_key("");
-        Ok(self
-            .db
-            .kv_keys(&prefix)?
-            .into_iter()
-            .filter_map(|k| {
-                let id = k.strip_prefix(&prefix)?.to_string();
-                let a = self.approval(&id)?;
-                Some((id, a))
-            })
-            .collect())
+        self.db.with(|c| {
+            c.prepare(APPROVAL_COLUMNS)?
+                .query_map([], row_approval)?
+                .collect()
+        })
     }
 
     fn forget_approval(&self, id: &str) {
-        let _ = self.db.kv_delete(&record_key(id));
+        if let Err(e) = self
+            .db
+            .with(|c| c.execute("DELETE FROM approvals WHERE id = ?1", [id]))
+        {
+            tracing::warn!(approval = id, "couldn't forget an approval: {e:#}");
+        }
     }
 
     pub fn forget_route(&self, route: &CallRef) {
@@ -158,8 +178,20 @@ impl Hub {
             input,
             call: route.map(|r| r.id),
         };
-        self.db
-            .kv_set(&record_key(id), &serde_json::to_string(&a)?)?;
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO approvals (id, thread, machine, turn, action, input, call) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    a.thread.to_string(),
+                    a.machine.map(|m| m.to_string()),
+                    a.turn,
+                    a.action,
+                    json(&a.input),
+                    a.call.map(|c| c as i64)
+                ],
+            )
+        })?;
         if let Some(r) = route {
             self.routes
                 .lock()

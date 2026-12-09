@@ -4,14 +4,15 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{Hub, Outbound};
+use crate::db::{from_json, json, uuid};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
 const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);
-const HELD_FINISH: &str = "held_finish:";
 
 pub struct LocalThreadSync {
     pub thread: ThreadId,
@@ -267,7 +268,7 @@ impl Hub {
                 outcome: TurnOutcome::Completed,
                 ..
             } => {
-                self.take_thread_kv(thread, "continues");
+                crate::schedule::reset_resumes(&self.db, thread);
                 if let Ok(Some(t)) = self.db.thread(thread) {
                     crate::usage::note_turn_completed(self, t.agent);
                 }
@@ -588,48 +589,83 @@ impl Hub {
     }
 
     fn hold_finish(&self, thread: ThreadId, event: &Event) -> Result<()> {
-        self.db.kv_set(
-            &format!("{HELD_FINISH}{thread}"),
-            &serde_json::to_string(event)?,
-        )
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE threads SET held_finish = ?2 WHERE id = ?1",
+                params![thread.to_string(), json(event)],
+            )
+            .map(|_| ())
+        })
     }
 
     pub fn holds_finish(&self, thread: ThreadId) -> bool {
-        matches!(
-            self.db.kv_get(&format!("{HELD_FINISH}{thread}")),
-            Ok(Some(_))
-        )
+        let held = self.db.with(|c| {
+            c.query_row(
+                "SELECT held_finish IS NOT NULL FROM threads WHERE id = ?1",
+                [thread.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+        });
+        held.unwrap_or_else(|e| {
+            tracing::warn!(%thread, "couldn't check for a held finish: {e:#}");
+            None
+        })
+        .unwrap_or(false)
     }
 
     pub(crate) fn drop_held_finish(&self, thread: ThreadId) {
-        let _ = self.db.kv_delete(&format!("{HELD_FINISH}{thread}"));
+        if let Err(e) = self.db.with(|c| {
+            c.execute(
+                "UPDATE threads SET held_finish = NULL WHERE id = ?1",
+                [thread.to_string()],
+            )
+        }) {
+            tracing::warn!(%thread, "couldn't drop a held finish: {e:#}");
+        }
     }
 
     fn release_finish(&self, thread: ThreadId) {
         if self.working(thread) > 0 {
             return;
         }
-        let Some(event) = self
-            .db
-            .kv_take(&format!("{HELD_FINISH}{thread}"))
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<Event>(&s).ok())
-        else {
-            return;
+        let taken = self.db.write(|tx| {
+            let held: Option<String> = tx
+                .query_row(
+                    "SELECT held_finish FROM threads WHERE id = ?1",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            tx.execute(
+                "UPDATE threads SET held_finish = NULL WHERE id = ?1",
+                [thread.to_string()],
+            )?;
+            held.map(|s| from_json::<Event>(0, s)).transpose()
+        });
+        let event = match taken {
+            Ok(Some(event)) => event,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't take a held finish: {e:#}");
+                return;
+            }
         };
         crate::notify::on_event(self, thread, &event);
         self.tell_follower(thread, &event);
     }
 
     pub fn restore_held_finishes(&self) {
-        let held: Vec<ThreadId> = self
-            .db
-            .kv_keys(HELD_FINISH)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|k| k.strip_prefix(HELD_FINISH)?.parse().ok())
-            .collect();
+        let held = self.db.with(|c| {
+            c.prepare("SELECT id FROM threads WHERE held_finish IS NOT NULL")?
+                .query_map([], |r| Ok(uuid(r.get(0)?)))?
+                .collect::<rusqlite::Result<Vec<ThreadId>>>()
+        });
+        let held = held.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read the held finishes: {e:#}");
+            vec![]
+        });
         if held.is_empty() {
             return;
         }
@@ -680,11 +716,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such thread"))?;
         let m = t.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
         self.send_runner(m, HubMsg::Interrupt { thread })?;
-        let unsent = self.queued(thread);
-        if !unsent.is_empty() {
-            self.set_queued(thread, &[]);
-        }
-        Ok(unsent)
+        self.take_queue(thread)
     }
 
     pub fn respond(

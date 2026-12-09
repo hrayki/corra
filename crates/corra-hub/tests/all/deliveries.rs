@@ -128,8 +128,8 @@ async fn a_message_waiting_for_its_runner_survives_a_hub_restart() {
 async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine) = setup(dir.path());
-    hub.set_thread_kv(thread, "moved_from", "~/old");
-    hub.set_thread_kv(thread, "resume_at", "msg-1");
+    hub.set_moved_from(thread, "~/old").unwrap();
+    hub.set_resume_at(thread, "msg-1").unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.runners.lock().unwrap().insert(
         machine,
@@ -140,25 +140,31 @@ async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
             conn_id: 1,
         },
     );
-    hub.send(thread, text("hello"), None, false).await.unwrap();
-    let first = got(&mut rx).await;
-    let id = match &first {
-        HubMsg::Prompt { spec, delivery, .. } => {
-            assert_eq!(spec.moved_from.as_deref(), Some("~/old"));
-            assert_eq!(spec.resume_at.as_deref(), Some("msg-1"));
-            delivery.clone().expect("delivery id")
-        }
+    let notes = |m: &HubMsg| match m {
+        HubMsg::Prompt { spec, delivery, .. } => (
+            spec.moved_from.clone(),
+            spec.resume_at.clone(),
+            delivery.clone().expect("delivery id"),
+        ),
         other => panic!("expected HubMsg::Prompt, got {other:?}"),
     };
+    hub.send(thread, text("hello"), None, false).await.unwrap();
+    let (moved_from, resume_at, _) = notes(&got(&mut rx).await);
+    assert_eq!(moved_from.as_deref(), Some("~/old"));
+    assert_eq!(resume_at.as_deref(), Some("msg-1"));
+
+    hub.send(thread, text("again"), None, false).await.unwrap();
+    let (moved_from, resume_at, id) = notes(&got(&mut rx).await);
     assert_eq!(
-        hub.thread_kv(thread, "moved_from").as_deref(),
-        Some("~/old")
+        (moved_from.as_deref(), resume_at.as_deref()),
+        (Some("~/old"), Some("msg-1")),
+        "a prompt the runner hasn't taken yet leaves them for the next"
     );
-    assert_eq!(hub.thread_kv(thread, "resume_at").as_deref(), Some("msg-1"));
 
     hub.took(&id);
-    assert!(hub.thread_kv(thread, "moved_from").is_none());
-    assert!(hub.thread_kv(thread, "resume_at").is_none());
+    hub.send(thread, text("third"), None, false).await.unwrap();
+    let (moved_from, resume_at, _) = notes(&got(&mut rx).await);
+    assert_eq!((moved_from, resume_at), (None, None));
 }
 
 #[tokio::test]

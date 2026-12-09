@@ -81,6 +81,10 @@ is a function in `MIGRATIONS` there that moves the stored data forward and stays
 `crates/corra-hub/tests/old/corra-v{N}.db`: make it with `cargo test -p corra-hub --test all make_the_schema_fixture --
 --ignored`, after adding rows for what the new version stores.
 
+What a thread keeps (its events, files, queue, messages on their way, reminders and approvals) references the thread's
+row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the same.
+Migrations run with foreign keys off, and the hub checks every reference before it commits them.
+
 The hub and the Modal helper share `helpers/modal/testdata/contract.json`; a request or reply change updates it and both
 sides together.
 

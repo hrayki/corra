@@ -1,29 +1,35 @@
 use anyhow::Result;
 use corra_proto::*;
+use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
+use crate::db::{Db, uuid};
 use crate::hub::{Hub, HubRef};
 
 pub const CONTINUE: &str = "Your usage limit has reset. Continue where you left off.";
 const AFTER_RESET_MS: i64 = 60 * 1000;
 const MAX_TRIES: u32 = 2;
 
-fn continue_key(thread: ThreadId) -> String {
-    format!("continue:{thread}")
-}
-
-fn off_key(thread: ThreadId) -> String {
-    format!("continue_off:{thread}")
-}
-
 pub fn auto_resume(hub: &Hub) -> bool {
     hub.settings()["auto_resume"].as_bool().unwrap_or(true)
 }
 
+fn set_continue(db: &Db, thread: ThreadId, resets_at: Option<i64>) -> Result<()> {
+    db.with(|c| {
+        c.execute(
+            "UPDATE threads SET limit_resets_at = ?2, resume_off = 0 WHERE id = ?1",
+            params![thread.to_string(), resets_at],
+        )
+        .map(|_| ())
+    })
+}
+
 pub fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
     if resets_at > now_ms() && tries(hub, thread) < MAX_TRIES && auto_resume(hub) {
-        let _ = hub.db.kv_set(&continue_key(thread), &resets_at.to_string());
-        let _ = hub.db.kv_delete(&off_key(thread));
+        if let Err(e) = set_continue(&hub.db, thread, Some(resets_at)) {
+            tracing::warn!(%thread, "couldn't plan to continue after the usage limit: {e:#}");
+            return;
+        }
         hub.set_live_status(
             thread,
             json!({ "continue_at": continue_time(resets_at), "continue_off": false }),
@@ -33,31 +39,49 @@ pub fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
 
 pub fn cancel_continue(hub: &Hub, thread: ThreadId) {
     if planned_continue(hub, thread).is_some() {
-        let _ = hub.db.kv_delete(&continue_key(thread));
-        let _ = hub.db.kv_delete(&off_key(thread));
+        if let Err(e) = set_continue(&hub.db, thread, None) {
+            tracing::warn!(%thread, "couldn't cancel continuing after the usage limit: {e:#}");
+            return;
+        }
         hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }));
     }
 }
 
+fn continue_state(db: &Db, thread: ThreadId) -> Option<(i64, bool)> {
+    let found = db.with(|c| {
+        c.query_row(
+            "SELECT limit_resets_at, resume_off FROM threads WHERE id = ?1 AND limit_resets_at IS NOT NULL",
+            [thread.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+    });
+    found.unwrap_or_else(|e| {
+        tracing::warn!(%thread, "couldn't read the plan to continue: {e:#}");
+        None
+    })
+}
+
 pub fn resume_off(hub: &Hub, thread: ThreadId) -> bool {
-    hub.db.kv_get(&off_key(thread)).ok().flatten().is_some()
+    continue_state(&hub.db, thread).is_some_and(|(_, off)| off)
 }
 
 pub fn set_resume(hub: &Hub, thread: ThreadId, on: bool) -> Result<()> {
-    if planned_continue(hub, thread).is_none() {
+    let changed = hub.db.with(|c| {
+        c.execute(
+            "UPDATE threads SET resume_off = ?2 WHERE id = ?1 AND limit_resets_at IS NOT NULL",
+            params![thread.to_string(), !on],
+        )
+    })?;
+    if changed == 0 {
         anyhow::bail!("This thread isn't waiting for a usage limit to reset.");
-    }
-    if on {
-        hub.db.kv_delete(&off_key(thread))?;
-    } else {
-        hub.db.kv_set(&off_key(thread), "1")?;
     }
     hub.set_live_status(thread, json!({ "continue_off": !on }));
     Ok(())
 }
 
 pub fn planned_continue(hub: &Hub, thread: ThreadId) -> Option<i64> {
-    hub.db.kv_get(&continue_key(thread)).ok()??.parse().ok()
+    continue_state(&hub.db, thread).map(|(at, _)| at)
 }
 
 pub fn continue_time(resets_at: i64) -> i64 {
@@ -65,20 +89,46 @@ pub fn continue_time(resets_at: i64) -> i64 {
 }
 
 fn tries(hub: &Hub, thread: ThreadId) -> u32 {
-    hub.thread_kv(thread, "continues")
-        .and_then(|s| s.parse().ok())
+    let found = hub.db.with(|c| {
+        c.query_row(
+            "SELECT resumes FROM threads WHERE id = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+    });
+    found
+        .unwrap_or_else(|e| {
+            tracing::warn!(%thread, "couldn't read how often the thread continued: {e:#}");
+            None
+        })
         .unwrap_or(0)
+}
+
+fn set_tries(db: &Db, thread: ThreadId, n: u32) -> Result<()> {
+    db.with(|c| {
+        c.execute(
+            "UPDATE threads SET resumes = ?2 WHERE id = ?1",
+            params![thread.to_string(), n],
+        )
+        .map(|_| ())
+    })
+}
+
+pub fn reset_resumes(db: &Db, thread: ThreadId) {
+    if let Err(e) = set_tries(db, thread, 0) {
+        tracing::warn!(%thread, "couldn't reset how often the thread continued: {e:#}");
+    }
 }
 
 pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
     let on = auto_resume(hub);
-    for key in hub.db.kv_keys("continue:")? {
-        let Some(thread) = key
-            .strip_prefix("continue:")
-            .and_then(|id| id.parse::<ThreadId>().ok())
-        else {
-            continue;
-        };
+    let planned: Vec<ThreadId> = hub.db.with(|c| {
+        c.prepare("SELECT id FROM threads WHERE limit_resets_at IS NOT NULL")?
+            .query_map([], |r| Ok(uuid(r.get(0)?)))?
+            .collect()
+    })?;
+    for thread in planned {
         let Some(at) = planned_continue(hub, thread) else {
             continue;
         };
@@ -100,8 +150,7 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         if t.hidden_at.is_some() || t.status == ThreadStatus::Waiting || hub.busy(thread) {
             continue;
         }
-        let n = tries(hub, thread) + 1;
-        hub.set_thread_kv(thread, "continues", &n.to_string());
+        set_tries(&hub.db, thread, tries(hub, thread) + 1)?;
         tracing::info!(%thread, "the usage limit reset, so the thread continues");
         hub.send(
             thread,
@@ -197,25 +246,45 @@ pub fn cache_ttl(hub: &Hub) -> i64 {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CacheUse {
     pub tokens: u64,
     pub at: i64,
-    #[serde(default)]
     pub tried: bool,
 }
 
-fn cache_key(thread: ThreadId) -> String {
-    format!("cache:{thread}")
+fn row_cache_use(r: &rusqlite::Row) -> rusqlite::Result<CacheUse> {
+    Ok(CacheUse {
+        tokens: r.get::<_, i64>(0)? as u64,
+        at: r.get(1)?,
+        tried: r.get(2)?,
+    })
 }
 
 pub fn cache_use(hub: &Hub, thread: ThreadId) -> Option<CacheUse> {
-    serde_json::from_str(&hub.db.kv_get(&cache_key(thread)).ok()??).ok()
+    let found = hub.db.with(|c| {
+        c.query_row(
+            "SELECT cache_tokens, cache_at, cache_tried FROM threads WHERE id = ?1 AND cache_tokens IS NOT NULL",
+            [thread.to_string()],
+            row_cache_use,
+        )
+        .optional()
+    });
+    found.unwrap_or_else(|e| {
+        tracing::warn!(%thread, "couldn't read the thread's cache use: {e:#}");
+        None
+    })
 }
 
 fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
-    if let Ok(s) = serde_json::to_string(&c) {
-        let _ = hub.db.kv_set(&cache_key(thread), &s);
+    let saved = hub.db.with(|conn| {
+        conn.execute(
+            "UPDATE threads SET cache_tokens = ?2, cache_at = ?3, cache_tried = ?4 WHERE id = ?1",
+            params![thread.to_string(), c.tokens as i64, c.at, c.tried],
+        )
+    });
+    if let Err(e) = saved {
+        tracing::warn!(%thread, "couldn't record the thread's cache use: {e:#}");
     }
 }
 
@@ -268,21 +337,18 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
     if crate::usage::blocked(hub, AgentKind::Claude, now) {
         return Ok(());
     }
-    for key in hub.db.kv_keys("cache:")? {
-        let Some(thread) = key
-            .strip_prefix("cache:")
-            .and_then(|id| id.parse::<ThreadId>().ok())
-        else {
-            continue;
-        };
-        let Some(mut c) = cache_use(hub, thread) else {
-            continue;
-        };
+    let cached: Vec<(ThreadId, CacheUse)> = hub.db.with(|c| {
+        c.prepare(
+            "SELECT cache_tokens, cache_at, cache_tried, id FROM threads WHERE cache_tokens IS NOT NULL",
+        )?
+        .query_map([], |r| Ok((uuid(r.get(3)?), row_cache_use(r)?)))?
+        .collect()
+    })?;
+    for (thread, mut c) in cached {
         if c.tried || c.tokens < over || now < c.at + ttl - lead || now > c.at + ttl - min_left {
             continue;
         }
         let Some(t) = hub.db.thread(thread)? else {
-            let _ = hub.db.kv_delete(&key);
             continue;
         };
         if t.hidden_at.is_some()

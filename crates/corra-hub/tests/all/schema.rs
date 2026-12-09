@@ -322,6 +322,23 @@ fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
     }
 }
 
+async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
+    hub.enqueue(
+        lead.id,
+        vec![InputPart::Text {
+            text: "after this".into(),
+        }],
+        Some("queued-fixture".into()),
+    )
+    .unwrap();
+    hub.note_sent(lead.id);
+    hub.set_moved_from(worker.id, "~/old").unwrap();
+    hub.set_resume_at(worker.id, "msg-fixture").unwrap();
+    hub.fork_thread(lead.id, None).await.unwrap();
+    corra_hub::schedule::plan_continue(hub, lead.id, 4_102_444_800_000);
+    corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000);
+}
+
 #[tokio::test]
 #[ignore]
 async fn make_the_schema_fixture() {
@@ -354,6 +371,7 @@ async fn make_the_schema_fixture() {
         4_102_444_800_000,
     )
     .unwrap();
+    fixture_thread_records(&hub, &lead, &worker).await;
 
     let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
     if out.exists() {
@@ -489,7 +507,8 @@ fn shape(path: &Path) -> Vec<String> {
     let mut out = vec![];
     for (kind, name, table) in objects {
         let detail: Vec<String> = if kind == "table" {
-            c.prepare(&format!("PRAGMA table_xinfo(\"{name}\")"))
+            let columns = c
+                .prepare(&format!("PRAGMA table_xinfo(\"{name}\")"))
                 .unwrap()
                 .query_map([], |r| {
                     Ok(format!(
@@ -502,8 +521,24 @@ fn shape(path: &Path) -> Vec<String> {
                     ))
                 })
                 .unwrap()
-                .collect::<Result<_, _>>()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let references = c
+                .prepare(&format!("PRAGMA foreign_key_list(\"{name}\")"))
                 .unwrap()
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{} -> {}({:?}) on delete {}",
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(6)?
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            columns.into_iter().chain(references).collect()
         } else {
             let unique: i64 = c
                 .query_row(
@@ -529,12 +564,14 @@ fn shape(path: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_new_database_starts_with_the_tables_a_v18_hub_made() {
+async fn a_new_database_ends_with_the_tables_an_old_one_migrates_to() {
     let dir = tempfile::tempdir().unwrap();
     let fresh = dir.path().join("corra.db");
     drop(Db::open(&fresh).unwrap());
     let made = fixture_of("corra-v18.db");
-    assert_eq!(shape(&fresh), shape(&made.path().join("corra.db")));
+    let old = made.path().join("corra.db");
+    drop(Db::open(&old).unwrap());
+    assert_eq!(shape(&fresh), shape(&old));
 }
 
 #[tokio::test]
@@ -754,4 +791,126 @@ async fn sign_ins_stored_before_their_method_keep_their_names() {
             want("pair", "iPhone", Some("phone")),
         ]
     );
+}
+
+fn put_thread_records_in_kv(path: &Path) -> (ThreadId, ThreadId, ThreadId) {
+    let gone = new_id();
+    let c = rusqlite::Connection::open(path).unwrap();
+    let id = |title: &str| -> ThreadId {
+        c.query_row("SELECT id FROM threads WHERE title = ?1", [title], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+        .parse()
+        .unwrap()
+    };
+    let (lead, worker, done) = (
+        id("lead the fixture work"),
+        id("build the fixture"),
+        id("an old settled thread"),
+    );
+    let finished = json!({ "kind": "turn_completed", "turn": "w1", "outcome": "completed" });
+    let queue = json!([
+        { "id": "q1", "input": [{ "type": "text", "text": "first" }], "at": 1 },
+        { "id": "q2", "input": [{ "type": "text", "text": "second" }], "at": 2 },
+    ]);
+    let rows = [
+        (format!("thread:{lead}:sent"), "1764000002000".to_string()),
+        (format!("thread:{lead}:moved_from"), "~/old".into()),
+        (format!("thread:{lead}:resume_at"), "msg-7".into()),
+        (
+            format!("thread:{lead}:fork_of"),
+            json!({ "session": "s-src", "at_message": "m-3", "thread": done }).to_string(),
+        ),
+        (format!("thread:{lead}:continues"), "1".into()),
+        (format!("thread:{lead}:queue"), queue.to_string()),
+        (format!("thread:{lead}:spec"), "{}".into()),
+        (format!("continue:{lead}"), "4102444800000".into()),
+        (format!("continue_off:{lead}"), "1".into()),
+        (
+            format!("cache:{lead}"),
+            json!({ "tokens": 150_000, "at": 1_764_000_003_000_i64 }).to_string(),
+        ),
+        (format!("held_finish:{worker}"), finished.to_string()),
+        (
+            "delivery:d1".into(),
+            json!({ "thread": lead, "input": [{ "type": "text", "text": "hi" }], "at": 5 })
+                .to_string(),
+        ),
+        (
+            "delivery:d2".into(),
+            json!({ "thread": gone, "input": [], "at": 6 }).to_string(),
+        ),
+        (format!("thread:{gone}:queue"), queue.to_string()),
+        (
+            format!("cache:{gone}"),
+            json!({ "tokens": 1, "at": 1 }).to_string(),
+        ),
+        (
+            "approval:a-old".into(),
+            json!({ "thread": lead, "turn": "t1", "action": "git.push" }).to_string(),
+        ),
+    ];
+    for (key, value) in rows {
+        c.execute(
+            "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+    (lead, worker, done)
+}
+
+#[tokio::test]
+async fn thread_records_kept_beside_their_threads_move_into_them() {
+    let dir = fixture_of("corra-v20.db");
+    let path = dir.path().join("corra.db");
+    let (lead, worker, done) = put_thread_records_in_kv(&path);
+    drop(Db::open(&path).unwrap());
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let approval: (String, String) = c
+        .query_row(
+            "SELECT action, input FROM approvals WHERE id = 'a-old'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(approval, ("git.push".to_string(), "null".to_string()));
+    let left: i64 = c
+        .query_row("SELECT COUNT(*) FROM queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 2);
+
+    let hub = open(dir.path()).unwrap();
+    let queued: Vec<String> = hub.queued(lead).into_iter().map(|q| q.id).collect();
+    assert_eq!(queued, ["q1", "q2"]);
+    let deliveries: Vec<(String, ThreadId)> = hub
+        .deliveries()
+        .into_iter()
+        .map(|(id, d)| (id, d.thread))
+        .collect();
+    assert_eq!(deliveries, [("d1".to_string(), lead)]);
+    assert!(hub.sent_messages().iter().any(|m| matches!(
+        m,
+        corra_proto::app::HubToApp::Sent { thread, at } if *thread == lead && *at == 1_764_000_002_000
+    )));
+    let notes = hub.launch_notes(lead).unwrap();
+    assert_eq!(notes.moved_from.as_deref(), Some("~/old"));
+    assert_eq!(notes.resume_at.as_deref(), Some("msg-7"));
+    assert_eq!(
+        notes.fork_of,
+        Some(ForkSource {
+            session: "s-src".into(),
+            at_message: Some("m-3".into()),
+            thread: Some(done),
+        })
+    );
+    assert_eq!(
+        corra_hub::schedule::planned_continue(&hub, lead),
+        Some(4_102_444_800_000)
+    );
+    assert!(corra_hub::schedule::resume_off(&hub, lead));
+    let cache = corra_hub::schedule::cache_use(&hub, lead).unwrap();
+    assert_eq!((cache.tokens, cache.tried), (150_000, false));
+    assert!(hub.holds_finish(worker));
 }
