@@ -134,7 +134,7 @@ impl Runner {
             ephemeral: false,
             expires_at: None,
             use_hub_claude: false,
-            apply_kit: false,
+            apply_agent_settings: false,
         }
     }
 
@@ -286,6 +286,7 @@ impl Runner {
             AppCall::ForkThread { .. } | AppCall::RewindThread { .. } | AppCall::DbStats => None,
             AppCall::HubVersion { .. } | AppCall::SwitchHub { .. } | AppCall::Sessions => None,
             AppCall::RevokeSession { .. } | AppCall::SetSettings { .. } => None,
+            AppCall::SetSkill { .. } | AppCall::DeleteSkill { .. } => None,
             AppCall::SetPick { .. } | AppCall::RefreshUsage { .. } => None,
             AppCall::UsageStats { .. } | AppCall::Unqueue { .. } | AppCall::MarkSeen { .. } => None,
             AppCall::MarkUnread { .. } | AppCall::SetResume { .. } => None,
@@ -489,6 +490,7 @@ impl Runner {
             fork_of: None,
             resume_at: None,
             context: None,
+            shared: None,
         };
         self.start(spec, Some(input), tx);
         client.answer(Ok(thread));

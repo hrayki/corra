@@ -36,3 +36,19 @@ pub fn mise_tools(project: &str) -> PathBuf {
         .join(".config/mise/conf.d")
         .join(format!("corra-{project}.toml"))
 }
+
+pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
+    home().join(".corra/uploads").join(thread.to_string())
+}
+
+pub fn corra_dir() -> PathBuf {
+    home().join(".corra")
+}
+
+pub fn shared_folder() -> PathBuf {
+    corra_dir().join("agents")
+}
+
+pub fn shared_skills() -> PathBuf {
+    shared_folder().join(".claude/skills")
+}

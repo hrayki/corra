@@ -2,13 +2,20 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
-use corra_proto::app::{HubSettings, SettingChange};
+use corra_proto::app::{HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub use crate::schema::{NewerDatabase, SCHEMA_VERSION, is_newer_database, schema_of};
 use crate::swarm::wake::{Member, Outcome, Step, Wake};
 use crate::swarm::{Stepped, Worker};
+
+pub struct StoredSkillFile {
+    pub skill: String,
+    pub path: String,
+    pub executable: bool,
+    pub data: Vec<u8>,
+}
 
 #[derive(Clone)]
 pub struct Db {
@@ -17,8 +24,9 @@ pub struct Db {
 }
 
 fn read_settings(c: &Connection) -> Result<HubSettings> {
+    let skills = skill_list(c)?;
     Ok(c.query_row(
-        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed FROM settings WHERE id = 1",
+        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed, agent_rules, git_name, git_email, agent_memory, ai_attribution, agent_telemetry FROM settings WHERE id = 1",
         [],
         |r| {
             Ok(HubSettings {
@@ -33,9 +41,32 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
                     done: r.get(7)?,
                     failed: r.get(8)?,
                 },
+                agents: SharedAgentSettings {
+                    rules: r.get(9)?,
+                    skills,
+                    git_name: r.get(10)?,
+                    git_email: r.get(11)?,
+                    memory: r.get(12)?,
+                    attribution: r.get(13)?,
+                    telemetry: r.get(14)?,
+                },
             })
         },
     )?)
+}
+
+fn skill_list(c: &Connection) -> rusqlite::Result<Vec<SkillInfo>> {
+    c.prepare(
+        "SELECT skill, COUNT(*), SUM(length(data)) FROM skill_files GROUP BY skill ORDER BY skill",
+    )?
+    .query_map([], |r| {
+        Ok(SkillInfo {
+            name: r.get(0)?,
+            files: r.get(1)?,
+            bytes: r.get::<_, i64>(2)? as u64,
+        })
+    })?
+    .collect()
 }
 
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> String {
@@ -184,7 +215,7 @@ impl Db {
         let mut next = self.settings();
         next.change(change).map_err(anyhow::Error::msg)?;
         conn.execute(
-            "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9 WHERE id = 1",
+            "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15 WHERE id = 1",
             params![
                 next.retention_days,
                 next.auto_settle_days,
@@ -194,11 +225,53 @@ impl Db {
                 crate::schema::compact_window_column(next.auto_compact_window),
                 next.notify.needs,
                 next.notify.done,
-                next.notify.failed
+                next.notify.failed,
+                next.agents.rules,
+                next.agents.git_name,
+                next.agents.git_email,
+                next.agents.memory,
+                next.agents.attribution,
+                next.agents.telemetry
             ],
         )?;
         *self.settings.write().unwrap() = next.clone();
         Ok(next)
+    }
+
+    pub fn set_skill(&self, name: &str, files: &[(String, bool, Vec<u8>)]) -> Result<HubSettings> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM skill_files WHERE skill = ?1", [name])?;
+        for (path, executable, data) in files {
+            tx.execute(
+                "INSERT INTO skill_files (skill, path, executable, data) VALUES (?1, ?2, ?3, ?4)",
+                params![name, path, executable, data],
+            )?;
+        }
+        let skills = skill_list(&tx)?;
+        tx.commit()?;
+        let mut settings = self.settings.write().unwrap();
+        settings.agents.skills = skills;
+        Ok(settings.clone())
+    }
+
+    pub fn delete_skill(&self, name: &str) -> Result<HubSettings> {
+        self.set_skill(name, &[])
+    }
+
+    pub fn skill_files(&self) -> Result<Vec<StoredSkillFile>> {
+        self.with(|c| {
+            c.prepare("SELECT skill, path, executable, data FROM skill_files ORDER BY skill, path")?
+                .query_map([], |r| {
+                    Ok(StoredSkillFile {
+                        skill: r.get(0)?,
+                        path: r.get(1)?,
+                        executable: r.get(2)?,
+                        data: r.get(3)?,
+                    })
+                })?
+                .collect()
+        })
     }
 
     pub fn size_bytes(&self) -> Result<i64> {
@@ -392,7 +465,7 @@ impl Db {
     pub fn machines(&self) -> Result<Vec<Machine>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_kit FROM machines WHERE status != 'destroyed' ORDER BY created_at",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_agent_settings FROM machines WHERE status != 'destroyed' ORDER BY created_at",
             )?;
             st.query_map([], row_machine)?.collect()
         })
@@ -401,7 +474,7 @@ impl Db {
     pub fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_kit FROM machines WHERE id = ?1",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_agent_settings FROM machines WHERE id = ?1",
                 [id.to_string()],
                 row_machine,
             )
@@ -638,12 +711,12 @@ impl Db {
         &self,
         id: MachineId,
         use_hub_claude: bool,
-        apply_kit: bool,
+        apply_agent_settings: bool,
     ) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE machines SET use_hub_claude = ?2, apply_kit = ?3 WHERE id = ?1",
-                params![id.to_string(), use_hub_claude, apply_kit],
+                "UPDATE machines SET use_hub_claude = ?2, apply_agent_settings = ?3 WHERE id = ?1",
+                params![id.to_string(), use_hub_claude, apply_agent_settings],
             )
             .map(|_| ())
         })
@@ -1465,7 +1538,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         ephemeral: r.get(10)?,
         expires_at: r.get(11)?,
         use_hub_claude: r.get(12)?,
-        apply_kit: r.get(13)?,
+        apply_agent_settings: r.get(13)?,
     })
 }
 

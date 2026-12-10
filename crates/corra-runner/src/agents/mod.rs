@@ -53,6 +53,10 @@ pub trait Harness: Sync {
 
     fn install_dirs(&self, places: &Places) -> Vec<PathBuf>;
 
+    fn skills_folder(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
         let name = self.kind().name();
         Box::pin(async move { bail!("{name} doesn't report its usage to corra") })
@@ -78,6 +82,30 @@ pub fn found() -> Found {
         }
     }
     Found::new(bins, pinned)
+}
+
+pub fn skill_folders() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for dir in HARNESSES.into_iter().filter_map(|h| h.skills_folder()) {
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+pub fn shared_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
+    let Some(s) = &ctx.spec.shared else { return };
+    for (vars, value) in [
+        (["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"], &s.git_name),
+        (["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"], &s.git_email),
+    ] {
+        if !value.is_empty() {
+            for v in vars {
+                cmd.env(v, value);
+            }
+        }
+    }
 }
 
 pub fn harness(kind: AgentKind) -> &'static dyn Harness {
@@ -171,6 +199,16 @@ pub fn runtime_context(ctx: &SessionCtx) -> String {
         out.push_str("\n\n");
         out.push_str(given.trim_end());
     }
+    if let Some(rules) = ctx
+        .spec
+        .shared
+        .as_ref()
+        .map(|s| s.rules.trim())
+        .filter(|r| !r.is_empty())
+    {
+        out.push_str("\n\n");
+        out.push_str(rules);
+    }
     out
 }
 
@@ -185,7 +223,7 @@ pub async fn inline_images(input: Vec<InputPart>, uploads: &std::path::Path) -> 
                 size,
                 media_type: Some(media_type),
             } if media_type.starts_with("image/") => {
-                let file = crate::files::expand(&path);
+                let file = crate::paths::expand(&path);
                 match tokio::fs::read(&file).await {
                     Ok(bytes) => {
                         remove_upload(&file, uploads).await;
@@ -229,7 +267,7 @@ async fn remove_upload(file: &std::path::Path, uploads: &std::path::Path) {
 fn inline_sends(ctx: &mut SessionCtx) {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut upstream = std::mem::replace(&mut ctx.cmds, rx);
-    let uploads = crate::files::upload_dir(ctx.spec.thread);
+    let uploads = crate::paths::upload_dir(ctx.spec.thread);
     tokio::spawn(async move {
         while let Some(cmd) = upstream.recv().await {
             let cmd = match cmd {
@@ -251,7 +289,7 @@ pub fn spawn(mut ctx: SessionCtx) {
         inline_sends(&mut ctx);
         if let Some(input) = ctx.initial.take() {
             ctx.initial =
-                Some(inline_images(input, &crate::files::upload_dir(ctx.spec.thread)).await);
+                Some(inline_images(input, &crate::paths::upload_dir(ctx.spec.thread)).await);
         }
         for p in crate::git::ensure_repos_with_proxy(
             &ctx.cwd,

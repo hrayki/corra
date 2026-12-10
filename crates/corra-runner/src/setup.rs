@@ -71,6 +71,22 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
         line(&mut log, &format!("{e:#}"));
     }
     write_note(&root, setup, &mut applied, &mut log);
+    let mut skills_log = vec![];
+    let skills = crate::skills::apply(
+        setup.skills.as_deref(),
+        &crate::agents::skill_folders(),
+        &mut skills_log,
+    );
+    for l in skills_log {
+        line(&mut log, &l);
+    }
+    if let Err(e) = skills {
+        ok = false;
+        line(
+            &mut log,
+            &format!("The shared skills didn't install: {e:#}"),
+        );
+    }
     if let Some(dir) = state_file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -530,6 +546,7 @@ mod tests {
             packages: vec![],
             script: String::new(),
             env: vec![],
+            skills: None,
         }
     }
 

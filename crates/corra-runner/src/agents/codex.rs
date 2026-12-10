@@ -24,6 +24,10 @@ impl Harness for Codex {
         installed()
     }
 
+    fn skills_folder(&self) -> Option<PathBuf> {
+        Some(crate::paths::home().join(".agents/skills"))
+    }
+
     fn session_base(&self, _cwd: &Path) -> PathBuf {
         store_dir()
     }
@@ -75,6 +79,26 @@ impl AcpAgent for Codex {
         cmd.env("NO_BROWSER", "1");
     }
 
+    fn env(&self, cmd: &mut Command, ctx: &SessionCtx) {
+        let Some(s) = &ctx.spec.shared else { return };
+        let existing = ctx
+            .spec
+            .agent_env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == CONFIG)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(CONFIG).ok());
+        match with_shared(existing.as_deref(), s) {
+            Some(config) => {
+                cmd.env(CONFIG, config);
+            }
+            None => tracing::warn!(
+                "{CONFIG} isn't a JSON object, so Codex runs without the shared agent settings"
+            ),
+        }
+    }
+
     fn bypass_mode(&self) -> Option<&'static str> {
         Some("agent-full-access")
     }
@@ -93,6 +117,30 @@ impl AcpAgent for Codex {
     fn sign_in_refused(&self) -> String {
         REFUSED.into()
     }
+}
+
+const CONFIG: &str = "CODEX_CONFIG";
+
+fn with_shared(existing: Option<&str>, s: &corra_proto::SharedSession) -> Option<String> {
+    let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        None => serde_json::json!({}),
+        Some(e) => serde_json::from_str::<serde_json::Value>(e)
+            .ok()
+            .filter(serde_json::Value::is_object)?,
+    };
+    let mut set = |table: &str, key: &str, value: serde_json::Value| {
+        if !config[table].is_object() {
+            config[table] = serde_json::json!({});
+        }
+        config[table][key] = value;
+    };
+    set("features", "memories", s.memory.into());
+    if !s.telemetry {
+        set("analytics", "enabled", false.into());
+        set("feedback", "enabled", false.into());
+        set("otel", "metrics_exporter", "none".into());
+    }
+    Some(config.to_string())
 }
 
 pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex's ACP server yourself with `npm install -g @agentclientprotocol/codex-acp`.";
@@ -142,7 +190,7 @@ fn given(ctx: &SessionCtx, names: &[&str]) -> bool {
 fn store_dir() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::files::home().join(".codex"))
+        .unwrap_or_else(|| crate::paths::home().join(".codex"))
 }
 
 fn session_files(session: &str) -> Vec<PathBuf> {
@@ -271,4 +319,39 @@ async fn put(places: &Places, version: &str) -> Result<String> {
     keep.extend(before);
     prune_dirs(&root, &keep);
     Ok(reported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn the_shared_settings_join_any_codex_config_already_given() {
+        let off = corra_proto::SharedSession::default();
+        let theirs =
+            r#"{"model":"gpt-5.5","features":{"web_search":true},"otel":{"exporter":"none"}}"#;
+        let merged: Value =
+            serde_json::from_str(&with_shared(Some(theirs), &off).unwrap()).unwrap();
+        assert_eq!(merged["model"], "gpt-5.5");
+        assert_eq!(
+            merged["features"],
+            json!({ "web_search": true, "memories": false })
+        );
+        assert_eq!(merged["analytics"]["enabled"], false);
+        assert_eq!(merged["feedback"]["enabled"], false);
+        assert_eq!(
+            merged["otel"],
+            json!({ "exporter": "none", "metrics_exporter": "none" })
+        );
+
+        let on = corra_proto::SharedSession {
+            memory: true,
+            telemetry: true,
+            ..off
+        };
+        let mine: Value = serde_json::from_str(&with_shared(None, &on).unwrap()).unwrap();
+        assert_eq!(mine, json!({ "features": { "memories": true } }));
+        assert_eq!(with_shared(Some("[1]"), &on), None);
+    }
 }

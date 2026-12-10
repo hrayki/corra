@@ -181,6 +181,7 @@ fn launch(
             resume_at: None,
             fork_of: None,
             context: None,
+            shared: None,
         },
         cwd: "/tmp".into(),
         extra_dirs: vec![],

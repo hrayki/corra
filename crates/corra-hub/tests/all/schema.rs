@@ -373,7 +373,7 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
         laptop.id,
         corra_hub::hub::MachinePrefs {
             use_hub_claude: true,
-            apply_kit: false,
+            apply_agent_settings: false,
         },
     )
     .unwrap();
@@ -1151,7 +1151,7 @@ async fn machine_and_project_records_move_into_their_rows() {
 
     let hub = migrate(dir.path());
     let m = hub.db().machine(laptop).unwrap().unwrap();
-    assert_eq!((m.use_hub_claude, m.apply_kit), (true, false));
+    assert_eq!((m.use_hub_claude, m.apply_agent_settings), (true, false));
     let fresh = hub.ephemeral_info(sleeper).unwrap();
     assert_eq!((fresh.thread, fresh.expires_at), (lead, 4_102_444_800_000));
     let since = hub.db().machine_since(sleeper).unwrap();
@@ -1239,6 +1239,7 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
                 done: true,
                 failed: true,
             },
+            agents: corra_proto::app::SharedAgentSettings::default(),
         }
     );
     assert_eq!(

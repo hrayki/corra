@@ -2,21 +2,24 @@ import { For, Match, Show, Switch, createEffect, createMemo, type JSX } from 'so
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import KeyRound from 'lucide-solid/icons/key-round'
+import Bot from 'lucide-solid/icons/bot'
 import Cpu from 'lucide-solid/icons/cpu'
 import Server from 'lucide-solid/icons/server'
 import { state } from '../lib/state'
 import { replaceRoute, route } from '../lib/nav'
 import { GeneralPage } from './settings/GeneralPage'
 import { KeysPage } from './settings/KeysPage'
+import { AgentsPage } from './settings/AgentsPage'
 import { MachinesPage } from './settings/MachinesPage'
 import { HubPage } from './settings/HubPage'
 import { href } from '../lib/route'
 import { prefs } from '../lib/prefs'
 
-type PageKey = 'general' | 'keys' | 'machines' | 'hub'
+type PageKey = 'general' | 'agents' | 'keys' | 'machines' | 'hub'
 
 const PAGES: Record<string, PageKey> = {
   general: 'general',
+  agents: 'agents',
   keys: 'keys',
   machines: 'machines',
   hub: 'hub',
@@ -27,6 +30,7 @@ export function Settings() {
   const pages = createMemo(() => {
     const all: { key: PageKey; label: string; icon: (p: { size: number }) => JSX.Element; show: boolean; dot?: boolean }[] = [
       { key: 'general', label: 'General', icon: SlidersHorizontal, show: true },
+      { key: 'agents', label: 'Agents', icon: Bot, show: hubUp() },
       { key: 'keys', label: 'Keys', icon: KeyRound, show: hubUp() },
       { key: 'machines', label: 'Machines', icon: Cpu, show: true },
       { key: 'hub', label: 'Hub', icon: Server, show: hubUp(), dot: !!state.hubUpdate?.version },
@@ -111,6 +115,9 @@ export function Settings() {
           <Switch>
             <Match when={on() === 'general'}>
               <GeneralPage />
+            </Match>
+            <Match when={on() === 'agents'}>
+              <AgentsPage />
             </Match>
             <Match when={on() === 'keys'}>
               <KeysPage />

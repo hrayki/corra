@@ -7,7 +7,7 @@ use corra_proto::reply::{
 use corra_proto::runner::RunnerRequest;
 use serde_json::{Value, json};
 
-pub use crate::paths::{expand, home};
+pub use crate::paths::{expand, home, upload_dir};
 
 pub async fn handle(
     req: RunnerRequest,
@@ -356,10 +356,6 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
         });
     }
     Ok(json!({ "ok": true }))
-}
-
-pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
-    home().join(".corra/uploads").join(thread.to_string())
 }
 
 pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {

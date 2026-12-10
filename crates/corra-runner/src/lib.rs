@@ -10,6 +10,7 @@ pub mod reaper;
 pub mod secrets;
 pub mod service;
 pub mod setup;
+mod skills;
 #[cfg(unix)]
 pub mod sprite;
 pub mod sync;

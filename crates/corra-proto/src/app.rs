@@ -138,7 +138,7 @@ pub enum AppCall {
         use_hub_claude: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
-        apply_kit: Option<bool>,
+        apply_agent_settings: Option<bool>,
     },
     CreatePairingCode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +179,13 @@ pub enum AppCall {
     GetSettings,
     SetSettings {
         settings: SettingChange,
+    },
+    SetSkill {
+        name: String,
+        files: Vec<SkillFile>,
+    },
+    DeleteSkill {
+        name: String,
     },
     SetPick {
         agent: AgentKind,
@@ -439,6 +446,39 @@ pub struct HubSettings {
     pub compact_over: u64,
     pub auto_compact_window: AutoCompact,
     pub notify: NotifyKinds,
+    pub agents: SharedAgentSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SharedAgentSettings {
+    pub rules: String,
+    pub skills: Vec<SkillInfo>,
+    pub git_name: String,
+    pub git_email: String,
+    pub memory: bool,
+    pub attribution: bool,
+    pub telemetry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillInfo {
+    pub name: String,
+    pub files: u32,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillFile {
+    pub path: String,
+    pub data: String,
+    #[serde(default)]
+    pub executable: bool,
 }
 
 impl Default for HubSettings {
@@ -455,6 +495,7 @@ impl Default for HubSettings {
                 done: true,
                 failed: true,
             },
+            agents: SharedAgentSettings::default(),
         }
     }
 }
@@ -490,6 +531,11 @@ pub enum SettingChange {
     CompactOver(u64),
     AutoCompactWindow(AutoCompact),
     Notify(NotifyKinds),
+    AgentRules(String),
+    GitIdentity { name: String, email: String },
+    AgentMemory(bool),
+    AiAttribution(bool),
+    AgentTelemetry(bool),
 }
 
 pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
@@ -516,6 +562,18 @@ impl HubSettings {
             }
             SettingChange::AutoCompactWindow(w) => self.auto_compact_window = w,
             SettingChange::Notify(kinds) => self.notify = kinds,
+            SettingChange::AgentRules(r) => self.agents.rules = r,
+            SettingChange::GitIdentity { name, email } => {
+                let (name, email) = (name.trim(), email.trim());
+                if name.contains(['<', '>', '\n']) || email.contains(['<', '>', '\n', ' ']) {
+                    return Err("a git name or email can't hold <, > or a line break".into());
+                }
+                self.agents.git_name = name.into();
+                self.agents.git_email = email.into();
+            }
+            SettingChange::AgentMemory(on) => self.agents.memory = on,
+            SettingChange::AiAttribution(on) => self.agents.attribution = on,
+            SettingChange::AgentTelemetry(on) => self.agents.telemetry = on,
         }
         Ok(())
     }

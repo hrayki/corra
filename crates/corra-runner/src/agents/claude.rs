@@ -187,6 +187,25 @@ fn mcp_args(cmd: &mut Command, ctx: &SessionCtx) {
     }
 }
 
+fn shared_args(cmd: &mut Command, ctx: &SessionCtx) {
+    let Some(s) = &ctx.spec.shared else { return };
+    cmd.env(
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        if s.memory { "0" } else { "1" },
+    );
+    if !s.attribution {
+        cmd.arg("--settings")
+            .arg(json!({ "attribution": { "commit": "", "pr": "" } }).to_string());
+    }
+    if !s.telemetry {
+        cmd.env("DISABLE_TELEMETRY", "1")
+            .env("DISABLE_ERROR_REPORTING", "1");
+    }
+    if crate::paths::shared_skills().is_dir() {
+        cmd.arg("--add-dir").arg(crate::paths::shared_folder());
+    }
+}
+
 fn spawn_claude(
     ctx: &SessionCtx,
     settings: &AgentSettings,
@@ -225,6 +244,7 @@ fn spawn_claude(
     cmd.arg("--append-system-prompt")
         .arg(super::runtime_context(ctx));
     mcp_args(&mut cmd, ctx);
+    shared_args(&mut cmd, ctx);
     cmd.current_dir(&ctx.cwd)
         .env_remove("CLAUDECODE")
         .env_remove("NODE_OPTIONS")
@@ -235,10 +255,12 @@ fn spawn_claude(
         .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
         .env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
-        .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
+        .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
+        .env("DISABLE_AUTOUPDATER", "1");
     for (k, v) in &ctx.spec.agent_env {
         cmd.env(k, v);
     }
+    super::shared_env(&mut cmd, ctx);
     if let Some(url) = proxy_url {
         cmd.env("ANTHROPIC_BASE_URL", url);
     }
@@ -276,7 +298,7 @@ fn claude_bin() -> String {
         }
     }
     for c in [
-        crate::files::home().join(".local/bin/claude"),
+        crate::paths::home().join(".local/bin/claude"),
         "/root/.local/bin/claude".into(),
         "/usr/local/bin/claude".into(),
     ] {

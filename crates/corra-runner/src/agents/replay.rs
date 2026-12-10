@@ -136,6 +136,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         resume_at: None,
         fork_of: None,
         context: None,
+        shared: None,
     };
     let ctx = SessionCtx {
         baseline: Default::default(),
@@ -483,6 +484,7 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
             resume_at: None,
             fork_of: None,
             context: None,
+            shared: None,
         },
         cwd: "/tmp".into(),
         extra_dirs: vec![],
@@ -1140,7 +1142,7 @@ async fn record_with(
     agent_env: Vec<(String, String)>,
     resume_session: Option<String>,
 ) {
-    let home = crate::files::home();
+    let home = crate::paths::home();
     let dir = super::record::dir();
     std::fs::create_dir_all(&dir).unwrap();
     let cwd = std::path::PathBuf::from(format!("/tmp/corra-replay/{name}"));
@@ -1183,6 +1185,7 @@ async fn record_with(
             resume_at: None,
             fork_of: None,
             context: None,
+            shared: None,
         },
         cwd: cwd.clone(),
         extra_dirs: vec![],
@@ -1319,6 +1322,7 @@ async fn session_left_with_a_background_command(
             resume_at: None,
             fork_of: None,
             context: None,
+            shared: None,
         },
         cwd,
         extra_dirs: vec![],

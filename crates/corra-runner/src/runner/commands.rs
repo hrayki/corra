@@ -114,6 +114,7 @@ impl Runner {
             fork_of: None,
             resume_at: None,
             context: None,
+            shared: None,
         })
     }
 

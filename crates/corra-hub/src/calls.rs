@@ -199,6 +199,8 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         AppCall::GetSettings => to(ready(Ok(hub.settings())), |r| r.get_settings),
         c @ AppCall::SetSettings { .. } => to(set_settings(hub, c), |r| r.set_settings),
         c @ AppCall::SetPick { .. } => to(set_pick(hub, c), |r| r.set_pick),
+        c @ AppCall::SetSkill { .. } => to(set_skill(hub, c), |r| r.set_skill),
+        c @ AppCall::DeleteSkill { .. } => to(delete_skill(hub, c), |r| r.delete_skill),
         AppCall::RefreshUsage { agent } => {
             to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
         }
@@ -619,12 +621,17 @@ async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {
         machine,
         name,
         use_hub_claude,
-        apply_kit,
+        apply_agent_settings,
     } = call
     else {
         return Err(misrouted());
     };
-    hub.change_machine(machine, name.as_deref(), use_hub_claude, apply_kit)?;
+    hub.change_machine(
+        machine,
+        name.as_deref(),
+        use_hub_claude,
+        apply_agent_settings,
+    )?;
     Ok(())
 }
 
@@ -877,6 +884,20 @@ async fn set_settings(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
         return Err(misrouted());
     };
     hub.change_setting(settings)
+}
+
+async fn set_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
+    let AppCall::SetSkill { name, files } = call else {
+        return Err(misrouted());
+    };
+    hub.set_skill(&name, files)
+}
+
+async fn delete_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
+    let AppCall::DeleteSkill { name } = call else {
+        return Err(misrouted());
+    };
+    hub.delete_skill(&name)
 }
 
 async fn set_pick(hub: &HubRef, call: AppCall) -> Result<Vec<AgentPick>> {

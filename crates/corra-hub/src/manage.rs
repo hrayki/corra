@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow, bail};
+use corra_proto::app::SettingChange;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -189,6 +190,52 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
             &["project"],
         ),
         tool(
+            "agents.get",
+            "Show the settings every agent gets on corra's machines: shared rules, skills, git identity, and whether agent memory, AI attribution and telemetry are on. Each agent's reach says how it takes each one: session (set for each session), files (through its own files in the home folder), missing (it has no such thing) or account (its account decides, not corra).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "agents.update",
+            "Change the settings every agent gets on corra's machines. Rules, git identity, memory, attribution and telemetry reach each session that starts after the change.",
+            json!({
+                "rules": { "type": "string", "description": "Rules every agent reads in every project, before the project's own. Replaces the text." },
+                "git_name": { "type": "string", "description": "The name on the agents' commits. Empty to leave it to the machine." },
+                "git_email": { "type": "string", "description": "The email on the agents' commits. Empty to leave it to the machine." },
+                "memory": { "type": "boolean", "description": "Whether agents keep memory across sessions." },
+                "attribution": { "type": "boolean", "description": "Whether agents credit themselves in commits and pull requests." },
+                "telemetry": { "type": "boolean", "description": "Whether agents send usage and error reports to their makers." }
+            }),
+            &[],
+        ),
+        tool(
+            "agents.set_skill",
+            "Add a skill every agent can use, or replace the one with that name. It reaches awake machines at once and the others at their next wake.",
+            json!({
+                "name": { "type": "string", "description": "The skill's folder name, like code-review." },
+                "files": {
+                    "type": "array",
+                    "description": "Every file in the skill's folder, with SKILL.md at the top.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string", "description": "The file's path inside the skill's folder, like SKILL.md or scripts/check.sh." },
+                            "text": { "type": "string", "description": "The file's contents." },
+                            "executable": { "type": "boolean", "description": "True for a script to run." }
+                        },
+                        "required": ["path", "text"]
+                    }
+                }
+            }),
+            &["name", "files"],
+        ),
+        tool(
+            "agents.remove_skill",
+            "Remove a skill from every agent.",
+            json!({ "name": { "type": "string", "description": "The skill's name, from agents.get." } }),
+            &["name"],
+        ),
+        tool(
             "machines.list",
             "List corra's machines: name, provider, status, project and size.",
             json!({}),
@@ -235,6 +282,10 @@ const MANAGE_ACTIONS: &[&str] = &[
     "projects.create",
     "projects.update",
     "projects.setup",
+    "agents.get",
+    "agents.update",
+    "agents.set_skill",
+    "agents.remove_skill",
     "machines.list",
     "machines.destroy",
     "credentials.list",
@@ -256,6 +307,26 @@ pub fn find_thread_scoped(hub: &HubRef, key: &str, project: Option<ProjectId>) -
     crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))
+}
+
+fn shared_agents(hub: &HubRef) -> Value {
+    let a = hub.settings().agents;
+    json!({
+        "rules": a.rules,
+        "skills": a.skills.iter().map(|s| json!({ "name": s.name, "files": s.files, "bytes": s.bytes })).collect::<Vec<_>>(),
+        "git_name": a.git_name,
+        "git_email": a.git_email,
+        "memory": a.memory,
+        "attribution": a.attribution,
+        "telemetry": a.telemetry,
+        "reach": HarnessInfo::all().into_iter().map(|h| json!({
+            "agent": h.name,
+            "skills": h.shared.skills,
+            "memory": h.shared.memory,
+            "attribution": h.shared.attribution,
+            "telemetry": h.shared.telemetry,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 fn find_thread(hub: &HubRef, key: &str) -> Result<Thread> {
@@ -673,6 +744,59 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                 Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),
                 None => json!({ "log": null, "note": "its setup hasn't run yet" }),
             })
+        }
+        "agents.get" => Ok(shared_agents(hub)),
+        "agents.update" => {
+            let now = hub.settings().agents;
+            let mut changes = vec![];
+            if let Some(r) = input["rules"].as_str() {
+                changes.push(SettingChange::AgentRules(r.into()));
+            }
+            if input["git_name"].is_string() || input["git_email"].is_string() {
+                changes.push(SettingChange::GitIdentity {
+                    name: input["git_name"].as_str().unwrap_or(&now.git_name).into(),
+                    email: input["git_email"].as_str().unwrap_or(&now.git_email).into(),
+                });
+            }
+            for (key, change) in [
+                ("memory", SettingChange::AgentMemory as fn(bool) -> SettingChange),
+                ("attribution", SettingChange::AiAttribution),
+                ("telemetry", SettingChange::AgentTelemetry),
+            ] {
+                if let Some(on) = input[key].as_bool() {
+                    changes.push(change(on));
+                }
+            }
+            for c in changes {
+                hub.change_setting(c)?;
+            }
+            Ok(shared_agents(hub))
+        }
+        "agents.set_skill" => {
+            use base64::Engine;
+            let files = input["files"]
+                .as_array()
+                .ok_or_else(|| anyhow!("files is required"))?
+                .iter()
+                .map(|f| {
+                    Ok(corra_proto::app::SkillFile {
+                        path: text(f, "path")?,
+                        data: base64::engine::general_purpose::STANDARD.encode(text(f, "text")?),
+                        executable: f["executable"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let name = text(&input, "name")?;
+            hub.set_skill(&name, files)?;
+            Ok(json!({ "saved": name.trim() }))
+        }
+        "agents.remove_skill" => {
+            let name = text(&input, "name")?;
+            if !hub.settings().agents.skills.iter().any(|s| s.name == name.trim()) {
+                bail!("no skill is named {name}");
+            }
+            hub.delete_skill(&name)?;
+            Ok(json!({ "removed": name.trim() }))
         }
         "machines.list" => Ok(json!(hub
             .db()

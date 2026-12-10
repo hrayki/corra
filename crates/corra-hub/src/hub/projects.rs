@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use corra_proto::app::HubToApp;
+use base64::Engine;
+use corra_proto::app::{HubSettings, HubToApp, SkillFile};
 use corra_proto::reply::ProjectRuntime;
-use corra_proto::runner::{MachineSetup, RunnerRequest};
+use corra_proto::runner::{MachineSetup, RunnerRequest, Skill};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -142,6 +143,45 @@ impl Hub {
             self.reapply_setup(p.id);
         }
         Ok(p)
+    }
+
+    pub fn set_skill(self: &Arc<Self>, name: &str, files: Vec<SkillFile>) -> Result<HubSettings> {
+        let name = skill_name(name)?;
+        let files = skill_files(files)?;
+        let settings = self.db.set_skill(name, &files)?;
+        self.publish_settings(&settings);
+        self.reapply_skills(None);
+        Ok(settings)
+    }
+
+    pub fn delete_skill(self: &Arc<Self>, name: &str) -> Result<HubSettings> {
+        let settings = self.db.delete_skill(name.trim())?;
+        self.publish_settings(&settings);
+        self.reapply_skills(None);
+        Ok(settings)
+    }
+
+    pub fn reapply_skills(self: &Arc<Self>, only: Option<MachineId>) {
+        for m in self.db.machines().unwrap_or_default() {
+            if !self.runner_connected(m.id)
+                || only.is_some_and(|o| o != m.id)
+                || (only.is_none() && !self.machine_prefs(m.id).apply_agent_settings)
+            {
+                continue;
+            }
+            let p = if self.makes_machine(m.id) {
+                m.project.and_then(|p| self.db.project(p).ok().flatten())
+            } else {
+                self.computer_project(m.id).ok()
+            };
+            let Some(p) = p else { continue };
+            let hub = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = hub.prepare_setup(&p, m.id).await {
+                    tracing::warn!(machine = %m.name, "couldn't apply the shared skills: {e:#}");
+                }
+            });
+        }
     }
 
     pub fn reapply_setup(self: &Arc<Self>, project: ProjectId) {
@@ -518,7 +558,36 @@ impl Hub {
             packages: p.packages.clone(),
             script: p.script.clone(),
             env: hub.project_env(p),
+            skills: None,
         }
+    }
+
+    pub fn setup_on(&self, p: &Project, machine: MachineId) -> Result<MachineSetup> {
+        let skills = if self.machine_prefs(machine).apply_agent_settings {
+            let mut skills: Vec<Skill> = vec![];
+            for f in self.db.skill_files()? {
+                let file = SkillFile {
+                    path: f.path,
+                    data: base64::engine::general_purpose::STANDARD.encode(f.data),
+                    executable: f.executable,
+                };
+                match skills.last_mut() {
+                    Some(s) if s.name == f.skill => s.files.push(file),
+                    _ => skills.push(Skill {
+                        name: f.skill,
+                        files: vec![file],
+                    }),
+                }
+            }
+            Some(skills)
+        } else {
+            None
+        };
+        Ok(MachineSetup {
+            managed: self.makes_machine(machine),
+            skills,
+            ..self.machine_setup(p)
+        })
     }
 
     pub async fn prepare_setup(&self, p: &Project, machine: MachineId) -> Result<()> {
@@ -538,10 +607,7 @@ impl Hub {
             .runner_request_timeout(
                 machine,
                 RunnerRequest::Prepare {
-                    setup: Box::new(MachineSetup {
-                        managed: hub.makes_machine(machine),
-                        ..hub.machine_setup(p)
-                    }),
+                    setup: Box::new(hub.setup_on(p, machine)?),
                     force,
                 },
                 Duration::from_secs(45 * 60),
@@ -569,6 +635,59 @@ impl Hub {
         hub.save_project_setup_log(p.id, &entry);
         Ok(entry)
     }
+}
+
+const MAX_SKILL_FILES: usize = 500;
+const MAX_SKILL_BYTES: usize = 5 << 20;
+
+fn skill_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 64
+        || name.starts_with('.')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        bail!("a skill's name is up to 64 letters, digits, '.', '_' and '-', like code-review");
+    }
+    if ["synced", "anthropic-skills"].contains(&name.to_ascii_lowercase().as_str()) {
+        bail!("{name} is a name agents keep for themselves");
+    }
+    Ok(name)
+}
+
+fn skill_files(files: Vec<SkillFile>) -> Result<Vec<(String, bool, Vec<u8>)>> {
+    if files.len() > MAX_SKILL_FILES {
+        bail!("a skill holds at most {MAX_SKILL_FILES} files");
+    }
+    let mut out: Vec<(String, bool, Vec<u8>)> = vec![];
+    let mut total = 0;
+    for f in files {
+        let path = f.path.trim_start_matches("./").to_string();
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['\\', '\0']))
+        {
+            bail!("{} isn't a path inside the skill's folder", f.path);
+        }
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(f.data.as_bytes())
+            .map_err(|_| anyhow!("{path} didn't arrive whole"))?;
+        total += data.len();
+        if total > MAX_SKILL_BYTES {
+            bail!("a skill holds at most {} MB", MAX_SKILL_BYTES >> 20);
+        }
+        if out.iter().any(|(p, ..)| *p == path) {
+            bail!("{path} is in the skill twice");
+        }
+        out.push((path, f.executable, data));
+    }
+    if !out.iter().any(|(p, ..)| p == "SKILL.md") {
+        bail!("a skill needs a SKILL.md at the top of its folder");
+    }
+    Ok(out)
 }
 
 pub(super) fn names(

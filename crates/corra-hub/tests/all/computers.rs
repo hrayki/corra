@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use corra_hub::calls::exec_call;
 use corra_hub::hub::{HubRef, NewProject};
-use corra_proto::app::AppCall;
+use corra_proto::app::{AppCall, SettingChange};
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::Value;
@@ -197,11 +197,40 @@ async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
             machine,
             name: None,
             use_hub_claude: Some(true),
-            apply_kit: None,
+            apply_agent_settings: None,
         },
     )
     .await
     .unwrap();
     start(&hub, project, None).await;
     assert!(has_hub_claude(&prompt_on(&hub, machine, &mut rx).await));
+}
+
+#[tokio::test]
+async fn a_computer_gets_the_shared_agent_settings_only_once_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    for change in [
+        SettingChange::AgentRules("Answer plainly.".into()),
+        SettingChange::GitIdentity {
+            name: "Ada".into(),
+            email: "ada@example.com".into(),
+        },
+    ] {
+        hub.change_setting(change).unwrap();
+    }
+    let machine = pair(&hub, &base_url, "workstation").await;
+    let project = own_project(&hub, machine).id;
+    let mut rx = connect_runner(&hub, machine);
+    start(&hub, project, None).await;
+    assert_eq!(prompt_on(&hub, machine, &mut rx).await.shared, None);
+
+    hub.change_machine(machine, None, None, Some(true)).unwrap();
+    start(&hub, project, None).await;
+    let shared = prompt_on(&hub, machine, &mut rx).await.shared.unwrap();
+    assert_eq!(
+        (shared.rules.as_str(), shared.git_name.as_str()),
+        ("Answer plainly.", "Ada")
+    );
+    assert!(!shared.memory && !shared.attribution && !shared.telemetry);
 }

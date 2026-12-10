@@ -327,6 +327,8 @@ pub struct AppReplies {
     pub revoke_session: (),
     pub get_settings: HubSettings,
     pub set_settings: HubSettings,
+    pub set_skill: HubSettings,
+    pub delete_skill: HubSettings,
     pub set_pick: Vec<AgentPick>,
     pub refresh_usage: Vec<AgentUsage>,
     pub usage_stats: UsageReport,

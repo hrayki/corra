@@ -93,6 +93,7 @@ mod all {
     mod seen;
     mod settle;
     mod setup;
+    mod shared_agents;
     mod signin;
     mod sleep;
     mod status;

@@ -139,6 +139,7 @@ const MIGRATIONS: &[Migration] = &[
     session_lists,
     computer_projects,
     project_setups,
+    shared_agent_settings,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -967,6 +968,28 @@ fn project_setups(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+const SHARED_AGENT_SETTINGS: &str = r#"
+ALTER TABLE settings ADD COLUMN agent_rules TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN git_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN git_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN agent_memory INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE settings ADD COLUMN ai_attribution INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE settings ADD COLUMN agent_telemetry INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE skill_files (
+    skill TEXT NOT NULL,
+    path TEXT NOT NULL,
+    executable INTEGER NOT NULL DEFAULT 0,
+    data BLOB NOT NULL,
+    PRIMARY KEY (skill, path)
+) WITHOUT ROWID;
+ALTER TABLE machines RENAME COLUMN apply_kit TO apply_agent_settings;
+"#;
+
+fn shared_agent_settings(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(SHARED_AGENT_SETTINGS)?;
+    Ok(())
+}
+
 pub(crate) fn compact_window_column(w: AutoCompact) -> Option<i64> {
     match w {
         AutoCompact::Auto => None,
@@ -1020,6 +1043,7 @@ fn settings_of(old: &Value) -> HubSettings {
             done: on("done"),
             failed: on("failed"),
         },
+        ..d
     }
 }
 
@@ -1114,6 +1138,7 @@ mod tests {
                     done: false,
                     failed: true
                 },
+                ..HubSettings::default()
             }
         );
         assert_eq!(settings_of(&Value::Null), HubSettings::default());

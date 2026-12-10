@@ -34,6 +34,7 @@ const FLAGS = {
   "--allowedTools": 1,
   "--tools": 1,
   "--setting-sources": 1,
+  "--settings": 1,
   "--add-dir": "many",
   "--mcp-config": "many",
 };

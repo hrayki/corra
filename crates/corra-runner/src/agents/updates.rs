@@ -39,7 +39,7 @@ pub struct Places {
 impl Places {
     pub fn here(managed: bool) -> Places {
         Places {
-            home: crate::files::home(),
+            home: crate::paths::home(),
             managed,
             claude_releases: CLAUDE_RELEASES.into(),
             agy_manifests: AGY_MANIFESTS.into(),

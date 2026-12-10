@@ -150,17 +150,26 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     install_missing(&client, &places, &release).await
 }
 
-fn with_instructions(existing: Option<&str>, file: &str) -> Option<String> {
+fn with_instructions(existing: Option<&str>, file: &str, skills: Option<&str>) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         None => json!({}),
         Some(s) => serde_json::from_str::<Value>(s)
             .ok()
             .filter(Value::is_object)?,
     };
-    match config.get_mut("instructions") {
-        Some(Value::Array(list)) => list.push(json!(file)),
-        None | Some(Value::Null) => config["instructions"] = json!([file]),
-        Some(_) => return None,
+    let mut add = |key: &str, item: &str| match config.get_mut(key) {
+        Some(Value::Array(list)) => {
+            list.push(json!(item));
+            true
+        }
+        None | Some(Value::Null) => {
+            config[key] = json!([item]);
+            true
+        }
+        Some(_) => false,
+    };
+    if !add("instructions", file) || skills.is_some_and(|dir| !add("skills", dir)) {
+        return None;
     }
     Some(config.to_string())
 }
@@ -184,7 +193,14 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
         .find(|(k, _)| k == CONFIG)
         .map(|(_, v)| v.clone())
         .or_else(|| std::env::var(CONFIG).ok());
-    match with_instructions(existing.as_deref(), &path.to_string_lossy()) {
+    let skills = crate::paths::shared_skills();
+    let skills = (ctx.spec.shared.is_some() && skills.is_dir())
+        .then(|| skills.to_string_lossy().to_string());
+    match with_instructions(
+        existing.as_deref(),
+        &path.to_string_lossy(),
+        skills.as_deref(),
+    ) {
         Some(config) => {
             cmd.env(CONFIG, config);
         }
@@ -195,7 +211,7 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
 }
 
 fn store_dir() -> PathBuf {
-    crate::files::home().join(".local/share/opencode")
+    crate::paths::home().join(".local/share/opencode")
 }
 
 fn subagent(name: &str, input: &Value) -> Option<Subagent> {
@@ -361,18 +377,20 @@ mod tests {
     fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
         let file = "/home/me/.corra/opencode/context/t1.md";
         assert_eq!(
-            with_instructions(None, file).as_deref(),
+            with_instructions(None, file, None).as_deref(),
             Some(r#"{"instructions":["/home/me/.corra/opencode/context/t1.md"]}"#)
         );
-        let theirs =
-            r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"]}"#;
+        let theirs = r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"],"skills":["./team-skills"]}"#;
+        let skills = "/home/me/shared-skills";
         let merged: Value =
-            serde_json::from_str(&with_instructions(Some(theirs), file).unwrap()).unwrap();
+            serde_json::from_str(&with_instructions(Some(theirs), file, Some(skills)).unwrap())
+                .unwrap();
         assert_eq!(merged["model"], "anthropic/claude-sonnet-5-5");
         assert_eq!(merged["instructions"], json!(["AGENTS.local.md", file]));
-        assert_eq!(with_instructions(Some("not json"), file), None);
+        assert_eq!(merged["skills"], json!(["./team-skills", skills]));
+        assert_eq!(with_instructions(Some("not json"), file, None), None);
         assert_eq!(
-            with_instructions(Some(r#"{"instructions":"x"}"#), file),
+            with_instructions(Some(r#"{"instructions":"x"}"#), file, None),
             None
         );
     }

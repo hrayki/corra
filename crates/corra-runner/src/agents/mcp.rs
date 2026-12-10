@@ -113,7 +113,7 @@ impl Drop for McpServer {
 }
 
 pub fn socket_dir() -> PathBuf {
-    crate::files::home().join(".corra/mcp")
+    crate::paths::home().join(".corra/mcp")
 }
 
 pub fn serve(tools: Tools, turn: CurrentTurn, dir: &std::path::Path) -> Result<McpServer> {

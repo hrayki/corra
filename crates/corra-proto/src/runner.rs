@@ -17,6 +17,13 @@ pub struct MachineSetup {
     pub packages: Vec<String>,
     pub script: String,
     pub env: Vec<(String, String)>,
+    pub skills: Option<Vec<Skill>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub files: Vec<crate::app::SkillFile>,
 }
 
 impl MachineSetup {
@@ -26,6 +33,7 @@ impl MachineSetup {
             && self.tools.is_empty()
             && self.packages.is_empty()
             && self.script.trim().is_empty()
+            && self.skills.as_ref().is_none_or(Vec::is_empty)
     }
 }
 

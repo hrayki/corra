@@ -1,4 +1,5 @@
 import { Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
+import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import { call } from '../../lib/transport'
 import { state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
@@ -165,5 +166,21 @@ export function DaysField(props: {
         }
       }}
     />
+  )
+}
+
+export const code = 'font-mono text-[12px] whitespace-nowrap'
+
+export function ExtLink(props: { href: string; label: string }) {
+  return (
+    <a
+      href={props.href}
+      target="_blank"
+      rel="noreferrer"
+      class="inline-flex items-center gap-0.5 text-ink underline decoration-line underline-offset-2 hover:decoration-ink"
+    >
+      {props.label}
+      <ArrowUpRight size={12} />
+    </a>
   )
 }

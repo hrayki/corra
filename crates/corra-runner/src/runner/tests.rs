@@ -74,6 +74,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         fork_of: None,
         resume_at: None,
         context: None,
+        shared: None,
     };
     Session {
         cmds,

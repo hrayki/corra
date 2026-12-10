@@ -45,7 +45,7 @@ pub struct Delivery {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MachinePrefs {
     pub use_hub_claude: bool,
-    pub apply_kit: bool,
+    pub apply_agent_settings: bool,
 }
 
 #[derive(Clone)]
@@ -357,7 +357,7 @@ impl Hub {
         m.sleeping = self.going_to_sleep(m.id);
         let prefs = Self::prefs_of(m);
         m.use_hub_claude = prefs.use_hub_claude;
-        m.apply_kit = prefs.apply_kit;
+        m.apply_agent_settings = prefs.apply_agent_settings;
     }
 
     pub fn ephemeral_info(&self, machine: MachineId) -> Option<EphemeralMachine> {
@@ -397,12 +397,12 @@ impl Hub {
         if m.provider != "existing" {
             return MachinePrefs {
                 use_hub_claude: true,
-                apply_kit: true,
+                apply_agent_settings: true,
             };
         }
         MachinePrefs {
             use_hub_claude: m.use_hub_claude,
-            apply_kit: m.apply_kit,
+            apply_agent_settings: m.apply_agent_settings,
         }
     }
 
@@ -419,7 +419,7 @@ impl Hub {
 
     pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
-            .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_kit)
+            .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_agent_settings)
     }
 
     pub fn data(&self) -> &std::path::Path {
@@ -474,11 +474,11 @@ impl Hub {
     }
 
     pub fn change_machine(
-        &self,
+        self: &Arc<Self>,
         machine: MachineId,
         name: Option<&str>,
         use_hub_claude: Option<bool>,
-        apply_kit: Option<bool>,
+        apply_agent_settings: Option<bool>,
     ) -> Result<()> {
         let m = self
             .db
@@ -491,18 +491,20 @@ impl Hub {
             .providers
             .get(&m.provider)
             .is_some_and(|p| !p.creates_machines());
-        if (use_hub_claude.is_some() || apply_kit.is_some()) && paired {
+        if (use_hub_claude.is_some() || apply_agent_settings.is_some()) && paired {
             let mut prefs = self.machine_prefs(machine);
-            let kit_changed = apply_kit.is_some_and(|v| v != prefs.apply_kit);
+            let shared_changed =
+                apply_agent_settings.is_some_and(|v| v != prefs.apply_agent_settings);
             if let Some(v) = use_hub_claude {
                 prefs.use_hub_claude = v;
             }
-            if let Some(v) = apply_kit {
-                prefs.apply_kit = v;
+            if let Some(v) = apply_agent_settings {
+                prefs.apply_agent_settings = v;
             }
             self.set_machine_prefs(machine, prefs)?;
-            if kit_changed {
+            if shared_changed {
                 self.forget_prepared(machine);
+                self.reapply_skills(Some(machine));
             }
         }
         self.publish_machine(machine);
@@ -700,10 +702,29 @@ impl Hub {
         change: corra_proto::app::SettingChange,
     ) -> Result<corra_proto::app::HubSettings> {
         let settings = self.db.change_setting(change)?;
+        self.publish_settings(&settings);
+        Ok(settings)
+    }
+
+    pub(crate) fn publish_settings(&self, settings: &corra_proto::app::HubSettings) {
         self.publish(Outbound::All(HubToApp::Settings {
             settings: settings.clone(),
         }));
-        Ok(settings)
+    }
+
+    pub fn shared_session(&self, machine: MachineId) -> Option<SharedSession> {
+        if !self.machine_prefs(machine).apply_agent_settings {
+            return None;
+        }
+        let a = self.db.settings().agents;
+        Some(SharedSession {
+            rules: a.rules,
+            git_name: a.git_name,
+            git_email: a.git_email,
+            memory: a.memory,
+            attribution: a.attribution,
+            telemetry: a.telemetry,
+        })
     }
 
     pub fn trusted_env(&self) -> Vec<(String, String)> {

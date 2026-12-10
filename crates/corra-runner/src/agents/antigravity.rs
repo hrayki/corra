@@ -29,6 +29,10 @@ impl Harness for Antigravity {
         installed()
     }
 
+    fn skills_folder(&self) -> Option<PathBuf> {
+        Some(crate::paths::home().join(".gemini/skills"))
+    }
+
     fn session_base(&self, _cwd: &Path) -> PathBuf {
         store_dir()
     }
@@ -325,6 +329,9 @@ fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
     for d in &ctx.extra_dirs {
         cmd.arg("--add-dir").arg(d);
     }
+    if ctx.spec.shared.as_ref().is_some_and(|s| !s.telemetry) {
+        cmd.arg("--disable-telemetry");
+    }
     env(cmd);
 }
 
@@ -350,7 +357,7 @@ fn auth_method(ctx: &SessionCtx) -> &'static str {
 }
 
 pub fn store_dir() -> PathBuf {
-    crate::files::home().join(".gemini/antigravity-cli")
+    crate::paths::home().join(".gemini/antigravity-cli")
 }
 
 pub fn session_files(session: &str) -> Vec<PathBuf> {

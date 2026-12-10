@@ -53,7 +53,8 @@ session files are, and how it runs a session. Claude Code has its own driver in 
 OpenCode share the ACP driver in `agents/acp/` and add what's particular to each through `AcpAgent` in their own file.
 Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer corra's tools
 from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
-socket; a message from either reaches a session by one path, `commands.rs`. Every event goes into one log, the local
+socket; a message from either reaches a session by one path, `commands.rs`. `setup.rs` applies a project's setup and
+`skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event goes into one log, the local
 store (`runner/log.rs`). The hub gets each event from it until it acks it, and Desktop reads its threads from it; a
 runner Desktop doesn't use keeps only the events the hub hasn't acked, in `events.db` beside `local.db`.
 
@@ -90,7 +91,8 @@ for that thread and destroys it when idle or when the thread is deleted.
 
 A paired computer gets a project named after it when it pairs, running there with its folder at `~`; other projects can
 run on it too. Threads Desktop starts on it while the hub is away join the oldest project placed on it. Claude Code uses
-that computer's own binary and login by default unless the hub token is turned on for that machine in Settings.
+that computer's own binary and login by default unless the hub token is turned on for that machine in Settings, and the
+agents keep their own settings there unless the shared agent settings are.
 
 ## A project's setup
 
@@ -109,6 +111,23 @@ setup, so it has to be safe to run twice. The project page shows the last setup'
 
 The project folder gets an `AGENTS.md` of corra's: the list of its repos if there's more than one, then the project's
 rules. On a paired computer the runner leaves an `AGENTS.md` it didn't write alone.
+
+## Shared agent settings
+
+Settings → Agents holds what every agent gets: shared rules, skills (folders with a `SKILL.md`), a git identity, and
+whether agent memory, AI attribution and telemetry are on, all off until turned on. The hub keeps them, skills as files
+in its database. Cloud machines always take them; a paired computer takes them once "Use the shared agent settings" is
+on for it, and turning it off takes back what corra put there.
+
+What an agent allows per session is set when the runner starts it, so its files in the home folder stay as they are:
+the rules join corra's own system prompt, the git identity is the session's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, and
+memory, attribution and telemetry go through each agent's own flags, environment or config override. Skills travel with
+a project's setup into `~/.corra/agents/.claude/skills/`, which Claude Code loads through `--add-dir` and OpenCode
+through its `skills` config. Codex and Antigravity read skills only from a folder in the home folder, so the runner
+links them into `~/.agents/skills` and `~/.gemini/skills`, and leaves alone any skill there it didn't link. What an agent
+can't do is in its `HarnessInfo`, and the page says so next to the setting.
+
+Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself.
 
 ## Keys and permissions
 

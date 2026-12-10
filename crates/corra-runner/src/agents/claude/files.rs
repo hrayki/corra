@@ -1,7 +1,7 @@
 pub fn config_dir() -> std::path::PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::files::home().join(".claude"))
+        .unwrap_or_else(|| crate::paths::home().join(".claude"))
 }
 
 pub(super) fn java_hash(s: &str) -> i32 {

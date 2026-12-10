@@ -49,7 +49,7 @@ pub fn scrub_file(text: &str) -> String {
 }
 
 pub fn dir() -> std::path::PathBuf {
-    crate::files::home().join(".corra/recordings")
+    crate::paths::home().join(".corra/recordings")
 }
 
 pub struct Recorder {

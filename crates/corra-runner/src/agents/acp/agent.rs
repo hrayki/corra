@@ -126,6 +126,7 @@ pub(super) fn command(agent: &dyn AcpAgent, bin: &Path, ctx: &SessionCtx, bypass
         cmd.env(k, v);
     }
     agent.env(&mut cmd, ctx);
+    crate::agents::shared_env(&mut cmd, ctx);
     crate::git::apply_git_env(
         &mut cmd,
         &ctx.hub_url,

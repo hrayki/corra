@@ -4,6 +4,7 @@ import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
 import Plus from 'lucide-solid/icons/plus'
 import { backgroundOn, state } from '../../lib/state'
+import { computerProject } from '../../lib/dual'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
@@ -132,11 +133,11 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
     return parts
   }
   const project = () => {
-    const id = m().project ?? Object.values(state.projects).find((p) => p.default_machine === m().id)?.id
-    return id ? state.projects[id] : undefined
+    const id = m().project
+    return id ? state.projects[id] : computerProject(Object.values(state.projects), m().id)
   }
   const updateRunner = () => updating.run(() => call({ op: 'update_runner', machine: m().id }))
-  const setPref = (patch: { use_hub_claude?: boolean; apply_kit?: boolean }) =>
+  const setPref = (patch: { use_hub_claude?: boolean; apply_agent_settings?: boolean }) =>
     saving.run(() => call({ op: 'update_machine', machine: m().id, ...patch }))
   return (
     <>
@@ -246,12 +247,17 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
             onChange={(v) => void setPref({ use_hub_claude: v })}
           />
         </Row>
-        <Row inset indent title="Apply hub setup and kit" detail="Off leaves ~/.claude, git remotes and local setup untouched.">
+        <Row
+          inset
+          indent
+          title="Use the shared agent settings"
+          detail="Rules, skills, git identity and the rest of Settings → Agents. Off leaves this computer's own agent settings alone."
+        >
           <Toggle
-            label="Apply hub setup and kit"
-            on={m().apply_kit}
+            label="Use the shared agent settings"
+            on={m().apply_agent_settings}
             disabled={saving.busy()}
-            onChange={(v) => void setPref({ apply_kit: v })}
+            onChange={(v) => void setPref({ apply_agent_settings: v })}
           />
         </Row>
       </Show>

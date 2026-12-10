@@ -136,6 +136,41 @@ pub struct HarnessInfo {
     pub models: Vec<Choice>,
     #[serde(default)]
     pub modes: Vec<Choice>,
+    #[serde(default)]
+    pub shared: SharedReach,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum Reach {
+    #[default]
+    Session,
+    Files,
+    Missing,
+    Account,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SharedReach {
+    pub skills: Reach,
+    pub memory: Reach,
+    pub attribution: Reach,
+    pub telemetry: Reach,
+}
+
+impl SharedReach {
+    pub const fn new(skills: Reach, memory: Reach, attribution: Reach, telemetry: Reach) -> Self {
+        SharedReach {
+            skills,
+            memory,
+            attribution,
+            telemetry,
+        }
+    }
 }
 
 fn mode(id: &str, name: &str) -> Choice {
@@ -148,6 +183,7 @@ fn mode(id: &str, name: &str) -> Choice {
 
 impl HarnessInfo {
     pub fn of(kind: AgentKind) -> Self {
+        use Reach::{Account, Files, Missing, Session};
         let base = HarnessInfo {
             kind,
             name: kind.name().into(),
@@ -168,6 +204,7 @@ impl HarnessInfo {
             default_model: None,
             models: vec![],
             modes: vec![],
+            shared: SharedReach::default(),
         };
         match kind {
             AgentKind::Claude => HarnessInfo {
@@ -200,6 +237,7 @@ impl HarnessInfo {
                 supports_usage: true,
                 supports_effort: true,
                 installs_itself: true,
+                shared: SharedReach::new(Files, Missing, Missing, Session),
                 modes: vec![
                     mode("default", "Default"),
                     mode("acceptEdits", "Accept edits"),
@@ -212,6 +250,7 @@ impl HarnessInfo {
                 vendor: "OpenAI".into(),
                 supports_effort: true,
                 installs_itself: true,
+                shared: SharedReach::new(Files, Session, Account, Session),
                 modes: vec![
                     mode("agent", "Auto review"),
                     mode("read-only", "Read-only"),
@@ -227,6 +266,7 @@ impl HarnessInfo {
                 supports_background_work: true,
                 supports_effort: true,
                 installs_itself: true,
+                shared: SharedReach::new(Session, Missing, Missing, Missing),
                 modes: vec![
                     mode("build", "Build"),
                     mode("plan", "Plan"),
@@ -557,7 +597,7 @@ pub struct Machine {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub expires_at: Option<i64>,
     pub use_hub_claude: bool,
-    pub apply_kit: bool,
+    pub apply_agent_settings: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -723,6 +763,21 @@ pub struct StartSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub shared: Option<SharedSession>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SharedSession {
+    pub rules: String,
+    pub git_name: String,
+    pub git_email: String,
+    pub memory: bool,
+    pub attribution: bool,
+    pub telemetry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
