@@ -833,7 +833,7 @@ impl Hub {
             fork_of: notes.fork_of,
             resume_at: notes.resume_at,
             context: Some(context),
-            shared: self.shared_session(machine),
+            shared: Some(self.shared_session()),
         };
         self.send_runner(
             machine,
@@ -896,9 +896,7 @@ impl Hub {
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        if !self.setup_on(&p, machine)?.is_empty() {
-            self.prepare_setup(&p, machine).await?;
-        }
+        self.prepare_setup(&p, machine).await?;
         self.mark_prepared(machine, project);
         Ok(())
     }

@@ -134,7 +134,7 @@ impl Runner {
             ephemeral: false,
             expires_at: None,
             use_hub_claude: false,
-            apply_agent_settings: false,
+            apply_setup: false,
         }
     }
 

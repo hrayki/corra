@@ -16,7 +16,7 @@ const machine = (id: string, name: string, provider: string, status: Machine['st
   sleeping: false,
   ephemeral: false,
   use_hub_claude: false,
-  apply_agent_settings: false,
+  apply_setup: false,
 })
 
 const project = (id: string, name: string, provider: string, default_machine?: string): Project => ({

@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use corra_hub::calls::exec_call;
-use corra_hub::hub::{HubRef, NewProject};
+use corra_hub::hub::{HubRef, NewProject, ProjectChange};
 use corra_proto::app::{AppCall, SettingChange};
-use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::runner::{HubMsg, MachineSetup, RunnerRequest};
 use corra_proto::*;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -197,7 +197,7 @@ async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
             machine,
             name: None,
             use_hub_claude: Some(true),
-            apply_agent_settings: None,
+            apply_setup: None,
         },
     )
     .await
@@ -206,8 +206,36 @@ async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
     assert!(has_hub_claude(&prompt_on(&hub, machine, &mut rx).await));
 }
 
+async fn setup_then_prompt(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+) -> (MachineSetup, StartSpec) {
+    let mut setup = None;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("timed out waiting for the runner's next message")
+            .expect("runner channel closed");
+        if let HubMsg::Prompt { spec, .. } = msg {
+            return (setup.expect("the thread started before its setup"), *spec);
+        }
+        if let HubMsg::Request { id, body } = msg {
+            let answer = if let RunnerRequest::Prepare { setup: s, .. } = body {
+                setup = Some(*s);
+                serde_json::json!({ "ok": true, "log": "" })
+            } else if matches!(body, RunnerRequest::Title { .. }) {
+                serde_json::json!({ "title": "" })
+            } else {
+                serde_json::json!({ "ok": true })
+            };
+            hub.resolve_pending(machine, id, Ok(answer));
+        }
+    }
+}
+
 #[tokio::test]
-async fn a_computer_gets_the_shared_agent_settings_only_once_turned_on() {
+async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_settings() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, base_url) = serve(dir.path()).await;
     for change in [
@@ -219,18 +247,63 @@ async fn a_computer_gets_the_shared_agent_settings_only_once_turned_on() {
     ] {
         hub.change_setting(change).unwrap();
     }
+    hub.set_skill(
+        "review",
+        vec![corra_proto::app::SkillFile {
+            path: "SKILL.md".into(),
+            data: "LS0tCm5hbWU6IHJldmlldwotLS0K".into(),
+            executable: false,
+        }],
+    )
+    .unwrap();
     let machine = pair(&hub, &base_url, "workstation").await;
     let project = own_project(&hub, machine).id;
+    hub.change_project(
+        project,
+        ProjectChange {
+            tools: Some(vec!["node@22".into()]),
+            packages: Some(vec!["ripgrep".into()]),
+            script: Some("echo hi\n".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let mut rx = connect_runner(&hub, machine);
     start(&hub, project, None).await;
-    assert_eq!(prompt_on(&hub, machine, &mut rx).await.shared, None);
-
-    hub.change_machine(machine, None, None, Some(true)).unwrap();
-    start(&hub, project, None).await;
-    let shared = prompt_on(&hub, machine, &mut rx).await.shared.unwrap();
+    let (setup, spec) = setup_then_prompt(&hub, machine, &mut rx).await;
+    assert_eq!(
+        (
+            setup.tools.len(),
+            setup.packages.len(),
+            setup.script.as_str(),
+            setup.skills.is_some()
+        ),
+        (0, 0, "", false),
+        "with the switch off, corra installs and writes nothing on the computer"
+    );
+    let shared = spec
+        .shared
+        .expect("a thread's own settings apply whatever the switch says");
     assert_eq!(
         (shared.rules.as_str(), shared.git_name.as_str()),
         ("Answer plainly.", "Ada")
     );
     assert!(!shared.memory && !shared.attribution && !shared.telemetry);
+
+    hub.change_machine(machine, None, None, Some(true)).unwrap();
+    start(&hub, project, None).await;
+    let (setup, _) = setup_then_prompt(&hub, machine, &mut rx).await;
+    assert_eq!(
+        (setup.tools, setup.packages, setup.script.as_str()),
+        (
+            vec!["node@22".to_string()],
+            vec!["ripgrep".to_string()],
+            "echo hi\n"
+        )
+    );
+    assert_eq!(
+        setup.skills.map(|s| s.len()),
+        Some(1),
+        "with the switch on, the shared skills land too"
+    );
 }

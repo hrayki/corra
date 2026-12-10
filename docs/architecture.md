@@ -91,8 +91,9 @@ for that thread and destroys it when idle or when the thread is deleted.
 
 A paired computer gets its own project, named after it, when it pairs, running there with its folder at `~`; other
 projects can run on it too. Threads Desktop starts on it while the hub is away join its own project. Claude Code uses
-that computer's own binary and login by default unless the hub token is turned on for that machine in Settings, and the
-agents keep their own settings there unless the shared agent settings are.
+that computer's own binary and login by default unless the hub token is turned on for that machine in Settings. Corra
+installs and writes nothing there, neither a project's setup nor the shared skills, unless "Apply corra's setup on this
+computer" is on for it; the shared rules and the settings an agent takes per session reach corra's threads either way.
 
 ## A project's setup
 
@@ -100,8 +101,8 @@ A project names its repos, its rules (an `AGENTS.md` text), the tools corra inst
 `node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The hub
 keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when the
 project changes while the machine is awake, and on Re-run setup. A message that woke the machine waits until it's done.
-A paired computer applies a project's setup the first time a thread of that project starts after it connects, unless
-the project sets nothing up.
+A paired computer applies a project's setup the first time a thread of that project starts after it connects: its repos
+always, and the rest only while "Apply corra's setup on this computer" is on for it.
 
 The runner clones the repos, writes the tools into `~/.config/mise/conf.d/corra-<project>.toml` and runs `mise install`,
 installs the packages apt doesn't have yet, trusts and installs each repo's own `mise.toml`, then runs the script with
@@ -116,8 +117,9 @@ rules. On a paired computer the runner leaves an `AGENTS.md` it didn't write alo
 
 Settings → Agents holds what every agent gets: shared rules, skills (folders with a `SKILL.md`), a git identity, and
 whether agent memory, AI attribution and telemetry are on, all off until turned on. The hub keeps them, skills as files
-in its database. Cloud machines always take them; a paired computer takes them once "Use the shared agent settings" is
-on for it, and turning it off takes back what corra put there.
+in its database. Every thread gets the rules, the git identity and the three switches. Skills land on cloud machines, and
+on a paired computer while "Apply corra's setup on this computer" is on for it; turning it off takes back what corra put
+there.
 
 What an agent allows per session is set when the runner starts it, so its files in the home folder stay as they are:
 the rules join corra's own system prompt, the git identity is the session's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, and

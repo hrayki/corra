@@ -622,17 +622,12 @@ async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {
         machine,
         name,
         use_hub_claude,
-        apply_agent_settings,
+        apply_setup,
     } = call
     else {
         return Err(misrouted());
     };
-    hub.change_machine(
-        machine,
-        name.as_deref(),
-        use_hub_claude,
-        apply_agent_settings,
-    )?;
+    hub.change_machine(machine, name.as_deref(), use_hub_claude, apply_setup)?;
     Ok(())
 }
 

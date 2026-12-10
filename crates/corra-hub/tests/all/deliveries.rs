@@ -54,6 +54,9 @@ fn open(dir: &std::path::Path) -> HubRef {
 fn connect(hub: &HubRef, machine: MachineId, live: &[ThreadId]) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, live.iter().copied().collect());
+    for t in live {
+        hub.mark_prepared(machine, hub.db().thread(*t).unwrap().unwrap().project);
+    }
     rx
 }
 
@@ -122,8 +125,7 @@ async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
     let (hub, thread, machine) = setup(dir.path());
     hub.set_moved_from(thread, "~/old").unwrap();
     hub.set_resume_at(thread, "msg-1").unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, [thread].into_iter().collect());
+    let mut rx = connect(&hub, machine, &[thread]);
     let notes = |m: &HubMsg| match m {
         HubMsg::Prompt { spec, delivery, .. } => (
             spec.moved_from.clone(),

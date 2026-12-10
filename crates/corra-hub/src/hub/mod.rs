@@ -45,7 +45,7 @@ pub struct Delivery {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MachinePrefs {
     pub use_hub_claude: bool,
-    pub apply_agent_settings: bool,
+    pub apply_setup: bool,
 }
 
 #[derive(Clone)]
@@ -358,7 +358,7 @@ impl Hub {
         m.sleeping = self.going_to_sleep(m.id);
         let prefs = Self::prefs_of(m);
         m.use_hub_claude = prefs.use_hub_claude;
-        m.apply_agent_settings = prefs.apply_agent_settings;
+        m.apply_setup = prefs.apply_setup;
     }
 
     pub fn ephemeral_info(&self, machine: MachineId) -> Option<EphemeralMachine> {
@@ -398,12 +398,12 @@ impl Hub {
         if m.provider != "existing" {
             return MachinePrefs {
                 use_hub_claude: true,
-                apply_agent_settings: true,
+                apply_setup: true,
             };
         }
         MachinePrefs {
             use_hub_claude: m.use_hub_claude,
-            apply_agent_settings: m.apply_agent_settings,
+            apply_setup: m.apply_setup,
         }
     }
 
@@ -420,7 +420,7 @@ impl Hub {
 
     pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
-            .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_agent_settings)
+            .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_setup)
     }
 
     pub fn data(&self) -> &std::path::Path {
@@ -479,7 +479,7 @@ impl Hub {
         machine: MachineId,
         name: Option<&str>,
         use_hub_claude: Option<bool>,
-        apply_agent_settings: Option<bool>,
+        apply_setup: Option<bool>,
     ) -> Result<()> {
         let m = self
             .db
@@ -492,15 +492,14 @@ impl Hub {
             .providers
             .get(&m.provider)
             .is_some_and(|p| !p.creates_machines());
-        if (use_hub_claude.is_some() || apply_agent_settings.is_some()) && paired {
+        if (use_hub_claude.is_some() || apply_setup.is_some()) && paired {
             let mut prefs = self.machine_prefs(machine);
-            let shared_changed =
-                apply_agent_settings.is_some_and(|v| v != prefs.apply_agent_settings);
+            let shared_changed = apply_setup.is_some_and(|v| v != prefs.apply_setup);
             if let Some(v) = use_hub_claude {
                 prefs.use_hub_claude = v;
             }
-            if let Some(v) = apply_agent_settings {
-                prefs.apply_agent_settings = v;
+            if let Some(v) = apply_setup {
+                prefs.apply_setup = v;
             }
             self.set_machine_prefs(machine, prefs)?;
             if shared_changed {
@@ -713,19 +712,16 @@ impl Hub {
         }));
     }
 
-    pub fn shared_session(&self, machine: MachineId) -> Option<SharedSession> {
-        if !self.machine_prefs(machine).apply_agent_settings {
-            return None;
-        }
+    pub fn shared_session(&self) -> SharedSession {
         let a = self.db.settings().agents;
-        Some(SharedSession {
+        SharedSession {
             rules: a.rules,
             git_name: a.git_name,
             git_email: a.git_email,
             memory: a.memory,
             attribution: a.attribution,
             telemetry: a.telemetry,
-        })
+        }
     }
 
     pub fn trusted_env(&self) -> Vec<(String, String)> {

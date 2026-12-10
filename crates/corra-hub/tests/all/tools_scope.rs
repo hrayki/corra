@@ -228,7 +228,7 @@ fn runner_update_pending_reflects_connected_build_mismatch() {
         ephemeral: false,
         expires_at: None,
         use_hub_claude: false,
-        apply_agent_settings: false,
+        apply_setup: false,
     };
 
     assert!(Hub::machine_update_pending(&base, Some("new-sha")));

@@ -946,6 +946,9 @@ fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::Unbounded
     .hub;
     let (tx, rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, Default::default());
+    for p in hub.db().projects().unwrap() {
+        hub.mark_prepared(machine, p.id);
+    }
     (hub, rx)
 }
 

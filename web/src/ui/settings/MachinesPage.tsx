@@ -137,7 +137,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
     return id ? state.projects[id] : computerProject(Object.values(state.projects), m().id)
   }
   const updateRunner = () => updating.run(() => call({ op: 'update_runner', machine: m().id }))
-  const setPref = (patch: { use_hub_claude?: boolean; apply_agent_settings?: boolean }) =>
+  const setPref = (patch: { use_hub_claude?: boolean; apply_setup?: boolean }) =>
     saving.run(() => call({ op: 'update_machine', machine: m().id, ...patch }))
   return (
     <>
@@ -250,14 +250,14 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Row
           inset
           indent
-          title="Use the shared agent settings"
-          detail="Rules, skills, git identity and the rest of Settings → Agents. Off leaves this computer's own agent settings alone."
+          title="Apply corra's setup on this computer"
+          detail="Projects' tools, packages and setup scripts, and the shared skills. Off, corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs."
         >
           <Toggle
-            label="Use the shared agent settings"
-            on={m().apply_agent_settings}
+            label="Apply corra's setup on this computer"
+            on={m().apply_setup}
             disabled={saving.busy()}
-            onChange={(v) => void setPref({ apply_agent_settings: v })}
+            onChange={(v) => void setPref({ apply_setup: v })}
           />
         </Row>
       </Show>

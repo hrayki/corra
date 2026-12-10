@@ -70,6 +70,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default());
+    hub.mark_prepared(machine.id, thread.project);
 
     let client = reqwest::Client::new();
     let up_url = format!("{base}/upload/{}?name=report.pdf", thread.id);

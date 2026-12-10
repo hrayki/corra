@@ -983,7 +983,7 @@ CREATE TABLE skill_files (
     data BLOB NOT NULL,
     PRIMARY KEY (skill, path)
 ) WITHOUT ROWID;
-ALTER TABLE machines RENAME COLUMN apply_kit TO apply_agent_settings;
+ALTER TABLE machines RENAME COLUMN apply_kit TO apply_setup;
 "#;
 
 fn shared_agent_settings(tx: &Transaction) -> Result<()> {

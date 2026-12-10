@@ -600,7 +600,7 @@ pub struct Machine {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub expires_at: Option<i64>,
     pub use_hub_claude: bool,
-    pub apply_agent_settings: bool,
+    pub apply_setup: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

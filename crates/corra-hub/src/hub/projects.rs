@@ -166,7 +166,7 @@ impl Hub {
         for m in self.db.machines().unwrap_or_default() {
             if !self.runner_connected(m.id)
                 || only.is_some_and(|o| o != m.id)
-                || (only.is_none() && !self.machine_prefs(m.id).apply_agent_settings)
+                || (only.is_none() && !self.machine_prefs(m.id).apply_setup)
             {
                 continue;
             }
@@ -563,30 +563,37 @@ impl Hub {
     }
 
     pub fn setup_on(&self, p: &Project, machine: MachineId) -> Result<MachineSetup> {
-        let skills = if self.machine_prefs(machine).apply_agent_settings {
-            let mut skills: Vec<Skill> = vec![];
-            for f in self.db.skill_files()? {
-                let file = SkillFile {
-                    path: f.path,
-                    data: base64::engine::general_purpose::STANDARD.encode(f.data),
-                    executable: f.executable,
-                };
-                match skills.last_mut() {
-                    Some(s) if s.name == f.skill => s.files.push(file),
-                    _ => skills.push(Skill {
-                        name: f.skill,
-                        files: vec![file],
-                    }),
-                }
-            }
-            Some(skills)
-        } else {
-            None
-        };
-        Ok(MachineSetup {
+        let setup = MachineSetup {
             managed: self.makes_machine(machine),
-            skills,
             ..self.machine_setup(p)
+        };
+        if !self.machine_prefs(machine).apply_setup {
+            return Ok(MachineSetup {
+                tools: vec![],
+                packages: vec![],
+                script: String::new(),
+                skills: None,
+                ..setup
+            });
+        }
+        let mut skills: Vec<Skill> = vec![];
+        for f in self.db.skill_files()? {
+            let file = SkillFile {
+                path: f.path,
+                data: base64::engine::general_purpose::STANDARD.encode(f.data),
+                executable: f.executable,
+            };
+            match skills.last_mut() {
+                Some(s) if s.name == f.skill => s.files.push(file),
+                _ => skills.push(Skill {
+                    name: f.skill,
+                    files: vec![file],
+                }),
+            }
+        }
+        Ok(MachineSetup {
+            skills: Some(skills),
+            ..setup
         })
     }
 

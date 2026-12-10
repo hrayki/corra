@@ -477,7 +477,7 @@ impl Db {
     pub fn machines(&self) -> Result<Vec<Machine>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_agent_settings FROM machines WHERE status != 'destroyed' ORDER BY created_at",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
             )?;
             st.query_map([], row_machine)?.collect()
         })
@@ -486,7 +486,7 @@ impl Db {
     pub fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_agent_settings FROM machines WHERE id = ?1",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_setup FROM machines WHERE id = ?1",
                 [id.to_string()],
                 row_machine,
             )
@@ -723,12 +723,12 @@ impl Db {
         &self,
         id: MachineId,
         use_hub_claude: bool,
-        apply_agent_settings: bool,
+        apply_setup: bool,
     ) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE machines SET use_hub_claude = ?2, apply_agent_settings = ?3 WHERE id = ?1",
-                params![id.to_string(), use_hub_claude, apply_agent_settings],
+                "UPDATE machines SET use_hub_claude = ?2, apply_setup = ?3 WHERE id = ?1",
+                params![id.to_string(), use_hub_claude, apply_setup],
             )
             .map(|_| ())
         })
@@ -1553,7 +1553,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         ephemeral: r.get(10)?,
         expires_at: r.get(11)?,
         use_hub_claude: r.get(12)?,
-        apply_agent_settings: r.get(13)?,
+        apply_setup: r.get(13)?,
     })
 }
 

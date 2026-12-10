@@ -43,7 +43,7 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
         m.id,
         corra_hub::hub::MachinePrefs {
             use_hub_claude: true,
-            apply_agent_settings: false,
+            apply_setup: false,
         },
     )
     .unwrap();
