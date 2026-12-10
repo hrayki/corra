@@ -192,3 +192,28 @@ async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
         assert_eq!(main > 4 << 20, checkpointed, "{mode:?}: {main} bytes");
     }
 }
+
+#[tokio::test]
+async fn checking_the_schema_after_a_stop_keeps_the_write_ahead_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = dir.path().join("running");
+    let stopped = dir.path().join("stopped");
+    std::fs::create_dir(&running).unwrap();
+    std::fs::create_dir(&stopped).unwrap();
+    let db = Db::open(&running.join("corra.db"), Checkpoints::Litestream).unwrap();
+    db.write(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
+        .await
+        .unwrap();
+    for f in ["corra.db", "corra.db-wal", "corra.db-shm"] {
+        std::fs::copy(running.join(f), stopped.join(f)).unwrap();
+    }
+    drop(db);
+    let wal = stopped.join("corra.db-wal");
+    let before = std::fs::metadata(&wal).unwrap().len();
+    assert!(before > 0);
+    assert_eq!(
+        schema_of(&stopped.join("corra.db")).unwrap(),
+        Some(SCHEMA_VERSION)
+    );
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
+}

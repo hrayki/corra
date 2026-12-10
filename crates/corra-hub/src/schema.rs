@@ -3,7 +3,9 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use corra_proto::app::{AutoCompact, HubSettings, MIN_AUTO_COMPACT_WINDOW, NotifyKinds};
 use corra_proto::*;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde_json::Value;
 
 const SCHEMA: &str = r#"
@@ -166,7 +168,11 @@ pub fn schema_of(path: &Path) -> Result<Option<i64>> {
     if !path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
     Ok(Some(conn.pragma_query_value(
         None,
         "user_version",
