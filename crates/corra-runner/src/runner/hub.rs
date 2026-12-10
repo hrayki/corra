@@ -394,8 +394,10 @@ impl Runner {
                 cwd,
                 cols,
                 rows,
+                project,
             } => {
-                let extra_env = git::proxy_env_pairs(&self.hub_url, self.git_proxy_url(), None);
+                let mut extra_env = git::proxy_env_pairs(&self.hub_url, self.git_proxy_url(), None);
+                extra_env.extend(crate::mise::session_env(project));
                 let r = self.terms.open(
                     term.clone(),
                     &files::expand(&cwd),

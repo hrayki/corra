@@ -4,6 +4,7 @@ pub mod files;
 pub mod git;
 pub mod git_proxy;
 pub mod local;
+pub mod mise;
 pub mod paths;
 #[cfg(target_os = "linux")]
 pub mod reaper;

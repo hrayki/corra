@@ -260,7 +260,7 @@ fn spawn_claude(
     for (k, v) in &ctx.spec.agent_env {
         cmd.env(k, v);
     }
-    super::shared_env(&mut cmd, ctx);
+    super::session_env(&mut cmd, ctx);
     if let Some(url) = proxy_url {
         cmd.env("ANTHROPIC_BASE_URL", url);
     }

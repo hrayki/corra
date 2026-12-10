@@ -706,6 +706,7 @@ impl Hub {
                     cwd: t.cwd,
                     cols,
                     rows,
+                    project: Some(t.project),
                 },
             )
             .await;

@@ -94,7 +94,10 @@ pub fn skill_folders() -> Vec<PathBuf> {
     out
 }
 
-pub fn shared_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
+pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
+    for (k, v) in crate::mise::session_env(ctx.spec.project) {
+        cmd.env(k, v);
+    }
     let Some(s) = &ctx.spec.shared else { return };
     for (vars, value) in [
         (["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"], &s.git_name),

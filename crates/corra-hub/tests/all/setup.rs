@@ -93,7 +93,7 @@ async fn a_change_to_a_projects_setup_reaches_its_awake_machine_and_nothing_else
 
     let (id, setup, force) = next_setup(&mut rx).await;
     assert!(!force);
-    assert_eq!(setup.project, "arza");
+    assert_eq!((setup.project, setup.name.as_str()), (p.id, "arza"));
     assert_eq!(setup.cwd, "~/projects/arza");
     assert_eq!(setup.tools, ["go@latest", "node@26"]);
     assert_eq!(setup.packages, ["ffmpeg", "poppler-utils"]);

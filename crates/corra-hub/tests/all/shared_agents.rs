@@ -97,7 +97,7 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
 
     hub.change_machine(laptop, None, None, Some(true)).unwrap();
     let on = next_setup(&mut computer).await.unwrap();
-    assert_eq!(on.project, "laptop");
+    assert_eq!(on.name, "laptop");
     assert_eq!(on.skills.unwrap()[0].name, "review");
     hub.change_machine(laptop, None, None, Some(false)).unwrap();
     assert_eq!(next_setup(&mut computer).await.unwrap().skills, None);

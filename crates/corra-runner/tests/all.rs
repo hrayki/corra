@@ -43,4 +43,5 @@ mod all {
     #[cfg(target_os = "linux")]
     mod reaper;
     mod reliability;
+    mod setup;
 }

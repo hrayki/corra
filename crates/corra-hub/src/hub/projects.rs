@@ -549,7 +549,8 @@ impl Hub {
     pub fn machine_setup(&self, p: &Project) -> MachineSetup {
         let hub = self;
         MachineSetup {
-            project: p.name.clone(),
+            project: p.id,
+            name: p.name.clone(),
             cwd: Hub::project_cwd(p),
             repos: p.repos.clone(),
             tools: p.tools.clone(),

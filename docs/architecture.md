@@ -104,11 +104,15 @@ project changes while the machine is awake, and on Re-run setup. A message that 
 A paired computer applies a project's setup the first time a thread of that project starts after it connects: its repos
 always, and the rest only while "Apply corra's setup on this computer" is on for it.
 
-The runner clones the repos, writes the tools into `~/.config/mise/conf.d/corra-<project>.toml` and runs `mise install`,
-installs the packages apt doesn't have yet, trusts and installs each repo's own `mise.toml`, then runs the script with
-bash in the project folder. The script gets the project's env vars, `CORRA_PROJECT`, `CORRA_PROJECT_DIR` and mise's
-shims first on `PATH`. Tools install again when they change, and the script runs again when it changes or on Re-run
-setup, so it has to be safe to run twice. The project page shows the last setup's log, and threads show when it failed.
+The runner clones the repos, writes the tools into `~/.corra/setup/<project id>/mise.toml` and installs them, installs
+the packages apt doesn't have yet, trusts each repo's own mise config files by name and installs their tools, then runs
+the script with bash in the project folder. The project's tools reach only corra's own processes for that project (its
+threads' agents, their terminals and its setup script) through `MISE_SYSTEM_CONFIG_FILE` and mise's shims first on
+`PATH`, so nobody's own mise config changes. mise reads that file as its system config: a repo's own mise config, and on
+a paired computer the user's global one, win where they name the same tool. The script gets the project's env vars,
+`CORRA_PROJECT` and `CORRA_PROJECT_DIR` too. Tools install again when they change, and the script runs again when it
+changes or on Re-run setup, so it has to be safe to run twice. The project page shows the last setup's log, and threads
+show when it failed.
 
 ## Shared agent settings
 

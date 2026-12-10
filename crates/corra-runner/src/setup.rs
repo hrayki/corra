@@ -6,7 +6,7 @@ use corra_proto::runner::MachineSetup;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::paths::{expand, home, on_path};
+use crate::paths::{expand, on_path};
 
 pub struct HubAuth<'a> {
     pub url: &'a str,
@@ -24,21 +24,11 @@ struct Applied {
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const MISE_CONFIGS: [&str; 7] = [
-    "mise.toml",
-    ".mise.toml",
-    ".tool-versions",
-    ".config/mise.toml",
-    ".config/mise/config.toml",
-    "mise/config.toml",
-    ".mise/config.toml",
-];
-
 pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Result<Value> {
     let _turn = ONE_AT_A_TIME.lock().await;
     let root = expand(&setup.cwd);
     tokio::fs::create_dir_all(&root).await?;
-    let state_file = crate::paths::setup_state(&setup.project);
+    let state_file = crate::paths::setup_state(setup.project);
     let mut applied: Applied = std::fs::read(&state_file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -99,34 +89,25 @@ fn line(log: &mut String, text: &str) {
 fn setup_env(setup: &MachineSetup, root: &Path, hub: &HubAuth<'_>) -> Vec<(String, String)> {
     let mut env = setup.env.clone();
     env.extend(crate::git::proxy_env_pairs(hub.url, hub.git_proxy, None));
-    env.push(("CORRA_PROJECT".into(), setup.project.clone()));
+    env.push(("CORRA_PROJECT".into(), setup.name.clone()));
     env.push((
         "CORRA_PROJECT_DIR".into(),
         root.to_string_lossy().to_string(),
     ));
     env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
     env.push(("MISE_YES".into(), "1".into()));
-    let shims = std::env::var_os("MISE_DATA_DIR")
-        .map_or_else(|| home().join(".local/share/mise"), PathBuf::from)
-        .join("shims");
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
-    if let Ok(path) = path {
+    if !setup.tools.is_empty() {
+        env.push((
+            crate::mise::SYSTEM_CONFIG.into(),
+            crate::paths::project_tools(setup.project)
+                .to_string_lossy()
+                .to_string(),
+        ));
+    }
+    if let Some(path) = crate::paths::with_mise_shims(std::env::var_os("PATH")) {
         env.push(("PATH".into(), path.to_string_lossy().to_string()));
     }
     env
-}
-
-fn mise_toml(tools: &[String]) -> String {
-    let mut out = String::from("[tools]\n");
-    for t in tools {
-        let (name, version) = match t.rfind('@') {
-            Some(i) if i > 0 && !t[..i].ends_with(':') && i + 1 < t.len() => (&t[..i], &t[i + 1..]),
-            Some(_) | None => (t.as_str(), "latest"),
-        };
-        out.push_str(&format!("\"{name}\" = \"{version}\"\n"));
-    }
-    out
 }
 
 async fn tools(
@@ -136,7 +117,7 @@ async fn tools(
     applied: &mut Applied,
     log: &mut String,
 ) -> Result<()> {
-    let file = crate::paths::mise_tools(&setup.project);
+    let file = crate::paths::project_tools(setup.project);
     if setup.tools.is_empty() {
         if file.exists() {
             std::fs::remove_file(&file)?;
@@ -144,7 +125,7 @@ async fn tools(
         applied.tools = None;
         return Ok(());
     }
-    let want = mise_toml(&setup.tools);
+    let want = crate::mise::config(&setup.tools);
     let written = std::fs::read_to_string(&file).ok();
     if !force && applied.tools.as_deref() == Some(want.as_str()) && written.as_ref() == Some(&want)
     {
@@ -164,7 +145,7 @@ async fn tools(
         &mise,
         &["install"],
         Path::new("/"),
-        env,
+        &crate::mise::install_env(env, &[(crate::mise::GLOBAL_CONFIG, &file)])?,
         Duration::from_secs(30 * 60),
         log,
     )
@@ -243,17 +224,13 @@ async fn packages(list: &[String], env: &[(String, String)], log: &mut String) -
     .await
 }
 
-fn mise_config(dir: &Path) -> bool {
-    MISE_CONFIGS.iter().any(|f| dir.join(f).is_file())
-}
-
 async fn repo_tools(
     setup: &MachineSetup,
     root: &Path,
     env: &[(String, String)],
     log: &mut String,
 ) -> Result<()> {
-    let dirs: Vec<PathBuf> = setup
+    let repos: Vec<(PathBuf, Vec<PathBuf>)> = setup
         .repos
         .iter()
         .map(|r| {
@@ -263,9 +240,13 @@ async fn repo_tools(
                 root.join(&r.name)
             }
         })
-        .filter(|d| mise_config(d))
+        .map(|d| {
+            let configs = crate::mise::configs_in(&d);
+            (d, configs)
+        })
+        .filter(|(_, configs)| !configs.is_empty())
         .collect();
-    if dirs.is_empty() {
+    if repos.is_empty() {
         return Ok(());
     }
     let Some(mise) = on_path("mise") else {
@@ -275,21 +256,29 @@ async fn repo_tools(
         );
         return Ok(());
     };
-    for dir in dirs {
-        run(
-            &mise,
-            &["trust", "--all"],
-            &dir,
-            env,
-            Duration::from_secs(60),
-            log,
-        )
-        .await?;
+    for (dir, configs) in repos {
+        for config in &configs {
+            run(
+                &mise,
+                &["trust", &config.to_string_lossy()],
+                &dir,
+                env,
+                Duration::from_secs(60),
+                log,
+            )
+            .await?;
+        }
+        let ceiling = dir.parent().unwrap_or(&dir);
+        let mut extra: Vec<(&str, &Path)> = vec![("MISE_CEILING_PATHS", ceiling)];
+        let tools = crate::paths::project_tools(setup.project);
+        if !setup.tools.is_empty() {
+            extra.push((crate::mise::SYSTEM_CONFIG, &tools));
+        }
         run(
             &mise,
             &["install"],
             &dir,
-            env,
+            &crate::mise::install_env(env, &extra)?,
             Duration::from_secs(30 * 60),
             log,
         )
@@ -313,7 +302,7 @@ async fn script(
     if !force && applied.script.as_deref() == Some(setup.script.as_str()) {
         return Ok(());
     }
-    let file = crate::paths::setup_script(&setup.project);
+    let file = crate::paths::setup_script(setup.project);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -434,25 +423,6 @@ mod tests {
         assert!(
             exits_within(pid, 5_000),
             "the setup's sleep {pid} kept running"
-        );
-    }
-
-    #[test]
-    fn tools_become_mise_entries_with_their_versions() {
-        let tools: Vec<String> = [
-            "go@latest",
-            "node",
-            "java@temurin-11",
-            "github:rust-cross/cargo-zigbuild@latest",
-            "npm:@scope/pkg",
-            "npm:@other/pkg@1.2",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        assert_eq!(
-            mise_toml(&tools),
-            "[tools]\n\"go\" = \"latest\"\n\"node\" = \"latest\"\n\"java\" = \"temurin-11\"\n\"github:rust-cross/cargo-zigbuild\" = \"latest\"\n\"npm:@scope/pkg\" = \"latest\"\n\"npm:@other/pkg\" = \"1.2\"\n"
         );
     }
 }

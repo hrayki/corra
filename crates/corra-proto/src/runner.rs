@@ -8,7 +8,8 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineSetup {
-    pub project: String,
+    pub project: crate::ProjectId,
+    pub name: String,
     pub cwd: String,
     pub repos: Vec<crate::Repo>,
     pub tools: Vec<String>,
@@ -250,6 +251,8 @@ pub enum RunnerRequest {
         cwd: String,
         cols: u16,
         rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<crate::ProjectId>,
     },
     TermAttach {
         term: String,

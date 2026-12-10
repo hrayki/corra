@@ -23,18 +23,39 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-pub fn setup_state(project: &str) -> PathBuf {
-    home().join(".corra/setup").join(format!("{project}.json"))
+pub fn setup_dir(project: corra_proto::ProjectId) -> PathBuf {
+    corra_dir().join("setup").join(project.to_string())
 }
 
-pub fn setup_script(project: &str) -> PathBuf {
-    home().join(".corra/setup").join(format!("{project}.sh"))
+pub fn setup_state(project: corra_proto::ProjectId) -> PathBuf {
+    setup_dir(project).join("state.json")
 }
 
-pub fn mise_tools(project: &str) -> PathBuf {
-    home()
-        .join(".config/mise/conf.d")
-        .join(format!("corra-{project}.toml"))
+pub fn setup_script(project: corra_proto::ProjectId) -> PathBuf {
+    setup_dir(project).join("setup.sh")
+}
+
+pub fn project_tools(project: corra_proto::ProjectId) -> PathBuf {
+    setup_dir(project).join("mise.toml")
+}
+
+pub fn no_mise_config() -> PathBuf {
+    corra_dir().join("setup/none.toml")
+}
+
+pub fn mise_shims() -> PathBuf {
+    std::env::var_os("MISE_DATA_DIR")
+        .map_or_else(|| home().join(".local/share/mise"), PathBuf::from)
+        .join("shims")
+}
+
+pub fn with_mise_shims(path: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    let shims = mise_shims();
+    let path = path.unwrap_or_default();
+    if std::env::split_paths(&path).any(|p| p == shims) {
+        return Some(path);
+    }
+    std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path))).ok()
 }
 
 pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
