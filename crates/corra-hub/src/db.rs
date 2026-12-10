@@ -1525,20 +1525,18 @@ impl Db {
         }).await
     }
 
-    pub async fn image_events(
+    pub async fn next_image_event(
         &self,
         thread: ThreadId,
         after: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, String)>> {
+    ) -> Result<Option<(i64, String)>> {
         self.read(move |c| {
-            c.prepare(
-                "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq LIMIT ?3",
-            )?
-            .query_map(params![thread.to_string(), after, limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()
+            c.query_row(
+                "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq LIMIT 1",
+                params![thread.to_string(), after],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
         })
         .await
     }

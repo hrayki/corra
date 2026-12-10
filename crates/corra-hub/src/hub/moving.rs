@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use axum::body::Bytes;
 use corra_proto::files::SessionFile;
-use corra_proto::{Event, ThreadId, now_ms};
+use corra_proto::{Event, InputPart, ThreadId, now_ms};
 use tokio::sync::OwnedMutexGuard;
 
 use super::Hub;
@@ -15,7 +15,6 @@ use crate::session_files as files;
 const PACE: u64 = 4 << 20;
 const IN_FLIGHT: usize = 4;
 const HURRIED: usize = 32;
-const IMAGE_BATCH: usize = 4;
 
 pub(super) struct Pace {
     per_second: Option<u64>,
@@ -235,39 +234,28 @@ impl Hub {
 
     async fn move_old_images(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
         let mut after = 0;
-        loop {
-            let batch = self.db.image_events(thread, after, IMAGE_BATCH).await?;
-            let Some((last, _)) = batch.last() else {
-                return Ok(());
-            };
-            after = *last;
-            for (seq, data) in batch {
-                let size = data.len();
-                self.move_event_images(thread, seq, data).await?;
-                pace.sent(size).await;
-            }
+        while let Some((seq, data)) = self.db.next_image_event(thread, after).await? {
+            after = seq;
+            let size = data.len();
+            self.move_event_images(thread, seq, data).await?;
+            pace.sent(size).await;
         }
+        Ok(())
     }
 
     async fn move_event_images(&self, thread: ThreadId, seq: i64, data: String) -> Result<()> {
-        let Ok(original) = serde_json::from_str::<Event>(&data) else {
+        let Ok(mut event) = serde_json::from_str::<Event>(&data) else {
             return Ok(());
         };
-        if serde_json::from_str::<serde_json::Value>(&data)? != serde_json::to_value(&original)? {
-            tracing::warn!(%thread, seq, "left an event's images inline: it holds more than this hub reads");
-            return Ok(());
-        }
-        let mut event = original.clone();
+        let inline = |e: &mut Event| {
+            e.parts_mut()
+                .into_iter()
+                .filter(|p| matches!(p, InputPart::Image { .. }))
+                .count()
+        };
+        let before = inline(&mut event);
         self.store_images(&mut event).await?;
-        if event == original {
-            return Ok(());
-        }
-        let mut check = event.clone();
-        for part in check.parts_mut() {
-            self.resolve_images(std::slice::from_mut(part)).await?;
-        }
-        if check != original {
-            tracing::warn!(%thread, seq, "left an event's images inline: it didn't read back as it was");
+        if inline(&mut event) == before {
             return Ok(());
         }
         self.db.replace_event(thread, seq, data, &event).await?;

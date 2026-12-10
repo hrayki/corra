@@ -223,9 +223,11 @@ it is sent with (it checks once by sending one that doesn't), and every upload c
 holds the bytes its name says. A blob nothing uses is deleted after seven days, so a bad write never removes the last
 good copy; a chunk uploaded through a link but never saved in a manifest is found by listing the store, a page at a
 time, and deleted after the same seven days. Threads from before the blob store move into it in the background after
-the hub starts, paced to 4 MiB/s, and the hub tries again every 10 minutes until every thread has moved. Resuming a
-thread that hasn't moved yet first moves that thread's session files at full speed. Each chunk is in the store before
-its old rows go, and once every thread has moved the hub runs VACUUM if more than half the database file is free.
+the hub starts, paced to 4 MiB/s, and the hub tries again every 10 minutes until every thread has moved. The hub reads
+one old file part and one event at a time, so the move needs little more memory than the largest part. Resuming a thread
+that hasn't moved yet first moves that thread's session files, and speeds up the part in flight. Each chunk is in the
+store before its old rows go, and once every thread has moved the hub runs VACUUM if more than half the database file is
+free.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
