@@ -47,6 +47,7 @@ pub async fn handle_with_git_proxy(
                 &setup,
                 crate::setup::HubAuth {
                     url: hub_url,
+                    token,
                     git_token,
                     git_proxy,
                 },

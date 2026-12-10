@@ -6,7 +6,7 @@ import { call } from '../../lib/transport'
 import { state, setState } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
 import { useAction } from '../../lib/action'
-import { readSkills, type SkillUpload } from '../../lib/skills'
+import { MAX_BYTES, MAX_TOTAL_BYTES, readSkills, type SkillUpload } from '../../lib/skills'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { Reach } from '../../proto/Reach'
@@ -121,6 +121,7 @@ function Skills() {
     run(async () => {
       setState('settings', await call({ op: 'delete_skill', name }))
     })
+  const used = () => shared().skills.reduce((n, s) => n + s.bytes, 0)
   const note = () => {
     const files = reaching('skills', 'files')
     return files
@@ -128,7 +129,11 @@ function Skills() {
       : undefined
   }
   return (
-    <Section title="Skills" hint="Folders with a SKILL.md that agents load when a task needs them." note={note()}>
+    <Section
+      title="Skills"
+      hint={`Folders with a SKILL.md that agents load when a task needs them, up to ${size(MAX_BYTES)} each and ${size(MAX_TOTAL_BYTES)} together. ${size(used())} used.`}
+      note={note()}
+    >
       <Card>
         <For each={shared().skills}>
           {(s) => (
@@ -169,7 +174,8 @@ function Skills() {
 function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  const mb = bytes / (1024 * 1024)
+  return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`
 }
 
 function GitIdentity() {

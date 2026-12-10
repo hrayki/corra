@@ -22,7 +22,15 @@ pub struct MachineSetup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Skill {
     pub name: String,
-    pub files: Vec<crate::app::SkillFile>,
+    pub files: Vec<SkillFileRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillFileRef {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub executable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

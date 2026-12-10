@@ -14,6 +14,13 @@ pub struct StoredSkillFile {
     pub skill: String,
     pub path: String,
     pub executable: bool,
+    pub sha256: String,
+    pub size: u64,
+}
+
+pub struct NewSkillFile {
+    pub path: String,
+    pub executable: bool,
     pub data: Vec<u8>,
 }
 
@@ -53,6 +60,14 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
             })
         },
     )?)
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn skill_list(c: &Connection) -> rusqlite::Result<Vec<SkillInfo>> {
@@ -238,15 +253,33 @@ impl Db {
         Ok(next)
     }
 
-    pub fn set_skill(&self, name: &str, files: &[(String, bool, Vec<u8>)]) -> Result<HubSettings> {
+    pub fn set_skill(&self, name: &str, files: &[NewSkillFile], limit: u64) -> Result<HubSettings> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM skill_files WHERE skill = ?1", [name])?;
-        for (path, executable, data) in files {
+        for f in files {
             tx.execute(
-                "INSERT INTO skill_files (skill, path, executable, data) VALUES (?1, ?2, ?3, ?4)",
-                params![name, path, executable, data],
+                "INSERT INTO skill_files (skill, path, executable, sha256, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    name,
+                    f.path,
+                    f.executable,
+                    sha256_hex(&f.data),
+                    f.data
+                ],
             )?;
+        }
+        let total: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(length(data)), 0) FROM skill_files",
+            [],
+            |r| r.get(0),
+        )?;
+        if total as u64 > limit {
+            anyhow::bail!(
+                "the shared skills hold at most {} MB together, and this one would make {:.1} MB",
+                limit >> 20,
+                total as f64 / f64::from(1 << 20)
+            );
         }
         let skills = skill_list(&tx)?;
         tx.commit()?;
@@ -256,21 +289,33 @@ impl Db {
     }
 
     pub fn delete_skill(&self, name: &str) -> Result<HubSettings> {
-        self.set_skill(name, &[])
+        self.set_skill(name, &[], u64::MAX)
     }
 
     pub fn skill_files(&self) -> Result<Vec<StoredSkillFile>> {
         self.with(|c| {
-            c.prepare("SELECT skill, path, executable, data FROM skill_files ORDER BY skill, path")?
+            c.prepare("SELECT skill, path, executable, sha256, length(data) FROM skill_files ORDER BY skill, path")?
                 .query_map([], |r| {
                     Ok(StoredSkillFile {
                         skill: r.get(0)?,
                         path: r.get(1)?,
                         executable: r.get(2)?,
-                        data: r.get(3)?,
+                        sha256: r.get(3)?,
+                        size: r.get::<_, i64>(4)? as u64,
                     })
                 })?
                 .collect()
+        })
+    }
+
+    pub fn skill_file_data(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT data FROM skill_files WHERE sha256 = ?1 LIMIT 1",
+                [sha256],
+                |r| r.get(0),
+            )
+            .optional()
         })
     }
 

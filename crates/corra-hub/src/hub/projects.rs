@@ -5,11 +5,12 @@ use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use corra_proto::app::{HubSettings, HubToApp, SkillFile};
 use corra_proto::reply::ProjectRuntime;
-use corra_proto::runner::{MachineSetup, RunnerRequest, Skill};
+use corra_proto::runner::{MachineSetup, RunnerRequest, Skill, SkillFileRef};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Hub, NewProject, Outbound};
+use crate::db::NewSkillFile;
 
 impl Hub {
     pub fn default_provider(&self) -> String {
@@ -82,8 +83,8 @@ impl Hub {
                 .map(|p| p.trim().trim_end_matches('/').to_string())
                 .filter(|p| !p.is_empty()),
             rules: n.rules,
-            tools: names(n.tools, "tool", tool_char)?,
-            packages: names(n.packages, "package", package_char)?,
+            tools: names(n.tools, "tool", tool_name)?,
+            packages: names(n.packages, "package", package_name)?,
             script: n.script,
             env,
             allow_main: n.allow_main,
@@ -113,10 +114,10 @@ impl Hub {
             p.rules = r;
         }
         if let Some(t) = c.tools {
-            p.tools = names(t, "tool", tool_char)?;
+            p.tools = names(t, "tool", tool_name)?;
         }
         if let Some(k) = c.packages {
-            p.packages = names(k, "package", package_char)?;
+            p.packages = names(k, "package", package_name)?;
         }
         if let Some(s) = c.script {
             p.script = s;
@@ -149,7 +150,7 @@ impl Hub {
     pub fn set_skill(self: &Arc<Self>, name: &str, files: Vec<SkillFile>) -> Result<HubSettings> {
         let name = skill_name(name)?;
         let files = skill_files(files)?;
-        let settings = self.db.set_skill(name, &files)?;
+        let settings = self.db.set_skill(name, &files, MAX_SKILLS_BYTES)?;
         self.publish_settings(&settings);
         self.reapply_skills(None);
         Ok(settings)
@@ -574,9 +575,10 @@ impl Hub {
         }
         let mut skills: Vec<Skill> = vec![];
         for f in self.db.skill_files()? {
-            let file = SkillFile {
+            let file = SkillFileRef {
                 path: f.path,
-                data: base64::engine::general_purpose::STANDARD.encode(f.data),
+                sha256: f.sha256,
+                size: f.size,
                 executable: f.executable,
             };
             match skills.last_mut() {
@@ -642,6 +644,7 @@ impl Hub {
 
 const MAX_SKILL_FILES: usize = 500;
 const MAX_SKILL_BYTES: usize = 5 << 20;
+const MAX_SKILLS_BYTES: u64 = 50 << 20;
 
 fn skill_name(name: &str) -> Result<&str> {
     let name = name.trim();
@@ -660,11 +663,11 @@ fn skill_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn skill_files(files: Vec<SkillFile>) -> Result<Vec<(String, bool, Vec<u8>)>> {
+fn skill_files(files: Vec<SkillFile>) -> Result<Vec<NewSkillFile>> {
     if files.len() > MAX_SKILL_FILES {
         bail!("a skill holds at most {MAX_SKILL_FILES} files");
     }
-    let mut out: Vec<(String, bool, Vec<u8>)> = vec![];
+    let mut out: Vec<NewSkillFile> = vec![];
     let mut total = 0;
     for f in files {
         let path = f.path.trim_start_matches("./").to_string();
@@ -682,25 +685,29 @@ fn skill_files(files: Vec<SkillFile>) -> Result<Vec<(String, bool, Vec<u8>)>> {
         if total > MAX_SKILL_BYTES {
             bail!("a skill holds at most {} MB", MAX_SKILL_BYTES >> 20);
         }
-        if out.iter().any(|(p, ..)| *p == path) {
+        if out.iter().any(|o| {
+            o.path == path
+                || o.path.starts_with(&format!("{path}/"))
+                || path.starts_with(&format!("{}/", o.path))
+        }) {
             bail!("{path} is in the skill twice");
         }
-        out.push((path, f.executable, data));
+        out.push(NewSkillFile {
+            path,
+            executable: f.executable,
+            data,
+        });
     }
-    if !out.iter().any(|(p, ..)| p == "SKILL.md") {
+    if !out.iter().any(|f| f.path == "SKILL.md") {
         bail!("a skill needs a SKILL.md at the top of its folder");
     }
     Ok(out)
 }
 
-pub(super) fn names(
-    list: Vec<String>,
-    what: &str,
-    allowed: fn(char) -> bool,
-) -> Result<Vec<String>> {
+fn names(list: Vec<String>, what: &str, valid: fn(&str) -> bool) -> Result<Vec<String>> {
     let mut out: Vec<String> = vec![];
     for name in list.iter().flat_map(|n| n.split_whitespace()) {
-        if !name.chars().all(allowed) {
+        if !valid(name) {
             bail!("{name} isn't a {what} name");
         }
         if !out.iter().any(|n| n == name) {
@@ -710,10 +717,74 @@ pub(super) fn names(
     Ok(out)
 }
 
-pub(super) fn tool_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "@:/._+~-".contains(c)
+fn tool_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@:/._+~-".contains(c))
 }
 
-pub(super) fn package_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || ".+:=~_-".contains(c)
+fn package_name(name: &str) -> bool {
+    let (head, version) = match name.split_once('=') {
+        Some((head, version)) => (head, Some(version)),
+        None => (name, None),
+    };
+    let (package, arch) = match head.split_once(':') {
+        Some((package, arch)) => (package, Some(arch)),
+        None => (head, None),
+    };
+    let package_ok = package.len() >= 2
+        && package.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && package
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c));
+    let arch_ok = arch.is_none_or(|a| {
+        !a.is_empty()
+            && a.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    });
+    let version_ok = version.is_none_or(|v| {
+        v.starts_with(|c: char| c.is_ascii_digit())
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".+~:-".contains(c))
+    });
+    package_ok && arch_ok && version_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_debian_package_names_pass_as_packages() {
+        for good in [
+            "ffmpeg",
+            "poppler-utils",
+            "libssl3t64",
+            "g++",
+            "python3.12-venv",
+            "libc6:arm64",
+            "nodejs=22.11.0-1nodesource1",
+            "ca-certificates:all=20240203",
+            "tzdata=1:2024a-0",
+        ] {
+            assert!(package_name(good), "{good}");
+        }
+        for bad in [
+            "-o",
+            "--allow-unauthenticated",
+            "-oAPT::Get::AllowUnauthenticated=true",
+            "x",
+            "Firefox",
+            "ffmpeg\"",
+            "ffmpeg=",
+            "ffmpeg:",
+            "ffmpeg=latest",
+            "./local.deb",
+            "/tmp/evil.deb",
+        ] {
+            assert!(!package_name(bad), "{bad}");
+        }
+        assert!(!tool_name("-v") && !tool_name("node;rm") && tool_name("npm:@scope/pkg@1.2"));
+    }
 }

@@ -10,6 +10,7 @@ use crate::paths::{expand, on_path};
 
 pub struct HubAuth<'a> {
     pub url: &'a str,
+    pub token: &'a str,
     pub git_token: &'a str,
     pub git_proxy: Option<&'a str>,
 }
@@ -62,8 +63,13 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
     let skills = crate::skills::apply(
         setup.skills.as_deref(),
         &crate::agents::skill_folders(),
+        crate::skills::Hub {
+            url: hub.url,
+            token: hub.token,
+        },
         &mut skills_log,
-    );
+    )
+    .await;
     for l in skills_log {
         line(&mut log, &l);
     }

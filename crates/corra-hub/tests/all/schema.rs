@@ -428,6 +428,24 @@ fn fixture_hub_records(hub: &HubRef) {
     .unwrap();
     hub.save_env(None, "Fixture key", "FIXTURE_KEY", Some("fixture"))
         .unwrap();
+    hub.set_skill(
+        "review",
+        vec![corra_proto::app::SkillFile {
+            path: "SKILL.md".into(),
+            data: "LS0tCm5hbWU6IHJldmlldwotLS0K".into(),
+            executable: false,
+        }],
+    )
+    .unwrap();
+    for change in [
+        corra_proto::app::SettingChange::AgentRules("Answer plainly.".into()),
+        corra_proto::app::SettingChange::GitIdentity {
+            name: "Fixture".into(),
+            email: "fixture@example.com".into(),
+        },
+    ] {
+        hub.change_setting(change).unwrap();
+    }
     assert!(hub.first_send("fixture-send"));
     corra_hub::usage::ingest_usage(
         hub,

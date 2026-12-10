@@ -70,6 +70,29 @@ pub async fn list(
     .into_response()
 }
 
+pub async fn skill_file(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(sha256): UrlPath<String>,
+) -> Response {
+    let Some(machine) = machine_of(&s, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !s.hub.machine_prefs(machine).apply_setup {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match s.hub.db().skill_file_data(&sha256) {
+        Ok(Some(data)) => {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response()
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::warn!("couldn't read a skill file: {e:#}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct FileQuery {
     path: String,

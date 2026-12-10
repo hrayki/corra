@@ -98,6 +98,7 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
         .route("/runner/files/{thread}", get(files::list))
+        .route("/runner/skill/{sha256}", get(files::skill_file))
         .route(
             "/healthz",
             get(|| async {

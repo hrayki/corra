@@ -980,9 +980,11 @@ CREATE TABLE skill_files (
     skill TEXT NOT NULL,
     path TEXT NOT NULL,
     executable INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL,
     data BLOB NOT NULL,
     PRIMARY KEY (skill, path)
-) WITHOUT ROWID;
+);
+CREATE INDEX skill_files_by_sha256 ON skill_files(sha256);
 ALTER TABLE machines RENAME COLUMN apply_kit TO apply_setup;
 "#;
 

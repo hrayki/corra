@@ -4,7 +4,9 @@ export type SkillUpload = { name: string; files: SkillFile[] }
 
 export type PickedFile = { path: string; bytes: Uint8Array }
 
-const MAX_BYTES = 5 * 1024 * 1024
+export const MAX_BYTES = 5 * 1024 * 1024
+
+export const MAX_TOTAL_BYTES = 50 * 1024 * 1024
 const SKIPPED = new Set(['node_modules', '__pycache__'])
 
 function encode(bytes: Uint8Array): string {

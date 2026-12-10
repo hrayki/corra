@@ -124,9 +124,10 @@ there.
 
 What an agent allows per session is set when the runner starts it, so its files in the home folder stay as they are:
 the rules join corra's own system prompt, the git identity is the session's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, and
-memory, attribution and telemetry go through each agent's own flags, environment or config override. Skills travel with
-a project's setup into `~/.corra/agents/.claude/skills/`, which Claude Code loads through `--add-dir` and OpenCode
-through its `skills` config. Codex and Antigravity read skills only from a folder in the home folder, so the runner
+memory, attribution and telemetry go through each agent's own flags, environment or config override. A project's setup
+lists the skills' files by SHA-256, and the runner fetches the ones it lacks from the hub's `/runner/skill/<sha256>` into
+`~/.corra/agents/.claude/skills/`, one skill at a time, so one that fails leaves the others in place. Skills hold up to
+5 MB each and 50 MB together. Claude Code loads them through `--add-dir` and OpenCode through its `skills` config. Codex and Antigravity read skills only from a folder in the home folder, so the runner
 links them into `~/.agents/skills` and `~/.gemini/skills`, and leaves alone any skill there it didn't link. What an agent
 can't do is in its `HarnessInfo`, and the page says so next to the setting.
 

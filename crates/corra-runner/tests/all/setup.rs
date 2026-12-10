@@ -21,6 +21,7 @@ fn fake_mise(bin: &Path, log: &Path) {
 fn hub() -> HubAuth<'static> {
     HubAuth {
         url: "",
+        token: "",
         git_token: "",
         git_proxy: None,
     }
