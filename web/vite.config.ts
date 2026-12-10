@@ -15,6 +15,7 @@ export default defineConfig({
       '/download': hub,
       '/upload': hub,
       '/media': hub,
+      '/blob': hub,
     },
   },
   build: { target: 'es2023', sourcemap: false },
