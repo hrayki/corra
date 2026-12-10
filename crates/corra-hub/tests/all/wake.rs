@@ -393,6 +393,8 @@ async fn fresh_runner(url: &str, token: &str) -> Ws {
             info: MachineInfo::default(),
             threads: vec![],
             waiting: vec![],
+            unsaved: vec![],
+            fresh: false,
         },
     )
     .await;

@@ -680,6 +680,7 @@ impl Hub {
         force: bool,
     ) -> Result<SetupLog> {
         let hub = self;
+        hub.current_runner(machine).await;
         hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()))
             .await;
         let result = hub

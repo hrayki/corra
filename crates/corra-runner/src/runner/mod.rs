@@ -6,9 +6,10 @@ mod machine;
 mod sessions;
 mod upgrade;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -132,6 +133,8 @@ struct Runner {
     log: EventLog,
     local_push: broadcast::Sender<HubToApp>,
     local_terms: HashMap<String, ThreadId>,
+    unsaved: Arc<Mutex<HashSet<ThreadId>>>,
+    fresh: bool,
 }
 
 pub async fn run(cli: Options) -> Result<()> {
@@ -183,6 +186,8 @@ pub async fn run(cli: Options) -> Result<()> {
         local_push,
         local_terms: HashMap::new(),
         bg_tx,
+        unsaved: Arc::default(),
+        fresh: true,
     };
     let mut inbox = Inbox {
         channels: Channels {

@@ -117,6 +117,8 @@ async fn two_runners_with_one_token_never_both_connect() {
         info: MachineInfo::default(),
         threads: vec![],
         waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
     };
     let tries: Vec<_> = (0..8)
         .map(|i| {

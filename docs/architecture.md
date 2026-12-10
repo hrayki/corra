@@ -253,6 +253,13 @@ before and records why. A hub won't open a database whose schema is newer than i
 roll back to a version with an older schema. The launcher keeps its state and the current and previous versions in the
 bucket, or in the data folder without one.
 
+Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside the
+hub downloads that one from `/dist/runner` and restarts into it once no turn is running on it. Until it is back on the
+hub's build, the hub gives it no new work: a start, a resume or a setup waits and asks it to update now. A runner
+reports each save of a thread's session files, and the hub retires or deletes no machine whose runner is on another
+build or whose last save failed, unless the provider has already lost it or its time limit is up. When a runner process
+starts, it saves every session the hub has on its machine.
+
 Desktop checks the same `VERSION` file, downloads and verifies `corra-desktop-<os>-<arch>.tar.gz` into `desktop.next`,
 swaps it into place (keeping `desktop.prev` for rollback), and relaunches Desktop while `corra-runner` keeps running.
 When both have a newer release, the Update button lets you update Desktop, the hub, or both.

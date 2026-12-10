@@ -132,19 +132,48 @@ impl Runner {
     pub(super) fn sync_thread(&self, thread: ThreadId) -> Option<tokio::task::JoinHandle<()>> {
         let s = self.sessions.get(&thread)?;
         let sid = s.session_id.clone()?;
-        let harness = agents::harness(s.agent);
+        self.save_session(thread, s.agent, &s.cwd, &sid, false)
+    }
+
+    pub(super) fn save_session(
+        &self,
+        thread: ThreadId,
+        agent: AgentKind,
+        cwd: &std::path::Path,
+        session_id: &str,
+        asked: bool,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let harness = agents::harness(agent);
         let (base, files) = (
-            harness.session_base(&s.cwd),
-            harness.session_files(&s.cwd, &sid),
+            harness.session_base(cwd),
+            harness.session_files(cwd, session_id),
         );
-        if files.is_empty() {
+        let out = OutTx(self.bg_tx.clone());
+        let unsaved = self.unsaved.clone();
+        let saved = move |ok: bool| {
+            let mut unsaved = unsaved.lock().unwrap();
+            if ok {
+                unsaved.remove(&thread);
+            } else {
+                unsaved.insert(thread);
+            }
+            out.send(RunnerMsg::Saved { thread, ok });
+        };
+        let sync = self.sync.clone();
+        if files.is_empty() || sync.is_none() {
+            if asked {
+                saved(true);
+            }
             return None;
         }
-        let sync = self.sync.clone()?;
+        let sync = sync?;
+        self.unsaved.lock().unwrap().insert(thread);
         Some(tokio::spawn(async move {
-            if let Err(e) = sync.upload(thread, &base, files).await {
+            let result = sync.upload(thread, &base, files).await;
+            if let Err(e) = &result {
                 tracing::warn!(%thread, "couldn't save session files to the hub: {e:#}");
             }
+            saved(result.is_ok());
         }))
     }
 

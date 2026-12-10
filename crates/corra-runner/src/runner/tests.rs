@@ -55,6 +55,8 @@ fn runner_with(log: EventLog) -> Runner {
         log,
         local_push,
         local_terms: HashMap::new(),
+        unsaved: Default::default(),
+        fresh: true,
     }
 }
 

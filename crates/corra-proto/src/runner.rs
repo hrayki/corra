@@ -42,6 +42,10 @@ pub enum RunnerMsg {
         threads: Vec<RunningThread>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waiting: Vec<WaitingCall>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsaved: Vec<ThreadId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     Event {
         thread: ThreadId,
@@ -85,6 +89,10 @@ pub enum RunnerMsg {
     },
     Took {
         delivery: String,
+    },
+    Saved {
+        thread: ThreadId,
+        ok: bool,
     },
     Reply {
         id: u64,
@@ -132,6 +140,14 @@ pub struct RunningThread {
     pub commands: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalSession {
+    pub thread: ThreadId,
+    pub agent: AgentKind,
+    pub cwd: String,
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HubMsg {
@@ -148,6 +164,9 @@ pub enum HubMsg {
     Ack {
         thread: ThreadId,
         seq: i64,
+    },
+    SaveSessions {
+        sessions: Vec<LocalSession>,
     },
     Prompt {
         spec: Box<StartSpec>,

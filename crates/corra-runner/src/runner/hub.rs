@@ -119,6 +119,8 @@ impl Runner {
             info,
             threads: self.hello_threads(),
             waiting: self.calls.waiting(),
+            unsaved: self.unsaved.lock().unwrap().iter().copied().collect(),
+            fresh: self.fresh,
         })
     }
 
@@ -335,6 +337,18 @@ impl Runner {
         match msg {
             HubMsg::Welcome { .. } => {}
             HubMsg::Ack { thread, seq } => self.log.acked(thread, seq),
+            HubMsg::SaveSessions { sessions } => {
+                self.fresh = false;
+                for s in sessions {
+                    self.save_session(
+                        s.thread,
+                        s.agent,
+                        &files::expand(&s.cwd),
+                        &s.session_id,
+                        true,
+                    );
+                }
+            }
             HubMsg::Prompt {
                 spec,
                 input,

@@ -22,6 +22,8 @@ async fn connect_runner(
         info: MachineInfo::default(),
         threads: vec![],
         waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
         .await

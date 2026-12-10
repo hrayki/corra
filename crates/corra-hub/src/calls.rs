@@ -70,6 +70,7 @@ pub async fn from_runner(
         | RunnerMsg::TermOutput { .. }
         | RunnerMsg::TermExit { .. }
         | RunnerMsg::Took { .. }
+        | RunnerMsg::Saved { .. }
         | RunnerMsg::ThreadEnded { .. }
         | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg).await,
     }

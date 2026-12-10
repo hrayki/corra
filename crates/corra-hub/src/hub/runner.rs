@@ -1,14 +1,17 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest, RunningThread, WaitingCall};
+use corra_proto::runner::{
+    HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread, WaitingCall,
+};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use super::requests::RequestId;
 use super::{Hub, Outbound};
@@ -884,6 +887,7 @@ pub struct RunnerConn {
     prepared: HashSet<ProjectId>,
     conn_id: u64,
     ready: bool,
+    build: Option<String>,
 }
 
 impl RunnerConn {
@@ -905,6 +909,15 @@ impl Hub {
             .unwrap()
             .get(&machine)
             .is_some_and(|c| c.ready)
+    }
+
+    pub(super) fn runner_build(&self, machine: MachineId) -> Option<Option<String>> {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .filter(|c| c.ready)
+            .map(|c| c.build.clone())
     }
 
     pub fn runner_attached(&self, machine: MachineId) -> bool {
@@ -931,6 +944,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: true,
+                build: None,
             },
         );
         self.runner_up.notify_waiters();
@@ -1002,6 +1016,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: false,
+                build: None,
             },
         );
         true
@@ -1041,6 +1056,8 @@ impl Hub {
             info,
             threads,
             waiting,
+            unsaved,
+            fresh,
         } = hello
         else {
             bail!("expected hello");
@@ -1051,11 +1068,17 @@ impl Hub {
         if !self.claim_runner_gated(machine, conn_id, tx).await {
             bail!("this machine is already connected");
         }
+        self.hello_unsaved(machine, unsaved);
         let welcomed = self
             .welcome(machine, conn_id, tx, info, threads, waiting)
             .await;
         if welcomed.is_err() {
             self.release_runner(machine, conn_id);
+        } else if fresh
+            && !self.runner_outdated(machine)
+            && let Err(e) = self.save_sessions(machine, tx).await
+        {
+            tracing::warn!(%machine, "couldn't ask the runner to save its sessions: {e:#}");
         }
         welcomed
     }
@@ -1077,6 +1100,7 @@ impl Hub {
             bail!("the machine was removed");
         }
         self.db.set_machine_info(machine, &info).await?;
+        let build = info.runner_build;
         let (threads, acks) = self.adopt(machine, threads).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
         self.end_turns_left_behind(machine, &live).await?;
@@ -1099,9 +1123,10 @@ impl Hub {
         {
             c.live = live;
             c.ready = true;
+            c.build = build;
         }
         self.runner_up.notify_waiters();
-        self.redeliver_to(machine).await;
+        self.redeliver_if_current(machine).await;
         self.touch_machine(machine);
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await
@@ -1248,6 +1273,9 @@ impl Hub {
                 ts,
                 event,
             } if owned => {
+                if matches!(event, Event::TurnCompleted { .. }) {
+                    self.session_saved(machine, thread, false);
+                }
                 self.append(thread, Some(seq), ts, event).await?;
                 tell(tx, HubMsg::Ack { thread, seq });
             }
@@ -1280,6 +1308,7 @@ impl Hub {
             RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data),
             RunnerMsg::TermExit { term } => self.term_exit(machine, term),
             RunnerMsg::Took { delivery } => self.took(&delivery).await,
+            RunnerMsg::Saved { thread, ok } => self.session_saved(machine, thread, ok),
             RunnerMsg::ThreadEnded { thread, error } => {
                 self.no_longer_live(machine, thread);
                 if owned {
@@ -1459,5 +1488,124 @@ mod tests {
             text: "hi".into(),
         };
         assert_eq!(next(ThreadStatus::Running, &notice, None), None);
+    }
+}
+
+const NUDGE_EVERY: Duration = Duration::from_secs(15);
+const RECONNECT_WAIT: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+pub(super) struct Unsaved(std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>);
+
+fn differs(build: Option<&str>) -> bool {
+    let want = crate::files::runner_build();
+    matches!((want.as_deref(), build), (Some(w), Some(b)) if w != b)
+}
+
+impl Hub {
+    pub(crate) fn runner_outdated(&self, machine: MachineId) -> bool {
+        self.runner_build(machine)
+            .is_some_and(|build| differs(build.as_deref()))
+    }
+
+    pub(crate) async fn current_runner(&self, machine: MachineId) {
+        if !self.runner_outdated(machine) {
+            return;
+        }
+        let mut outdated_at = Instant::now();
+        let mut nudged: Option<Instant> = None;
+        loop {
+            let up = self.runner_up();
+            tokio::pin!(up);
+            up.as_mut().enable();
+            if self.runner_outdated(machine) {
+                outdated_at = Instant::now();
+                if nudged.is_none_or(|n| n.elapsed() >= NUDGE_EVERY) {
+                    self.nudge_update(machine);
+                    nudged = Some(Instant::now());
+                }
+            } else if self.runner_connected(machine) || outdated_at.elapsed() >= RECONNECT_WAIT {
+                return;
+            }
+            tokio::select! {
+                () = up => {}
+                () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+    }
+
+    async fn redeliver_if_current(self: &Arc<Self>, machine: MachineId) {
+        if self.runner_outdated(machine) {
+            self.nudge_update(machine);
+        } else {
+            self.redeliver_to(machine).await;
+        }
+    }
+
+    pub(crate) fn nudge_update(&self, machine: MachineId) {
+        let request = HubMsg::Request {
+            id: self.next_id(),
+            body: RunnerRequest::UpdateRunner,
+        };
+        if let Err(e) = self.send_runner(machine, request) {
+            tracing::debug!(%machine, "couldn't ask the runner to update: {e:#}");
+        }
+    }
+
+    pub(crate) fn hello_unsaved(&self, machine: MachineId, threads: Vec<ThreadId>) {
+        self.unsaved
+            .0
+            .lock()
+            .unwrap()
+            .insert(machine, threads.into_iter().collect());
+    }
+
+    pub(crate) fn session_saved(&self, machine: MachineId, thread: ThreadId, ok: bool) {
+        let mut unsaved = self.unsaved.0.lock().unwrap();
+        let threads = unsaved.entry(machine).or_default();
+        if ok {
+            threads.remove(&thread);
+        } else {
+            threads.insert(thread);
+        }
+    }
+
+    pub fn holds_files(&self, m: &Machine) -> bool {
+        if differs(m.info.as_ref().and_then(|i| i.runner_build.as_deref())) {
+            return true;
+        }
+        self.unsaved
+            .0
+            .lock()
+            .unwrap()
+            .get(&m.id)
+            .is_some_and(|threads| !threads.is_empty())
+    }
+
+    pub(crate) async fn save_sessions(
+        &self,
+        machine: MachineId,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+    ) -> anyhow::Result<()> {
+        let sessions: Vec<LocalSession> = self
+            .db
+            .threads_on_machine(machine)
+            .await?
+            .into_iter()
+            .filter(|t| t.hidden_at.is_none())
+            .filter_map(|t| {
+                Some(LocalSession {
+                    thread: t.id,
+                    agent: t.agent,
+                    session_id: t.session_id?,
+                    cwd: t.cwd,
+                })
+            })
+            .collect();
+        for s in &sessions {
+            self.session_saved(machine, s.thread, false);
+        }
+        tell(tx, HubMsg::SaveSessions { sessions });
+        Ok(())
     }
 }

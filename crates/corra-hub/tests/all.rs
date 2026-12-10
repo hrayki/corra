@@ -81,6 +81,7 @@ mod all {
     mod locking;
     mod media;
     mod merge;
+    mod outdated;
     mod projects;
     mod push;
     mod queue;
