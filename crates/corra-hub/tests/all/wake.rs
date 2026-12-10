@@ -390,7 +390,10 @@ async fn fresh_runner(url: &str, token: &str) -> Ws {
         &mut ws,
         &RunnerMsg::Hello {
             protocol: PROTOCOL_VERSION,
-            info: MachineInfo::default(),
+            info: MachineInfo {
+                runner_api: Some(corra_proto::RUNNER_API),
+                ..Default::default()
+            },
             threads: vec![],
             waiting: vec![],
             unsaved: vec![],

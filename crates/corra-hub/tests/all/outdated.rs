@@ -5,7 +5,7 @@ use corra_hub::blobs::sha256_hex;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::app::AppCall;
-use corra_proto::runner::{HubMsg, LocalSession, RunnerMsg, RunnerRequest};
+use corra_proto::runner::{HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -22,6 +22,7 @@ struct Rig {
     token: String,
     machine: MachineId,
     thread: ThreadId,
+    project: ProjectId,
     build: String,
 }
 
@@ -107,8 +108,18 @@ async fn rig(env: &mut crate::EnvGuard) -> Rig {
         token,
         machine,
         thread,
+        project: p.id,
         build: sha256_hex(b"the hub's runner"),
     }
+}
+
+async fn peer_running(rig: &Rig) -> ThreadId {
+    let mut t = rig.hub.db().thread(rig.thread).await.unwrap().unwrap();
+    t.id = new_id();
+    t.session_id = None;
+    t.status = ThreadStatus::Running;
+    rig.hub.db().insert_thread(&t).await.unwrap();
+    t.id
 }
 
 async fn send(ws: &mut Ws, m: &RunnerMsg) {
@@ -130,7 +141,7 @@ async fn next(ws: &mut Ws) -> HubMsg {
     }
 }
 
-async fn connect(rig: &Rig, build: &str, fresh: bool) -> Ws {
+async fn connect(rig: &Rig, api: Option<u32>, fresh: bool, running: &[ThreadId]) -> Ws {
     let mut req = format!("{}/runner", rig.url.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
@@ -144,10 +155,20 @@ async fn connect(rig: &Rig, build: &str, fresh: bool) -> Ws {
         &RunnerMsg::Hello {
             protocol: PROTOCOL_VERSION,
             info: MachineInfo {
-                runner_build: Some(build.into()),
+                runner_build: Some("another build".into()),
+                runner_api: api,
                 ..Default::default()
             },
-            threads: vec![],
+            threads: running
+                .iter()
+                .map(|t| RunningThread {
+                    thread: *t,
+                    last_seq: 0,
+                    status: ThreadStatus::Running,
+                    agents: None,
+                    commands: None,
+                })
+                .collect(),
             waiting: vec![],
             unsaved: vec![],
             fresh,
@@ -155,10 +176,77 @@ async fn connect(rig: &Rig, build: &str, fresh: bool) -> Ws {
     )
     .await;
     loop {
-        if let HubMsg::Welcome { .. } = next(&mut ws).await {
+        if let HubMsg::Welcome { runner, .. } = next(&mut ws).await {
+            assert_eq!(runner.as_deref(), Some(rig.build.as_str()));
             return ws;
         }
     }
+}
+
+fn send_message(rig: &Rig) -> tokio::task::JoinHandle<anyhow::Result<serde_json::Value>> {
+    let hub = rig.hub.clone();
+    let thread = rig.thread;
+    tokio::spawn(async move {
+        corra_hub::calls::exec_call(
+            &hub,
+            AppCall::Send {
+                thread,
+                input: vec![InputPart::Text {
+                    text: "carry on".into(),
+                }],
+                settings: None,
+                queue: false,
+                client_id: None,
+            },
+        )
+        .await
+    })
+}
+
+async fn answer(ws: &mut Ws, id: u64, ok: serde_json::Value) {
+    send(
+        ws,
+        &RunnerMsg::Reply {
+            id,
+            ok: Some(ok),
+            err: None,
+        },
+    )
+    .await;
+}
+
+async fn prompted(ws: &mut Ws, rig: &Rig) -> Vec<LocalSession> {
+    let mut asked = vec![];
+    loop {
+        let m = next(ws).await;
+        if let HubMsg::SaveSessions { sessions } = &m {
+            asked = sessions.clone();
+            continue;
+        }
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::Prepare { .. },
+        } = &m
+        {
+            answer(ws, *id, json!({ "ok": true, "log": "" })).await;
+            continue;
+        }
+        let HubMsg::Prompt { spec, .. } = m else {
+            panic!("the runner got {m:?}");
+        };
+        assert_eq!(spec.thread, rig.thread);
+        return asked;
+    }
+}
+
+async fn until<F: std::future::Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
+    let seen = tokio::time::timeout(Duration::from_secs(8), async {
+        while !check().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "waited too long for {what}");
 }
 
 fn asks_to_update(m: &HubMsg) -> bool {
@@ -171,74 +259,65 @@ fn asks_to_update(m: &HubMsg) -> bool {
     )
 }
 
+async fn failed(rig: &Rig) -> bool {
+    let t = rig.hub.db().thread(rig.thread).await.unwrap().unwrap();
+    t.status == ThreadStatus::Error
+        && rig
+            .hub
+            .db()
+            .events_after(rig.thread, 0, 100)
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| {
+                matches!(&e.event, Event::Notice { text, .. }
+                if text.contains("couldn't update to this hub's version")
+                    && text.contains("the update's signature didn't verify"))
+            })
+}
+
 async fn kept(rig: &Rig) -> bool {
     let m = rig.hub.db().machine(rig.machine).await.unwrap().unwrap();
     rig.hub.holds_files(&m)
 }
 
 #[tokio::test]
-async fn an_outdated_runner_gets_no_work_and_its_machine_is_kept_until_it_saves() {
+async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_saves() {
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;
-    let mut old = connect(&rig, "an older build", false).await;
+    let peer = peer_running(&rig).await;
+    let mut old = connect(&rig, None, false, &[peer]).await;
     let first = next(&mut old).await;
     assert!(asks_to_update(&first), "{first:?}");
     assert!(kept(&rig).await);
 
-    let sending = {
-        let hub = rig.hub.clone();
-        let thread = rig.thread;
-        tokio::spawn(async move {
-            corra_hub::calls::exec_call(
-                &hub,
-                AppCall::Send {
-                    thread,
-                    input: vec![InputPart::Text {
-                        text: "carry on".into(),
-                    }],
-                    settings: None,
-                    queue: false,
-                    client_id: None,
-                },
-            )
-            .await
-        })
-    };
+    let sending = send_message(&rig);
     let then = next(&mut old).await;
-    assert!(asks_to_update(&then), "the outdated runner got {then:?}");
+    let HubMsg::Request {
+        id,
+        body: RunnerRequest::UpdateRunner,
+    } = then
+    else {
+        panic!("the runner on the older api got {then:?}");
+    };
+    answer(&mut old, id, json!({ "status": "updating" })).await;
+    until("the reason to show", || async {
+        rig.hub.project_stage(rig.project).as_deref()
+            == Some("Waiting for a turn on box to end, so its runner can update")
+    })
+    .await;
+    rig.hub
+        .db()
+        .modify_thread(peer, |t| {
+            t.status = ThreadStatus::Idle;
+            true
+        })
+        .await
+        .unwrap();
     drop(old);
 
-    let mut new = connect(&rig, &rig.build, true).await;
-    let mut prompted = false;
-    let mut asked = vec![];
-    while !prompted {
-        let m = next(&mut new).await;
-        if let HubMsg::SaveSessions { sessions } = &m {
-            asked = sessions.clone();
-            continue;
-        }
-        if let HubMsg::Request {
-            id,
-            body: RunnerRequest::Prepare { .. },
-        } = &m
-        {
-            send(
-                &mut new,
-                &RunnerMsg::Reply {
-                    id: *id,
-                    ok: Some(json!({ "ok": true, "log": "" })),
-                    err: None,
-                },
-            )
-            .await;
-            continue;
-        }
-        let HubMsg::Prompt { spec, .. } = m else {
-            panic!("the current runner got {m:?}");
-        };
-        assert_eq!(spec.thread, rig.thread);
-        prompted = true;
-    }
+    let mut new = connect(&rig, Some(RUNNER_API), true, &[]).await;
+    let asked = prompted(&mut new, &rig).await;
     assert_eq!(
         asked,
         vec![LocalSession {
@@ -249,6 +328,7 @@ async fn an_outdated_runner_gets_no_work_and_its_machine_is_kept_until_it_saves(
         }]
     );
     sending.await.unwrap().unwrap();
+    assert_eq!(rig.hub.project_stage(rig.project), None);
 
     for (ok, held) in [(false, true), (true, false)] {
         send(
@@ -259,12 +339,46 @@ async fn an_outdated_runner_gets_no_work_and_its_machine_is_kept_until_it_saves(
             },
         )
         .await;
-        let saw = tokio::time::timeout(Duration::from_secs(8), async {
-            while kept(&rig).await != held {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        assert!(saw.is_ok(), "the machine is still kept={}", !held);
+        until("the save to count", || async { kept(&rig).await == held }).await;
     }
+}
+
+#[tokio::test]
+async fn a_runner_on_another_build_with_the_same_api_gets_work_at_once() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let peer = peer_running(&rig).await;
+    let mut runner = connect(&rig, Some(RUNNER_API), false, &[peer]).await;
+    let sending = send_message(&rig);
+    prompted(&mut runner, &rig).await;
+    sending.await.unwrap().unwrap();
+    assert!(!kept(&rig).await);
+}
+
+#[tokio::test]
+async fn a_runner_that_cant_update_fails_the_message_with_its_reason() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let mut old = connect(&rig, None, false, &[]).await;
+    send_message(&rig).await.unwrap().unwrap();
+    loop {
+        let m = tokio::select! {
+            m = next(&mut old) => m,
+            () = until("the message to fail", || failed(&rig)) => break,
+        };
+        let HubMsg::Request {
+            id,
+            body: RunnerRequest::UpdateRunner,
+        } = m
+        else {
+            panic!("the runner on the older api got {m:?}");
+        };
+        answer(
+            &mut old,
+            id,
+            json!({ "status": "up_to_date", "failed": "the update's signature didn't verify" }),
+        )
+        .await;
+    }
+    assert_eq!(rig.hub.project_stage(rig.project), None);
 }

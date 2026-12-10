@@ -160,6 +160,8 @@ pub enum HubMsg {
         git_token: Option<String>,
         #[serde(default)]
         managed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api: Option<u32>,
     },
     Ack {
         thread: ThreadId,

@@ -254,11 +254,17 @@ roll back to a version with an older schema. The launcher keeps its state and th
 bucket, or in the data folder without one.
 
 Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside the
-hub downloads that one from `/dist/runner` and restarts into it once no turn is running on it. Until it is back on the
-hub's build, the hub gives it no new work: a start, a resume or a setup waits and asks it to update now. A runner
-reports each save of a thread's session files, and the hub retires or deletes no machine whose runner is on another
-build or whose last save failed, unless the provider has already lost it or its time limit is up. When a runner process
-starts, it saves every session the hub has on its machine.
+hub downloads that one from `/dist/runner` and restarts into it once no turn is running on it. `PROTOCOL_VERSION` in
+`crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age can fetch the hub's.
+Everything else the hub asks of a runner has its own version, `RUNNER_API`, which a runner sends when it connects; one
+that sends none counts as 1. Bump it with any hub change that an older runner can't serve, as chunked session files
+were. The hub gives a runner on another `RUNNER_API` no work: a start, a resume or a setup waits while the hub asks it to
+update, the thread shows why (the runner is updating, or waits for another thread's turn on that machine to end), and if
+the runner reports that its update failed, the message fails with its reason. A runner on another build with the same
+`RUNNER_API` keeps taking work and updates once it is idle. A runner reports each save of a thread's session files, and
+the hub retires or deletes no machine whose runner is on another `RUNNER_API` or whose last save failed, unless the
+provider has already lost it or its time limit is up. When a runner process starts, it saves every session the hub has
+on its machine.
 
 Desktop checks the same `VERSION` file, downloads and verifies `corra-desktop-<os>-<arch>.tar.gz` into `desktop.next`,
 swaps it into place (keeping `desktop.prev` for rollback), and relaunches Desktop while `corra-runner` keeps running.

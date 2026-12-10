@@ -150,6 +150,7 @@ impl Runner {
         );
         let out = OutTx(self.bg_tx.clone());
         let unsaved = self.unsaved.clone();
+        let counted = self.hub_counts_saves.clone();
         let saved = move |ok: bool| {
             let mut unsaved = unsaved.lock().unwrap();
             if ok {
@@ -157,7 +158,9 @@ impl Runner {
             } else {
                 unsaved.insert(thread);
             }
-            out.send(RunnerMsg::Saved { thread, ok });
+            if counted.load(std::sync::atomic::Ordering::Relaxed) {
+                out.send(RunnerMsg::Saved { thread, ok });
+            }
         };
         let sync = self.sync.clone();
         if files.is_empty() || sync.is_none() {

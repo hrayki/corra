@@ -53,6 +53,7 @@ async fn a_stop_for_a_thread_the_runner_doesnt_have_is_answered() {
             runner: None,
             git_token: None,
             managed: false,
+            api: None,
         },
     )
     .await;
@@ -109,6 +110,7 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
             runner: None,
             git_token: None,
             managed: false,
+            api: None,
         },
     )
     .await;

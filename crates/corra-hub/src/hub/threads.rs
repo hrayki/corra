@@ -900,13 +900,13 @@ impl Hub {
         }
         if !t
             .machine
-            .is_some_and(|m| self.runner_connected(m) && !self.runner_outdated(m))
+            .is_some_and(|m| self.runner_connected(m) && !self.runner_behind(m))
         {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
         }
         let machine = self.ensure_machine(&mut t).await?;
-        self.current_runner(machine).await;
+        self.current_runner(machine, t.project).await?;
         self.touch_machine(machine);
         if let Some(log) = self.take_setup_failed(t.project).await? {
             self.hub_notice(

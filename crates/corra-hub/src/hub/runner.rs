@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
+use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply};
 use corra_proto::runner::{
     HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread, WaitingCall,
 };
@@ -887,7 +888,7 @@ pub struct RunnerConn {
     prepared: HashSet<ProjectId>,
     conn_id: u64,
     ready: bool,
-    build: Option<String>,
+    api: u32,
 }
 
 impl RunnerConn {
@@ -911,13 +912,13 @@ impl Hub {
             .is_some_and(|c| c.ready)
     }
 
-    pub(super) fn runner_build(&self, machine: MachineId) -> Option<Option<String>> {
+    pub(super) fn runner_api(&self, machine: MachineId) -> Option<u32> {
         self.runners
             .lock()
             .unwrap()
             .get(&machine)
             .filter(|c| c.ready)
-            .map(|c| c.build.clone())
+            .map(|c| c.api)
     }
 
     pub fn runner_attached(&self, machine: MachineId) -> bool {
@@ -944,7 +945,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: true,
-                build: None,
+                api: RUNNER_API,
             },
         );
         self.runner_up.notify_waiters();
@@ -1016,7 +1017,7 @@ impl Hub {
                 prepared: HashSet::new(),
                 conn_id,
                 ready: false,
-                build: None,
+                api: RELEASED_RUNNER_API,
             },
         );
         true
@@ -1075,7 +1076,7 @@ impl Hub {
         if welcomed.is_err() {
             self.release_runner(machine, conn_id);
         } else if fresh
-            && !self.runner_outdated(machine)
+            && !self.runner_behind(machine)
             && let Err(e) = self.save_sessions(machine, tx).await
         {
             tracing::warn!(%machine, "couldn't ask the runner to save its sessions: {e:#}");
@@ -1100,7 +1101,7 @@ impl Hub {
             bail!("the machine was removed");
         }
         self.db.set_machine_info(machine, &info).await?;
-        let build = info.runner_build;
+        let api = info.api();
         let (threads, acks) = self.adopt(machine, threads).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
         self.end_turns_left_behind(machine, &live).await?;
@@ -1112,6 +1113,7 @@ impl Hub {
             runner: crate::files::runner_build(),
             git_token: self.git_token(machine).await,
             managed: self.makes_machine(machine).await,
+            api: Some(RUNNER_API),
         })
         .map_err(|_| anyhow!("the runner went away before it was welcomed"))?;
         if let Some(c) = self
@@ -1123,7 +1125,7 @@ impl Hub {
         {
             c.live = live;
             c.ready = true;
-            c.build = build;
+            c.api = api;
         }
         self.runner_up.notify_waiters();
         self.redeliver_if_current(machine).await;
@@ -1497,35 +1499,52 @@ const RECONNECT_WAIT: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub(super) struct Unsaved(std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>);
 
-fn differs(build: Option<&str>) -> bool {
-    let want = crate::files::runner_build();
-    matches!((want.as_deref(), build), (Some(w), Some(b)) if w != b)
-}
-
 impl Hub {
-    pub(crate) fn runner_outdated(&self, machine: MachineId) -> bool {
-        self.runner_build(machine)
-            .is_some_and(|build| differs(build.as_deref()))
+    pub(crate) fn runner_behind(&self, machine: MachineId) -> bool {
+        self.runner_api(machine)
+            .is_some_and(|api| api != RUNNER_API)
     }
 
-    pub(crate) async fn current_runner(&self, machine: MachineId) {
-        if !self.runner_outdated(machine) {
-            return;
+    pub(crate) async fn current_runner(
+        &self,
+        machine: MachineId,
+        project: ProjectId,
+    ) -> Result<()> {
+        if !self.runner_behind(machine) {
+            return Ok(());
         }
-        let mut outdated_at = Instant::now();
-        let mut nudged: Option<Instant> = None;
+        let name = self
+            .db
+            .machine(machine)
+            .await?
+            .map(|m| m.name)
+            .unwrap_or_default();
+        let waited = self.wait_for_update(machine, project, &name).await;
+        self.set_project_stage(project, None).await;
+        waited
+    }
+
+    async fn wait_for_update(
+        &self,
+        machine: MachineId,
+        project: ProjectId,
+        name: &str,
+    ) -> Result<()> {
+        let mut behind_at = Instant::now();
+        let mut asked: Option<Instant> = None;
         loop {
             let up = self.runner_up();
             tokio::pin!(up);
             up.as_mut().enable();
-            if self.runner_outdated(machine) {
-                outdated_at = Instant::now();
-                if nudged.is_none_or(|n| n.elapsed() >= NUDGE_EVERY) {
-                    self.nudge_update(machine);
-                    nudged = Some(Instant::now());
+            if self.runner_behind(machine) {
+                behind_at = Instant::now();
+                if asked.is_none_or(|a| a.elapsed() >= NUDGE_EVERY) {
+                    asked = Some(Instant::now());
+                    let stage = self.ask_update(machine, name).await?;
+                    self.set_project_stage(project, Some(stage)).await;
                 }
-            } else if self.runner_connected(machine) || outdated_at.elapsed() >= RECONNECT_WAIT {
-                return;
+            } else if self.runner_connected(machine) || behind_at.elapsed() >= RECONNECT_WAIT {
+                return Ok(());
             }
             tokio::select! {
                 () = up => {}
@@ -1534,8 +1553,38 @@ impl Hub {
         }
     }
 
+    async fn ask_update(&self, machine: MachineId, name: &str) -> Result<String> {
+        let reply = self
+            .runner_request_timeout(machine, RunnerRequest::UpdateRunner, NUDGE_EVERY)
+            .await;
+        if let Ok(v) = reply
+            && let Ok(RunnerUpdateReply {
+                status: RunnerUpdate::UpToDate,
+                failed,
+            }) = serde_json::from_value(v)
+        {
+            bail!(
+                "The runner on {name} couldn't update to this hub's version, so it can't take work: {}",
+                failed.unwrap_or_else(
+                    || "it has no update to install; restarting it tries again".into()
+                )
+            );
+        }
+        let busy = self
+            .db
+            .threads_on_machine(machine)
+            .await?
+            .iter()
+            .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting));
+        Ok(if busy {
+            format!("Waiting for a turn on {name} to end, so its runner can update")
+        } else {
+            format!("Updating the runner on {name}")
+        })
+    }
+
     async fn redeliver_if_current(self: &Arc<Self>, machine: MachineId) {
-        if self.runner_outdated(machine) {
+        if self.runner_behind(machine) {
             self.nudge_update(machine);
         } else {
             self.redeliver_to(machine).await;
@@ -1571,7 +1620,7 @@ impl Hub {
     }
 
     pub fn holds_files(&self, m: &Machine) -> bool {
-        if differs(m.info.as_ref().and_then(|i| i.runner_build.as_deref())) {
+        if m.info.as_ref().is_some_and(|i| i.api() != RUNNER_API) {
             return true;
         }
         self.unsaved

@@ -245,11 +245,14 @@ impl Runner {
             runner: build,
             git_token,
             managed,
+            api,
             ..
         } = msg
         else {
             return;
         };
+        self.hub_counts_saves
+            .store(api.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.git_token = git_token;
         *self.git_cred.write().unwrap() = self.git_token();
         self.agents.welcomed(managed);
@@ -486,6 +489,7 @@ impl Runner {
         let r = if !self.upgrade.has_newer() {
             Ok(RunnerUpdateReply {
                 status: RunnerUpdate::UpToDate,
+                failed: self.upgrade.failed(),
             })
         } else if busy {
             Err("A thread is active on this machine; wait for it to finish before updating the runner.".into())
@@ -494,6 +498,7 @@ impl Runner {
             self.update();
             Ok(RunnerUpdateReply {
                 status: RunnerUpdate::Updating,
+                failed: None,
             })
         };
         reply(out, id, r);

@@ -114,7 +114,10 @@ async fn two_runners_with_one_token_never_both_connect() {
         .unwrap();
     let hello = || corra_proto::runner::RunnerMsg::Hello {
         protocol: PROTOCOL_VERSION,
-        info: MachineInfo::default(),
+        info: MachineInfo {
+            runner_api: Some(corra_proto::RUNNER_API),
+            ..Default::default()
+        },
         threads: vec![],
         waiting: vec![],
         unsaved: vec![],

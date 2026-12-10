@@ -56,6 +56,7 @@ fn runner_with(log: EventLog) -> Runner {
         local_push,
         local_terms: HashMap::new(),
         unsaved: Default::default(),
+        hub_counts_saves: Default::default(),
         fresh: true,
     }
 }
@@ -201,6 +202,7 @@ async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
         runner: None,
         git_token: None,
         managed: false,
+        api: None,
     };
     r.on_welcome(welcome, &OutTx(tx));
     let sent: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok().map(|(m, _)| m)).collect();

@@ -17,6 +17,10 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub const RUNNER_API: u32 = 2;
+
+pub const RELEASED_RUNNER_API: u32 = 1;
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -416,6 +420,12 @@ pub enum ThreadStatus {
     Error,
 }
 
+impl MachineInfo {
+    pub fn api(&self) -> u32 {
+        self.runner_api.unwrap_or(RELEASED_RUNNER_API)
+    }
+}
+
 impl ThreadStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -621,6 +631,9 @@ pub struct MachineInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub runner_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub runner_api: Option<u32>,
     pub home: String,
     #[serde(default)]
     pub agents: Vec<AgentAvailability>,

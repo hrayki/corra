@@ -264,6 +264,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         runner: None,
         git_token: None,
         managed: false,
+        api: None,
     };
     ws.send(Message::Text(
         serde_json::to_string(&welcome).unwrap().into(),

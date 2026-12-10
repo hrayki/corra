@@ -378,7 +378,10 @@ async fn connect(rig: &Rig, url: &str, waiting: Vec<WaitingCall>) -> (Ws, Vec<Hu
         &mut ws,
         &RunnerMsg::Hello {
             protocol: PROTOCOL_VERSION,
-            info: MachineInfo::default(),
+            info: MachineInfo {
+                runner_api: Some(corra_proto::RUNNER_API),
+                ..Default::default()
+            },
             threads: vec![RunningThread {
                 thread: rig.thread,
                 last_seq: 0,

@@ -134,6 +134,7 @@ struct Runner {
     local_push: broadcast::Sender<HubToApp>,
     local_terms: HashMap<String, ThreadId>,
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
+    hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
 }
 
@@ -187,6 +188,7 @@ pub async fn run(cli: Options) -> Result<()> {
         local_terms: HashMap::new(),
         bg_tx,
         unsaved: Arc::default(),
+        hub_counts_saves: Arc::default(),
         fresh: true,
     };
     let mut inbox = Inbox {

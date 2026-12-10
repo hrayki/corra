@@ -19,7 +19,10 @@ async fn connect_runner(
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let hello = RunnerMsg::Hello {
         protocol: PROTOCOL_VERSION,
-        info: MachineInfo::default(),
+        info: MachineInfo {
+            runner_api: Some(corra_proto::RUNNER_API),
+            ..Default::default()
+        },
         threads: vec![],
         waiting: vec![],
         unsaved: vec![],

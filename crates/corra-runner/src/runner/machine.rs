@@ -32,6 +32,7 @@ pub(super) fn machine_info_with_cache(
         memory_mb: memory_limit_mb(),
         runner_version: env!("CARGO_PKG_VERSION").to_string(),
         runner_build,
+        runner_api: Some(RUNNER_API),
         home: files::home().to_string_lossy().to_string(),
         agents: detect_agents(cached.as_deref()),
         disk_used_mb: disk_used_mb(),

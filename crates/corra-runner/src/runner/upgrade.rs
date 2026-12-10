@@ -21,6 +21,7 @@ pub(super) struct Upgrade {
     fetched: Option<PathBuf>,
     pub(super) switch_at: Option<Instant>,
     soon: bool,
+    failed: Option<String>,
 }
 
 impl Upgrade {
@@ -32,6 +33,7 @@ impl Upgrade {
             fetched: None,
             switch_at: None,
             soon: false,
+            failed: None,
         }
     }
 
@@ -41,6 +43,11 @@ impl Upgrade {
 
     pub(super) fn offered(&mut self, build: Option<String>) {
         self.newer = build.filter(|b| self.own_build.as_ref().is_some_and(|own| own != b));
+        self.failed = None;
+    }
+
+    pub(super) fn failed(&self) -> Option<String> {
+        self.failed.clone()
     }
 
     pub(super) fn has_newer(&self) -> bool {
@@ -88,12 +95,14 @@ impl Upgrade {
             }
             Ok(Err(e)) => {
                 tracing::warn!("couldn't update the runner: {e:#}");
+                self.failed = Some(format!("{e:#}"));
                 self.newer = None;
                 self.soon = false;
                 false
             }
             Err(e) => {
                 tracing::warn!("the runner's update stopped: {e}");
+                self.failed = Some(e.to_string());
                 self.soon = false;
                 false
             }
@@ -231,6 +240,7 @@ impl Runner {
         };
         let e = update::switch(next);
         tracing::warn!("couldn't restart into the newer runner: {e:#}");
+        self.upgrade.failed = Some(format!("{e:#}"));
         self.upgrade.newer = None;
     }
 }
