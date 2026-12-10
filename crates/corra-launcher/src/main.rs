@@ -53,7 +53,6 @@ struct Config {
     bucket: Option<Storage>,
     probe: SocketAddr,
     socket: PathBuf,
-    litestream: Option<PathBuf>,
 }
 
 fn env(k: &str) -> Option<String> {
@@ -90,10 +89,6 @@ impl Config {
         std::fs::create_dir_all(&data).with_context(|| format!("creating {}", data.display()))?;
         let data = data.canonicalize()?;
         let bucket = Storage::from_env().map_err(anyhow::Error::msg)?;
-        let litestream = env("CORRA_LITESTREAM").map(PathBuf::from).or_else(|| {
-            let beside = std::env::current_exe().ok()?.parent()?.join("litestream");
-            beside.exists().then_some(beside)
-        });
         Ok(Config {
             local: data.join("launcher"),
             data,
@@ -102,7 +97,6 @@ impl Config {
             probe: probe_addr()?,
             socket: std::env::temp_dir()
                 .join(format!("corra-launcher-{}.sock", std::process::id())),
-            litestream,
         })
     }
 }
@@ -442,6 +436,7 @@ impl Launcher {
             .env("CORRA_DATA", &self.cfg.data)
             .env("CORRA_RUNNER_BIN", dir.join("corra-runner"))
             .env("CORRA_MODAL_HELPER", dir.join("corra-modal"))
+            .env("CORRA_LITESTREAM", dir.join("litestream"))
             .env(corra_proto::launcher::SOCKET_ENV, &self.cfg.socket)
             .env("CORRA_RELEASES", &self.cfg.releases)
             .env_remove("CORRA_STORAGE_CHILD")
@@ -449,9 +444,6 @@ impl Launcher {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(l) = &self.cfg.litestream {
-            cmd.env("CORRA_LITESTREAM", l);
-        }
         let mut child = cmd.spawn().with_context(|| format!("starting {version}"))?;
         let tail: Tail = Arc::new(Mutex::new(VecDeque::new()));
         if let Some(o) = child.stdout.take() {
@@ -983,7 +975,6 @@ mod tests {
                 bucket: None,
                 probe: "127.0.0.1:1".parse().unwrap(),
                 socket: dir.join("sock"),
-                litestream: None,
             },
             sigs: unsafe { std::mem::zeroed() },
             rx,

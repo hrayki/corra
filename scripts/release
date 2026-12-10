@@ -3,12 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
 target=x86_64-unknown-linux-musl
-files=(corra-hub corra-runner corra-modal corra-desktop-linux-x64.tar.gz install-desktop.sh VERSION)
+files=(corra-hub corra-runner corra-modal litestream corra-desktop-linux-x64.tar.gz install-desktop.sh VERSION)
+litestream_version=0.5.20
+litestream_sha256=4e1688865b0b3e064de9ca3c6b4145389c4835b05c416e584f034b9c3bf424f6
 
 usage() {
   cat >&2 <<'EOF'
 usage: scripts/release version                 this commit's release version
-       scripts/release build OUT PART...       PART is hub, runner, modal, desktop or signer
+       scripts/release build OUT PART...       PART is hub, runner, modal, litestream, desktop or signer
        scripts/release seal OUT [SIGNER]       VERSION, SHA256SUMS of the release files in OUT, and
                                                SHA256SUMS.sig when CORRA_RELEASE_KEY_MLDSA87 and _P384 are set
        scripts/release all OUT [desktop]       build hub, runner and modal (and desktop), then seal
@@ -28,6 +30,17 @@ musl() {
   local out=$1 package=$2
   CORRA_VERSION=$(version) cargo zigbuild --release --locked --target $target -p "$package"
   cp "${CARGO_TARGET_DIR:-$repo/target}/$target/release/$package" "$out/"
+}
+
+litestream() {
+  local out=$1 tmp
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/litestream.tar.gz" \
+    "https://github.com/benbjohnson/litestream/releases/download/v$litestream_version/litestream-$litestream_version-linux-x86_64.tar.gz"
+  echo "$litestream_sha256  $tmp/litestream.tar.gz" | sha256sum -c --quiet -
+  tar -xzf "$tmp/litestream.tar.gz" -C "$tmp" litestream
+  install -m 0755 "$tmp/litestream" "$out/litestream"
+  rm -rf "$tmp"
 }
 
 web() {
@@ -85,6 +98,7 @@ build() {
         ;;
       runner) musl "$out" corra-runner ;;
       signer) musl "$out" corra-sign ;;
+      litestream) litestream "$out" ;;
       modal) (cd helpers/modal && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$out/corra-modal" .) ;;
       desktop) desktop "$out" ;;
       *) usage ;;
@@ -129,8 +143,8 @@ case ${1:-} in
   all)
     out=$(outdir "${2:-}")
     case ${3:-} in
-      "") build "$out" hub runner modal ;;
-      desktop) build "$out" hub runner modal desktop ;;
+      "") build "$out" hub runner modal litestream ;;
+      desktop) build "$out" hub runner modal litestream desktop ;;
       *) usage ;;
     esac
     seal "$out"

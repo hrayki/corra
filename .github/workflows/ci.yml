@@ -265,6 +265,7 @@ jobs:
             echo "set both CORRA_RELEASE_KEY_MLDSA87 and CORRA_RELEASE_KEY_P384 to sign a release" >&2
             exit 1
           fi
+          scripts/release build dist litestream
           scripts/release seal dist signer/corra-sign
           v=$(scripts/release version)
           latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)

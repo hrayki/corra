@@ -6,7 +6,7 @@ use corra_sign::release::{Policy, SUMS, SUMS_SIG, valid_version};
 
 use crate::store::{Blobs, Cond};
 
-pub const FILES: [&str; 3] = ["corra-hub", "corra-runner", "corra-modal"];
+pub const FILES: [&str; 4] = ["corra-hub", "corra-runner", "corra-modal", "litestream"];
 pub const VERSION_FILE: &str = "VERSION";
 
 pub trait Releases: Send + Sync {
