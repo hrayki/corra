@@ -2,4 +2,4 @@
 import type { AutoCompact } from "./AutoCompact";
 import type { NotifyKinds } from "./NotifyKinds";
 
-export type HubSettings = { retention_days: number | null, auto_settle_days: number | null, auto_resume: boolean, compact_idle: boolean, compact_over: number, auto_compact_window: AutoCompact, setup_repo: string | null, notify: NotifyKinds, };
+export type HubSettings = { retention_days: number | null, auto_settle_days: number | null, auto_resume: boolean, compact_idle: boolean, compact_over: number, auto_compact_window: AutoCompact, notify: NotifyKinds, };

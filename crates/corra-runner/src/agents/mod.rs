@@ -279,12 +279,7 @@ pub fn spawn(mut ctx: SessionCtx) {
     });
 }
 
-pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
-}
+pub use crate::paths::on_path;
 
 fn notice(ctx: &SessionCtx, level: NoticeLevel, text: String) {
     ctx.out.notice(level, text);

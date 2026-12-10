@@ -55,7 +55,6 @@ Open the address, sign in with the key, and in Settings add:
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, and `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
-- Your setup repo (see below).
 
 ## A machine of your own
 
@@ -71,25 +70,9 @@ with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_B
 P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes a paired machine
 and revokes its token.
 
-## The setup repo
+## Projects
 
-Any repo on your GitHub with a `corra/` folder. Machines get only that folder, and of its setups only their own
-projects':
-
-```
-corra/
-  shared/                  every machine
-    AGENTS.md              Claude Code's rules
-    skills/<name>/         its skills
-    claude-settings.json   merged into its settings
-    mcp.json               more MCP servers (optional)
-    setup                  a script that runs first (optional)
-  setups/<name>/           one kind of project
-    setup                  what you'd otherwise do by hand on its machine
-    repos                  its repos, one owner/name a line
-    env                    the env vars it needs, one name a line
-    AGENTS.md              rules its repos can't hold, like private ones for a public repo (optional)
-```
-
-A setup runs on a project's first machine and again after it changes, so it has to be safe to run twice. It gets
-`CORRA_PROJECT` and `CORRA_PROJECT_DIR`. A new project runs no setup unless you pick one.
+A project is a name, where it runs, and what its machine needs: its repos, its rules, tools corra installs with mise
+(like `node@22`), system packages it installs with apt, and a setup script for the rest, which has to be safe to run
+twice. A repo's own `mise.toml` is installed too. Make one from New project; its page changes it, and an awake machine
+applies a change at once.

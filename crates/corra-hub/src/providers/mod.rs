@@ -681,19 +681,13 @@ impl Providers {
         hub.db().set_machine_provider_ref(m.id, &r)?;
         hub.db().set_machine_awake(m.id, Some(now_ms()))?;
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()));
-        let kit = hub.clone();
-        tokio::spawn(async move {
-            if let Err(e) = crate::kit::current(&kit).await {
-                tracing::warn!("couldn't read the setup kit: {e:#}");
-            }
-        });
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
             hub.db().move_machine(m.id, MachineStatus::Failed)?;
             hub.publish_machine(m.id);
             provider.destroy_unstarted(hub, &r).await;
             bail!(failure);
         }
-        crate::kit::prepare(hub, p, m.id).await?;
+        hub.prepare_setup(p, m.id).await?;
         Ok(m.id)
     }
 

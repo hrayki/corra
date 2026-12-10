@@ -6,6 +6,29 @@ use crate::{
     RequestResponse, StartSpec, ThreadId, ThreadStatus,
 };
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineSetup {
+    pub project: String,
+    pub managed: bool,
+    pub cwd: String,
+    pub repos: Vec<crate::Repo>,
+    pub rules: String,
+    pub tools: Vec<String>,
+    pub packages: Vec<String>,
+    pub script: String,
+    pub env: Vec<(String, String)>,
+}
+
+impl MachineSetup {
+    pub fn is_empty(&self) -> bool {
+        self.repos.is_empty()
+            && self.rules.trim().is_empty()
+            && self.tools.is_empty()
+            && self.packages.is_empty()
+            && self.script.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum RunnerMsg {
@@ -213,15 +236,7 @@ pub enum RunnerRequest {
         args: Vec<String>,
     },
     Prepare {
-        cwd: String,
-        repos: Vec<crate::Repo>,
-        #[serde(default)]
-        setup: Option<String>,
-        #[serde(default)]
-        kit: Option<String>,
-        #[serde(default)]
-        env: Vec<(String, String)>,
-        #[serde(default)]
+        setup: Box<MachineSetup>,
         force: bool,
     },
     Rewind {

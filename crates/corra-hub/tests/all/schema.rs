@@ -216,7 +216,10 @@ fn fixture_project(hub: &HubRef) -> Project {
         provider: Some("modal".into()),
         kind: Some("vm".into()),
         size: Some("4x8".into()),
-        setup: Some("corra".into()),
+        rules: "Run the checks before pushing.".into(),
+        tools: vec!["node@22".into(), "go@latest".into()],
+        packages: vec!["ffmpeg".into()],
+        script: "cargo fetch\n".into(),
         env: vec!["FOO".into()],
         permission_mode: Some("acceptEdits".into()),
         allow_main: true,
@@ -380,7 +383,6 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
         &SetupLog {
             ok: true,
             at: 1_764_000_004_000,
-            setup: Some("corra".into()),
             log: "installed".into(),
         },
     );
@@ -500,10 +502,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!(p.provider, "modal");
     assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
     assert_eq!(p.repos[0].github.as_deref(), Some("o/r"));
-    assert_eq!(
-        (p.setup.as_deref(), p.env.as_slice()),
-        (Some("corra"), &["FOO".to_string()][..])
-    );
+    assert_eq!(p.env, ["FOO"]);
     assert!(p.allow_main && p.trusted);
     assert_eq!(p.settings.permission_mode.as_deref(), Some("acceptEdits"));
 
@@ -1141,7 +1140,7 @@ async fn machine_and_project_records_move_into_their_rows() {
         let project = id("SELECT id FROM projects WHERE name = 'fixture'");
         let lead = id("SELECT id FROM threads WHERE title = 'lead the fixture work'");
         c.execute_batch(
-            "ALTER TABLE projects ADD COLUMN rules TEXT NOT NULL DEFAULT '[]';
+            "ALTER TABLE projects ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
              ALTER TABLE machines ADD COLUMN can_manage INTEGER NOT NULL DEFAULT 0;
              UPDATE machines SET can_manage = 1;",
         )
@@ -1178,10 +1177,7 @@ async fn machine_and_project_records_move_into_their_rows() {
     );
     assert_eq!(hub.computer_project(laptop).unwrap().id, project);
     let log = hub.project_setup_log(project).unwrap();
-    assert_eq!(
-        (log.ok, log.at, log.setup.as_deref(), log.log.as_str()),
-        (false, 5, Some("corra"), "boom")
-    );
+    assert_eq!((log.ok, log.at, log.log.as_str()), (false, 5, "boom"));
     let c = rusqlite::Connection::open(&path).unwrap();
     let failed: Option<String> = c
         .query_row(
@@ -1198,7 +1194,7 @@ async fn machine_and_project_records_move_into_their_rows() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert!(!left.iter().any(|c| c == "can_manage" || c == "rules"));
+    assert!(!left.iter().any(|c| c == "can_manage" || c == "labels"));
 }
 
 #[tokio::test]
@@ -1238,7 +1234,6 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
             compact_idle: true,
             compact_over: 200_000,
             auto_compact_window: corra_proto::app::AutoCompact::Tokens(600_000),
-            setup_repo: Some("o/kit".into()),
             notify: corra_proto::app::NotifyKinds {
                 needs: true,
                 done: true,
@@ -1474,4 +1469,46 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_a_projec
     );
     assert!(!projects.iter().any(|p| p.default_machine == Some(gone)));
     assert_eq!(hub.computer_project(desk).unwrap().name, "fixture-2");
+}
+
+#[tokio::test]
+async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
+    let dir = fixture_of("corra-v26.db");
+    let path = dir.path().join("corra.db");
+    let named: Option<String> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT setup FROM projects WHERE name = 'fixture'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(named.as_deref(), Some("corra"));
+    let hub = migrate(dir.path());
+    let p = hub.db().project_by_name("fixture").unwrap().unwrap();
+    assert_eq!(
+        (
+            p.rules.as_str(),
+            p.tools.len(),
+            p.packages.len(),
+            p.script.as_str()
+        ),
+        ("", 0, 0, "")
+    );
+    assert_eq!(p.env, ["FOO"]);
+    assert!(hub.project_setup_log(p.id).is_some_and(|l| l.ok));
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let left: Vec<String> = c
+        .prepare("SELECT name FROM pragma_table_info('projects') UNION ALL SELECT name FROM pragma_table_info('settings')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        !left
+            .iter()
+            .any(|c| c == "setup" || c == "setup_ran" || c == "setup_repo"),
+        "{left:?}"
+    );
 }

@@ -18,7 +18,7 @@ pub struct Db {
 
 fn read_settings(c: &Connection) -> Result<HubSettings> {
     Ok(c.query_row(
-        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, setup_repo, notify_needs, notify_done, notify_failed FROM settings WHERE id = 1",
+        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed FROM settings WHERE id = 1",
         [],
         |r| {
             Ok(HubSettings {
@@ -28,11 +28,10 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
                 compact_idle: r.get(3)?,
                 compact_over: r.get::<_, i64>(4)? as u64,
                 auto_compact_window: crate::schema::compact_window_of(r.get(5)?),
-                setup_repo: r.get(6)?,
                 notify: corra_proto::app::NotifyKinds {
-                    needs: r.get(7)?,
-                    done: r.get(8)?,
-                    failed: r.get(9)?,
+                    needs: r.get(6)?,
+                    done: r.get(7)?,
+                    failed: r.get(8)?,
                 },
             })
         },
@@ -185,7 +184,7 @@ impl Db {
         let mut next = self.settings();
         next.change(change).map_err(anyhow::Error::msg)?;
         conn.execute(
-            "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, setup_repo = ?7, notify_needs = ?8, notify_done = ?9, notify_failed = ?10 WHERE id = 1",
+            "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9 WHERE id = 1",
             params![
                 next.retention_days,
                 next.auto_settle_days,
@@ -193,7 +192,6 @@ impl Db {
                 next.compact_idle,
                 next.compact_over as i64,
                 crate::schema::compact_window_column(next.auto_compact_window),
-                next.setup_repo,
                 next.notify.needs,
                 next.notify.done,
                 next.notify.failed
@@ -301,7 +299,7 @@ impl Db {
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects ORDER BY name",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script FROM projects ORDER BY name",
             )?;
             st.query_map([], row_project)?.collect()
         })
@@ -310,7 +308,7 @@ impl Db {
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects WHERE id = ?1",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script FROM projects WHERE id = ?1",
                 [id.to_string()],
                 row_project,
             )
@@ -321,7 +319,7 @@ impl Db {
     pub fn insert_project(&self, p: &Project) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO projects(id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO projects(id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -332,11 +330,14 @@ impl Db {
                     json(&p.settings),
                     p.created_at,
                     p.path,
-                    p.setup,
+                    p.rules,
                     json(&p.env),
                     p.allow_main,
                     p.trusted,
-                    p.kind
+                    p.kind,
+                    json(&p.tools),
+                    json(&p.packages),
+                    p.script
                 ],
             )
             .map(|_| ())
@@ -346,7 +347,7 @@ impl Db {
     pub fn update_project(&self, p: &Project) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, setup = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13 WHERE id = ?1",
+                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16 WHERE id = ?1",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -356,11 +357,14 @@ impl Db {
                     p.size,
                     json(&p.settings),
                     p.path,
-                    p.setup,
+                    p.rules,
                     json(&p.env),
                     p.allow_main,
                     p.trusted,
-                    p.kind
+                    p.kind,
+                    json(&p.tools),
+                    json(&p.packages),
+                    p.script
                 ],
             )
             .map(|_| ())
@@ -370,7 +374,7 @@ impl Db {
     pub fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects WHERE name = ?1",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script FROM projects WHERE name = ?1",
                 [name],
                 row_project,
             )
@@ -1431,7 +1435,10 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         size: r.get(5)?,
         settings: parse(r.get(6)?),
         path: r.get(8)?,
-        setup: r.get(9)?,
+        rules: r.get(9)?,
+        tools: parse(r.get(14)?),
+        packages: parse(r.get(15)?),
+        script: r.get(16)?,
         env: parse(r.get(10)?),
         allow_main: r.get(11)?,
         trusted: r.get(12)?,

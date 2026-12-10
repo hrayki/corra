@@ -180,13 +180,9 @@ fn mcp_args(cmd: &mut Command, ctx: &SessionCtx) {
         );
         allowed.push(format!("mcp__{}__*", mcp::SERVER));
     }
-    let shared_mcp = mcp::shared_mcp_path();
-    if !servers.is_empty() || shared_mcp.exists() {
+    if !servers.is_empty() {
         cmd.arg("--mcp-config")
             .arg(json!({ "mcpServers": servers }).to_string());
-        if shared_mcp.exists() {
-            cmd.arg(&shared_mcp);
-        }
         cmd.arg("--allowedTools").arg(allowed.join(","));
     }
 }

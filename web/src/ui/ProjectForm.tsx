@@ -4,7 +4,6 @@ import { state } from '../lib/state'
 import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
-import type { SetupInfo } from '../proto/SetupInfo'
 import { Menu } from './menus'
 import { ProviderIcon } from './icons'
 
@@ -121,26 +120,6 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
         <p class="basis-full text-[12.5px] text-mute">{LIMIT_TIP}</p>
       </Show>
     </>
-  )
-}
-
-export function SetupPicker(props: { setups: SetupInfo[]; value: string | null | undefined; onChange: (name: string | null) => void }) {
-  return (
-    <Menu
-      label="Setup"
-      class={formPill}
-      items={[
-        { label: 'None', checked: !props.value, onSelect: () => props.onChange(null) },
-        ...props.setups.map((s) => ({
-          label: s.name,
-          checked: s.name === props.value,
-          onSelect: () => props.onChange(s.name),
-        })),
-      ]}
-    >
-      <span>{props.value || 'None'}</span>
-      <ChevronDown size={13} class="text-faint" />
-    </Menu>
   )
 }
 

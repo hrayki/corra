@@ -180,16 +180,14 @@ function GitHub() {
       return hasToken()
         ? `Sign in again as ${a.login}. Until then the saved token is used.`
         : `Sign in again as ${a.login} to keep using repos, PRs and issues.`
-    if (a?.state === 'signed_in') return 'Repos, PRs, issues and setup repo. Corra refreshes the sign-in on its own.'
-    if (a?.state === 'waiting') return 'Repos, PRs, issues and setup repo.'
-    return 'Repos, PRs, issues and setup repo. Sign in with GitHub, or add a token.'
+    if (a?.state === 'signed_in') return 'Repos, PRs and issues. Corra refreshes the sign-in on its own.'
+    if (a?.state === 'waiting') return 'Repos, PRs and issues.'
+    return 'Repos, PRs and issues. Sign in with GitHub, or add a token.'
   }
   return (
     <Show
       when={auth() && auth()!.state !== 'off'}
-      fallback={
-        <KeyRow name="github.token" label="GitHub" icon={githubIcon()} hint={<>Repos, PRs, issues and setup repo. {tokenHint()}</>} />
-      }
+      fallback={<KeyRow name="github.token" label="GitHub" icon={githubIcon()} hint={<>Repos, PRs and issues. {tokenHint()}</>} />}
     >
       <Row
         wide

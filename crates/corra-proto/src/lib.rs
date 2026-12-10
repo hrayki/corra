@@ -459,9 +459,10 @@ pub struct Project {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub setup: Option<String>,
+    pub rules: String,
+    pub tools: Vec<String>,
+    pub packages: Vec<String>,
+    pub script: String,
     pub env: Vec<String>,
     pub allow_main: bool,
     pub trusted: bool,
@@ -474,9 +475,6 @@ pub struct Project {
 pub struct SetupLog {
     pub ok: bool,
     pub at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub setup: Option<String>,
     pub log: String,
 }
 

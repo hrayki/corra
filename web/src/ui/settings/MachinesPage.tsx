@@ -5,7 +5,6 @@ import Check from 'lucide-solid/icons/check'
 import Plus from 'lucide-solid/icons/plus'
 import { backgroundOn, state } from '../../lib/state'
 import { call } from '../../lib/transport'
-import { updateSettings } from '../../lib/hub'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
 import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo } from '../../lib/machines'
@@ -14,15 +13,12 @@ import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
 import { Btn } from '../controls'
 import { ProviderIcon } from '../icons'
-import { RepoPicker } from '../RepoPicker'
 import { AddRow, InlineConfirm, Toggle } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { href } from '../../lib/route'
 import { go } from '../../lib/nav'
 import { errorText, useAction } from '../../lib/action'
-
-const code = 'font-mono text-[12px]'
 
 export function MachinesPage() {
   const hubUp = () => state.conn === 'open'
@@ -56,9 +52,6 @@ export function MachinesPage() {
       </Show>
       <Machines list={list()} />
       <Projects />
-      <Show when={hubUp()}>
-        <Setup />
-      </Show>
     </Page>
   )
 }
@@ -315,35 +308,6 @@ function Projects() {
           <AddRow label="New project" onClick={() => go({ kind: 'new-project' })} />
         </Show>
       </Card>
-    </Section>
-  )
-}
-
-function Setup() {
-  const [saved, setSaved] = createSignal(false)
-  const { run, error } = useAction()
-  const save = (r: string) =>
-    run(async () => {
-      await updateSettings({ setup_repo: r })
-      setSaved(true)
-    })
-  return (
-    <Section title="Setup" note={saved() ? 'Saved. Machines pick it up when they next wake, or on Re-run setup.' : undefined}>
-      <Card>
-        <Row
-          wide
-          title="Setup repo"
-          detail={
-            <>
-              Corra reads its <code class={code}>corra/</code> folder: <code class={code}>shared/</code> for every machine,{' '}
-              <code class={code}>setups/</code> for each project setup.
-            </>
-          }
-        >
-          <RepoPicker compact value={state.settings?.setup_repo ?? ''} placeholder="Pick a repo" onPick={(r) => void save(r)} />
-        </Row>
-      </Card>
-      <Problem text={error()} />
     </Section>
   )
 }

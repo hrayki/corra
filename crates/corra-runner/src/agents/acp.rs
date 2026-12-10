@@ -595,7 +595,6 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
             "env": [],
         }));
     }
-    servers.extend(mcp::acp_shared_servers(&mcp::shared_mcp_path()));
     let start_bypass = ctx.spec.settings.permission_mode.as_deref() == Some(BYPASS);
     let mut acp = Acp::spawn(agent, &bin, ctx, start_bypass)?;
     let result = talk(ctx, &mut acp, agent, &bin, servers, turn).await;

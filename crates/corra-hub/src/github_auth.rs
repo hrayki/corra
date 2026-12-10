@@ -501,7 +501,6 @@ async fn poll(
                 if let Err(e) = saved {
                     return fail(format!("Couldn't save the sign-in: {e:#}"));
                 }
-                hub.forget_kit();
                 set_flow(&hub, generation, Flow::Idle { error: None });
                 return publish(&hub);
             }

@@ -7,21 +7,7 @@ use corra_proto::reply::{
 use corra_proto::runner::RunnerRequest;
 use serde_json::{Value, json};
 
-pub fn expand(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        return home().join(rest);
-    }
-    if path == "~" {
-        return home();
-    }
-    PathBuf::from(path)
-}
-
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
+pub use crate::paths::{expand, home};
 
 pub async fn handle(
     req: RunnerRequest,
@@ -56,26 +42,14 @@ pub async fn handle_with_git_proxy(
             name,
         } => receive_upload(hub_url, token, &transfer, thread, &name).await,
         RunnerRequest::Git { cwd, args } => to_value(git(&expand(&cwd), &args).await?),
-        RunnerRequest::Prepare {
-            cwd,
-            repos,
-            setup,
-            kit,
-            env,
-            force,
-        } => {
-            crate::kit::prepare(
-                &expand(&cwd),
-                &repos,
-                crate::kit::HubAuth {
+        RunnerRequest::Prepare { setup, force } => {
+            crate::setup::prepare(
+                &setup,
+                crate::setup::HubAuth {
                     url: hub_url,
-                    token,
                     git_token,
                     git_proxy,
                 },
-                setup.as_deref(),
-                kit.as_deref(),
-                &env,
                 force,
             )
             .await

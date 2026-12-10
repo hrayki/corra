@@ -104,7 +104,6 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
     for path in [
         format!("/runner/files/{thread}"),
         format!("/runner/file/{thread}?path=a.jsonl"),
-        "/runner/kit".to_string(),
         "/dist/runner".to_string(),
     ] {
         let res = client

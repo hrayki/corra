@@ -3,12 +3,13 @@ pub mod calls;
 pub mod files;
 pub mod git;
 pub mod git_proxy;
-pub mod kit;
 pub mod local;
+pub mod paths;
 #[cfg(target_os = "linux")]
 pub mod reaper;
 pub mod secrets;
 pub mod service;
+pub mod setup;
 #[cfg(unix)]
 pub mod sprite;
 pub mod sync;

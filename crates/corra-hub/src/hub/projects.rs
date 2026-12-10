@@ -1,8 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::reply::ProjectRuntime;
+use corra_proto::runner::{MachineSetup, RunnerRequest};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -77,7 +79,10 @@ impl Hub {
                 .path
                 .map(|p| p.trim().trim_end_matches('/').to_string())
                 .filter(|p| !p.is_empty()),
-            setup: n.setup.filter(|s| !s.trim().is_empty()),
+            rules: n.rules,
+            tools: names(n.tools, "tool", tool_char)?,
+            packages: names(n.packages, "package", package_char)?,
+            script: n.script,
             env,
             allow_main: n.allow_main,
             trusted: n.trusted,
@@ -98,14 +103,24 @@ impl Hub {
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
+        let before = self.machine_setup(&p);
         if let Some(r) = c.repos {
             p.repos = r;
         }
-        if let Some(s) = c.setup {
-            p.setup = Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(r) = c.rules {
+            p.rules = r;
+        }
+        if let Some(t) = c.tools {
+            p.tools = names(t, "tool", tool_char)?;
+        }
+        if let Some(k) = c.packages {
+            p.packages = names(k, "package", package_char)?;
+        }
+        if let Some(s) = c.script {
+            p.script = s;
         }
         if let Some(e) = c.env {
-            p.env = self.resolve_env(&e, false)?;
+            p.env = self.resolve_env(&e, c.env_by_name)?;
         }
         if let Some(a) = c.allow_main {
             p.allow_main = a;
@@ -123,7 +138,34 @@ impl Hub {
         self.db.update_project(&p)?;
         crate::lifecycle::retire_moved(self, p.id);
         self.publish_project(&p);
+        if self.machine_setup(&p) != before {
+            self.reapply_setup(p.id);
+        }
         Ok(p)
+    }
+
+    pub fn reapply_setup(self: &Arc<Self>, project: ProjectId) {
+        let Ok(Some(p)) = self.db.project(project) else {
+            return;
+        };
+        let machines: Vec<MachineId> = self
+            .db
+            .machines()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| self.runner_connected(m.id))
+            .filter(|m| m.project == Some(project) || p.default_machine == Some(m.id))
+            .map(|m| m.id)
+            .collect();
+        for m in machines {
+            let hub = self.clone();
+            let p = p.clone();
+            tokio::spawn(async move {
+                if let Err(e) = hub.prepare_setup(&p, m).await {
+                    tracing::warn!(project = %p.name, "couldn't apply the project's setup: {e:#}");
+                }
+            });
+        }
     }
 
     pub fn place_project(
@@ -222,14 +264,13 @@ impl Hub {
     pub fn project_setup_log(&self, project: ProjectId) -> Option<SetupLog> {
         let found = self.db.with(|c| {
             c.query_row(
-                "SELECT setup_ok, setup_at, setup_ran, setup_log FROM projects WHERE id = ?1 AND setup_at IS NOT NULL",
+                "SELECT setup_ok, setup_at, setup_log FROM projects WHERE id = ?1 AND setup_at IS NOT NULL",
                 [project.to_string()],
                 |r| {
                     Ok(SetupLog {
                         ok: r.get(0)?,
                         at: r.get(1)?,
-                        setup: r.get(2)?,
-                        log: r.get(3)?,
+                        log: r.get(2)?,
                     })
                 },
             )
@@ -244,8 +285,8 @@ impl Hub {
     pub fn save_project_setup_log(&self, project: ProjectId, log: &SetupLog) {
         let saved = self.db.with(|c| {
             c.execute(
-                "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_ran = ?4, setup_log = ?5 WHERE id = ?1",
-                params![project.to_string(), log.ok, log.at, log.setup, log.log],
+                "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_log = ?4 WHERE id = ?1",
+                params![project.to_string(), log.ok, log.at, log.log],
             )
         });
         if let Err(e) = saved {
@@ -438,14 +479,9 @@ impl Hub {
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
-        if !self.machine_prefs(m).apply_kit {
-            bail!(
-                "Cloud setup is off for this computer. Turn on \"Apply hub setup & kit\" in Settings › Machines."
-            );
-        }
         self.used_beyond_compacting(m);
         self.touch_machine(m);
-        let log = crate::kit::prepare_with(self, &p, m, true).await?;
+        let log = self.prepare_setup_with(&p, m, true).await?;
         self.mark_prepared(m, p.id);
         Ok(log)
     }
@@ -467,4 +503,95 @@ impl Hub {
         self.publish(Outbound::All(HubToApp::ProjectRemoved { project }));
         Ok(())
     }
+}
+
+impl Hub {
+    pub fn machine_setup(&self, p: &Project) -> MachineSetup {
+        let hub = self;
+        MachineSetup {
+            project: p.name.clone(),
+            managed: true,
+            cwd: Hub::project_cwd(p),
+            repos: p.repos.clone(),
+            rules: p.rules.clone(),
+            tools: p.tools.clone(),
+            packages: p.packages.clone(),
+            script: p.script.clone(),
+            env: hub.project_env(p),
+        }
+    }
+
+    pub async fn prepare_setup(&self, p: &Project, machine: MachineId) -> Result<()> {
+        self.prepare_setup_with(p, machine, false).await?;
+        Ok(())
+    }
+
+    pub async fn prepare_setup_with(
+        &self,
+        p: &Project,
+        machine: MachineId,
+        force: bool,
+    ) -> Result<SetupLog> {
+        let hub = self;
+        hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()));
+        let result = hub
+            .runner_request_timeout(
+                machine,
+                RunnerRequest::Prepare {
+                    setup: Box::new(MachineSetup {
+                        managed: hub.makes_machine(machine),
+                        ..hub.machine_setup(p)
+                    }),
+                    force,
+                },
+                Duration::from_secs(45 * 60),
+            )
+            .await;
+        hub.set_project_stage(p.id, None);
+        let (ok, raw_log) = match &result {
+            Ok(v) if v["ok"] == true => (true, v["log"].as_str().unwrap_or_default().to_string()),
+            Ok(v) => (false, v["log"].as_str().unwrap_or_default().to_string()),
+            Err(e) => (false, format!("setup didn't run: {e:#}")),
+        };
+        let all_lines: Vec<&str> = raw_log.lines().collect();
+        let entry = SetupLog {
+            ok,
+            at: now_ms(),
+            log: all_lines[all_lines.len().saturating_sub(200)..].join("\n"),
+        };
+        if ok {
+            hub.set_setup_failed(p.id, None)?;
+        } else {
+            tracing::warn!(project = %p.name, "setup failed: {raw_log}");
+            let tail = all_lines[all_lines.len().saturating_sub(30)..].join("\n");
+            hub.set_setup_failed(p.id, Some(&tail))?;
+        }
+        hub.save_project_setup_log(p.id, &entry);
+        Ok(entry)
+    }
+}
+
+pub(super) fn names(
+    list: Vec<String>,
+    what: &str,
+    allowed: fn(char) -> bool,
+) -> Result<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    for name in list.iter().flat_map(|n| n.split_whitespace()) {
+        if !name.chars().all(allowed) {
+            bail!("{name} isn't a {what} name");
+        }
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn tool_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "@:/._+~-".contains(c)
+}
+
+pub(super) fn package_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || ".+:=~_-".contains(c)
 }

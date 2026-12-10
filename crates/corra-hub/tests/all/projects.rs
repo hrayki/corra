@@ -139,7 +139,6 @@ async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
         .create_project(NewProject {
             name: "beta".into(),
             provider: Some("existing".into()),
-            setup: Some("rust".into()),
             ..Default::default()
         })
         .unwrap();
@@ -149,7 +148,6 @@ async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
     let log = SetupLog {
         ok: false,
         at: now_ms(),
-        setup: Some("rust".into()),
         log: "cargo failed\n".into(),
     };
     hub.save_project_setup_log(p.id, &log);

@@ -23,7 +23,8 @@ import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
-import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces } from './ProjectForm'
+import { LimitPicker, MainAndTagsPicker, projectPlaces } from './ProjectForm'
+import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { useAction } from '../lib/action'
@@ -31,7 +32,6 @@ import type { CallOf } from '../lib/reply'
 
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
-  const [setups] = createResource(() => call({ op: 'list_setups' }).catch(() => []))
   const [runtime, { refetch: refetchRuntime }] = createResource(
     () => (p() ? [props.id, p()!.trusted, p()!.env.join(',')] : null),
     () => call({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
@@ -363,10 +363,70 @@ export function ProjectPage(props: { id: string }) {
             </div>
 
             <div class={row}>
+              <span class={label}>Rules</span>
+              <div>
+                <TextBox
+                  label="Rules"
+                  mono
+                  rows={5}
+                  value={p()!.rules}
+                  busy={busy()}
+                  placeholder="# How to work on this project"
+                  onSave={(rules) => update({ rules })}
+                />
+                <p class={help}>{SETUP_HINTS.rules}</p>
+              </div>
+            </div>
+
+            <div class={row}>
+              <span class={label}>Tools</span>
+              <div>
+                <NamesInput
+                  label="Tools"
+                  names={p()!.tools}
+                  disabled={busy()}
+                  placeholder="node@22 go@latest"
+                  onChange={(tools) => void update({ tools })}
+                />
+                <p class={help}>{SETUP_HINTS.tools}</p>
+              </div>
+            </div>
+
+            <div class={row}>
+              <span class={label}>Packages</span>
+              <div>
+                <NamesInput
+                  label="System packages"
+                  names={p()!.packages}
+                  disabled={busy()}
+                  placeholder="ffmpeg sqlite3"
+                  onChange={(packages) => void update({ packages })}
+                />
+                <p class={help}>{SETUP_HINTS.packages}</p>
+              </div>
+            </div>
+
+            <div class={row}>
+              <span class={label}>Setup script</span>
+              <div>
+                <TextBox
+                  label="Setup script"
+                  mono
+                  code
+                  rows={4}
+                  value={p()!.script}
+                  busy={busy()}
+                  placeholder="For what tools and packages can't do"
+                  onSave={(script) => update({ script })}
+                />
+                <p class={help}>{SETUP_HINTS.script}</p>
+              </div>
+            </div>
+
+            <div class={row}>
               <span class={label}>Setup</span>
               <div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <SetupPicker setups={setups() ?? []} value={p()!.setup} onChange={(name) => void update({ setup: name ?? '' })} />
                   <button
                     class={smallBtn}
                     disabled={busy() || !!stage()}
@@ -380,8 +440,8 @@ export function ProjectPage(props: { id: string }) {
                     <RotateCw size={12} />
                     Re-run setup
                   </button>
+                  <span class="text-[12.5px] text-mute">A change applies at once on an awake machine, or at its next wake.</span>
                 </div>
-                <p class={help}>A change runs at the next wake, or now with Re-run setup.</p>
                 <Show when={setupLog()}>
                   {(s) => (
                     <div class="mt-2.5 rounded-lg border border-line bg-panel">
@@ -400,9 +460,6 @@ export function ProjectPage(props: { id: string }) {
                         </span>
                         <span class="text-faint">·</span>
                         <span class="text-mute">{agoText(s().at)}</span>
-                        <Show when={s().setup}>
-                          <span class="font-mono text-[11.5px] text-faint">({s().setup})</span>
-                        </Show>
                       </button>
                       <Show when={logOpen()}>
                         <pre class="max-h-64 overflow-auto border-t border-line px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-mute">

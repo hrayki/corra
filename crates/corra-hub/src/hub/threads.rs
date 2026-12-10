@@ -888,22 +888,16 @@ impl Hub {
         project: ProjectId,
         machine: MachineId,
     ) -> Result<()> {
-        if !matches!(self.db.machine(machine)?, Some(m) if m.provider == "existing") {
-            return Ok(());
-        }
-        if !self.machine_prefs(machine).apply_kit {
-            self.mark_prepared(machine, project);
-            return Ok(());
-        }
-        let done = self.prepared(machine, project);
-        if done {
+        if self.makes_machine(machine) || self.prepared(machine, project) {
             return Ok(());
         }
         let p = self
             .db
             .project(project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        crate::kit::prepare(self, &p, machine).await?;
+        if !self.machine_setup(&p).is_empty() {
+            self.prepare_setup(&p, machine).await?;
+        }
         self.mark_prepared(machine, project);
         Ok(())
     }

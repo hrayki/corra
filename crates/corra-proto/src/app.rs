@@ -67,9 +67,14 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         size: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        setup: Option<String>,
+        #[serde(default)]
+        rules: String,
+        #[serde(default)]
+        tools: Vec<String>,
+        #[serde(default)]
+        packages: Vec<String>,
+        #[serde(default)]
+        script: String,
         #[serde(default)]
         env: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,7 +114,6 @@ pub enum AppCall {
         project: ProjectId,
     },
     ListRepos,
-    ListSetups,
     ListEnv,
     SetEnv {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,7 +326,16 @@ pub enum AppCall {
         default_machine: Option<MachineId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
-        setup: Option<String>,
+        rules: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        tools: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        packages: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        script: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         env: Option<Vec<String>>,
@@ -425,7 +438,6 @@ pub struct HubSettings {
     pub compact_idle: bool,
     pub compact_over: u64,
     pub auto_compact_window: AutoCompact,
-    pub setup_repo: Option<String>,
     pub notify: NotifyKinds,
 }
 
@@ -438,7 +450,6 @@ impl Default for HubSettings {
             compact_idle: true,
             compact_over: 200_000,
             auto_compact_window: AutoCompact::Auto,
-            setup_repo: None,
             notify: NotifyKinds {
                 needs: true,
                 done: true,
@@ -478,7 +489,6 @@ pub enum SettingChange {
     CompactIdle(bool),
     CompactOver(u64),
     AutoCompactWindow(AutoCompact),
-    SetupRepo(Option<String>),
     Notify(NotifyKinds),
 }
 
@@ -505,9 +515,6 @@ impl HubSettings {
                 ));
             }
             SettingChange::AutoCompactWindow(w) => self.auto_compact_window = w,
-            SettingChange::SetupRepo(r) => {
-                self.setup_repo = r.map(|r| r.trim().to_string()).filter(|r| !r.is_empty())
-            }
             SettingChange::Notify(kinds) => self.notify = kinds,
         }
         Ok(())

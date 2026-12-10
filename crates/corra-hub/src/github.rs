@@ -247,7 +247,7 @@ pub async fn create_repo(hub: &HubRef, project: &Project, input: &Value) -> Resu
         .to_string();
     let (p, attached) = hub.attach_repo(project.id, &full)?;
     let cloned = match attached {
-        Some(m) => match crate::kit::prepare(hub, &p, m).await {
+        Some(m) => match hub.prepare_setup(&p, m).await {
             Ok(()) => Some(format!(
                 "{}/{}",
                 crate::hub::Hub::project_cwd(&p),

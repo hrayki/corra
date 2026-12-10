@@ -12,7 +12,6 @@ pub mod github_auth;
 pub mod gitproxy;
 pub mod hub;
 pub mod import;
-pub mod kit;
 pub mod lifecycle;
 pub mod manage;
 pub mod notify;
@@ -126,7 +125,6 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/dist/runner", get(files::runner_binary))
         .route("/dist/runner/sums", get(files::runner_sums))
         .route("/dist/runner/sig", get(files::runner_sig))
-        .route("/runner/kit", get(kit::serve))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
         .merge(large)
         .merge(streams);

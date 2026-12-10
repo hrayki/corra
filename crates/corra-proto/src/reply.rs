@@ -70,15 +70,6 @@ pub struct GithubRepo {
     pub pushed_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[cfg_attr(feature = "ts", ts(export))]
-pub struct SetupInfo {
-    pub name: String,
-    pub repos: Vec<String>,
-    pub env: Vec<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -320,7 +311,6 @@ pub struct AppReplies {
     pub project_setup_log: ProjectRuntime,
     pub reset_machine: (),
     pub list_repos: Vec<GithubRepo>,
-    pub list_setups: Vec<SetupInfo>,
     pub list_env: Vec<EnvSecret>,
     pub set_env: EnvSecret,
     pub delete_env: (),

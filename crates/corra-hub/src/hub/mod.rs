@@ -96,7 +96,6 @@ pub struct Hub {
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
-    kit_cache: crate::kit::KitCache,
     project_stages: Mutex<HashMap<ProjectId, String>>,
     downloads: crate::downloads::Downloads,
     uploads: crate::uploads::Uploads,
@@ -147,7 +146,10 @@ pub struct NewProject {
     pub provider: Option<String>,
     pub kind: Option<String>,
     pub size: Option<String>,
-    pub setup: Option<String>,
+    pub rules: String,
+    pub tools: Vec<String>,
+    pub packages: Vec<String>,
+    pub script: String,
     pub env: Vec<String>,
     pub permission_mode: Option<String>,
     pub allow_main: bool,
@@ -171,8 +173,12 @@ pub struct ProjectChange {
     pub kind: Option<String>,
     pub size: Option<String>,
     pub settings: Option<AgentSettings>,
-    pub setup: Option<String>,
+    pub rules: Option<String>,
+    pub tools: Option<Vec<String>>,
+    pub packages: Option<Vec<String>>,
+    pub script: Option<String>,
     pub env: Option<Vec<String>>,
+    pub env_by_name: bool,
     pub allow_main: Option<bool>,
     pub trusted: Option<bool>,
 }
@@ -198,7 +204,6 @@ impl Hub {
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
-            kit_cache: crate::kit::KitCache::default(),
             project_stages: Mutex::new(HashMap::new()),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),
@@ -466,18 +471,6 @@ impl Hub {
 
     pub(crate) fn keep_pr(&self, key: (String, String), pr: Option<corra_proto::reply::BranchPr>) {
         self.pr_cache.keep(key, pr);
-    }
-
-    pub(crate) fn cached_kit(&self) -> Option<(Instant, Arc<crate::kit::Kit>)> {
-        self.kit_cache.get()
-    }
-
-    pub(crate) fn keep_kit(&self, kit: Arc<crate::kit::Kit>) {
-        self.kit_cache.keep(kit);
-    }
-
-    pub(crate) fn forget_kit(&self) {
-        self.kit_cache.forget();
     }
 
     pub fn change_machine(

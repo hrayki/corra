@@ -3,7 +3,7 @@
 ## The parts
 
 - **Hub** (`crates/corra-hub`): the always-on service. It keeps every thread and its events in SQLite, holds the keys
-  encrypted with the master key, starts machines and puts them to sleep, serves the app and the setup kit, carries out
+  encrypted with the master key, starts machines and puts them to sleep, serves the app and each machine its project's setup, carries out
   the agents' corra tools, and relays everything between apps and machines. It never runs agent code.
 - **Launcher** (`crates/corra-launcher`): the image's entry point and PID 1. It runs the hub version it's been told to,
   from corra's releases, and goes back to the one before when a new one doesn't come up.
@@ -76,7 +76,7 @@ keys, the kinds of machine it makes, their sizes and how they sleep. The app and
 descriptions, so nothing outside a provider's own file names it.
 
 The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
-repos through it and applies the setup kit, streaming each stage to open apps. After 15 idle minutes, or an hour while
+repos through it and applies the project's setup, streaming each stage to open apps. After 15 idle minutes, or an hour while
 an app shows the thread or a question waits, the hub puts it to sleep. The next message wakes it with its disk as it
 was; running programs aren't kept, except on E2B, which pauses a machine with its memory. A machine that dies comes back
 with the next message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its
@@ -92,29 +92,33 @@ A paired computer gets a project named after it when it pairs, running there wit
 run on it too. Threads Desktop starts on it while the hub is away join the oldest project placed on it. Claude Code uses
 that computer's own binary and login by default unless the hub token is turned on for that machine in Settings.
 
-## The setup kit
+## A project's setup
 
-The hub downloads the setup repo's `corra/` folder and serves it to machines at `/runner/kit`. Each machine gets
-`shared/` and only the setups of its own projects, so one project's `AGENTS.md` stays off other machines.
+A project names its repos, its rules (an `AGENTS.md` text), the tools corra installs with mise (by mise name, like
+`node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The hub
+keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when the
+project changes while the machine is awake, and on Re-run setup. A message that woke the machine waits until it's done.
+A paired computer applies a project's setup the first time a thread of that project starts after it connects, unless
+the project sets nothing up.
 
-The runner copies `shared/AGENTS.md` to `~/.claude/CLAUDE.md`, links the skills, merges the settings, then runs
-`shared/setup` and the project's setup with its env vars. At a wake it runs them again only if they changed, or when
-Re-run setup is pressed, and a message that woke the machine waits until it's done. The project page shows the last
-setup's log, and threads show when it failed.
+The runner clones the repos, writes the tools into `~/.config/mise/conf.d/corra-<project>.toml` and runs `mise install`,
+installs the packages apt doesn't have yet, trusts and installs each repo's own `mise.toml`, then runs the script with
+bash in the project folder. The script gets the project's env vars, `CORRA_PROJECT`, `CORRA_PROJECT_DIR` and mise's
+shims first on `PATH`. Tools install again when they change, and the script runs again when it changes or on Re-run
+setup, so it has to be safe to run twice. The project page shows the last setup's log, and threads show when it failed.
 
-The project folder gets an `AGENTS.md` of corra's: the list of its repos if there's more than one, then the setup's own
-`AGENTS.md`.
+The project folder gets an `AGENTS.md` of corra's: the list of its repos if there's more than one, then the project's
+rules. On a paired computer the runner leaves an `AGENTS.md` it didn't write alone.
 
 ## Keys and permissions
 
 Machines aren't trusted: their agents run whatever a model decides, on code and pages from anywhere. So the hub keeps
 the keys, and a machine holds only the keys its agents need, its project's env vars and its own hub token. That token
-reaches only its own threads, its project's repos and its project's setups. Whoever has the access key has the hub.
+reaches only its own threads and its project's repos. Whoever has the access key has the hub.
 Settings lists every signed-in device, and signing one out ends it at once.
 
 An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
-attached to the projects that use it. A setup's `env` file names the variables it needs, and the new-project page asks
-for each.
+attached to the projects that use it.
 
 Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
 channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or

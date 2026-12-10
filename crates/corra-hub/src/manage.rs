@@ -79,7 +79,10 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         let more = json!({
             "size": size,
             "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. Replaces the list." },
-            "setup": { "type": "string", "description": "The setup from the setup repo's corra/setups/ to run on its machine; empty for none." },
+            "rules": { "type": "string", "description": "The project's AGENTS.md: rules every agent in it reads. Replaces the text." },
+            "tools": { "type": "array", "items": { "type": "string" }, "description": "Tools corra installs with mise, by mise name, like node@22, go@latest or npm:prettier. Replaces the list. A repo's own mise.toml is installed without being listed." },
+            "packages": { "type": "array", "items": { "type": "string" }, "description": "System packages corra installs with apt, like ffmpeg. Replaces the list." },
+            "script": { "type": "string", "description": "A bash script for what tools and packages can't do, run in the project folder after them, again whenever it changes. Empty for none." },
             "env": { "type": "array", "items": { "type": "string" }, "description": "The saved env vars from Settings it gets, each by its label, or by its variable name when only one saved env var sets it. Replaces the list." },
             "allow_main": { "type": "boolean", "description": "Whether its machines push to the default branch and tags, and merge, without asking." }
         });
@@ -152,7 +155,7 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "projects.list",
-            "List corra projects: name, where they run, size, repos and settings.",
+            "List corra projects: name, where they run, size, repos, rules, tools, packages, setup script, env vars and access.",
             json!({}),
             &[],
         ),
@@ -168,12 +171,21 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "projects.update",
-            "Change a project's provider, kind of machine, machine size, repos, setup, env vars, permission mode or what it may push without asking.",
+            "Change a project's provider, kind of machine, machine size, repos, rules, tools, packages, setup script, env vars or what it may push without asking. An awake machine applies the change at once; a sleeping one at its next wake.",
             project_settings(json!({
                 "project": { "type": "string", "description": "The project's name." },
                 "provider": { "type": "string", "enum": all_providers },
                 "kind": kind
             })),
+            &["project"],
+        ),
+        tool(
+            "projects.setup",
+            "Run a project's setup again on its machine, waking it if needed, and return the log. Without run, return the last setup's log.",
+            json!({
+                "project": { "type": "string", "description": "The project's name." },
+                "run": { "type": "boolean", "description": "True to run the setup again now. Defaults to false." }
+            }),
             &["project"],
         ),
         tool(
@@ -222,6 +234,7 @@ const MANAGE_ACTIONS: &[&str] = &[
     "projects.list",
     "projects.create",
     "projects.update",
+    "projects.setup",
     "machines.list",
     "machines.destroy",
     "credentials.list",
@@ -621,10 +634,13 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
                     "size": p.size,
                     "folder": p.path,
                     "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
-                    "setup": p.setup,
+                    "rules": p.rules,
+                    "tools": p.tools,
+                    "packages": p.packages,
+                    "script": p.script,
                     "env": env_of(hub, &p),
                     "allow_main": p.allow_main,
-                    "full_access": p.trusted,
+                    "manager": p.trusted,
                 }))
                 .collect::<Vec<_>>()))
         }
@@ -645,6 +661,18 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
         "projects.update" => {
             let p = find_project(hub, &text(&input, "project")?)?;
             update_project(hub, p, &input)
+        }
+        "projects.setup" => {
+            let p = find_project(hub, &text(&input, "project")?)?;
+            let log = if input["run"].as_bool().unwrap_or(false) {
+                Some(hub.rerun_setup(p.id).await?)
+            } else {
+                hub.project_setup_log(p.id)
+            };
+            Ok(match log {
+                Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),
+                None => json!({ "log": null, "note": "its setup hasn't run yet" }),
+            })
         }
         "machines.list" => Ok(json!(hub
             .db()
@@ -689,36 +717,42 @@ fn env_of(hub: &HubRef, p: &Project) -> Value {
     )
 }
 
-fn update_project(hub: &HubRef, mut p: Project, input: &Value) -> Result<Value> {
+fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
     let opt = |k: &str| input[k].as_str().map(String::from);
-    hub.place_project(&mut p, opt("provider"), opt("kind"), opt("size"))?;
-    let moved = p.id;
-    if let Some(r) = repos_from(&input["repos"]) {
-        p.repos = r;
-    }
-    if let Some(setup) = input["setup"].as_str() {
-        p.setup = Some(setup.trim().to_string()).filter(|s| !s.is_empty());
-    }
-    if let Some(env) = input["env"].as_array() {
-        let refs: Vec<String> = env
-            .iter()
-            .filter_map(|e| e.as_str().map(String::from))
-            .collect();
-        p.env = hub.resolve_env(&refs, true)?;
-    }
-    if let Some(allow) = input["allow_main"].as_bool() {
-        p.allow_main = allow;
-    }
-    hub.db().update_project(&p)?;
-    crate::lifecycle::retire_moved(hub, moved);
-    hub.publish_project(&p);
+    let list = |k: &str| {
+        input[k].as_array().map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect::<Vec<_>>()
+        })
+    };
+    let p = hub.change_project(
+        p.id,
+        crate::hub::ProjectChange {
+            repos: repos_from(&input["repos"]),
+            provider: opt("provider"),
+            kind: opt("kind"),
+            size: opt("size"),
+            rules: opt("rules"),
+            tools: list("tools"),
+            packages: list("packages"),
+            script: opt("script"),
+            env: list("env"),
+            env_by_name: true,
+            allow_main: input["allow_main"].as_bool(),
+            ..Default::default()
+        },
+    )?;
     Ok(json!({
         "name": p.name,
         "provider": p.provider,
         "kind": p.kind,
         "size": p.size,
         "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
-        "setup": p.setup,
+        "rules": p.rules,
+        "tools": p.tools,
+        "packages": p.packages,
+        "script": p.script,
         "env": env_of(hub, &p),
         "allow_main": p.allow_main,
     }))

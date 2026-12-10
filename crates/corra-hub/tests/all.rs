@@ -74,7 +74,6 @@ mod all {
     mod github_tools;
     mod history;
     mod kinds;
-    mod kit;
     mod lease;
     mod local_sync;
     mod locking;
@@ -93,6 +92,7 @@ mod all {
     mod security;
     mod seen;
     mod settle;
+    mod setup;
     mod signin;
     mod sleep;
     mod status;

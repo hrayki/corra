@@ -138,6 +138,7 @@ const MIGRATIONS: &[Migration] = &[
     hub_records,
     session_lists,
     computer_projects,
+    project_setups,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -748,6 +749,10 @@ fn hub_settings(tx: &Transaction) -> Result<()> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
     let s = settings_of(&old);
+    let setup_repo = old["setup_repo"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     tx.execute_batch(HUB_TABLES)?;
     tx.execute(
         "INSERT INTO settings (id, retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, setup_repo, notify_needs, notify_done, notify_failed) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -758,7 +763,7 @@ fn hub_settings(tx: &Transaction) -> Result<()> {
             s.compact_idle,
             s.compact_over as i64,
             compact_window_column(s.auto_compact_window),
-            s.setup_repo,
+            setup_repo,
             s.notify.needs,
             s.notify.done,
             s.notify.failed
@@ -947,6 +952,21 @@ fn computer_projects(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+const PROJECT_SETUPS: &str = r#"
+ALTER TABLE projects ADD COLUMN rules TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN tools TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN packages TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects DROP COLUMN setup;
+ALTER TABLE projects DROP COLUMN setup_ran;
+ALTER TABLE settings DROP COLUMN setup_repo;
+"#;
+
+fn project_setups(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(PROJECT_SETUPS)?;
+    Ok(())
+}
+
 pub(crate) fn compact_window_column(w: AutoCompact) -> Option<i64> {
     match w {
         AutoCompact::Auto => None,
@@ -995,11 +1015,6 @@ fn settings_of(old: &Value) -> HubSettings {
             .filter(|n| *n > 0)
             .unwrap_or(d.compact_over),
         auto_compact_window: old_auto_compact(&old["auto_compact_window"]),
-        setup_repo: old["setup_repo"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from),
         notify: NotifyKinds {
             needs: on("needs"),
             done: on("done"),
@@ -1083,7 +1098,6 @@ mod tests {
             "compact_idle": "never",
             "compact_over": "150000",
             "retention_days": "",
-            "setup_repo": " hrayki/atelier ",
             "notify": { "done": false }
         }));
         assert_eq!(
@@ -1095,7 +1109,6 @@ mod tests {
                 compact_idle: false,
                 compact_over: 150_000,
                 auto_compact_window: AutoCompact::Tokens(600_000),
-                setup_repo: Some("hrayki/atelier".into()),
                 notify: NotifyKinds {
                     needs: true,
                     done: false,

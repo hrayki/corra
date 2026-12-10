@@ -131,7 +131,6 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         }),
         call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
         AppCall::ListRepos => to(crate::github::list_repos(hub), |r| r.list_repos),
-        AppCall::ListSetups => to(crate::kit::setups(hub), |r| r.list_setups),
         call @ AppCall::UpdateProject { .. } => to(update_project(hub, call), |r| r.update_project),
         c @ AppCall::ThreadPr { .. } => to(thread_pr(hub, c), |r| r.thread_pr),
         call @ AppCall::CreateThread { .. } => to(create_thread(hub, call), |r| r.create_thread),
@@ -270,7 +269,10 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         provider,
         kind,
         size,
-        setup,
+        rules,
+        tools,
+        packages,
+        script,
         env,
         permission_mode,
         allow_main,
@@ -287,7 +289,10 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         provider,
         kind,
         size,
-        setup,
+        rules,
+        tools,
+        packages,
+        script,
         env,
         permission_mode,
         allow_main: allow_main.unwrap_or(false),
@@ -299,15 +304,8 @@ async fn add_repo(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::AddRepo { project, github } = call else {
         return Err(misrouted());
     };
-    let (p, awake) = hub.attach_repo(project, &github)?;
-    if let Some(m) = awake {
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            if let Err(e) = crate::kit::prepare(&hub, &p, m).await {
-                tracing::warn!(project = %p.name, "couldn't set up the new repo: {e:#}");
-            }
-        });
-    }
+    hub.attach_repo(project, &github)?;
+    hub.reapply_setup(project);
     Ok(())
 }
 
@@ -368,7 +366,10 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         kind,
         size,
         settings,
-        setup,
+        rules,
+        tools,
+        packages,
+        script,
         env,
         allow_main,
         trusted,
@@ -385,8 +386,12 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
             kind,
             size,
             settings,
-            setup,
+            rules,
+            tools,
+            packages,
+            script,
             env,
+            env_by_name: false,
             allow_main,
             trusted,
         },
