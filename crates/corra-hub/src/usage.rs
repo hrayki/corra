@@ -7,6 +7,7 @@ use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, UsageWindow, n
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
+use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
 
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
@@ -114,19 +115,45 @@ async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     Some(u)
 }
 
-async fn save_stored(hub: &Hub, usage: &AgentUsage) {
-    let agent = usage.agent;
-    if let Ok(s) = serde_json::to_string(usage) {
-        let saved = hub.db().write(move |c| {
+async fn change_stored(
+    db: &Db,
+    agent: AgentKind,
+    change: impl FnOnce(&mut AgentUsage) -> bool + Send + 'static,
+) -> Option<AgentUsage> {
+    let changed = db
+        .write(move |c| {
+            let now = now_ms();
+            let mut u = c
+                .query_row(
+                    "SELECT reading FROM usage_readings WHERE agent = ?1",
+                    [agent.as_str()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str::<AgentUsage>(&raw).ok())
+                .unwrap_or(AgentUsage {
+                    agent,
+                    updated_at: now,
+                    windows: vec![],
+                    error: None,
+                    refreshable: false,
+                });
+            u.error = None;
+            u.refreshable = false;
+            if !change(&mut u) {
+                return anyhow::Ok(None);
+            }
             c.execute(
                 "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
-                [agent.as_str(), &s],
-            )
-        }).await;
-        if let Err(e) = saved {
-            tracing::warn!("couldn't save the usage reading: {e:#}");
-        }
-    }
+                [agent.as_str(), &serde_json::to_string(&u)?],
+            )?;
+            Ok(Some(u))
+        })
+        .await;
+    changed.unwrap_or_else(|e| {
+        tracing::warn!("couldn't save the usage reading: {e:#}");
+        None
+    })
 }
 
 pub async fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
@@ -170,29 +197,26 @@ pub async fn publish_current(hub: &Hub, agent: AgentKind) {
 }
 
 pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
-    let now = now_ms();
     let agent = incoming.agent;
-    let mut current = load_stored(hub, agent).await.unwrap_or(AgentUsage {
-        agent,
-        updated_at: now,
-        windows: vec![],
-        error: None,
-        refreshable: false,
-    });
-    let full_list = agent == AgentKind::Antigravity;
-    merge_windows(&mut current.windows, incoming.windows, full_list, now);
-    current.updated_at = if incoming.updated_at > 0 {
-        incoming.updated_at
-    } else {
-        now
-    };
-    current.error = None;
-    current.refreshable = false;
-    save_stored(hub, &current).await;
-    hub.publish(Outbound::All(HubToApp::Usage {
-        usage: current.clone(),
-    }));
-    current
+    let fallback = incoming.clone();
+    let changed = change_stored(hub.db(), agent, move |current| {
+        let now = now_ms();
+        let full_list = agent == AgentKind::Antigravity;
+        merge_windows(&mut current.windows, incoming.windows, full_list, now);
+        current.updated_at = if incoming.updated_at > 0 {
+            incoming.updated_at
+        } else {
+            now
+        };
+        true
+    })
+    .await;
+    if let Some(usage) = &changed {
+        hub.publish(Outbound::All(HubToApp::Usage {
+            usage: usage.clone(),
+        }));
+    }
+    changed.unwrap_or(fallback)
 }
 
 pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
@@ -205,23 +229,19 @@ pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Opti
     if incoming.is_empty() {
         return None;
     }
-    let now = now_ms();
-    let mut current = load_stored(hub, agent).await.unwrap_or(AgentUsage {
-        agent,
-        updated_at: now,
-        windows: vec![],
-        error: None,
-        refreshable: false,
-    });
-    merge_windows(&mut current.windows, incoming, false, now);
-    current.updated_at = now;
-    current.error = None;
-    current.refreshable = false;
-    save_stored(hub, &current).await;
-    hub.publish(Outbound::All(HubToApp::Usage {
-        usage: current.clone(),
-    }));
-    Some(current)
+    let changed = change_stored(hub.db(), agent, move |current| {
+        let now = now_ms();
+        merge_windows(&mut current.windows, incoming, false, now);
+        current.updated_at = now;
+        true
+    })
+    .await;
+    if let Some(usage) = &changed {
+        hub.publish(Outbound::All(HubToApp::Usage {
+            usage: usage.clone(),
+        }));
+    }
+    changed
 }
 
 pub async fn record_limit_hit(
@@ -230,69 +250,69 @@ pub async fn record_limit_hit(
     resets_at: Option<i64>,
     error: Option<&str>,
 ) {
-    let now = now_ms();
-    let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
-    let mut current = load_stored(hub, agent).await.unwrap_or(AgentUsage {
-        agent,
-        updated_at: now,
-        windows: vec![],
-        error: None,
-        refreshable: false,
-    });
-    prune_expired(&mut current.windows, now);
-    let key = match agent {
-        AgentKind::Claude => {
-            if let Some(r) = resets_at
-                && let Some(matched) = current.windows.iter().find(|w| {
-                    w.resets_at
-                        .is_some_and(|wr| (wr - r).abs() <= SAME_WINDOW_TOLERANCE_MS)
-                })
-            {
-                matched.key.clone()
-            } else if current.windows.iter().any(|w| w.key == "five_hour") {
-                "five_hour".to_string()
-            } else {
-                "limit".to_string()
-            }
-        }
-        AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => "quota".to_string(),
-    };
     let detail = error
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, 140));
-    let incoming = vec![UsageWindow {
-        label: window_label(&key),
-        key,
-        used_pct: Some(100.0),
-        resets_at,
-        blocked: true,
-        detail,
-    }];
-    merge_windows(&mut current.windows, incoming, false, now);
-    current.updated_at = now;
-    current.error = None;
-    current.refreshable = false;
-    save_stored(hub, &current).await;
-    hub.publish(Outbound::All(HubToApp::Usage { usage: current }));
+    let changed = change_stored(hub.db(), agent, move |current| {
+        let now = now_ms();
+        let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
+        prune_expired(&mut current.windows, now);
+        let key = match agent {
+            AgentKind::Claude => {
+                if let Some(r) = resets_at
+                    && let Some(matched) = current.windows.iter().find(|w| {
+                        w.resets_at
+                            .is_some_and(|wr| (wr - r).abs() <= SAME_WINDOW_TOLERANCE_MS)
+                    })
+                {
+                    matched.key.clone()
+                } else if current.windows.iter().any(|w| w.key == "five_hour") {
+                    "five_hour".to_string()
+                } else {
+                    "limit".to_string()
+                }
+            }
+            AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => "quota".to_string(),
+        };
+        let incoming = vec![UsageWindow {
+            label: window_label(&key),
+            key,
+            used_pct: Some(100.0),
+            resets_at,
+            blocked: true,
+            detail,
+        }];
+        merge_windows(&mut current.windows, incoming, false, now);
+        current.updated_at = now;
+        true
+    })
+    .await;
+    if let Some(usage) = &changed {
+        hub.publish(Outbound::All(HubToApp::Usage {
+            usage: usage.clone(),
+        }));
+    }
 }
 
 pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
-    let Some(mut current) = load_stored(hub, agent).await else {
-        return;
-    };
-    let before = current.windows.len();
-    current.windows.retain(|w| {
-        !((w.key == "quota" || w.key == "limit") && w.blocked && w.resets_at.is_none())
-    });
-    if current.windows.len() == before {
-        return;
+    let changed = change_stored(hub.db(), agent, |current| {
+        let before = current.windows.len();
+        current.windows.retain(|w| {
+            !((w.key == "quota" || w.key == "limit") && w.blocked && w.resets_at.is_none())
+        });
+        if current.windows.len() == before {
+            return false;
+        }
+        current.updated_at = now_ms();
+        true
+    })
+    .await;
+    if let Some(usage) = &changed {
+        hub.publish(Outbound::All(HubToApp::Usage {
+            usage: usage.clone(),
+        }));
     }
-    current.updated_at = now_ms();
-    current.error = None;
-    current.refreshable = false;
-    save_stored(hub, &current).await;
-    hub.publish(Outbound::All(HubToApp::Usage { usage: current }));
 }
 
 pub fn is_quota_error(error: Option<&str>) -> bool {

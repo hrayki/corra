@@ -377,7 +377,14 @@ async fn settle_thread(
         worker: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     t.id
 }
 

@@ -17,6 +17,7 @@ use anyhow::Result;
 use axum::http::HeaderMap;
 use corra_proto::app::HubToApp;
 use corra_proto::*;
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
@@ -431,8 +432,9 @@ impl Hub {
 
     pub async fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
-            .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_setup)
+            .set_machine_prefs(id, Some(prefs.use_hub_claude), Some(prefs.apply_setup))
             .await
+            .map(|_| ())
     }
 
     pub fn data(&self) -> &std::path::Path {
@@ -506,15 +508,10 @@ impl Hub {
             .get(&m.provider)
             .is_some_and(|p| !p.creates_machines());
         if (use_hub_claude.is_some() || apply_setup.is_some()) && paired {
-            let mut prefs = self.machine_prefs(machine).await;
-            let shared_changed = apply_setup.is_some_and(|v| v != prefs.apply_setup);
-            if let Some(v) = use_hub_claude {
-                prefs.use_hub_claude = v;
-            }
-            if let Some(v) = apply_setup {
-                prefs.apply_setup = v;
-            }
-            self.set_machine_prefs(machine, prefs).await?;
+            let shared_changed = self
+                .db
+                .set_machine_prefs(machine, use_hub_claude, apply_setup)
+                .await?;
             if shared_changed {
                 self.forget_prepared(machine);
                 self.reapply_skills(Some(machine)).await;
@@ -697,13 +694,18 @@ impl Hub {
     }
 
     pub async fn set_pick(&self, agent: AgentKind, s: &AgentSettings) -> Result<Vec<AgentPick>> {
-        let mut settings = self
-            .pick(agent)
-            .await
-            .map(|p| p.settings)
-            .unwrap_or_default();
-        settings.merge(s);
-        self.db.write(move |c| {
+        let change = s.clone();
+        self.db.write(move |c| -> rusqlite::Result<_> {
+            let mut settings: AgentSettings = c
+                .query_row(
+                    "SELECT settings FROM agent_picks WHERE agent = ?1",
+                    [agent.as_str()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            settings.merge(&change);
             c.execute(
                 "INSERT INTO agent_picks (agent, settings) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET settings = excluded.settings",
                 rusqlite::params![agent.as_str(), crate::db::json(&settings)],

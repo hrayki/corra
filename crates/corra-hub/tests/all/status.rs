@@ -245,7 +245,14 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
     let place = async |m: Option<MachineId>| {
         let mut t = hub.db().thread(thread).await.unwrap().unwrap();
         t.machine = m;
-        hub.db().update_thread(&t).await.unwrap();
+        let row = t.clone();
+        hub.db()
+            .modify_thread(t.id, move |t| {
+                *t = row;
+                true
+            })
+            .await
+            .unwrap();
     };
     let said = |call: AppCall| async {
         corra_hub::calls::exec_call(&hub, call)

@@ -318,6 +318,7 @@ pub struct Providers {
     starting: Arc<Mutex<HashSet<MachineId>>>,
     retiring: Arc<Mutex<HashSet<MachineId>>>,
     ephemeral_lock: tokio::sync::Mutex<()>,
+    minting: tokio::sync::Mutex<()>,
     project_starts: OneAtATime<ProjectId>,
     temporary_starts: OneAtATime<MachineId>,
     status_every_ms: AtomicU64,
@@ -450,6 +451,7 @@ impl Providers {
             starting: Arc::default(),
             retiring: Arc::default(),
             ephemeral_lock: tokio::sync::Mutex::new(()),
+            minting: tokio::sync::Mutex::new(()),
             project_starts: OneAtATime::default(),
             temporary_starts: OneAtATime::default(),
             status_every_ms: AtomicU64::new(STATUS_EVERY.as_millis() as u64),
@@ -600,6 +602,7 @@ impl Providers {
         hub: &Hub,
         machine: MachineId,
     ) -> Result<Vec<(String, String)>> {
+        let _minting = self.minting.lock().await;
         let token = match hub
             .secrets()
             .get(&format!("machine_token.{machine}"))

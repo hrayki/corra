@@ -49,7 +49,14 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
 
     let mut p_trusted = p.clone();
     p_trusted.trusted = true;
-    hub.db().update_project(&p_trusted).await.unwrap();
+    let row = p_trusted.clone();
+    hub.db()
+        .change_project(p_trusted.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     let info2 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
         .await
         .unwrap();

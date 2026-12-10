@@ -153,7 +153,14 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     let machine = new_id();
     let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.machine = Some(machine);
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     hub.attach_runner(machine, tx, Default::default()).await;
 
@@ -362,7 +369,14 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
     limited(&hub, thread, "d", reset).await;
     let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.hidden_at = Some(now_ms());
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -370,7 +384,14 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
         "continued a trashed thread"
     );
     t.hidden_at = None;
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
 
     limited(&hub, thread, "e", reset).await;
     continue_limited(&hub, later).await.unwrap();
@@ -457,7 +478,14 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.machine = Some(offline_machine);
     t.status = ThreadStatus::Idle;
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     let t0 = now_ms();
     note_cache_use(&hub, thread, 150_000, t0).await;
     compact_idle(&hub, t0 + 180_000).await.unwrap();

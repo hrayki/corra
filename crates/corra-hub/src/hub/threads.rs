@@ -90,6 +90,12 @@ impl Hub {
         let _ = self.db.set_follower(thread, follower).await;
     }
 
+    pub async fn unfollow(&self, thread: ThreadId, follower: ThreadId) {
+        if let Err(e) = self.db.unfollow(thread, follower).await {
+            tracing::warn!(%thread, "couldn't stop following the thread: {e:#}");
+        }
+    }
+
     async fn followed(&self, thread: ThreadId) -> Option<(ThreadId, Thread, String)> {
         let follower = self.follower(thread).await.filter(|f| *f != thread)?;
         let t = self.db.thread(thread).await.ok()??;
@@ -154,7 +160,7 @@ impl Hub {
         match self.db.thread(follower).await {
             Ok(Some(f)) if f.hidden_at.is_none() => {}
             _ => {
-                self.set_follower(thread, None).await;
+                self.unfollow(thread, follower).await;
                 return;
             }
         }
@@ -314,7 +320,8 @@ impl Hub {
                         Some(Session::NoRunner) | None => t.status == ThreadStatus::Starting,
                     };
                     if gone {
-                        self.runner_status(t.id, ThreadStatus::Idle).await?;
+                        self.runner_status_from(t.id, Some(t.status), ThreadStatus::Idle)
+                            .await?;
                     }
                 }
                 ThreadStatus::Idle
@@ -326,6 +333,29 @@ impl Hub {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    pub async fn change_status_from(
+        &self,
+        thread: ThreadId,
+        was: ThreadStatus,
+        status: ThreadStatus,
+    ) -> Result<()> {
+        let changed = self
+            .db
+            .modify_thread(thread, move |t| {
+                if t.status != was || t.status == status {
+                    return false;
+                }
+                t.status = status;
+                t.updated_at = now_ms();
+                true
+            })
+            .await?;
+        if let Some(t) = changed {
+            self.publish_thread(&t);
         }
         Ok(())
     }
@@ -959,10 +989,17 @@ impl Hub {
         let m = self.providers.start_for_project(self, &p).await?;
         self.prepare_paired(p.id, m).await?;
         if t.machine != Some(m) {
-            t.machine = Some(m);
-            self.db.reset_runner_seq(t.id).await?;
-            self.db.update_thread(t).await?;
-            self.publish_thread(t);
+            let moved = self
+                .db
+                .rehome_thread(t.id, move |row| {
+                    row.machine = Some(m);
+                    Some(())
+                })
+                .await?
+                .ok_or_else(|| anyhow!("no such thread"))?
+                .0;
+            self.publish_thread(&moved);
+            *t = moved;
         }
         Ok(m)
     }
@@ -1178,7 +1215,10 @@ impl Hub {
                 && let Some(t) = self
                     .db
                     .modify_thread(t.id, move |t| {
-                        let idle = t.settled_at.is_none() && t.status == ThreadStatus::Idle;
+                        let idle = t.settled_at.is_none()
+                            && t.pinned_at.is_none()
+                            && t.hidden_at.is_none()
+                            && t.status == ThreadStatus::Idle;
                         if idle {
                             t.settled_at = Some(now);
                         }
@@ -1264,20 +1304,22 @@ impl Hub {
                 anyhow!("couldn't save the thread's work on its machine, so it stayed there: {e:#}")
             })?;
         }
-        t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        t.machine = target;
-        t.status = ThreadStatus::Idle;
-        t.updated_at = now_ms();
-        t.cwd = match target {
+        let cwd = match target {
             Some(m) if p.default_machine == Some(m) => Self::project_cwd(&p),
             _ => format!("~/projects/{}", p.name),
         };
-        self.db.reset_runner_seq(thread).await?;
-        self.db.update_thread(&t).await?;
+        t = self
+            .db
+            .rehome_thread(thread, move |t| {
+                t.machine = target;
+                t.status = ThreadStatus::Idle;
+                t.updated_at = now_ms();
+                t.cwd = cwd;
+                Some(())
+            })
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?
+            .0;
         self.publish_thread(&t);
         if from_cwd != t.cwd {
             self.set_moved_from(thread, &from_cwd).await?;

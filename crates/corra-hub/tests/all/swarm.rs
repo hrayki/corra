@@ -737,7 +737,15 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
 
     let mut lead = s.hub.db().thread(s.coordinator.id).await.unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
-    s.hub.db().update_thread(&lead).await.unwrap();
+    let row = lead.clone();
+    s.hub
+        .db()
+        .modify_thread(lead.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     let mut apps = s.hub.subscribe();
     corra_hub::calls::exec_call(
         &s.hub,
@@ -832,7 +840,15 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     s.hub.detach_runner(s.machine);
     let mut lead = s.hub.db().thread(s.coordinator.id).await.unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
-    s.hub.db().update_thread(&lead).await.unwrap();
+    let row = lead.clone();
+    s.hub
+        .db()
+        .modify_thread(lead.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     tokio::time::timeout(
         Duration::from_secs(2),
         s.hub.delete_thread(s.coordinator.id),

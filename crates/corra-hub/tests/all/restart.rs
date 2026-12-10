@@ -176,7 +176,14 @@ async fn an_approval_left_open_while_the_runner_reported_running_is_closed_too()
     hub.attach_runner(machine, tx, Default::default()).await;
     let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.machine = Some(machine);
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     let late = hub
         .respond(
             thread,

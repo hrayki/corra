@@ -531,7 +531,14 @@ async fn make_the_schema_fixture() {
     let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread").await;
     done.settled_at = Some(1_764_000_100_000);
     done.pinned_at = Some(1_764_000_050_000);
-    hub.db().update_thread(&done).await.unwrap();
+    let row = done.clone();
+    hub.db()
+        .modify_thread(done.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     fixture_swarm(&hub, &lead, &worker).await;
     fixture_turns(&hub, &lead, &worker).await;
     hub.append(

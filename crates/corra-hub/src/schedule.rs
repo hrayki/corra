@@ -40,14 +40,36 @@ pub async fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
 }
 
 pub async fn cancel_continue(hub: &Hub, thread: ThreadId) {
-    if planned_continue(hub, thread).await.is_some() {
-        if let Err(e) = set_continue(hub.db(), thread, None).await {
-            tracing::warn!(%thread, "couldn't cancel continuing after the usage limit: {e:#}");
-            return;
+    match take_continue(hub.db(), thread, None).await {
+        Ok(Some(_)) => {
+            hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }))
+                .await
         }
-        hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }))
-            .await;
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(%thread, "couldn't cancel continuing after the usage limit: {e:#}")
+        }
     }
+}
+
+async fn take_continue(db: &Db, thread: ThreadId, at: Option<i64>) -> Result<Option<bool>> {
+    db.write(move |c| -> rusqlite::Result<_> {
+            let off = c
+                .query_row(
+                    "SELECT resume_off FROM threads WHERE id = ?1 AND limit_resets_at IS NOT NULL AND (?2 IS NULL OR limit_resets_at = ?2)",
+                    params![thread.to_string(), at],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()?;
+            if off.is_some() {
+                c.execute(
+                    "UPDATE threads SET limit_resets_at = NULL, resume_off = 0 WHERE id = ?1",
+                    [thread.to_string()],
+                )?;
+            }
+            Ok(off)
+        })
+        .await
 }
 
 async fn continue_state(db: &Db, thread: ThreadId) -> Option<(i64, bool)> {
@@ -128,6 +150,17 @@ async fn set_tries(db: &Db, thread: ThreadId, n: u32) -> Result<()> {
     .await
 }
 
+async fn add_try(db: &Db, thread: ThreadId) -> Result<()> {
+    db.write(move |c| {
+        c.execute(
+            "UPDATE threads SET resumes = resumes + 1 WHERE id = ?1",
+            [thread.to_string()],
+        )
+        .map(|_| ())
+    })
+    .await
+}
+
 pub async fn reset_resumes(db: &Db, thread: ThreadId) {
     if let Err(e) = set_tries(db, thread, 0).await {
         tracing::warn!(%thread, "couldn't reset how often the thread continued: {e:#}");
@@ -155,9 +188,12 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         if continue_time(at) > now {
             continue;
         }
-        let off = resume_off(hub, thread).await;
-        cancel_continue(hub, thread).await;
-        if off {
+        let off = take_continue(hub.db(), thread, Some(at)).await?;
+        if off.is_some() {
+            hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }))
+                .await;
+        }
+        if off != Some(false) {
             continue;
         }
         let Some(t) = hub.db().thread(thread).await? else {
@@ -166,8 +202,7 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         if t.hidden_at.is_some() || t.status == ThreadStatus::Waiting || hub.busy(thread).await {
             continue;
         }
-        let tried = tries(hub, thread).await;
-        set_tries(hub.db(), thread, tried + 1).await?;
+        add_try(hub.db(), thread).await?;
         tracing::info!(%thread, "the usage limit reset, so the thread continues");
         hub.send(
             thread,
@@ -240,6 +275,25 @@ async fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
     }
 }
 
+async fn claim_compaction(hub: &Hub, thread: ThreadId, c: CacheUse) -> bool {
+    let claimed = hub
+        .db()
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE threads SET cache_tried = 1 WHERE id = ?1 AND cache_tokens = ?2 AND cache_at = ?3 AND cache_tried = 0",
+                params![thread.to_string(), c.tokens as i64, c.at],
+            )
+        })
+        .await;
+    match claimed {
+        Ok(n) => n > 0,
+        Err(e) => {
+            tracing::warn!(%thread, "couldn't record the thread's cache use: {e:#}");
+            false
+        }
+    }
+}
+
 pub async fn note_cache_use(hub: &Hub, thread: ThreadId, tokens: u64, at: i64) {
     save_cache_use(
         hub,
@@ -302,8 +356,10 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         {
             continue;
         }
+        if !claim_compaction(hub, thread, c).await {
+            continue;
+        }
         c.tried = true;
-        save_cache_use(hub, thread, c).await;
         tracing::info!(%thread, tokens = c.tokens, "compacting an idle thread before its cache expires");
         quiet_turn(hub, thread);
         if let Some(m) = t.machine

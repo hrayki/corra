@@ -754,3 +754,44 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
     assert_eq!(message_for(&mut ws, t).await, text("/compact"));
     assert_eq!(machines(&hub).await, 1);
 }
+
+#[tokio::test]
+async fn changes_made_while_a_thread_waits_for_its_machine_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    hub.db()
+        .modify_thread(t, |t| {
+            t.machine = None;
+            true
+        })
+        .await
+        .unwrap();
+    hub.send(t, text("hello"), None, false).await.unwrap();
+    until("the wake", async || !fake.calls.lock().unwrap().is_empty()).await;
+    hub.change_thread(
+        t,
+        corra_hub::hub::ThreadChange {
+            title: Some("renamed".into()),
+            pinned: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fake.release.notify_one();
+
+    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    assert_eq!(message_for(&mut ws, t).await, text("hello"));
+    let after = hub.db().thread(t).await.unwrap().unwrap();
+    assert_eq!(after.machine, Some(m));
+    assert_eq!(after.title, "renamed");
+    assert!(after.pinned_at.is_some());
+}

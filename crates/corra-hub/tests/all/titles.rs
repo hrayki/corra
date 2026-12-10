@@ -156,7 +156,14 @@ async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
     let (id, _, _) = title_asked(&hub, machine, &mut rx).await;
     let mut renamed = hub.db().thread(t.id).await.unwrap().unwrap();
     renamed.title = "Login flake".into();
-    hub.db().update_thread(&renamed).await.unwrap();
+    let row = renamed.clone();
+    hub.db()
+        .modify_thread(renamed.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     hub.resolve_pending(machine, id, Ok(json!({ "title": "Fix flaky login test" })));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(

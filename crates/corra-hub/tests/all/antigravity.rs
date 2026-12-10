@@ -96,7 +96,14 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         effort: Some("high".into()),
         permission_mode: Some("bypassPermissions".into()),
     };
-    hub.db().update_thread(&agy).await.unwrap();
+    let row = agy.clone();
+    hub.db()
+        .modify_thread(agy.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     let claude = thread(&hub, AgentKind::Claude).await;
 
     let res = corra_hub::manage::run(
@@ -161,7 +168,14 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
         effort: Some("high".into()),
         permission_mode: None,
     };
-    hub.db().update_project(&p).await.unwrap();
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     let say = || vec![InputPart::Text { text: "hi".into() }];
     let claude = hub
         .create_thread(

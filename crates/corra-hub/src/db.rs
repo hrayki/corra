@@ -184,6 +184,28 @@ fn write_thread(c: &Connection, t: &Thread) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
+fn changed_thread<T>(
+    c: &Connection,
+    id: ThreadId,
+    change: impl FnOnce(&mut Thread) -> Option<T>,
+) -> rusqlite::Result<Option<(Thread, T)>> {
+    let Some(mut t) = c
+        .query_row(
+            &format!("{THREAD_SELECT} WHERE id = ?1"),
+            [id.to_string()],
+            row_thread,
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let Some(out) = change(&mut t) else {
+        return Ok(None);
+    };
+    write_thread(c, &t)?;
+    Ok(Some((t, out)))
+}
+
 pub struct NewMachine {
     pub name: String,
     pub provider: String,
@@ -548,9 +570,25 @@ impl Db {
         }).await
     }
 
-    pub async fn update_project(&self, p: &Project) -> Result<()> {
-        let p = p.clone();
+    pub async fn change_project<T: Send + 'static>(
+        &self,
+        id: ProjectId,
+        change: impl FnOnce(&mut Project) -> Result<Option<T>> + Send + 'static,
+    ) -> Result<Option<(Project, T)>> {
         self.write(move |c| {
+            let Some(mut p) = c
+                .query_row(
+                    &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
+                    [id.to_string()],
+                    row_project,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let Some(out) = change(&mut p)? else {
+                return Ok(None);
+            };
             c.execute(
                 "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16 WHERE id = ?1",
                 params![
@@ -571,9 +609,10 @@ impl Db {
                     json(&p.packages),
                     p.script
                 ],
-            )
-            .map(|_| ())
-        }).await
+            )?;
+            anyhow::Ok(Some((p, out)))
+        })
+        .await
     }
 
     pub async fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
@@ -735,6 +774,35 @@ impl Db {
         .await
     }
 
+    pub async fn change_machine_info(
+        &self,
+        id: MachineId,
+        change: impl FnOnce(&mut MachineInfo) + Send + 'static,
+    ) -> Result<bool> {
+        self.write(move |c| -> rusqlite::Result<_> {
+            let Some(Some(raw)) = c
+                .query_row(
+                    "SELECT info FROM machines WHERE id = ?1",
+                    [id.to_string()],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            let Ok(mut info) = serde_json::from_str::<MachineInfo>(&raw) else {
+                return Ok(false);
+            };
+            change(&mut info);
+            c.execute(
+                "UPDATE machines SET info = ?2 WHERE id = ?1",
+                params![id.to_string(), json(&info)],
+            )?;
+            Ok(true)
+        })
+        .await
+    }
+
     pub async fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
         let kind = kind.to_string();
         let size = size.to_string();
@@ -879,15 +947,25 @@ impl Db {
     pub async fn set_machine_prefs(
         &self,
         id: MachineId,
-        use_hub_claude: bool,
-        apply_setup: bool,
-    ) -> Result<()> {
-        self.write(move |c| {
+        use_hub_claude: Option<bool>,
+        apply_setup: Option<bool>,
+    ) -> Result<bool> {
+        self.write(move |c| -> rusqlite::Result<_> {
+            let Some(was) = c
+                .query_row(
+                    "SELECT apply_setup FROM machines WHERE id = ?1",
+                    [id.to_string()],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
             c.execute(
-                "UPDATE machines SET use_hub_claude = ?2, apply_setup = ?3 WHERE id = ?1",
+                "UPDATE machines SET use_hub_claude = COALESCE(?2, use_hub_claude), apply_setup = COALESCE(?3, apply_setup) WHERE id = ?1",
                 params![id.to_string(), use_hub_claude, apply_setup],
-            )
-            .map(|_| ())
+            )?;
+            Ok(apply_setup.is_some_and(|v| v != was))
         })
         .await
     }
@@ -1000,6 +1078,17 @@ impl Db {
                 params![thread.to_string(), follower.map(|f| f.to_string())],
             )
             .map(|_| ())
+        })
+        .await
+    }
+
+    pub async fn unfollow(&self, thread: ThreadId, follower: ThreadId) -> Result<bool> {
+        self.write(move |c| {
+            c.execute(
+                "UPDATE threads SET follower = NULL WHERE id = ?1 AND follower = ?2",
+                params![thread.to_string(), follower.to_string()],
+            )
+            .map(|n| n > 0)
         })
         .await
     }
@@ -1218,11 +1307,6 @@ impl Db {
         .await
     }
 
-    pub async fn update_thread(&self, t: &Thread) -> Result<()> {
-        let t = t.clone();
-        self.write(move |c| write_thread(c, &t)).await
-    }
-
     pub async fn modify_thread(
         &self,
         id: ThreadId,
@@ -1239,22 +1323,23 @@ impl Db {
         id: ThreadId,
         change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
     ) -> Result<Option<(Thread, T)>> {
+        self.write(move |c| changed_thread(c, id, change)).await
+    }
+
+    pub async fn rehome_thread<T: Send + 'static>(
+        &self,
+        id: ThreadId,
+        change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
+    ) -> Result<Option<(Thread, T)>> {
         self.write(move |c| -> rusqlite::Result<_> {
-            let Some(mut t) = c
-                .query_row(
-                    &format!("{THREAD_SELECT} WHERE id = ?1"),
+            let changed = changed_thread(c, id, change)?;
+            if changed.is_some() {
+                c.execute(
+                    "UPDATE threads SET runner_seq = 0 WHERE id = ?1",
                     [id.to_string()],
-                    row_thread,
-                )
-                .optional()?
-            else {
-                return Ok(None);
-            };
-            let Some(out) = change(&mut t) else {
-                return Ok(None);
-            };
-            write_thread(c, &t)?;
-            Ok(Some((t, out)))
+                )?;
+            }
+            Ok(changed)
         })
         .await
     }
@@ -1268,17 +1353,6 @@ impl Db {
             )
             .optional()
             .map(|o| o.unwrap_or(0))
-        })
-        .await
-    }
-
-    pub async fn reset_runner_seq(&self, thread: ThreadId) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET runner_seq = 0 WHERE id = ?1",
-                [thread.to_string()],
-            )
-            .map(|_| ())
         })
         .await
     }

@@ -48,7 +48,14 @@ async fn thread(
         worker: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     hub.append(
         t.id,
         None,
@@ -121,7 +128,14 @@ async fn old_hidden_threads_go_with_their_files_and_the_rest_stay() {
 
     let mut f = hub.db().thread(fork).await.unwrap().unwrap();
     f.session_id = Some("forked".into());
-    hub.db().update_thread(&f).await.unwrap();
+    let row = f.clone();
+    hub.db()
+        .modify_thread(f.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, parent).await);
 }
@@ -138,7 +152,14 @@ async fn the_trash_empties_after_30_days_unless_a_thread_is_pinned() {
     let pinned = thread(&hub, p, Some(40), now).await;
     let mut t = hub.db().thread(pinned).await.unwrap().unwrap();
     t.pinned_at = Some(now - 50 * DAY);
-    hub.db().update_thread(&t).await.unwrap();
+    let row = t.clone();
+    hub.db()
+        .modify_thread(t.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
 
     assert_eq!(hub.sweep_hidden(now).await.unwrap(), 1);
     assert!(gone(&hub, old).await);

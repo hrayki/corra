@@ -38,15 +38,26 @@ impl Hub {
         if m.provider != "existing" {
             bail!("local thread sync is only allowed for paired computers");
         }
-        if let Some(mut existing) = self.db.thread(s.thread).await? {
+        if let Some(existing) = self.db.thread(s.thread).await? {
             if existing.machine != Some(machine) {
                 bail!("thread belongs to another machine");
             }
-            if existing.session_id.is_none() && s.session_id.is_some() {
-                existing.session_id = s.session_id;
-                existing.updated_at = existing.updated_at.max(s.updated_at);
-                self.db.update_thread(&existing).await?;
-                self.publish_thread(&existing);
+            if let Some(session) = s.session_id {
+                let updated = s.updated_at;
+                if let Some(t) = self
+                    .db
+                    .modify_thread(s.thread, move |t| {
+                        if t.machine != Some(machine) || t.session_id.is_some() {
+                            return false;
+                        }
+                        t.session_id = Some(session);
+                        t.updated_at = t.updated_at.max(updated);
+                        true
+                    })
+                    .await?
+                {
+                    self.publish_thread(&t);
+                }
             }
             return self.db.runner_seq(s.thread).await;
         }
@@ -460,6 +471,15 @@ impl Hub {
     }
 
     pub async fn runner_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
+        self.runner_status_from(thread, None, status).await
+    }
+
+    pub(crate) async fn runner_status_from(
+        &self,
+        thread: ThreadId,
+        was: Option<ThreadStatus>,
+        status: ThreadStatus,
+    ) -> Result<()> {
         let mut status = status;
         if matches!(status, ThreadStatus::Idle | ThreadStatus::Error) {
             if self.end_turn(thread, false).await? {
@@ -476,7 +496,10 @@ impl Hub {
                 status = ThreadStatus::Waiting;
             }
         }
-        self.set_thread_status(thread, status).await
+        match was {
+            Some(was) => self.change_status_from(thread, was, status).await,
+            None => self.set_thread_status(thread, status).await,
+        }
     }
 
     pub async fn stop_task(&self, thread: ThreadId, tool: String) -> Result<()> {
@@ -804,12 +827,13 @@ impl Hub {
         machine: MachineId,
         agents: Vec<AgentAvailability>,
     ) -> Result<()> {
-        let Some(mut info) = self.db.machine(machine).await?.and_then(|m| m.info) else {
-            return Ok(());
-        };
-        info.agents = agents;
-        self.db.set_machine_info(machine, &info).await?;
-        self.publish_machine(machine).await;
+        if self
+            .db
+            .change_machine_info(machine, move |info| info.agents = agents)
+            .await?
+        {
+            self.publish_machine(machine).await;
+        }
         Ok(())
     }
 
@@ -1139,7 +1163,8 @@ impl Hub {
                     self.tell_follower_text(t.id, "stopped mid-turn because its machine restarted")
                         .await;
                 }
-                self.set_thread_status(t.id, ThreadStatus::Idle).await?;
+                self.change_status_from(t.id, t.status, ThreadStatus::Idle)
+                    .await?;
             }
         }
         Ok(())

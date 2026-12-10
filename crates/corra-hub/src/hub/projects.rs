@@ -107,47 +107,58 @@ impl Hub {
         project: ProjectId,
         c: super::ProjectChange,
     ) -> Result<Project> {
-        let mut p = self
+        let tools = c.tools.map(|t| names(t, "tool", tool_name)).transpose()?;
+        let packages = c
+            .packages
+            .map(|k| names(k, "package", package_name))
+            .transpose()?;
+        let env = match c.env {
+            Some(e) => Some(self.resolve_env(&e, c.env_by_name).await?),
+            None => None,
+        };
+        let hub = self.clone();
+        let (p, before) = self
             .db
-            .project(project)
+            .change_project(project, move |p| {
+                let before = p.clone();
+                if let Some(r) = c.repos {
+                    p.repos = r;
+                }
+                if let Some(r) = c.rules {
+                    p.rules = r;
+                }
+                if let Some(t) = tools {
+                    p.tools = t;
+                }
+                if let Some(k) = packages {
+                    p.packages = k;
+                }
+                if let Some(s) = c.script {
+                    p.script = s;
+                }
+                if let Some(e) = env {
+                    p.env = e;
+                }
+                if let Some(a) = c.allow_main {
+                    p.allow_main = a;
+                }
+                if let Some(t) = c.trusted {
+                    p.trusted = t;
+                }
+                if let Some(m) = c.default_machine {
+                    p.default_machine = Some(m);
+                }
+                if let Some(s) = c.settings {
+                    p.settings = s;
+                }
+                hub.place_project(p, c.provider, c.kind, c.size)?;
+                Ok(Some(before))
+            })
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let before = self.machine_setup(&p).await;
-        if let Some(r) = c.repos {
-            p.repos = r;
-        }
-        if let Some(r) = c.rules {
-            p.rules = r;
-        }
-        if let Some(t) = c.tools {
-            p.tools = names(t, "tool", tool_name)?;
-        }
-        if let Some(k) = c.packages {
-            p.packages = names(k, "package", package_name)?;
-        }
-        if let Some(s) = c.script {
-            p.script = s;
-        }
-        if let Some(e) = c.env {
-            p.env = self.resolve_env(&e, c.env_by_name).await?;
-        }
-        if let Some(a) = c.allow_main {
-            p.allow_main = a;
-        }
-        if let Some(t) = c.trusted {
-            p.trusted = t;
-        }
-        if let Some(m) = c.default_machine {
-            p.default_machine = Some(m);
-        }
-        if let Some(s) = c.settings {
-            p.settings = s;
-        }
-        self.place_project(&mut p, c.provider, c.kind, c.size)?;
-        self.db.update_project(&p).await?;
         crate::lifecycle::retire_moved(self, p.id).await;
         self.publish_project(&p);
-        if self.machine_setup(&p).await != before {
+        if self.machine_setup(&p).await != self.machine_setup(&before).await {
             self.reapply_setup(p.id).await;
         }
         Ok(p)
@@ -462,24 +473,35 @@ impl Hub {
         project: ProjectId,
         github: &str,
     ) -> Result<(Project, Option<MachineId>)> {
-        let mut p = self
-            .db
-            .project(project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
         let full = github.trim().trim_end_matches(".git").to_string();
         let short = full.rsplit('/').next().unwrap_or(&full).to_string();
         if !full.contains('/') {
             bail!("give the repo as owner/name");
         }
-        if !p.repos.iter().any(|r| r.name == short) {
-            p.repos.push(Repo {
-                name: short,
-                github: Some(full),
-            });
-            self.db.update_project(&p).await?;
-            self.publish_project(&p);
-        }
+        let changed = self
+            .db
+            .change_project(project, move |p| {
+                if p.repos.iter().any(|r| r.name == short) {
+                    return Ok(None);
+                }
+                p.repos.push(Repo {
+                    name: short,
+                    github: Some(full),
+                });
+                Ok(Some(()))
+            })
+            .await?;
+        let p = match changed {
+            Some((p, ())) => {
+                self.publish_project(&p);
+                p
+            }
+            None => self
+                .db
+                .project(project)
+                .await?
+                .ok_or_else(|| anyhow!("no such project"))?,
+        };
         let awake = self
             .db
             .machines()
@@ -491,18 +513,20 @@ impl Hub {
     }
 
     pub async fn remove_repo(&self, project: ProjectId, name: &str) -> Result<Project> {
-        let mut p = self
+        let gone = name.to_string();
+        let (p, removed) = self
             .db
-            .project(project)
+            .change_project(project, move |p| {
+                let before = p.repos.len();
+                p.repos
+                    .retain(|r| r.name != gone && r.github.as_deref() != Some(gone.as_str()));
+                Ok(Some(p.repos.len() != before))
+            })
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let before = p.repos.len();
-        p.repos
-            .retain(|r| r.name != name && r.github.as_deref() != Some(name));
-        if p.repos.len() == before {
+        if !removed {
             bail!("no such repo {name}");
         }
-        self.db.update_project(&p).await?;
         self.publish_project(&p);
         Ok(p)
     }

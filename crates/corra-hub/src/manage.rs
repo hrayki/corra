@@ -489,9 +489,7 @@ pub async fn follow_thread(
         }
         Ok(json!({ "following": t.title, "status": t.status }))
     } else {
-        if hub.follower(t.id).await == Some(caller.id) {
-            hub.set_follower(t.id, None).await;
-        }
+        hub.unfollow(t.id, caller.id).await;
         Ok(json!({ "stopped_following": t.title }))
     }
 }
@@ -510,8 +508,8 @@ pub async fn settle_thread(
     if t.hidden_at.is_some() {
         bail!("that thread is in the trash");
     }
-    if settled && hub.follower(t.id).await == Some(caller.id) {
-        hub.set_follower(t.id, None).await;
+    if settled {
+        hub.unfollow(t.id, caller.id).await;
     }
     hub.change_thread(
         t.id,

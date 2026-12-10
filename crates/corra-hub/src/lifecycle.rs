@@ -322,7 +322,9 @@ async fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>
                     hub.hub_notice(t.id, NoticeLevel::Warning, n).await;
                 }
                 let _ = hub.close_open_turn(t.id).await;
-                let _ = hub.set_thread_status(t.id, ThreadStatus::Idle).await;
+                let _ = hub
+                    .change_status_from(t.id, t.status, ThreadStatus::Idle)
+                    .await;
             }
         }
     }
@@ -752,19 +754,23 @@ async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
             )
             .await?;
         }
-        if let Ok(Some(mut t)) = hub.db().thread(t.id).await {
-            let from = t.cwd.clone();
-            t.machine = None;
-            if matches!(
-                t.status,
-                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-            ) {
-                t.status = ThreadStatus::Idle;
-            }
-            t.cwd = format!("~/projects/{}", p.name);
-            t.updated_at = now_ms();
-            hub.db().reset_runner_seq(t.id).await?;
-            hub.db().update_thread(&t).await?;
+        let cwd = format!("~/projects/{}", p.name);
+        if let Some((t, from)) = hub
+            .db()
+            .rehome_thread(t.id, move |t| {
+                let from = std::mem::replace(&mut t.cwd, cwd);
+                t.machine = None;
+                if matches!(
+                    t.status,
+                    ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+                ) {
+                    t.status = ThreadStatus::Idle;
+                }
+                t.updated_at = now_ms();
+                Some(from)
+            })
+            .await?
+        {
             hub.publish_thread(&t);
             if from != t.cwd {
                 hub.set_moved_from(t.id, &from).await?;

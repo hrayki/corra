@@ -244,10 +244,22 @@ impl Hub {
         self.db
             .write(move |c| c.execute("DELETE FROM env_vars WHERE key = ?1", [row]))
             .await?;
-        for mut p in self.db.projects().await? {
-            if p.env.iter().any(|e| e == key) {
-                p.env.retain(|e| e != key);
-                self.db.update_project(&p).await?;
+        for p in self.db.projects().await? {
+            if !p.env.iter().any(|e| e == key) {
+                continue;
+            }
+            let gone = key.to_owned();
+            if let Some((p, ())) = self
+                .db
+                .change_project(p.id, move |p| {
+                    if !p.env.contains(&gone) {
+                        return Ok(None);
+                    }
+                    p.env.retain(|e| *e != gone);
+                    Ok(Some(()))
+                })
+                .await?
+            {
                 self.publish_project(&p);
             }
         }

@@ -240,7 +240,14 @@ async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
         .unwrap();
     p.kind = None;
     p.size = "4x8".into();
-    hub.db().update_project(&p).await.unwrap();
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     let p = hub.db().project(p.id).await.unwrap().unwrap();
     let kind = hub.providers().kind_name(&p.provider, p.kind.as_deref());
     assert_eq!(kind, "vm");
@@ -311,11 +318,25 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
         .await
         .unwrap();
     p.default_machine = Some(m.id);
-    hub.db().update_project(&p).await.unwrap();
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
 
     hub.place_project(&mut p, None, Some("small".into()), Some("2x4".into()))
         .unwrap();
-    hub.db().update_project(&p).await.unwrap();
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     assert_eq!(p.default_machine, Some(m.id));
     corra_hub::lifecycle::retire_moved(&hub, p.id).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
