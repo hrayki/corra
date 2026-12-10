@@ -9,154 +9,185 @@ use corra_proto::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-type StoreMap = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
-type PutLog = Arc<Mutex<Vec<(String, String, u64, bool)>>>;
+#[derive(Default)]
+struct Shelf {
+    files: HashMap<(String, String), files::SessionFile>,
+    chunks: HashMap<String, Vec<u8>>,
+    puts: Vec<(String, String)>,
+}
+
+type ShelfRef = Arc<Mutex<Shelf>>;
+
+impl Shelf {
+    fn file(&self, thread: ThreadId, path: &str) -> Option<Vec<u8>> {
+        let f = self.files.get(&(thread.to_string(), path.to_string()))?;
+        Some(
+            f.chunks
+                .iter()
+                .flat_map(|c| self.chunks[c].clone())
+                .collect(),
+        )
+    }
+
+    fn sent(&self, thread: ThreadId) -> usize {
+        let t = thread.to_string();
+        self.puts.iter().filter(|(p, _)| *p == t).count()
+    }
+}
+
+struct Slow {
+    thread: String,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+async fn answer(sock: &mut tokio::net::TcpStream, status: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if sock.write_all(head.as_bytes()).await.is_err() || sock.write_all(body).await.is_err() {
+        eprintln!("the runner hung up before the answer");
+    }
+}
+
+async fn request(sock: &mut tokio::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut got = Vec::new();
+    let header_end = loop {
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            return None;
+        }
+        got.extend_from_slice(&buf[..n]);
+        if let Some(pos) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&got[..header_end]).to_string();
+    let content_len: usize = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while got.len() - header_end < content_len {
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    let mut first = head.lines().next().unwrap_or("").split_whitespace();
+    let method = first.next().unwrap_or("").to_string();
+    let path = first.next().unwrap_or("").to_string();
+    Some((
+        method,
+        path,
+        got[header_end..header_end + content_len].to_vec(),
+    ))
+}
+
+async fn serve_one(mut sock: tokio::net::TcpStream, shelf: ShelfRef, slow: Option<Arc<Slow>>) {
+    let Some((method, path, body)) = request(&mut sock).await else {
+        return;
+    };
+    let parts: Vec<&str> = path.trim_start_matches("/runner/").split('/').collect();
+    match (method.as_str(), parts.as_slice()) {
+        ("GET", ["files", t]) => {
+            let list: Vec<files::SessionFile> = shelf
+                .lock()
+                .unwrap()
+                .files
+                .iter()
+                .filter(|((th, _), _)| th == t)
+                .map(|(_, f)| f.clone())
+                .collect();
+            answer(&mut sock, "200 OK", &serde_json::to_vec(&list).unwrap()).await;
+        }
+        ("POST", ["chunks", _]) => {
+            let needed: files::Needed = serde_json::from_slice(&body).unwrap();
+            let missing = {
+                let have = &shelf.lock().unwrap().chunks;
+                files::Missing {
+                    missing: needed
+                        .chunks
+                        .into_iter()
+                        .filter(|c| !have.contains_key(c))
+                        .collect(),
+                    uploads: Default::default(),
+                }
+            };
+            answer(&mut sock, "200 OK", &serde_json::to_vec(&missing).unwrap()).await;
+        }
+        ("POST", ["chunks", _, "links"]) => answer(&mut sock, "200 OK", b"{\"links\":{}}").await,
+        ("PUT", ["chunk", t, sha]) => {
+            if let Some(slow) = slow.filter(|s| s.thread == *t) {
+                slow.started.notify_one();
+                slow.release.notified().await;
+            }
+            {
+                let mut shelf = shelf.lock().unwrap();
+                shelf.chunks.insert(sha.to_string(), body);
+                shelf.puts.push((t.to_string(), sha.to_string()));
+            }
+            answer(&mut sock, "204 No Content", b"").await;
+        }
+        ("GET", ["chunk", _, sha]) => {
+            let bytes = shelf.lock().unwrap().chunks.get(*sha).cloned();
+            match bytes {
+                Some(b) => answer(&mut sock, "200 OK", &b).await,
+                None => answer(&mut sock, "404 Not Found", b"").await,
+            }
+        }
+        ("PUT", ["files", t]) => {
+            let saved: Vec<files::SessionFile> = serde_json::from_slice(&body).unwrap();
+            {
+                let mut shelf = shelf.lock().unwrap();
+                for f in saved {
+                    assert!(f.chunks.iter().all(|c| shelf.chunks.contains_key(c)));
+                    shelf.files.insert((t.to_string(), f.path.clone()), f);
+                }
+            }
+            answer(&mut sock, "200 OK", b"{}").await;
+        }
+        _ => answer(&mut sock, "404 Not Found", b"").await,
+    }
+}
+
+async fn fake_hub(shelf: ShelfRef, slow: Option<Slow>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let slow = slow.map(Arc::new);
+    let server = tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            tokio::spawn(serve_one(sock, shelf.clone(), slow.clone()));
+        }
+    });
+    (url, server)
+}
 
 #[tokio::test]
 async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blocking_other_threads() {
-    let store: StoreMap = Default::default();
-    let put_log: PutLog = Default::default();
-    let slow_started = Arc::new(tokio::sync::Notify::new());
-    let release_slow = Arc::new(tokio::sync::Notify::new());
-
+    let shelf: ShelfRef = Default::default();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
     let t_slow = new_id();
     let t_fast = new_id();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let (url, server) = fake_hub(
+        shelf.clone(),
+        Some(Slow {
+            thread: t_slow.to_string(),
+            started: started.clone(),
+            release: release.clone(),
+        }),
+    )
+    .await;
 
-    let server = {
-        let store = store.clone();
-        let put_log = put_log.clone();
-        let slow_started = slow_started.clone();
-        let release_slow = release_slow.clone();
-        let slow_id = t_slow.to_string();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let store = store.clone();
-                let put_log = put_log.clone();
-                let slow_started = slow_started.clone();
-                let release_slow = release_slow.clone();
-                let slow_id = slow_id.clone();
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 64 * 1024];
-                    let mut got = Vec::new();
-                    let header_end = loop {
-                        let n = sock.read(&mut buf).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        got.extend_from_slice(&buf[..n]);
-                        if let Some(pos) = got.windows(4).position(|w| w == b"\r\n\r\n") {
-                            break pos + 4;
-                        }
-                    };
-                    let head = String::from_utf8_lossy(&got[..header_end]).to_string();
-                    let content_len: usize = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    while got.len() - header_end < content_len {
-                        let n = sock.read(&mut buf).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        got.extend_from_slice(&buf[..n]);
-                    }
-                    let body = got[header_end..header_end + content_len].to_vec();
-                    let first = head.lines().next().unwrap_or("");
-                    let mut parts = first.split_whitespace();
-                    let method = parts.next().unwrap_or("");
-                    let target = parts.next().unwrap_or("");
-                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-                    let params: HashMap<&str, &str> = query
-                        .split('&')
-                        .filter_map(|kv| kv.split_once('='))
-                        .collect();
-
-                    if method == "GET" && path.starts_with("/runner/files/") {
-                        let tid = path.trim_start_matches("/runner/files/");
-                        let list: Vec<serde_json::Value> = store
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .filter(|((t, _), _)| t == tid)
-                            .map(|((_, p), b)| serde_json::json!({ "path": p, "size": b.len() }))
-                            .collect();
-                        let resp_body = serde_json::to_vec(&list).unwrap();
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            resp_body.len()
-                        );
-                        let _ = sock.write_all(resp.as_bytes()).await;
-                        let _ = sock.write_all(&resp_body).await;
-                    } else if method == "PUT" && path.starts_with("/runner/file/") {
-                        let tid = path.trim_start_matches("/runner/file/").to_string();
-                        let rel = params.get("path").copied().unwrap_or("").to_string();
-                        let offset: u64 = params
-                            .get("offset")
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(0);
-                        let replace = params.get("replace").copied() == Some("true");
-                        if tid == slow_id && rel == "slow.db" {
-                            slow_started.notify_one();
-                            release_slow.notified().await;
-                        }
-                        put_log
-                            .lock()
-                            .unwrap()
-                            .push((tid.clone(), rel.clone(), offset, replace));
-                        {
-                            let mut st = store.lock().unwrap();
-                            let entry = st.entry((tid, rel)).or_default();
-                            if replace {
-                                *entry = body;
-                            } else {
-                                entry.extend_from_slice(&body);
-                            }
-                        }
-                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-                        let _ = sock.write_all(resp.as_bytes()).await;
-                    } else if method == "GET" && path.starts_with("/runner/file/") {
-                        let tid = path.trim_start_matches("/runner/file/").to_string();
-                        let rel = params.get("path").copied().unwrap_or("").to_string();
-                        let data = store.lock().unwrap().get(&(tid, rel)).cloned();
-                        if let Some(data) = data {
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                data.len()
-                            );
-                            let _ = sock.write_all(resp.as_bytes()).await;
-                            let _ = sock.write_all(&data).await;
-                        } else {
-                            let _ = sock
-                                .write_all(
-                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                                )
-                                .await;
-                        }
-                    } else if sock
-                        .write_all(
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .await
-                        .is_err()
-                    {
-                        eprintln!("the runner hung up before the 404");
-                    }
-                });
-            }
-        })
-    };
-
-    let sync = corra_runner::sync::Syncer::new(&format!("http://{addr}"), "tok");
+    let sync = corra_runner::sync::Syncer::new(&url, "tok");
     let dir = tempfile::tempdir().unwrap();
     let db_file = dir.path().join("state.db");
     let log_file = dir.path().join("session.jsonl");
@@ -167,81 +198,44 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
         .await
         .unwrap();
     assert_eq!(
-        store
-            .lock()
-            .unwrap()
-            .get(&(t_fast.to_string(), "state.db".into()))
-            .unwrap(),
+        shelf.lock().unwrap().file(t_fast, "state.db").unwrap(),
         b"AAAA1111"
     );
 
-    // Mutate state.db in place with the EXACT SAME byte size (SQLite page overwrite!)
     tokio::fs::write(&db_file, b"BBBB2222").await.unwrap();
-    // Append to .jsonl
     tokio::fs::write(&log_file, b"line1\nline2\n")
         .await
         .unwrap();
     sync.upload(t_fast, dir.path(), vec![db_file.clone(), log_file.clone()])
         .await
         .unwrap();
-
     assert_eq!(
-        store
-            .lock()
-            .unwrap()
-            .get(&(t_fast.to_string(), "state.db".into()))
-            .unwrap(),
+        shelf.lock().unwrap().file(t_fast, "state.db").unwrap(),
         b"BBBB2222",
         "in-place same-size mutable file edit was skipped or corrupted"
     );
     assert_eq!(
-        store
-            .lock()
-            .unwrap()
-            .get(&(t_fast.to_string(), "session.jsonl".into()))
-            .unwrap(),
+        shelf.lock().unwrap().file(t_fast, "session.jsonl").unwrap(),
         b"line1\nline2\n"
     );
-    {
-        let log = put_log.lock().unwrap();
-        let db_puts: Vec<_> = log.iter().filter(|(_, p, _, _)| p == "state.db").collect();
-        assert_eq!(db_puts.len(), 2);
-        assert!(
-            db_puts
-                .iter()
-                .all(|(_, _, offset, replace)| *offset == 0 && *replace)
-        );
-        let jsonl_puts: Vec<_> = log
-            .iter()
-            .filter(|(_, p, _, _)| p == "session.jsonl")
-            .collect();
-        assert_eq!(jsonl_puts.len(), 2);
-        assert_eq!(jsonl_puts[1].2, 6);
-        assert!(!jsonl_puts[1].3);
-    }
+    let sent = shelf.lock().unwrap().sent(t_fast);
+    assert_eq!(sent, 4, "each version of each file once");
 
-    // Uploading again without changing state.db should be a no-op (hash matched)
     sync.upload(t_fast, dir.path(), vec![db_file.clone()])
         .await
         .unwrap();
     assert_eq!(
-        put_log
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, p, _, _)| p == "state.db")
-            .count(),
-        2
+        shelf.lock().unwrap().sent(t_fast),
+        sent,
+        "sent an unchanged file"
     );
 
-    // Restore: force_mutable=false preserves existing mutable file, force_mutable=true overwrites it
     tokio::fs::write(&db_file, b"STALE000").await.unwrap();
     assert_eq!(sync.restore(t_fast, dir.path(), false).await.unwrap(), 0);
     assert_eq!(tokio::fs::read(&db_file).await.unwrap(), b"STALE000");
     assert_eq!(sync.restore(t_fast, dir.path(), true).await.unwrap(), 1);
     assert_eq!(tokio::fs::read(&db_file).await.unwrap(), b"BBBB2222");
 
-    // Concurrency: slow upload on t_slow MUST NOT block upload on t_fast!
     let slow_file = dir.path().join("slow.db");
     let fast2 = dir.path().join("other.db");
     tokio::fs::write(&slow_file, b"slow").await.unwrap();
@@ -250,7 +244,7 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     let dir_path = dir.path().to_path_buf();
     let slow_task =
         tokio::spawn(async move { sync2.upload(t_slow, &dir_path, vec![slow_file]).await });
-    slow_started.notified().await;
+    started.notified().await;
     tokio::time::timeout(
         Duration::from_secs(2),
         sync.upload(t_fast, dir.path(), vec![fast2]),
@@ -258,7 +252,7 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     .await
     .expect("upload on t_fast was blocked by t_slow")
     .unwrap();
-    release_slow.notify_one();
+    release.notify_one();
     slow_task.await.unwrap().unwrap();
     server.abort();
 }
@@ -859,137 +853,10 @@ async fn receive_upload_saves_outside_repos_and_sanitizes_filename() {
 
 #[tokio::test]
 async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
-    let store: StoreMap = Default::default();
+    let shelf: ShelfRef = Default::default();
     let tid = new_id();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let server = {
-        let store = store.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let store = store.clone();
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 64 * 1024];
-                    let mut got = Vec::new();
-                    let header_end = loop {
-                        let n = sock.read(&mut buf).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        got.extend_from_slice(&buf[..n]);
-                        if let Some(pos) = got.windows(4).position(|w| w == b"\r\n\r\n") {
-                            break pos + 4;
-                        }
-                    };
-                    let head = String::from_utf8_lossy(&got[..header_end]).to_string();
-                    let content_len: usize = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    while got.len() - header_end < content_len {
-                        let n = sock.read(&mut buf).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        got.extend_from_slice(&buf[..n]);
-                    }
-                    let body = got[header_end..header_end + content_len].to_vec();
-                    let first = head.lines().next().unwrap_or("");
-                    let mut parts = first.split_whitespace();
-                    let method = parts.next().unwrap_or("");
-                    let target = parts.next().unwrap_or("");
-                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-                    let params: HashMap<&str, &str> = query
-                        .split('&')
-                        .filter_map(|kv| kv.split_once('='))
-                        .collect();
-
-                    if method == "GET" && path.starts_with("/runner/files/") {
-                        let id = path.trim_start_matches("/runner/files/");
-                        let list: Vec<serde_json::Value> = store
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .filter(|((t, _), _)| t == id)
-                            .map(|((_, p), b)| serde_json::json!({ "path": p, "size": b.len() }))
-                            .collect();
-                        let resp_body = serde_json::to_vec(&list).unwrap();
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            resp_body.len()
-                        );
-                        let _ = sock.write_all(resp.as_bytes()).await;
-                        let _ = sock.write_all(&resp_body).await;
-                    } else if method == "PUT" && path.starts_with("/runner/file/") {
-                        let id = path.trim_start_matches("/runner/file/").to_string();
-                        let rel = params
-                            .get("path")
-                            .copied()
-                            .unwrap_or("")
-                            .replace("%2F", "/")
-                            .replace("%2f", "/");
-                        let replace = params.get("replace").copied() == Some("true");
-                        {
-                            let mut st = store.lock().unwrap();
-                            let entry = st.entry((id, rel)).or_default();
-                            if replace {
-                                *entry = body;
-                            } else {
-                                entry.extend_from_slice(&body);
-                            }
-                        }
-                        let _ = sock
-                            .write_all(
-                                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                            )
-                            .await;
-                    } else if method == "GET" && path.starts_with("/runner/file/") {
-                        let id = path.trim_start_matches("/runner/file/").to_string();
-                        let rel = params
-                            .get("path")
-                            .copied()
-                            .unwrap_or("")
-                            .replace("%2F", "/")
-                            .replace("%2f", "/");
-                        let data = store.lock().unwrap().get(&(id, rel)).cloned();
-                        if let Some(data) = data {
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                data.len()
-                            );
-                            let _ = sock.write_all(resp.as_bytes()).await;
-                            let _ = sock.write_all(&data).await;
-                        } else {
-                            let _ = sock
-                                .write_all(
-                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                                )
-                                .await;
-                        }
-                    } else if sock
-                        .write_all(
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .await
-                        .is_err()
-                    {
-                        eprintln!("the runner hung up before the 404");
-                    }
-                });
-            }
-        })
-    };
-
-    let sync = corra_runner::sync::Syncer::new(&format!("http://{addr}"), "tok");
+    let (url, server) = fake_hub(shelf.clone(), None).await;
+    let sync = corra_runner::sync::Syncer::new(&url, "tok");
     let dir = tempfile::tempdir().unwrap();
     let conv = dir.path().join("conversations");
     tokio::fs::create_dir_all(&conv).await.unwrap();
@@ -1004,24 +871,32 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
         .await
         .unwrap();
     assert!(
-        !store
+        shelf
             .lock()
             .unwrap()
-            .contains_key(&(tid.to_string(), "conversations/s1.db-shm".into()))
+            .file(tid, "conversations/s1.db-shm")
+            .is_none()
     );
     assert_eq!(
-        store
+        shelf
             .lock()
             .unwrap()
-            .get(&(tid.to_string(), "conversations/s1.db-wal".into()))
+            .file(tid, "conversations/s1.db-wal")
             .unwrap(),
         b"wal-v1"
     );
 
-    store.lock().unwrap().insert(
-        (tid.to_string(), "conversations/s1.db-shm".into()),
-        b"legacy-shm".to_vec(),
-    );
+    {
+        let mut shelf = shelf.lock().unwrap();
+        let wal = shelf.files[&(tid.to_string(), "conversations/s1.db-wal".into())].clone();
+        shelf.files.insert(
+            (tid.to_string(), "conversations/s1.db-shm".into()),
+            files::SessionFile {
+                path: "conversations/s1.db-shm".into(),
+                ..wal
+            },
+        );
+    }
 
     tokio::fs::write(&db, b"db-v2-checkpointed").await.unwrap();
     tokio::fs::remove_file(&wal).await.unwrap();
@@ -1036,10 +911,10 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
         .await
         .unwrap();
     assert_eq!(
-        store
+        shelf
             .lock()
             .unwrap()
-            .get(&(tid.to_string(), "conversations/s1.db-wal".into()))
+            .file(tid, "conversations/s1.db-wal")
             .unwrap(),
         b""
     );

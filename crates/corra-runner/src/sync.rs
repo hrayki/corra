@@ -2,9 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use corra_proto::ThreadId;
 use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
 use futures_util::{StreamExt, TryStreamExt};
@@ -20,7 +19,6 @@ pub struct Syncer {
     token: String,
     sent: std::sync::Mutex<HashMap<(ThreadId, String), Hashed>>,
     locks: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
-    legacy: AtomicBool,
 }
 
 pub type SyncRef = Arc<Syncer>;
@@ -67,20 +65,12 @@ impl Source {
             }
         }
     }
-
-    async fn whole(&self) -> Result<Vec<u8>> {
-        match self {
-            Source::File(path) => Ok(tokio::fs::read(path).await?),
-            Source::Bytes(data) => Ok(data.as_ref().clone()),
-        }
-    }
 }
 
 struct Changed {
     rel: String,
     source: Source,
     hashed: Hashed,
-    had: u64,
 }
 
 fn is_append_only(rel: &str) -> bool {
@@ -163,7 +153,6 @@ impl Syncer {
             token: token.to_string(),
             sent: std::sync::Mutex::new(HashMap::new()),
             locks: std::sync::Mutex::new(HashMap::new()),
-            legacy: AtomicBool::new(false),
         })
     }
 
@@ -202,8 +191,11 @@ impl Syncer {
             bail!("hub answered {}", r.status());
         }
         let files: Vec<SessionFile> = r.json().await?;
-        if files.iter().any(|f| f.chunk_sizes().is_none()) {
-            self.legacy.store(true, Ordering::Relaxed);
+        if let Some(bad) = files.iter().find(|f| f.chunk_sizes().is_none()) {
+            bail!(
+                "the hub listed {} with chunks that don't fit its size",
+                bad.path
+            );
         }
         Ok(files.into_iter().map(|f| (f.path.clone(), f)).collect())
     }
@@ -252,7 +244,6 @@ impl Syncer {
                     rel,
                     source,
                     hashed,
-                    had: sent.map_or(0, |s| s.size),
                 });
             }
         }
@@ -271,21 +262,17 @@ impl Syncer {
                         remote.as_ref().unwrap().get(&side).map(Hashed::of)
                     }
                 };
-                if let Some(had) = sent.map(|s| s.size).filter(|n| *n > 0) {
+                if sent.is_some_and(|s| s.size > 0) {
                     changed.push(Changed {
                         rel: side,
                         source: Source::Bytes(Arc::default()),
                         hashed: Hashed::default(),
-                        had,
                     });
                 }
             }
         }
         if changed.is_empty() {
             return Ok(());
-        }
-        if self.legacy.load(Ordering::Relaxed) {
-            return self.push_whole(thread, &changed).await;
         }
         self.push(thread, &changed).await
     }
@@ -306,10 +293,6 @@ impl Syncer {
             })
             .send()
             .await?;
-        if r.status() == reqwest::StatusCode::NOT_FOUND {
-            self.legacy.store(true, Ordering::Relaxed);
-            return self.push_whole(thread, changed).await;
-        }
         if !r.status().is_success() {
             bail!("hub answered {} for the chunks it lacks", r.status());
         }
@@ -393,55 +376,6 @@ impl Syncer {
         Ok(())
     }
 
-    async fn push_whole(&self, thread: ThreadId, changed: &[Changed]) -> Result<()> {
-        for c in changed {
-            let data = c.source.whole().await?;
-            if is_append_only(&c.rel) && c.had == data.len() as u64 {
-                self.set_sent(thread, &c.rel, c.hashed.clone());
-                continue;
-            }
-            let grew = is_append_only(&c.rel) && c.had > 0 && (c.had as usize) < data.len();
-            if !grew || !self.put_tail(thread, &c.rel, &data, c.had).await? {
-                self.put_whole(thread, &c.rel, data).await?;
-            }
-            self.set_sent(thread, &c.rel, c.hashed.clone());
-        }
-        Ok(())
-    }
-
-    async fn put_tail(&self, thread: ThreadId, rel: &str, data: &[u8], from: u64) -> Result<bool> {
-        let r = self
-            .http
-            .put(format!("{}/runner/file/{thread}", self.base))
-            .query(&[("path", rel), ("offset", &from.to_string())])
-            .bearer_auth(&self.token)
-            .body(data[from as usize..].to_vec())
-            .send()
-            .await?;
-        if r.status() == reqwest::StatusCode::CONFLICT {
-            return Ok(false);
-        }
-        if !r.status().is_success() {
-            bail!("hub answered {} for {rel}", r.status());
-        }
-        Ok(true)
-    }
-
-    async fn put_whole(&self, thread: ThreadId, rel: &str, data: Vec<u8>) -> Result<()> {
-        let r = self
-            .http
-            .put(format!("{}/runner/file/{thread}", self.base))
-            .query(&[("path", rel), ("offset", "0"), ("replace", "true")])
-            .bearer_auth(&self.token)
-            .body(data)
-            .send()
-            .await?;
-        if !r.status().is_success() {
-            bail!("hub answered {} for {rel}", r.status());
-        }
-        Ok(())
-    }
-
     pub async fn restore(
         &self,
         thread: ThreadId,
@@ -509,14 +443,6 @@ impl Syncer {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        if self.legacy.load(Ordering::Relaxed) {
-            let bytes = self
-                .get_whole(thread, &f.path)
-                .await?
-                .with_context(|| format!("the hub lost {}", f.path))?;
-            tokio::fs::write(path, bytes).await?;
-            return Ok(());
-        }
         let local = {
             let p = path.to_path_buf();
             tokio::task::spawn_blocking(move || hash_file(&p, &[]).unwrap_or_default()).await?
@@ -535,18 +461,7 @@ impl Syncer {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let links = self.links(thread, &wanted).await?;
-        let gets: Vec<_> = wanted
-            .into_iter()
-            .map(|sha| {
-                let link = links.links.get(&sha).cloned();
-                self.get_named_chunk(thread, sha, link)
-            })
-            .collect();
-        let fetched: HashMap<String, Vec<u8>> = futures_util::stream::iter(gets)
-            .buffer_unordered(PARALLEL)
-            .try_collect()
-            .await?;
+        let fetched = self.fetch_chunks(thread, wanted).await?;
         let tmp = path.with_file_name(format!(
             ".{}.corra-restore",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -581,6 +496,25 @@ impl Syncer {
                 tracing::warn!("couldn't remove {}: {e}", tmp.display());
             }
         })
+    }
+
+    async fn fetch_chunks(
+        &self,
+        thread: ThreadId,
+        wanted: Vec<String>,
+    ) -> Result<HashMap<String, Vec<u8>>> {
+        let links = self.links(thread, &wanted).await?;
+        let gets: Vec<_> = wanted
+            .into_iter()
+            .map(|sha| {
+                let link = links.links.get(&sha).cloned();
+                self.get_named_chunk(thread, sha, link)
+            })
+            .collect();
+        futures_util::stream::iter(gets)
+            .buffer_unordered(PARALLEL)
+            .try_collect()
+            .await
     }
 
     async fn links(&self, thread: ThreadId, wanted: &[String]) -> Result<Links> {
@@ -637,23 +571,6 @@ impl Syncer {
         }
         Ok(bytes)
     }
-
-    async fn get_whole(&self, thread: ThreadId, rel: &str) -> Result<Option<Vec<u8>>> {
-        let r = self
-            .http
-            .get(format!("{}/runner/file/{thread}", self.base))
-            .query(&[("path", rel)])
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
-        if r.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !r.status().is_success() {
-            bail!("hub answered {} for {rel}", r.status());
-        }
-        Ok(Some(r.bytes().await?.to_vec()))
-    }
 }
 
 impl Syncer {
@@ -662,16 +579,30 @@ impl Syncer {
             rel: rel.to_string(),
             hashed: hash_bytes(&data),
             source: Source::Bytes(Arc::new(data)),
-            had: 0,
         }];
-        if self.legacy.load(Ordering::Relaxed) {
-            return self.push_whole(thread, &changed).await;
-        }
         self.push(thread, &changed).await
     }
 
     pub async fn get_file(&self, thread: ThreadId, rel: &str) -> Result<Option<Vec<u8>>> {
-        self.get_whole(thread, rel).await
+        let Some(f) = self.remote(thread).await?.remove(rel) else {
+            return Ok(None);
+        };
+        let wanted: Vec<String> = f
+            .chunks
+            .iter()
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let fetched = self.fetch_chunks(thread, wanted).await?;
+        let mut out = Vec::with_capacity(f.size as usize);
+        for sha in &f.chunks {
+            out.extend_from_slice(&fetched[sha]);
+        }
+        if out.len() as u64 != f.size {
+            bail!("{rel} came back {} bytes, not {}", out.len(), f.size);
+        }
+        Ok(Some(out))
     }
 
     pub async fn list_prefix(&self, thread: ThreadId, prefix: &str) -> Result<Vec<String>> {

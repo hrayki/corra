@@ -89,7 +89,6 @@ pub async fn build(opts: Options) -> Result<Built> {
         data: opts.data.clone(),
     };
     let large = Router::new()
-        .route("/runner/file/{thread}", get(files::get).put(files::put))
         .route("/runner/files/{thread}", get(files::list).put(files::save))
         .route("/git/{*path}", get(gitproxy::proxy).post(gitproxy::proxy))
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));

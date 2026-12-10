@@ -67,9 +67,7 @@ async fn thread(
     )
     .await
     .unwrap();
-    hub.write_session_file(t.id, "session.jsonl", b"{}")
-        .await
-        .unwrap();
+    super::session_files::save_file(hub, t.id, "session.jsonl", b"{}").await;
     hub.enqueue(t.id, vec![], None).await.unwrap();
     corra_hub::reminders::schedule(hub, t.id, now + 60_000, "look again", now)
         .await

@@ -21,6 +21,39 @@ fn noise(n: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
+pub async fn save_file(hub: &HubRef, thread: ThreadId, path: &str, bytes: &[u8]) {
+    let mut chunks = vec![];
+    for piece in bytes.chunks(CHUNK as usize) {
+        let sha = sha256_hex(piece);
+        hub.put_chunk(&sha, piece.to_vec()).await.unwrap();
+        chunks.push(sha);
+    }
+    let file = SessionFile {
+        path: path.into(),
+        size: bytes.len() as u64,
+        chunks,
+    };
+    hub.save_session_files(thread, vec![file])
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+pub async fn read_file(hub: &HubRef, thread: ThreadId, path: &str) -> Option<Vec<u8>> {
+    let f = hub
+        .session_files(thread)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.path == path)?;
+    let mut out = vec![];
+    for sha in &f.chunks {
+        out.extend(hub.blob(sha).await.unwrap());
+    }
+    assert_eq!(out.len() as u64, f.size, "{path}");
+    Some(out)
+}
+
 fn said_with(id: &str, data: &str) -> Event {
     Event::ItemCompleted {
         turn: "t9".into(),
@@ -170,10 +203,7 @@ async fn files_read_back(hub: &HubRef, old: &OldThread) {
     assert_eq!(listed, wanted);
     for (path, bytes) in &old.files {
         assert_eq!(
-            hub.read_session_file(old.thread, path)
-                .await
-                .unwrap()
-                .as_ref(),
+            read_file(hub, old.thread, path).await.as_ref(),
             Some(bytes),
             "{path}"
         );
@@ -426,20 +456,6 @@ impl Rig {
             .await
             .unwrap()
     }
-
-    async fn append(&self, path: &str, offset: u64, body: &[u8]) -> (u16, u64) {
-        let r = reqwest::Client::new()
-            .put(format!("{}/runner/file/{}", self.url, self.thread))
-            .query(&[("path", path), ("offset", &offset.to_string())])
-            .bearer_auth(&self.owner)
-            .body(body.to_vec())
-            .send()
-            .await
-            .unwrap();
-        let status = r.status().as_u16();
-        let v: serde_json::Value = r.json().await.unwrap();
-        (status, v["size"].as_u64().unwrap())
-    }
 }
 
 #[tokio::test]
@@ -494,7 +510,7 @@ async fn the_hub_keeps_only_chunks_that_match_their_hash_and_manifests_that_fit(
         200
     );
     assert_eq!(
-        r.hub.read_session_file(r.thread, "s.jsonl").await.unwrap(),
+        read_file(&r.hub, r.thread, "s.jsonl").await,
         Some([a, b].concat())
     );
 }
@@ -506,14 +522,8 @@ async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads
     let mine = noise(700, 1);
     let theirs = noise(800, 2);
     let (sm, st) = (sha256_hex(&mine), sha256_hex(&theirs));
-    r.hub
-        .write_session_file(r.thread, "s.jsonl", &mine)
-        .await
-        .unwrap();
-    r.hub
-        .write_session_file(r.strangers_thread, "s.jsonl", &theirs)
-        .await
-        .unwrap();
+    save_file(&r.hub, r.thread, "s.jsonl", &mine).await;
+    save_file(&r.hub, r.strangers_thread, "s.jsonl", &theirs).await;
 
     assert_eq!(r.put_chunk(&r.neighbour, r.thread, &sm, &mine).await, 401);
     assert_eq!(r.save(&r.neighbour, json!([])).await.status().as_u16(), 401);
@@ -533,7 +543,6 @@ async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads
     for path in [
         format!("/runner/files/{}", r.thread),
         format!("/runner/chunk/{}/{sm}", r.thread),
-        format!("/runner/file/{}?path=s.jsonl", r.thread),
     ] {
         assert_eq!(
             r.get(&r.stranger, &path).await.status().as_u16(),
@@ -549,30 +558,4 @@ async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads
         404,
         "another thread's chunk came back through this one"
     );
-}
-
-#[tokio::test]
-async fn an_old_runner_appending_across_chunks_gets_back_every_byte() {
-    let dir = tempfile::tempdir().unwrap();
-    let r = rig(dir.path()).await;
-    let pieces: Vec<Vec<u8>> = [40_000, 40_000, 3, CHUNK as usize + 7]
-        .iter()
-        .enumerate()
-        .map(|(i, n)| noise(*n, i as u32))
-        .collect();
-    let mut size = 0;
-    for p in &pieces {
-        assert_eq!(
-            r.append("s.jsonl", size, p).await,
-            (200, size + p.len() as u64)
-        );
-        size += p.len() as u64;
-    }
-    assert_eq!(r.append("s.jsonl", 5, b"late").await, (409, size));
-    let back = r
-        .get(&r.owner, &format!("/runner/file/{}?path=s.jsonl", r.thread))
-        .await;
-    assert_eq!(back.bytes().await.unwrap().to_vec(), pieces.concat());
-    let f = &r.hub.session_files(r.thread).await.unwrap()[0];
-    assert_eq!(f.chunks.len() as u64, size.div_ceil(CHUNK));
 }

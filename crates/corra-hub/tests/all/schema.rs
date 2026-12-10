@@ -180,7 +180,7 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
                 events += 1;
             }
             for f in hub.session_files(t.id).await.unwrap() {
-                let bytes = hub.read_session_file(t.id, &f.path).await.unwrap();
+                let bytes = super::session_files::read_file(&hub, t.id, &f.path).await;
                 assert_eq!(bytes.map(|b| b.len() as u64), Some(f.size), "{name}");
             }
         }
@@ -557,9 +557,7 @@ async fn make_the_schema_fixture() {
     )
     .await
     .unwrap();
-    hub.write_session_file(lead.id, "s.jsonl", b"{}\n")
-        .await
-        .unwrap();
+    super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
     drop(
         hub.push_answer("fixture-push", "main", async {
             Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
@@ -673,9 +671,8 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!(reminders.len(), 1);
     assert_eq!(reminders[0].message, "check on the builder");
     assert_eq!(
-        hub.read_session_file(lead.id, "s.jsonl")
+        super::session_files::read_file(&hub, lead.id, "s.jsonl")
             .await
-            .unwrap()
             .as_deref(),
         Some(&b"{}\n"[..])
     );

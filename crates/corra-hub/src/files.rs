@@ -182,69 +182,6 @@ pub async fn skill_file(
     }
 }
 
-#[derive(Deserialize)]
-pub struct FileQuery {
-    path: String,
-    #[serde(default)]
-    offset: u64,
-    #[serde(default)]
-    replace: bool,
-}
-
-pub async fn put(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    UrlPath(thread): UrlPath<ThreadId>,
-    Query(q): Query<FileQuery>,
-    body: Bytes,
-) -> Response {
-    if !allowed(&s, &headers, thread).await {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(rel) = safe_rel(&q.path) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let rel = rel.to_string_lossy().to_string();
-    if q.replace {
-        return match s.hub.write_session_file(thread, &rel, &body).await {
-            Ok(size) => Json(json!({ "size": size })).into_response(),
-            Err(e) => failed("save a thread's file", &e),
-        };
-    }
-    match s
-        .hub
-        .append_session_file(thread, &rel, q.offset, &body)
-        .await
-    {
-        Ok(Ok(size)) => Json(json!({ "size": size })).into_response(),
-        Ok(Err(size)) => (StatusCode::CONFLICT, Json(json!({ "size": size }))).into_response(),
-        Err(e) => failed("add to a thread's file", &e),
-    }
-}
-
-pub async fn get(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    UrlPath(thread): UrlPath<ThreadId>,
-    Query(q): Query<FileQuery>,
-) -> Response {
-    if !may_read(&s, &headers, thread).await {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(rel) = safe_rel(&q.path) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    match s
-        .hub
-        .read_session_file(thread, &rel.to_string_lossy())
-        .await
-    {
-        Ok(Some(b)) => b.into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => failed("read a thread's file", &e),
-    }
-}
-
 fn runner_path() -> Option<PathBuf> {
     std::env::var_os("CORRA_RUNNER_BIN")
         .map(PathBuf::from)
