@@ -65,8 +65,8 @@ impl Hurried {
         Hurry { set: self, thread }
     }
 
-    fn has(&self, thread: ThreadId) -> bool {
-        self.0.lock().unwrap().contains_key(&thread)
+    fn any(&self) -> bool {
+        !self.0.lock().unwrap().is_empty()
     }
 }
 
@@ -176,6 +176,7 @@ impl Hub {
         };
         let mut carry: Vec<u8> = Vec::new();
         for part in parts {
+            let _reading = self.old_part.lock().await;
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(HURRIED * 2);
             let asked = path.clone();
             let reading = self.db.read(move |c| {
@@ -183,8 +184,7 @@ impl Hub {
                     tx.blocking_send(piece).is_ok()
                 })
             });
-            let (read, stored) =
-                tokio::join!(reading, self.store_from(thread, rx, &mut file, pace));
+            let (read, stored) = tokio::join!(reading, self.store_from(rx, &mut file, pace));
             stored?;
             carry = read?;
         }
@@ -202,14 +202,13 @@ impl Hub {
 
     async fn store_from(
         &self,
-        thread: ThreadId,
         mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
         file: &mut SessionFile,
         pace: &mut Pace,
     ) -> Result<()> {
         let mut batch = Vec::with_capacity(HURRIED);
         loop {
-            let hurried = self.hurried.has(thread);
+            let hurried = self.hurried.any();
             let n = if hurried { HURRIED } else { IN_FLIGHT };
             while let Some(room) = n.checked_sub(batch.len()).filter(|r| *r > 0) {
                 if rx.recv_many(&mut batch, room).await == 0 {

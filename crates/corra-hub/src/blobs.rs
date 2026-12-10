@@ -255,19 +255,19 @@ fn unreferenced(sha: &str) -> String {
     )
 }
 
-pub fn states(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<Option<bool>>> {
-    let mut q = c.prepare_cached("SELECT deleting <> 0 FROM blobs WHERE sha256 = ?1")?;
+pub fn hold(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<Option<bool>>> {
+    let mut q = c.prepare_cached(
+        "UPDATE blobs SET orphaned_at = NULL WHERE sha256 = ?1 AND deleting = 0 RETURNING 1",
+    )?;
+    let mut found = c.prepare_cached("SELECT 1 FROM blobs WHERE sha256 = ?1")?;
     shas.iter()
-        .map(|sha| q.query_row([sha], |r| r.get(0)).optional())
+        .map(|sha| {
+            if q.query_row([sha], |_| Ok(())).optional()?.is_some() {
+                return Ok(Some(true));
+            }
+            Ok(found.exists([sha])?.then_some(false))
+        })
         .collect()
-}
-
-pub fn keep(c: &Connection, sha256: &str) -> rusqlite::Result<bool> {
-    c.execute(
-        "UPDATE blobs SET orphaned_at = NULL WHERE sha256 = ?1 AND deleting = 0",
-        [sha256],
-    )
-    .map(|n| n == 1)
 }
 
 pub fn record(c: &Connection, sha256: &str, size: u64, now: i64) -> rusqlite::Result<bool> {

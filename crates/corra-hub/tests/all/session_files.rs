@@ -306,6 +306,52 @@ async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
     assert!(hub.move_old_data().await.unwrap());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nine_old_threads_resumed_at_once_all_get_their_files() {
+    let dir = fixture_of("corra-v28.db");
+    let db = dir.path().join("corra.db");
+    let ids: Vec<String> = (1..=9)
+        .map(|i| format!("01a20000-0000-7000-8000-{i:012}"))
+        .collect();
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        for id in &ids {
+            c.execute_batch(&format!(
+                "CREATE TEMP TABLE copied AS SELECT * FROM threads LIMIT 1;
+                 UPDATE copied SET id = '{id}';
+                 INSERT INTO threads SELECT * FROM copied;
+                 DROP TABLE copied;"
+            ))
+            .unwrap();
+        }
+    }
+    for (i, id) in ids.iter().enumerate() {
+        put_old_rows(
+            &db,
+            id,
+            &[("conversations/c.db", vec![noise(8 << 20, i as u32)])],
+            &[],
+        );
+    }
+    let hub = migrate(dir.path()).await;
+    let resumes = ids.iter().map(|id| hub.session_files(id.parse().unwrap()));
+    let listed = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        futures_util::future::join_all(resumes),
+    )
+    .await
+    .expect("the resumes waited on each other");
+    for files in listed {
+        let files = files.unwrap();
+        let db_file = files
+            .iter()
+            .find(|f| f.path == "conversations/c.db")
+            .unwrap();
+        assert_eq!(db_file.size, 8 << 20);
+        assert_eq!(db_file.chunks.len(), (8 << 20) / CHUNK as usize);
+    }
+}
+
 #[tokio::test]
 async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let old = old_thread();

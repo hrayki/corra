@@ -29,31 +29,15 @@ impl Hub {
     ) -> Result<()> {
         for _ in 0..600 {
             let shas: Vec<String> = items.iter().map(|(sha, _)| sha.clone()).collect();
-            let states = self.db.read(move |c| blobs::states(c, &shas)).await?;
+            let held = self.db.write(move |c| blobs::hold(c, &shas)).await?;
             let mut later = vec![];
-            let mut kept = vec![];
             let mut absent = vec![];
-            for (item, state) in items.into_iter().zip(states) {
-                match state {
-                    Some(false) => kept.push(item),
-                    Some(true) => later.push(item),
+            for (item, held) in items.into_iter().zip(held) {
+                match held {
+                    Some(true) => {}
+                    Some(false) => later.push(item),
                     None => absent.push(item),
                 }
-            }
-            if !kept.is_empty() {
-                let shas: Vec<String> = kept.iter().map(|(sha, _)| sha.clone()).collect();
-                let held = self
-                    .db
-                    .write(move |c| -> rusqlite::Result<Vec<bool>> {
-                        shas.iter().map(|sha| blobs::keep(c, sha)).collect()
-                    })
-                    .await?;
-                later.extend(
-                    kept.into_iter()
-                        .zip(held)
-                        .filter(|(_, h)| !h)
-                        .map(|(i, _)| i),
-                );
             }
             let stored: Vec<(String, Bytes, Wrote)> = futures_util::stream::iter(absent)
                 .map(|(sha, bytes)| async move {
