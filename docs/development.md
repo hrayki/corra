@@ -34,10 +34,10 @@ For a local hub:
     scripts/dev-hub down          # stops what up started
 
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
-whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.mjs`, which answers by keyword: `quick`, `question`,
-`approve`, `agent`, `wait`, `echo TEXT`, `mcp TOOL JSON` to call a corra tool like `mcp swarm_status {}`, and anything
-else gets eight tool steps. `up --no-runner` leaves the runner
-out.
+whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.ts`, which speaks Claude Code's stream-json, titles
+threads through `--output-format json`, refuses flags Claude Code doesn't know, and answers by the keywords in
+`scripts/dev/keywords.ts`; `quick` lists them. `up --no-runner` leaves the runner out. The scripts in `scripts/dev` are
+TypeScript that Node runs as is, typed against `web/src/proto` and checked with the app's build.
 
 `scripts/shots` saves into a new folder, prints it, and flags page errors and anything wider than the screen. It takes
 routes like `'#/'`, `settings` or `t/ID` (`scripts/dev-hub routes` lists the seeded ones), and `--app URL` with

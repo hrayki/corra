@@ -30,7 +30,7 @@ load() {
 }
 
 helper() {
-  "$node" "$repo/scripts/dev/hub.mjs" "$state" "$@"
+  "$node" "$repo/scripts/dev/hub.ts" "$state" "$@"
 }
 
 ours() {
@@ -235,7 +235,7 @@ up() {
     [[ -n ${CORRA_PARK_MINUTES:-} ]] && fake+=(CORRA_PARK_MINUTES="$CORRA_PARK_MINUTES")
     start runner "$state/home" "${base[@]}" PATH="$nodedir:/usr/bin:/bin" HOME="$state/home" USER="$(id -un)" \
       SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info "${fake[@]}" \
-      CORRA_CLAUDE_BIN="$repo/scripts/dev/fake-claude.mjs" \
+      CORRA_CLAUDE_BIN="$repo/scripts/dev/fake-claude.ts" \
       "$state/bin/corra-runner" --hub "$hub_url" --token-file "$state/token"
     local machine project thread
     machine=$(helper wait-machine devbox) || failed "the runner didn't connect" runner
@@ -257,7 +257,7 @@ up() {
     echo "  runner  devbox $machine, HOME=$state/home"
     echo "  demo    project $project: $app_url/#/project/$project"
     echo "  thread  $app_url/#/t/$thread"
-    echo "          send it: quick | question | approve | agent | anything else for 8 steps"
+    echo "          $(helper keywords)"
   fi
   ((seed)) || echo "  seed sample projects and threads with scripts/dev-hub seed"
   return 0
