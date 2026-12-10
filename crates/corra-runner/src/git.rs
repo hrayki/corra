@@ -401,6 +401,24 @@ pub async fn ensure_repos_with_proxy(
             }
             continue;
         }
+        let existed = match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
+            Ok(false) => {
+                problems.push(format!(
+                    "{} already holds files and isn't a clone of {gh}, so corra left it alone; move it away to have {gh} cloned there",
+                    dir.display()
+                ));
+                continue;
+            }
+            Ok(true) => true,
+            Err(_) if dir.symlink_metadata().is_ok() => {
+                problems.push(format!(
+                    "{} isn't a folder, so corra didn't clone {gh} there",
+                    dir.display()
+                ));
+                continue;
+            }
+            Err(_) => false,
+        };
         if let Some(parent) = dir.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
@@ -408,7 +426,7 @@ pub async fn ensure_repos_with_proxy(
         let mut done = false;
         for attempt in 0..3 {
             if attempt > 0 {
-                let _ = tokio::fs::remove_dir_all(&dir).await;
+                undo_clone(&dir, existed).await;
                 tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
             }
             let mut cmd = Command::new("git");
@@ -438,6 +456,26 @@ pub async fn ensure_repos_with_proxy(
         }
     }
     problems
+}
+
+async fn undo_clone(dir: &Path, existed: bool) {
+    if !existed {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+        return;
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let gone = match entry.file_type().await {
+            Ok(t) if t.is_dir() => tokio::fs::remove_dir_all(&path).await,
+            Ok(_) | Err(_) => tokio::fs::remove_file(&path).await,
+        };
+        if let Err(e) = gone {
+            tracing::warn!("couldn't clear a failed clone from {}: {e}", path.display());
+        }
+    }
 }
 
 fn work_name(repo: &str) -> String {
@@ -912,6 +950,23 @@ mod tests {
             want: "file:///tmp/git/acme/app.git",
         },
     ];
+
+    #[tokio::test]
+    async fn a_folder_with_files_where_a_repo_goes_is_never_cloned_over_or_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mine = tmp.path().join("notes.md");
+        std::fs::write(&mine, "my own notes").unwrap();
+        let repos = vec![corra_proto::Repo {
+            name: ".".into(),
+            github: Some("acme/app".into()),
+        }];
+        let problems = ensure_repos(tmp.path(), "http://127.0.0.1:9", "cg", &repos).await;
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my own notes");
+        assert!(
+            problems.len() == 1 && problems[0].contains("left it alone"),
+            "{problems:?}"
+        );
+    }
 
     #[tokio::test]
     async fn ensure_repos_rewrites_stale_hub_remotes_and_leaves_other_remotes_alone() {
