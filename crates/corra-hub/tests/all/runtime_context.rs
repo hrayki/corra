@@ -58,7 +58,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         .await
         .unwrap();
 
-    let normal = hub.runtime_context(&web, &hub.given_env(&web).await);
+    let normal = hub.runtime_context(&web, &hub.project_env(&web).await);
     assert_eq!(
         normal,
         "Corra runtime for this thread:\n\
@@ -67,13 +67,13 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
          - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );
 
-    let manager = hub.runtime_context(&ops, &hub.given_env(&ops).await);
+    let manager = hub.runtime_context(&ops, &hub.project_env(&ops).await);
     assert_eq!(
         manager,
         "Corra runtime for this thread:\n\
-         - Project: ops. It is a manager project: this machine holds the hub's own keys, and you have the tools that manage corra (projects, machines, credentials, and threads in every project).\n\
+         - Project: ops. It is a manager project: you have the tools that manage corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com are signed in as the hub's GitHub account.\n\
          - Pushing to the default branch or a tag, and merging pull requests (allow_main is on): allowed without asking, in any repo.\n\
-         - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY, GH_TOKEN, MODAL_TOKEN_ID, MODAL_TOKEN_SECRET.\n"
+         - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );
 
     for text in [&normal, &manager] {

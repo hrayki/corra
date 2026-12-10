@@ -97,8 +97,8 @@ function GitHub() {
   const detail = () => {
     const a = auth()
     if (a?.state === 'expired') return `Sign in again as ${a.login} to keep using repos, PRs and issues.`
-    if (a?.state === 'signed_in') return 'Repos, PRs and issues. Corra refreshes the sign-in on its own.'
-    return 'Repos, PRs and issues.'
+    if (a?.state === 'signed_in') return 'Repos, PRs, issues, and gh on manager machines. Corra refreshes the sign-in on its own.'
+    return 'Repos, PRs, issues, and gh on manager machines.'
   }
   return (
     <>

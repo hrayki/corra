@@ -17,7 +17,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 2;
+pub const RUNNER_API: u32 = 3;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 
@@ -826,6 +826,8 @@ pub struct StartSpec {
     pub shared: Option<SharedSession>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_sign_in: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

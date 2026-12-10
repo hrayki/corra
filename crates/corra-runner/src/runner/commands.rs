@@ -118,6 +118,7 @@ impl Runner {
             context: None,
             shared: None,
             rules: String::new(),
+            github_sign_in: false,
             project: None,
         })
     }

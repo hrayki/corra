@@ -921,13 +921,16 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let tools = crate::tools::defs_for_async(self, &p).await;
-        let given = self.given_env(&p).await;
+        let given = self.project_env(&p).await;
         let context = self.runtime_context(&p, &given);
         let agent_env = {
             let mut env = self.agent_env_for_machine(t.agent, machine).await?;
             env.extend(given);
             env
         };
+        if p.trusted {
+            self.hand_github_once(machine).await;
+        }
         let notes = self.launch_notes(thread).await?;
         let spec = StartSpec {
             thread,
@@ -947,6 +950,7 @@ impl Hub {
             context: Some(context),
             shared: Some(self.shared_session()),
             rules: p.rules.clone(),
+            github_sign_in: p.trusted,
         };
         let mut input = input;
         self.resolve_images(&mut input).await?;

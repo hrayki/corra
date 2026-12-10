@@ -193,6 +193,9 @@ impl Runner {
         };
         match serde_json::from_str::<HubMsg>(&text) {
             Ok(msg @ HubMsg::Welcome { .. }) => {
+                if let HubMsg::Welcome { github, .. } = &msg {
+                    sign_in_gh(github.as_ref());
+                }
                 self.on_welcome(msg, out);
                 Frame::Welcomed
             }
@@ -402,6 +405,7 @@ impl Runner {
                 );
             }
             HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
+            HubMsg::Github { account } => sign_in_gh(account.as_ref()),
         }
     }
 
@@ -413,8 +417,14 @@ impl Runner {
                 cols,
                 rows,
                 project,
+                github_sign_in,
             } => {
-                let mut extra_env = git::proxy_env_pairs(&self.hub_url, self.git_proxy_url(), None);
+                let mut extra_env = git::session_env_pairs(
+                    &self.hub_url,
+                    self.git_proxy_url(),
+                    None,
+                    github_sign_in,
+                );
                 extra_env.extend(crate::mise::session_env(project));
                 let r = self.terms.open(
                     term.clone(),
@@ -525,5 +535,11 @@ impl Runner {
             .await;
             reply(&out, id, r.map_err(|e| format!("{e:#}")));
         });
+    }
+}
+
+fn sign_in_gh(account: Option<&corra_proto::runner::GithubAccount>) {
+    if let Err(e) = crate::gh::sign_in(account) {
+        tracing::warn!("couldn't write the hub's GitHub sign-in for gh: {e:#}");
     }
 }

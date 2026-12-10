@@ -13,6 +13,7 @@ use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_proto::app::{AppCall, HubToApp};
+use corra_proto::runner::{GithubAccount, HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -736,4 +737,162 @@ async fn a_repo_in_an_org_can_be_public_and_a_taken_name_is_refused_before_githu
             json!({ "name": "site", "private": false })
         )]
     );
+}
+
+async fn idle_thread(hub: &HubRef, project: ProjectId, machine: &str) -> Thread {
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: machine.into(),
+            provider: "modal".into(),
+            kind: Some("vm".into()),
+            status: MachineStatus::Connected,
+            project: Some(project),
+            size: "4x8".into(),
+            token_hash: format!("{machine}-hash"),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    let mut t = thread_on_machine(project, m.id);
+    t.status = ThreadStatus::Idle;
+    hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+fn thread_on_machine(project: ProjectId, machine: MachineId) -> Thread {
+    let now = now_ms();
+    Thread {
+        id: new_id(),
+        project,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now,
+        updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        worker: None,
+    }
+}
+
+async fn runner(hub: &HubRef, t: &Thread) -> tokio::sync::mpsc::UnboundedReceiver<HubMsg> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(t.machine.unwrap(), tx, std::collections::HashSet::new())
+        .await;
+    rx
+}
+
+async fn until_prompt(
+    hub: &HubRef,
+    t: &Thread,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>,
+) -> (Vec<Option<GithubAccount>>, StartSpec) {
+    let mut github = vec![];
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the prompt arrives")
+            .unwrap();
+        if let HubMsg::Github { account } = msg {
+            github.push(account);
+        } else if let HubMsg::Prompt { spec, .. } = msg {
+            return (github, *spec);
+        } else if let HubMsg::Request { id, body } = msg {
+            let answer = if matches!(body, RunnerRequest::Title { .. }) {
+                json!({ "title": "" })
+            } else {
+                json!({ "ok": true, "log": "" })
+            };
+            hub.resolve_pending(t.machine.unwrap(), id, Ok(answer));
+        }
+    }
+}
+
+fn github_sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>) -> Vec<Option<String>> {
+    let mut seen = vec![];
+    while let Ok(m) = rx.try_recv() {
+        if let HubMsg::Github { account } = m {
+            seen.push(account.map(|a| a.token));
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn a_manager_machine_gets_every_new_github_sign_in_and_no_other_machine_gets_one() {
+    let (_dir, hub, fake) = rig().await;
+    store(&hub, &fake, 60_000, 86_400_000).await;
+    let ops = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("modal".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let web = hub
+        .create_project(NewProject {
+            name: "web".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let manager = idle_thread(&hub, ops.id, "ops-m").await;
+    let normal = idle_thread(&hub, web.id, "web-m").await;
+    let mut on_manager = runner(&hub, &manager).await;
+    let mut on_normal = runner(&hub, &normal).await;
+    let say = |t: &Thread| {
+        let (hub, id) = (hub.clone(), t.id);
+        async move {
+            hub.send(id, vec![InputPart::Text { text: "hi".into() }], None, false)
+                .await
+                .unwrap();
+        }
+    };
+
+    say(&manager).await;
+    let (github, spec) = until_prompt(&hub, &manager, &mut on_manager).await;
+    assert!(spec.github_sign_in);
+    assert_eq!(
+        github,
+        [Some(GithubAccount {
+            login: "octocat".into(),
+            token: "ghu_1".into()
+        })]
+    );
+    say(&normal).await;
+    let (github, spec) = until_prompt(&hub, &normal, &mut on_normal).await;
+    assert!(!spec.github_sign_in && github.is_empty());
+    assert!(!spec.agent_env.iter().any(|(k, _)| k == "GH_TOKEN"));
+
+    assert_eq!(github_auth::token(&hub).await.unwrap(), "ghu_2");
+    assert_eq!(github_sent(&mut on_manager), [Some("ghu_2".to_string())]);
+    corra_hub::calls::exec_call(&hub, AppCall::GithubSignOut)
+        .await
+        .unwrap();
+    assert_eq!(github_sent(&mut on_manager), [None]);
+
+    hub.change_project(
+        ops.id,
+        corra_hub::hub::ProjectChange {
+            trusted: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(github_sent(&mut on_manager), [None]);
+    assert!(github_sent(&mut on_normal).is_empty());
 }

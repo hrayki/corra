@@ -81,6 +81,7 @@ pub struct Hub {
     unsaved: runner::Unsaved,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
+    github_out: tokio::sync::Mutex<()>,
     apps: broadcast::Sender<Arc<Outbound>>,
     providers: Providers,
     secrets: crate::secrets::Secrets,
@@ -117,11 +118,6 @@ pub struct Hub {
 }
 
 pub type HubRef = Arc<Hub>;
-
-pub const TRUSTED_ENV: &[(&str, &str)] = &[
-    ("modal.token_id", "MODAL_TOKEN_ID"),
-    ("modal.token_secret", "MODAL_TOKEN_SECRET"),
-];
 
 #[derive(Default)]
 pub struct NewProject {
@@ -185,6 +181,7 @@ impl Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
             connecting: tokio::sync::Mutex::new(()),
+            github_out: tokio::sync::Mutex::new(()),
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
@@ -729,20 +726,6 @@ impl Hub {
             attribution: a.attribution,
             telemetry: a.telemetry,
         }
-    }
-
-    pub async fn trusted_env(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        if let Some(t) = crate::github_auth::current(self).await {
-            out.push(("GH_TOKEN".to_string(), t.access_token));
-        }
-        for (secret, var) in TRUSTED_ENV {
-            let v = self.secrets.get(secret).await.ok().flatten();
-            if let Some(v) = v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
-                out.push((var.to_string(), v));
-            }
-        }
-        out
     }
 
     pub async fn snapshot(&self) -> Result<HubToApp> {

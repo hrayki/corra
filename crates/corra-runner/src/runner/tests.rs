@@ -79,6 +79,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         context: None,
         shared: None,
         rules: String::new(),
+        github_sign_in: false,
         project: None,
     };
     Session {
@@ -203,6 +204,7 @@ async fn a_thread_a_restart_cut_off_ends_once_its_events_reach_the_hub() {
         git_token: None,
         managed: false,
         api: None,
+        github: None,
     };
     r.on_welcome(welcome, &OutTx(tx));
     let sent: Vec<RunnerMsg> = std::iter::from_fn(|| out.try_recv().ok().map(|(m, _)| m)).collect();

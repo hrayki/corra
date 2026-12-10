@@ -56,7 +56,6 @@ pub struct ProjectRuntime {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub setup: Option<SetupLog>,
     pub env_injected: Vec<String>,
-    pub manager_env: Vec<String>,
     pub tools: Vec<String>,
 }
 

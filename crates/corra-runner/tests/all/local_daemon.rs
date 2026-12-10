@@ -59,8 +59,9 @@ async fn next_ws(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStre
 
 #[tokio::test]
 async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
-    let _env = crate::EnvGuard::lock().await;
+    let mut env = crate::EnvGuard::lock().await;
     let dir = tempfile::tempdir().unwrap();
+    env.set("HOME", dir.path());
     let sock_path = dir.path().join("local.sock");
     let db_path = dir.path().join("local.db");
     let work_dir = dir.path().join("work-repo");
@@ -265,6 +266,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         git_token: None,
         managed: false,
         api: None,
+        github: None,
     };
     ws.send(Message::Text(
         serde_json::to_string(&welcome).unwrap().into(),

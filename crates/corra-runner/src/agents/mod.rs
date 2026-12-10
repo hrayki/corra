@@ -98,6 +98,14 @@ pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
     for (k, v) in crate::mise::session_env(ctx.spec.project) {
         cmd.env(k, v);
     }
+    for (k, v) in crate::git::session_env_pairs(
+        &ctx.hub_url,
+        ctx.git_proxy.as_deref(),
+        Some(ctx.spec.thread),
+        ctx.spec.github_sign_in,
+    ) {
+        cmd.env(k, v);
+    }
     let Some(s) = &ctx.spec.shared else { return };
     for (vars, value) in [
         (["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"], &s.git_name),

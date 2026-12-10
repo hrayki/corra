@@ -180,9 +180,10 @@ governed by the harness's own permission mode, picked per thread; corra adds no 
 env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to pick up
 changes.
 
-A manager project is trusted with everything: its threads get the hub's own keys and the tools that manage corra, and
-its machine every repo with no push guard and merging without asking. Threads of other projects on the same computer
-get neither the keys nor the tools. Only the app can turn it on.
+A manager project is trusted with everything but the hub's keys: its threads get the tools that manage corra and `gh`
+signed in as the hub's GitHub account, and its machine every repo with no push guard and merging without asking. It gets
+no agent, cloud or Exa key; the env vars attached to it are all it holds. Threads of other projects on the same computer
+get neither the tools nor `gh`'s sign-in. Only the app can turn it on.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder, any
 extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
@@ -198,8 +199,14 @@ The hub reaches GitHub only through its own GitHub sign-in, an OAuth App's devic
 refreshes it with its refresh token shortly before then or when GitHub rejects it, one refresh at a time, and saves the
 new pair in one write. When GitHub refuses a refresh or the refresh token runs out, Settings asks to sign in again. It
 does the same while the access token has run out and refreshes keep failing. A refresh that finishes after Disconnect
-doesn't sign the hub back in. A manager machine's `GH_TOKEN` is the access token from when its thread's process started,
-so it stops working at the next refresh; the thread picks up the new one at its next message after a turn.
+doesn't sign the hub back in.
+
+A machine that runs a manager project's thread gets the hub's GitHub sign-in for `gh`: with the runner's welcome when it
+connects, before the first message or terminal of such a thread otherwise, again each time the sign-in changes, and taken
+back once the machine runs none. The runner writes it to `~/.corra/gh/hosts.yml`, never to the user's own `gh` config,
+and the manager threads' agents and terminals get `GH_CONFIG_DIR` pointing there and `gh auth git-credential` as git's
+credential helper for github.com, so a long session always uses the current token. A manager project's setup installs
+`gh` with mise unless its tools already name it.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address.

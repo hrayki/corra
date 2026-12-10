@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply};
 use corra_proto::runner::{
-    HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread, WaitingCall,
+    GithubAccount, HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread, WaitingCall,
 };
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
@@ -788,6 +788,10 @@ impl Hub {
     pub async fn open_term(&self, thread: ThreadId, cols: u16, rows: u16) -> Result<String> {
         let (t, m) = self.machine_for_thread(thread).await?;
         self.used_beyond_compacting(m);
+        let manager = self.db.project(t.project).await?.is_some_and(|p| p.trusted);
+        if manager {
+            self.hand_github_once(m).await;
+        }
         let term = format!("t{}", new_id().simple());
         self.terms.lock().unwrap().insert(term.clone(), (thread, m));
         let opened = self
@@ -799,6 +803,7 @@ impl Hub {
                     cols,
                     rows,
                     project: Some(t.project),
+                    github_sign_in: manager,
                 },
             )
             .await;
@@ -889,6 +894,7 @@ pub struct RunnerConn {
     conn_id: u64,
     ready: bool,
     api: u32,
+    github: bool,
 }
 
 impl RunnerConn {
@@ -946,6 +952,7 @@ impl Hub {
                 conn_id,
                 ready: true,
                 api: RUNNER_API,
+                github: false,
             },
         );
         self.runner_up.notify_waiters();
@@ -1018,6 +1025,7 @@ impl Hub {
                 conn_id,
                 ready: false,
                 api: RELEASED_RUNNER_API,
+                github: false,
             },
         );
         true
@@ -1107,6 +1115,9 @@ impl Hub {
         self.end_turns_left_behind(machine, &live).await?;
         self.restore_background(&threads).await;
         self.resume_calls(machine, waiting, tx).await?;
+        let github = self.runs_manager_threads(machine).await;
+        let handing = self.github_out.lock().await;
+        let account = self.github_account(github).await;
         tx.send(HubMsg::Welcome {
             machine,
             acks,
@@ -1114,6 +1125,7 @@ impl Hub {
             git_token: self.git_token(machine).await,
             managed: self.makes_machine(machine).await,
             api: Some(RUNNER_API),
+            github: account,
         })
         .map_err(|_| anyhow!("the runner went away before it was welcomed"))?;
         if let Some(c) = self
@@ -1126,7 +1138,9 @@ impl Hub {
             c.live = live;
             c.ready = true;
             c.api = api;
+            c.github = github;
         }
+        drop(handing);
         self.runner_up.notify_waiters();
         self.redeliver_if_current(machine).await;
         self.touch_machine(machine);
@@ -1500,6 +1514,105 @@ const RECONNECT_WAIT: Duration = Duration::from_secs(120);
 pub(super) struct Unsaved(std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>);
 
 impl Hub {
+    async fn github_machines(&self) -> Result<HashSet<MachineId>> {
+        let managers: HashSet<ProjectId> = self
+            .db
+            .projects()
+            .await?
+            .into_iter()
+            .filter(|p| p.trusted)
+            .map(|p| p.id)
+            .collect();
+        Ok(self
+            .db
+            .threads()
+            .await?
+            .into_iter()
+            .filter(|t| managers.contains(&t.project))
+            .filter_map(|t| t.machine)
+            .collect())
+    }
+
+    async fn runs_manager_threads(&self, machine: MachineId) -> bool {
+        match self.github_machines().await {
+            Ok(g) => g.contains(&machine),
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't tell whether the machine runs a manager thread: {e:#}");
+                false
+            }
+        }
+    }
+
+    async fn github_account(&self, on: bool) -> Option<GithubAccount> {
+        if !on {
+            return None;
+        }
+        crate::github_auth::current(self)
+            .await
+            .map(|t| GithubAccount {
+                login: t.login,
+                token: t.access_token,
+            })
+    }
+
+    pub(crate) async fn hand_github(&self, machine: MachineId, on: bool) {
+        let _one = self.github_out.lock().await;
+        let account = self.github_account(on).await;
+        if let Some(c) = self
+            .runners
+            .lock()
+            .unwrap()
+            .get_mut(&machine)
+            .filter(|c| c.api == RUNNER_API)
+            && c.send(HubMsg::Github { account }).is_ok()
+        {
+            c.github = on;
+        }
+    }
+
+    pub(crate) async fn hand_github_once(&self, machine: MachineId) {
+        let held = self
+            .runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.github);
+        if !held {
+            self.hand_github(machine, true).await;
+        }
+    }
+
+    pub(crate) async fn github_changed(&self) {
+        let _one = self.github_out.lock().await;
+        let account = self.github_account(true).await;
+        for c in self.runners.lock().unwrap().values().filter(|c| c.github) {
+            if c.send(HubMsg::Github {
+                account: account.clone(),
+            })
+            .is_err()
+            {
+                tracing::debug!("a runner left before it got the hub's new GitHub sign-in");
+            }
+        }
+    }
+
+    pub(crate) async fn managers_changed(&self) -> Result<()> {
+        let github = self.github_machines().await?;
+        let changed: Vec<(MachineId, bool)> = self
+            .runners
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, c)| (*m, github.contains(m), c.github))
+            .filter(|(_, on, held)| on != held)
+            .map(|(m, on, _)| (m, on))
+            .collect();
+        for (m, on) in changed {
+            self.hand_github(m, on).await;
+        }
+        Ok(())
+    }
+
     pub(crate) fn runner_behind(&self, machine: MachineId) -> bool {
         self.runner_api(machine)
             .is_some_and(|api| api != RUNNER_API)

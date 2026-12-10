@@ -70,6 +70,10 @@ pub fn corra_dir_in(home: &std::path::Path) -> PathBuf {
     home.join(".corra")
 }
 
+pub fn gh_config() -> PathBuf {
+    corra_dir().join("gh")
+}
+
 pub fn shared_folder() -> PathBuf {
     corra_dir().join("agents")
 }

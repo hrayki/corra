@@ -234,6 +234,37 @@ pub fn proxy_env_pairs(
     git_proxy: Option<&str>,
     thread: Option<ThreadId>,
 ) -> Vec<(String, String)> {
+    config_env(proxy_entries(hub_url, git_proxy, thread))
+}
+
+pub fn session_env_pairs(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+    github_sign_in: bool,
+) -> Vec<(String, String)> {
+    let mut entries = proxy_entries(hub_url, git_proxy, thread);
+    if !github_sign_in {
+        return config_env(entries);
+    }
+    for host in ["https://github.com", "https://gist.github.com"] {
+        let key = format!("credential.{host}.helper");
+        entries.push((key.clone(), String::new()));
+        entries.push((key, "!gh auth git-credential".into()));
+    }
+    let mut env = config_env(entries);
+    env.push((
+        "GH_CONFIG_DIR".into(),
+        crate::paths::gh_config().to_string_lossy().into_owned(),
+    ));
+    env
+}
+
+fn proxy_entries(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+) -> Vec<(String, String)> {
     let hub = hub_url.trim_end_matches('/');
     if hub.is_empty() {
         return vec![];
@@ -256,6 +287,10 @@ pub fn proxy_env_pairs(
             format!("X-Corra-Thread: {thread}"),
         ));
     }
+    entries
+}
+
+fn config_env(entries: Vec<(String, String)>) -> Vec<(String, String)> {
     if entries.is_empty() {
         return vec![];
     }

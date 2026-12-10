@@ -162,6 +162,8 @@ pub enum HubMsg {
         managed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         api: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github: Option<GithubAccount>,
     },
     Ack {
         thread: ThreadId,
@@ -232,6 +234,16 @@ pub enum HubMsg {
         id: u64,
         request: String,
     },
+    Github {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<GithubAccount>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubAccount {
+    pub login: String,
+    pub token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +294,8 @@ pub enum RunnerRequest {
         rows: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<crate::ProjectId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        github_sign_in: bool,
     },
     TermAttach {
         term: String,

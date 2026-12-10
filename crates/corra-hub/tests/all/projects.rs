@@ -38,7 +38,6 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
         .await
         .unwrap();
     assert_eq!(info["env_injected"], serde_json::json!(["FOO"]));
-    assert_eq!(info["manager_env"], serde_json::json!([]));
     assert!(
         !info["tools"]
             .as_array()
@@ -60,7 +59,6 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     let info2 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
         .await
         .unwrap();
-    assert_eq!(info2["manager_env"], serde_json::json!(["GH_TOKEN"]));
     assert!(
         info2["tools"]
             .as_array()

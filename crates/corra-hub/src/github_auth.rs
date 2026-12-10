@@ -162,7 +162,9 @@ pub async fn stored(hub: &Hub) -> Option<Tokens> {
 async fn save(hub: &Hub, t: &Tokens) -> Result<()> {
     hub.secrets()
         .set(crate::keys::GITHUB_SIGN_IN, &serde_json::to_string(t)?)
-        .await
+        .await?;
+    hub.github_changed().await;
+    Ok(())
 }
 
 async fn sign_in_count(hub: &Hub) -> u64 {
@@ -416,6 +418,7 @@ pub async fn sign_out(hub: &Hub) -> Result<()> {
         *signed_in += 1;
         hub.secrets().delete(crate::keys::GITHUB_SIGN_IN).await?;
     }
+    hub.github_changed().await;
     cancel(hub).await;
     Ok(())
 }

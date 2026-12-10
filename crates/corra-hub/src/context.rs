@@ -10,7 +10,7 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
         }
     }
     let role = if p.trusted {
-        "It is a manager project: this machine holds the hub's own keys, and you have the tools that manage corra (projects, machines, credentials, and threads in every project)."
+        "It is a manager project: you have the tools that manage corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com are signed in as the hub's GitHub account."
     } else {
         "It is not a manager project: this machine reaches only this project's repos and threads, and holds none of the hub's own keys."
     };
@@ -52,14 +52,6 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
 }
 
 impl Hub {
-    pub async fn given_env(&self, p: &Project) -> Vec<(String, String)> {
-        let mut env = self.project_env(p).await;
-        if p.trusted {
-            env.extend(self.trusted_env().await);
-        }
-        env
-    }
-
     pub fn runtime_context(&self, p: &Project, given: &[(String, String)]) -> String {
         render(
             p,

@@ -161,6 +161,11 @@ impl Hub {
         if self.machine_setup(&p).await != self.machine_setup(&before).await {
             self.reapply_setup(p.id).await;
         }
+        if p.trusted != before.trusted
+            && let Err(e) = self.managers_changed().await
+        {
+            tracing::warn!(project = %p.name, "couldn't hand out or take back the hub's GitHub sign-in: {e:#}");
+        }
         Ok(p)
     }
 
@@ -446,15 +451,6 @@ impl Hub {
             .into_iter()
             .map(|(k, _)| k)
             .collect();
-        let manager_env: Vec<String> = if p.trusted {
-            self.trusted_env()
-                .await
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect()
-        } else {
-            vec![]
-        };
         let mut tools = vec!["github.*", "threads.*", "secret.request"];
         if p.trusted {
             tools.extend(["projects.*", "machines.*", "credentials.*"]);
@@ -463,7 +459,6 @@ impl Hub {
             stage: self.project_stage(project),
             setup: self.project_setup_log(project).await,
             env_injected: env_set,
-            manager_env,
             tools: tools.into_iter().map(String::from).collect(),
         })
     }
@@ -627,7 +622,7 @@ impl Hub {
             name: p.name.clone(),
             cwd: Hub::project_cwd(p),
             repos: p.repos.clone(),
-            tools: p.tools.clone(),
+            tools: tools_of(p),
             packages: p.packages.clone(),
             script: p.script.clone(),
             env: hub.project_env(p).await,
@@ -790,6 +785,17 @@ fn names(list: Vec<String>, what: &str, valid: fn(&str) -> bool) -> Result<Vec<S
         }
     }
     Ok(out)
+}
+
+const GH: &str = "gh";
+
+fn tools_of(p: &Project) -> Vec<String> {
+    let mut tools = p.tools.clone();
+    let named = |t: &String| t.split('@').next() == Some(GH);
+    if p.trusted && !tools.iter().any(named) {
+        tools.push(format!("{GH}@latest"));
+    }
+    tools
 }
 
 fn tool_name(name: &str) -> bool {
