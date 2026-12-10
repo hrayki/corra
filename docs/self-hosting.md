@@ -31,7 +31,7 @@ And if you need them:
 - `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15.
 - `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
   keys and pairing codes are rate limited per visitor rather than per proxy.
-- `CORRA_RELEASES`: where to look for releases. Default is corra's GitHub releases; a folder made by `scripts/release`
+- `CORRA_RELEASES`: where to look for releases. Default is corra's GitHub releases; a folder made by `scripts/release all`
   works too.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.

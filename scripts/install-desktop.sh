@@ -35,48 +35,23 @@ require_cmd() {
 
 require_cmd curl
 require_cmd tar
+require_cmd sha256sum
 
-RELEASES_URL="${CORRA_RELEASES_URL:-https://github.com/hrayki/corra/releases}"
-OS_RAW="$(uname -s)"
-ARCH_RAW="$(uname -m)"
-
-case "$OS_RAW" in
-  Linux) OS=linux ;;
-  Darwin) OS=darwin ;;
-  *) die "Unsupported OS: $OS_RAW" ;;
+case "$(uname -s)/$(uname -m)" in
+  Linux/x86_64 | Linux/amd64) ;;
+  *) die "Corra Desktop runs on Linux x64 only" ;;
 esac
 
-case "$ARCH_RAW" in
-  x86_64|amd64) ARCH=x64 ;;
-  aarch64|arm64) ARCH=arm64 ;;
-  *) die "Unsupported architecture: $ARCH_RAW" ;;
-esac
-
-ASSET="corra-desktop-${OS}-${ARCH}.tar.gz"
-if [[ "$OS" == "darwin" ]]; then
-  INSTALL_DIR="${CORRA_DESKTOP_DIR:-$HOME/Applications/Corra.app}"
-else
-  DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-  INSTALL_DIR="${CORRA_DESKTOP_DIR:-$DATA_HOME/corra/desktop}"
-fi
+RELEASES_URL="${CORRA_RELEASES:-https://github.com/hrayki/corra/releases}"
+ASSET="corra-desktop-linux-x64.tar.gz"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+INSTALL_DIR="${CORRA_DESKTOP_DIR:-$DATA_HOME/corra/desktop}"
 BIN_DIR="${CORRA_BIN_DIR:-$HOME/.local/bin}"
-
-INSTALL_RUNNER=0
-TOTAL_STEPS=4
-if [[ "$OS" == "linux" && "$ARCH" == "x64" ]]; then
-  INSTALL_RUNNER=1
-  TOTAL_STEPS=5
-fi
+TOTAL_STEPS=5
 STEP=0
 
 sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  else
-    die "sha256sum or shasum is required to verify downloads"
-  fi
+  sha256sum "$1" | awk '{print $1}'
 }
 
 format_size() {
@@ -137,11 +112,11 @@ if [[ -f "$INSTALL_DIR/VERSION" ]]; then
   PREV_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"
 fi
 if [[ -n "$PREV_VERSION" && "$PREV_VERSION" != "$VERSION" ]]; then
-  note "Upgrading $PREV_VERSION -> $VERSION ($OS/$ARCH)"
+  note "Upgrading $PREV_VERSION -> $VERSION"
 elif [[ -n "$PREV_VERSION" ]]; then
-  note "Reinstalling $VERSION ($OS/$ARCH)"
+  note "Reinstalling $VERSION"
 else
-  note "Version $VERSION ($OS/$ARCH)"
+  note "Version $VERSION"
 fi
 
 BASE="$RELEASES_URL/download/$VERSION"
@@ -170,24 +145,13 @@ fi
 mv "$NEXT_DIR" "$INSTALL_DIR"
 NEXT_DIR=""
 
-RUNNER_INSTALLED=0
-if [[ "$INSTALL_RUNNER" -eq 1 ]]; then
-  step "Downloading corra-runner..."
-  if download_file "$BASE/corra-runner" "$TMP_DIR/corra-runner"; then
-    verify_sum "$TMP_DIR/SHA256SUMS" "corra-runner" "$TMP_DIR/corra-runner"
-    install -m 0755 "$TMP_DIR/corra-runner" "$BIN_DIR/corra-runner"
-    note "Checksum verified ($(format_size "$TMP_DIR/corra-runner"))"
-    RUNNER_INSTALLED=1
-  else
-    note "Skipped corra-runner (not present in this release)"
-  fi
-fi
+step "Downloading corra-runner..."
+download_file "$BASE/corra-runner" "$TMP_DIR/corra-runner"
+verify_sum "$TMP_DIR/SHA256SUMS" "corra-runner" "$TMP_DIR/corra-runner"
+install -m 0755 "$TMP_DIR/corra-runner" "$BIN_DIR/corra-runner"
+note "Checksum verified ($(format_size "$TMP_DIR/corra-runner"))"
 
-if [[ "$OS" == "linux" ]]; then
-  step "Writing launcher and desktop entry..."
-else
-  step "Writing launcher..."
-fi
+step "Writing launcher and desktop entry..."
 
 cat > "$BIN_DIR/corra-desktop" <<EOF
 #!/usr/bin/env bash
@@ -195,28 +159,27 @@ exec "$INSTALL_DIR/corra-desktop" "\$@"
 EOF
 chmod +x "$BIN_DIR/corra-desktop"
 
-if [[ "$OS" == "linux" ]]; then
-  ICON_BASE="$DATA_HOME/icons/hicolor"
-  if [[ -f "$INSTALL_DIR/web/icon-512.png" ]]; then
-    mkdir -p "$ICON_BASE/512x512/apps"
-    install -m 0644 "$INSTALL_DIR/web/icon-512.png" "$ICON_BASE/512x512/apps/corra-desktop.png"
-  fi
-  if [[ -f "$INSTALL_DIR/web/icon.png" ]]; then
-    mkdir -p "$ICON_BASE/256x256/apps"
-    install -m 0644 "$INSTALL_DIR/web/icon.png" "$ICON_BASE/256x256/apps/corra-desktop.png"
-  fi
-  if [[ -f "$INSTALL_DIR/web/favicon.svg" ]]; then
-    mkdir -p "$ICON_BASE/scalable/apps"
-    install -m 0644 "$INSTALL_DIR/web/favicon.svg" "$ICON_BASE/scalable/apps/corra-desktop.svg"
-  fi
-  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$ICON_BASE" >/dev/null 2>&1 || true
-  fi
+ICON_BASE="$DATA_HOME/icons/hicolor"
+if [[ -f "$INSTALL_DIR/web/icon-512.png" ]]; then
+  mkdir -p "$ICON_BASE/512x512/apps"
+  install -m 0644 "$INSTALL_DIR/web/icon-512.png" "$ICON_BASE/512x512/apps/corra-desktop.png"
+fi
+if [[ -f "$INSTALL_DIR/web/icon.png" ]]; then
+  mkdir -p "$ICON_BASE/256x256/apps"
+  install -m 0644 "$INSTALL_DIR/web/icon.png" "$ICON_BASE/256x256/apps/corra-desktop.png"
+fi
+if [[ -f "$INSTALL_DIR/web/favicon.svg" ]]; then
+  mkdir -p "$ICON_BASE/scalable/apps"
+  install -m 0644 "$INSTALL_DIR/web/favicon.svg" "$ICON_BASE/scalable/apps/corra-desktop.svg"
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$ICON_BASE" >/dev/null 2>&1 || true
+fi
 
-  APPS_DIR="$DATA_HOME/applications"
-  mkdir -p "$APPS_DIR"
-  rm -f "$APPS_DIR/corra.desktop"
-  cat > "$APPS_DIR/corra-desktop.desktop" <<EOF
+APPS_DIR="$DATA_HOME/applications"
+mkdir -p "$APPS_DIR"
+rm -f "$APPS_DIR/corra.desktop"
+cat > "$APPS_DIR/corra-desktop.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Corra
@@ -228,17 +191,14 @@ Categories=Development;Utility;
 MimeType=x-scheme-handler/corra;
 StartupWMClass=corra-desktop
 EOF
-  if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
-  fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 fi
 
 printf '\n%sInstalled Corra Desktop %s%s\n' "$GREEN$BOLD" "$VERSION" "$RESET"
 printf '  %sApp%s      %s\n' "$DIM" "$RESET" "$INSTALL_DIR"
 printf '  %sCommand%s  %s\n' "$DIM" "$RESET" "$BIN_DIR/corra-desktop"
-if [[ "$RUNNER_INSTALLED" -eq 1 ]]; then
-  printf '  %sRunner%s   %s\n' "$DIM" "$RESET" "$BIN_DIR/corra-runner"
-fi
+printf '  %sRunner%s   %s\n' "$DIM" "$RESET" "$BIN_DIR/corra-runner"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) printf '\nAdd %s to your PATH, then run: %scorra-desktop%s\n' "$BIN_DIR" "$BOLD" "$RESET" ;;

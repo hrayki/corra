@@ -224,7 +224,7 @@ export class DesktopUpdater extends EventEmitter {
     this.installDir = opts.installDir ?? defaultInstallDir();
     this.releasesUrl = (
       opts.releasesUrl ??
-      process.env.CORRA_RELEASES_URL ??
+      process.env.CORRA_RELEASES ??
       DEFAULT_RELEASES_URL
     ).replace(/\/+$/, "");
     this.repoUrl = (opts.repoUrl ?? DEFAULT_REPO_URL).replace(/\/+$/, "");

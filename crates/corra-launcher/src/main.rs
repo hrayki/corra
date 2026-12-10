@@ -855,68 +855,8 @@ impl Launcher {
     }
 }
 
-fn run_cli(args: &[String]) -> Result<bool> {
-    let Some(sub) = args.get(1).map(String::as_str) else {
-        return Ok(false);
-    };
-    match sub {
-        "release-keygen" => {
-            let keys = corra_sign::generate()?;
-            println!("CORRA_RELEASE_KEY_MLDSA87={}", keys.mldsa87_pkcs8_b64);
-            println!("CORRA_RELEASE_KEY_P384={}", keys.p384_pkcs8_b64);
-            println!("CORRA_RELEASE_PUBKEY='{}'", keys.public_json);
-            Ok(true)
-        }
-        "release-sign" => {
-            let path = args.get(2).map(PathBuf::from).ok_or_else(|| {
-                anyhow::anyhow!("usage: corra-launcher release-sign <SHA256SUMS>")
-            })?;
-            let pq = env("CORRA_RELEASE_KEY_MLDSA87")
-                .ok_or_else(|| anyhow::anyhow!("CORRA_RELEASE_KEY_MLDSA87 is not set"))?;
-            let ec = env("CORRA_RELEASE_KEY_P384")
-                .ok_or_else(|| anyhow::anyhow!("CORRA_RELEASE_KEY_P384 is not set"))?;
-            let sums =
-                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            let sig = corra_sign::sign(&sums, &pq, &ec)?;
-            let sig_path = PathBuf::from(format!("{}.sig", path.display()));
-            std::fs::write(&sig_path, &sig)
-                .with_context(|| format!("writing {}", sig_path.display()))?;
-            Ok(true)
-        }
-        "release-verify" => {
-            let path = args.get(2).map(PathBuf::from).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "usage: corra-launcher release-verify <SHA256SUMS> [SHA256SUMS.sig]"
-                )
-            })?;
-            let sig_path = args
-                .get(3)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(format!("{}.sig", path.display())));
-            let policy = Policy::from_env()?.latched(true);
-            let sums =
-                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            let sig = std::fs::read(&sig_path)
-                .with_context(|| format!("reading {}", sig_path.display()))?;
-            policy.verify(&sums, Some(&sig), &[])?;
-            println!("ok");
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
 fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let args: Vec<String> = std::env::args().collect();
-    match run_cli(&args) {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            std::process::exit(1);
-        }
-    }
     let sigs = block_signals();
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
     let policy = match Policy::from_env() {

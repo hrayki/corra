@@ -85,13 +85,12 @@ jobs:
           cache-dependency-path: helpers/modal/go.sum
       - run: scripts/check modal
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        working-directory: helpers/modal
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o corra-modal .
+        run: scripts/release build dist modal
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: corra-modal
-          path: helpers/modal/corra-modal
+          path: dist/corra-modal
           retention-days: 1
 
   desktop:
@@ -143,14 +142,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: release-hub
-      - run: |
-          CORRA_VERSION=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S HEAD)-$(git rev-parse --short=7 HEAD)
-          export CORRA_VERSION
-          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p corra-hub
+      - run: scripts/release build dist hub
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: corra-hub
-          path: target/x86_64-unknown-linux-musl/release/corra-hub
+          path: dist/corra-hub
           retention-days: 1
 
   build-runner:
@@ -179,16 +175,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: release-runner
-      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p corra-runner -p corra-launcher
+      - run: scripts/release build dist runner signer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: corra-runner
-          path: target/x86_64-unknown-linux-musl/release/corra-runner
+          path: dist/corra-runner
           retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: corra-launcher
-          path: target/x86_64-unknown-linux-musl/release/corra-launcher
+          name: corra-sign
+          path: dist/corra-sign
           retention-days: 1
 
   build-desktop:
@@ -213,7 +209,7 @@ jobs:
         with:
           path: ~/.cache/electron
           key: electron-linux-x64-${{ hashFiles('desktop/pnpm-lock.yaml') }}
-      - run: scripts/release-desktop dist
+      - run: scripts/release build dist desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: corra-desktop
@@ -254,7 +250,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: corra-launcher
+          name: corra-sign
           path: signer
       - name: Sign and publish the release
         env:
@@ -264,15 +260,13 @@ jobs:
         run: |
           set -euo pipefail
           export LC_ALL=C
-          chmod +x dist/corra-hub dist/corra-runner dist/corra-modal dist/install-desktop.sh signer/corra-launcher
-          v=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S HEAD)-$(git rev-parse --short=7 HEAD)
-          printf '%s\n' "$v" > dist/VERSION
-          (cd dist && sha256sum corra-hub corra-runner corra-modal corra-desktop-linux-x64.tar.gz install-desktop.sh VERSION > SHA256SUMS)
+          chmod +x dist/corra-hub dist/corra-runner dist/corra-modal dist/install-desktop.sh signer/corra-sign
           if [[ -z "${CORRA_RELEASE_KEY_MLDSA87:-}" || -z "${CORRA_RELEASE_KEY_P384:-}" ]]; then
             echo "set both CORRA_RELEASE_KEY_MLDSA87 and CORRA_RELEASE_KEY_P384 to sign a release" >&2
             exit 1
           fi
-          signer/corra-launcher release-sign dist/SHA256SUMS
+          scripts/release seal dist signer/corra-sign
+          v=$(scripts/release version)
           latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
           newest=--latest
           if [[ -n "$latest" && ! "$v" > "$latest" ]]; then newest=--latest=false; fi

@@ -778,6 +778,8 @@ async function serveRelease(release: FakeRelease) {
       req.url.endsWith(".tar.gz")
     ) {
       body = release.tar;
+    } else if (req.url === `${base}corra-runner`) {
+      body = RUNNER;
     }
     if (!body) {
       res.writeHead(404);
@@ -795,6 +797,8 @@ async function serveRelease(release: FakeRelease) {
   };
 }
 
+const RUNNER = Buffer.from("#!/bin/sh\necho corra-runner\n");
+
 function makeReleaseFixture(dir: string) {
   const installDir = path.join(dir, "desktop");
   const payloadDir = path.join(dir, "payload");
@@ -811,7 +815,7 @@ function makeReleaseFixture(dir: string) {
   const tar = fs.readFileSync(tarPath);
   const sumsFor = (asset: string, versionLine: string | null) =>
     Buffer.from(
-      `${sha256(tar)}  ${asset}\n` +
+      `${sha256(tar)}  ${asset}\n${sha256(RUNNER)}  corra-runner\n` +
         (versionLine === null
           ? ""
           : `${sha256(`${versionLine}\n`)}  VERSION\n`),
@@ -954,7 +958,7 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
           XDG_DATA_HOME: path.join(dir, "data"),
           CORRA_DESKTOP_DIR: installDir,
           CORRA_BIN_DIR: path.join(dir, "bin"),
-          CORRA_RELEASES_URL: server.url,
+          CORRA_RELEASES: server.url,
           NO_COLOR: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -995,6 +999,10 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
     assert.equal(
       fs.readFileSync(path.join(installDir, "VERSION"), "utf8"),
       `${nextVersion}\n`,
+    );
+    assert.deepEqual(
+      fs.readFileSync(path.join(dir, "bin", "corra-runner")),
+      RUNNER,
     );
   } finally {
     await server.close();

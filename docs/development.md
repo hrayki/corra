@@ -6,8 +6,7 @@ per clone with `git config core.hooksPath .githooks`: pre-commit checks formatti
 staged, without changing files, and pre-push runs `scripts/check`.
 
     scripts/build                                       # everything, as static binaries
-    scripts/release DIR                                 # a release's files, as CI publishes them
-    scripts/release-desktop DIR                         # desktop archive and installer, added to DIR
+    scripts/release all DIR [desktop]                   # a release's files, built and sealed as CI does it
     cargo run -p corra-hub -- serve                     # a hub on 127.0.0.1:7810
     cd web && pnpm dev                                  # the app on :7820, against the hub at CORRA_HUB
     cargo test --workspace                              # the tests
