@@ -62,7 +62,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
     assert_eq!(
         normal,
         "Corra runtime for this thread:\n\
-         - Project: web. It is not a manager project: this machine reaches only this project's repos and threads, and holds none of the hub's own keys.\n\
+         - Project: web. It is not a manager project: this machine reaches only this project's repos and holds none of the hub's keys, and its threads can read but not control a manager project's threads.\n\
          - Pushing to the default branch or a tag, and merging pull requests (allow_main is off): each waits for the user's yes in this thread; other branches push without asking.\n\
          - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );

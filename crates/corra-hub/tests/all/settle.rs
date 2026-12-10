@@ -201,7 +201,7 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
 }
 
 #[tokio::test]
-async fn only_a_manager_settles_threads_in_other_projects() {
+async fn a_thread_settles_threads_in_other_projects_but_not_a_managers() {
     let (_dir, hub, _cloud) = test_hub().await;
     let alpha = project(&hub, "alpha", false).await;
     let beta = project(&hub, "beta", false).await;
@@ -213,25 +213,26 @@ async fn only_a_manager_settles_threads_in_other_projects() {
     let foreign = thread(&hub, beta.id, m_beta, "foreign").await;
     let watcher = thread(&hub, beta.id, m_beta, "watcher").await;
     let manager = thread(&hub, boss.id, m_boss, "manager").await;
+    let helper = thread(&hub, boss.id, m_boss, "helper").await;
     hub.set_follower(foreign.id, Some(watcher.id)).await;
 
-    let refused = settle(&hub, m_alpha, outsider.id, foreign.id, None).await;
-    assert!(refused.is_err());
-    assert!(settled_at(&hub, foreign.id).await.is_none());
-
-    let defs = corra_hub::tools::defs_for(&hub, &boss).await;
-    assert_eq!(
-        defs.iter().filter(|d| d.action == "threads.settle").count(),
-        1
-    );
-
-    let done = settle(&hub, m_boss, manager.id, foreign.id, None)
+    let done = settle(&hub, m_alpha, outsider.id, foreign.id, None)
         .await
         .unwrap();
     assert_eq!(done["settled"], true);
     assert!(settled_at(&hub, foreign.id).await.is_some());
     assert_eq!(hub.follower(foreign.id).await, Some(watcher.id));
 
+    let refused = settle(&hub, m_alpha, outsider.id, helper.id, None)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("manager"), "{refused}");
+    assert!(settled_at(&hub, helper.id).await.is_none());
+
+    settle(&hub, m_boss, manager.id, helper.id, None)
+        .await
+        .unwrap();
+    assert!(settled_at(&hub, helper.id).await.is_some());
     settle(&hub, m_boss, manager.id, foreign.id, Some(false))
         .await
         .unwrap();

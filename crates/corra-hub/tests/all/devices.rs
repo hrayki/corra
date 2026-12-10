@@ -447,9 +447,11 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
     )
     .await
     .unwrap();
-    corra_hub::manage::run(
+    corra_hub::tools::call(
         &hub,
-        &mine,
+        new_id(),
+        mine.id,
+        "turn",
         "threads.send",
         json!({ "thread": other.id.to_string(), "message": "from an agent" }),
     )

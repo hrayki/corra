@@ -518,8 +518,7 @@ async fn spawn_one(
 }
 
 async fn read(hub: &HubRef, project: &Project, w: &Worker, last: usize) -> Result<Value> {
-    let mut v =
-        crate::manage::read_thread(hub, &w.thread.to_string(), last, Some(project.id)).await?;
+    let mut v = crate::manage::read_thread(hub, &w.thread.to_string(), last, project).await?;
     v["role"] = json!(w.info.role);
     v["workspace"] = json!(w.info.workspace);
     v["branch"] = json!(w.info.branch);

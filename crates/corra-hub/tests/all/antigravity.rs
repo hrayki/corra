@@ -55,17 +55,21 @@ async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key
     let claude = thread(&hub, AgentKind::Claude).await;
     let agy = thread(&hub, AgentKind::Antigravity).await;
 
-    corra_hub::manage::run(
+    corra_hub::tools::call(
         &hub,
-        &claude,
+        new_id(),
+        claude.id,
+        "turn",
         "threads.send",
         json!({ "thread": agy.id.to_string(), "message": "do this" }),
     )
     .await
     .unwrap();
-    let followed = corra_hub::manage::run(
+    let followed = corra_hub::tools::call(
         &hub,
-        &agy,
+        new_id(),
+        agy.id,
+        "turn",
         "threads.follow",
         json!({ "thread": claude.id.to_string() }),
     )
@@ -74,9 +78,11 @@ async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key
     assert_eq!(followed["following"], claude.title.as_str());
     assert_eq!(hub.follower(claude.id).await, Some(agy.id));
 
-    let started = corra_hub::manage::run(
+    let started = corra_hub::tools::call(
         &hub,
-        &agy,
+        new_id(),
+        agy.id,
+        "turn",
         "threads.start",
         json!({ "project": "p-antigravity", "prompt": "go" }),
     )
@@ -106,9 +112,11 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         .unwrap();
     let claude = thread(&hub, AgentKind::Claude).await;
 
-    let res = corra_hub::manage::run(
+    let res = corra_hub::tools::call(
         &hub,
-        &agy,
+        new_id(),
+        agy.id,
+        "turn",
         "threads.start",
         json!({ "project": "p-claude", "agent": "claude", "model": "opus", "prompt": "do the work" }),
     )
@@ -128,9 +136,11 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     );
     assert_eq!(hub.follower(spawned_id).await, Some(agy.id));
 
-    let res2 = corra_hub::manage::run(
+    let res2 = corra_hub::tools::call(
         &hub,
-        &agy,
+        new_id(),
+        agy.id,
+        "turn",
         "threads.start",
         json!({ "project": "p-claude", "agent": "claude", "prompt": "default model" }),
     )
@@ -140,9 +150,11 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     let spawned2 = hub.db().thread(spawned2_id).await.unwrap().unwrap();
     assert_eq!(spawned2.settings.model, None);
 
-    let ok = corra_hub::manage::run(
+    let ok = corra_hub::tools::call(
         &hub,
-        &claude,
+        new_id(),
+        claude.id,
+        "turn",
         "threads.start",
         json!({ "project": "p-antigravity", "agent": "antigravity", "prompt": "hi" }),
     )

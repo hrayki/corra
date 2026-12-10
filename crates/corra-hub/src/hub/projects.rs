@@ -615,6 +615,30 @@ impl Hub {
 }
 
 impl Hub {
+    pub async fn machine_projects(&self, machine: MachineId) -> Result<Vec<Project>> {
+        let own = self.db.machine(machine).await?.and_then(|m| m.project);
+        Ok(self
+            .db
+            .projects()
+            .await?
+            .into_iter()
+            .filter(|p| p.default_machine == Some(machine) || own == Some(p.id))
+            .collect())
+    }
+
+    pub async fn project_machine(&self, p: &Project) -> Result<Option<MachineId>> {
+        if p.default_machine.is_some() {
+            return Ok(p.default_machine);
+        }
+        Ok(self
+            .db
+            .machines()
+            .await?
+            .into_iter()
+            .find(|m| m.project == Some(p.id) && !m.ephemeral)
+            .map(|m| m.id))
+    }
+
     pub async fn machine_setup(&self, p: &Project) -> MachineSetup {
         let hub = self;
         MachineSetup {

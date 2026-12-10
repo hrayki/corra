@@ -51,23 +51,32 @@ fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> Too
 
 const REPO: &str = "Repository as owner/name or just name. Optional when the project has one repo.";
 
-fn all_defs() -> Vec<ToolDef> {
+fn all_defs(manager: bool) -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
     let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
     let worker = json!({ "type": "string", "description": "The worker's role, or its thread id." });
+    let (any, other) = if manager {
+        ("in any project", "any other")
+    } else {
+        (
+            "in any project but a manager one",
+            "any other but a manager one",
+        )
+    };
     vec![
         tool(
             "threads.list",
-            "List this project's threads: id, title, agent, status, and model settings.",
+            "List corra's threads in every project: id, title, agent, project, machine, status, and the model, effort and permission mode each runs with.",
             json!({
+                "project": { "type": "string", "description": "Only this project's threads." },
                 "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] }
             }),
             &[],
         ),
         tool(
             "threads.read",
-            "Read the end of a thread in this project: its settings, what was asked, what the agent answered, and which tools it ran.",
+            "Read the end of a thread in any project: its model, effort and permission mode, what the user asked, what the agent answered and which tools it ran.",
             json!({
                 "thread": thread,
                 "last": { "type": "integer", "description": "How many turns to read. Defaults to 3." }
@@ -76,21 +85,27 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "threads.start",
-            "Start a new thread in this project with its own agent working on a prompt. Returns the new thread's id. You follow the new thread unless follow is false.",
+            &format!(
+                "Start a new thread with its own agent working on a prompt, in this project or {other}. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false."
+            ),
             json!({
+                "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
                 "prompt": { "type": "string", "description": "The task for the new agent." },
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
+                "on": { "type": "string", "description": "A machine's name. Leave out for this machine in this project, or the project's usual machine in another." },
                 "model": { "type": "string", "description": "Optional model id." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
                 "follow": { "type": "boolean", "description": "False to start it without following it." },
-                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with this project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
+                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with its project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
                 "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine (1 to 24, default 4). Ignored unless fresh is true." }
             }),
             &["prompt"],
         ),
         tool(
             "threads.send",
-            "Send a message to a thread in this project. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends.",
+            &format!(
+                "Send a message to a thread's agent {any}. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends."
+            ),
             json!({
                 "thread": thread,
                 "message": { "type": "string" },
@@ -100,13 +115,15 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "threads.stop",
-            "Stop a thread's agent mid-turn in this project.",
+            &format!("Stop a thread's agent mid-turn, {any}."),
             json!({ "thread": thread }),
             &["thread"],
         ),
         tool(
             "threads.follow",
-            "Follow a thread in this project, or stop following it. While you follow a thread you get a message when it finishes a turn, stops with an error or waits on the user.",
+            &format!(
+                "Follow a thread {any}, or stop following it. While you follow a thread you get a message when it finishes a turn, stops with an error or waits on the user. A thread has one follower, so following it takes it over from any other."
+            ),
             json!({
                 "thread": thread,
                 "follow": { "type": "boolean", "description": "False to stop following. Defaults to true." }
@@ -115,7 +132,9 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "threads.settle",
-            "Settle a thread in this project, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one.",
+            &format!(
+                "Settle a thread {any}, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one."
+            ),
             json!({
                 "thread": thread,
                 "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." }
@@ -348,11 +367,9 @@ fn all_defs() -> Vec<ToolDef> {
 }
 
 pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
-    let mut defs: Vec<ToolDef> = all_defs();
+    let mut defs: Vec<ToolDef> = all_defs(project.trusted);
     if project.trusted {
-        let manage = crate::manage::defs(hub).await;
-        defs.retain(|d| !manage.iter().any(|m| m.action == d.action));
-        defs.extend(manage);
+        defs.extend(crate::manage::defs(hub).await);
     }
     defs
 }
@@ -398,7 +415,10 @@ pub async fn call_routed(
         .await?
         .ok_or_else(|| anyhow!("no such project"))?;
     if crate::manage::is_manage(action) && p.trusted {
-        return crate::manage::run(hub, &t, action, input).await;
+        return crate::manage::run(hub, &p, action, input).await;
+    }
+    if action.starts_with("threads.") {
+        return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;
     }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call(exa_tool, input).await;
@@ -602,106 +622,6 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             .ok_or_else(|| anyhow!("{key} is required"))
     };
     match action {
-        "threads.list" => {
-            let want_status = input["status"].as_str();
-            let shown: Vec<Thread> = hub
-                .db()
-                .threads()
-                .await?
-                .into_iter()
-                .filter(|x| x.project == p.id && x.hidden_at.is_none())
-                .filter(|x| want_status.is_none_or(|s| x.status.as_str() == s))
-                .collect();
-            let mut list: Vec<Value> = Vec::with_capacity(shown.len());
-            for x in shown {
-                let following = hub.follower(x.id).await == Some(t.id);
-                list.push(json!({
-                    "id": x.id,
-                    "title": x.title,
-                    "agent": x.agent,
-                    "status": x.status,
-                    "model": x.settings.model,
-                    "effort": x.settings.effort,
-                    "permission_mode": x.settings.permission_mode,
-                    "updated_at": x.updated_at,
-                    "this_thread": x.id == t.id,
-                    "following": following,
-                }));
-            }
-            Ok(json!(list))
-        }
-        "threads.read" => {
-            let last = input["last"].as_u64().unwrap_or(3) as usize;
-            crate::manage::read_thread(hub, &req_str("thread")?, last, Some(p.id)).await
-        }
-        "threads.start" => {
-            let target_agent = crate::manage::agent_named(input["agent"].as_str(), t.agent)?;
-            let prompt = req_str("prompt")?;
-            let follow = input["follow"].as_bool().unwrap_or(true);
-            let fresh = input["fresh"].as_bool().unwrap_or(false);
-            let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
-            let mut settings = child_settings(t, target_agent);
-            if let Some(m) = input["model"].as_str() {
-                settings.model = Some(m.to_string());
-            }
-            if let Some(e) = input["effort"].as_str() {
-                settings.effort = Some(e.to_string());
-            }
-            let n = hub
-                .create_thread_with_options(
-                    p.id,
-                    target_agent,
-                    if fresh { None } else { t.machine },
-                    settings,
-                    vec![InputPart::Text { text: prompt }],
-                    fresh,
-                    max_hours,
-                )
-                .await?;
-            hub.mark_started_by(n.id, t.id).await;
-            if follow {
-                hub.set_follower(n.id, Some(t.id)).await;
-            }
-            Ok(json!({
-                "thread": n.id,
-                "title": n.title,
-                "agent": target_agent,
-                "following": follow,
-                "fresh": fresh,
-            }))
-        }
-        "threads.send" => {
-            crate::manage::send_thread(
-                hub,
-                t,
-                &req_str("thread")?,
-                req_str("message")?,
-                input["queue"].as_bool().unwrap_or(false),
-                Some(p.id),
-            )
-            .await
-        }
-        "threads.stop" => crate::manage::stop_thread(hub, t, &req_str("thread")?, Some(p.id)).await,
-        "threads.follow" => {
-            crate::manage::follow_thread(
-                hub,
-                t,
-                &req_str("thread")?,
-                input["follow"].as_bool().unwrap_or(true),
-                Some(p.id),
-            )
-            .await
-        }
-        "threads.settle" => {
-            crate::manage::settle_thread(
-                hub,
-                t,
-                &req_str("thread")?,
-                input["settled"].as_bool().unwrap_or(true),
-                Some(p.id),
-            )
-            .await
-        }
         "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input).await,
         "reminders.list" => Ok(serde_json::to_value(
             crate::reminders::list(hub, t.id).await?,

@@ -217,19 +217,7 @@ async fn handle(
         return Ok(denied("unsupported git service"));
     }
 
-    let projects = s.hub.db().projects().await?;
-    let machine_project = s
-        .hub
-        .db()
-        .machine(m.id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|x| x.project);
-    let machine_projects: Vec<_> = projects
-        .iter()
-        .filter(|p| p.default_machine == Some(m.id) || machine_project == Some(p.id))
-        .collect();
+    let machine_projects = s.hub.machine_projects(m.id).await?;
     let trusted = machine_projects.iter().any(|p| p.trusted);
     let allowed = trusted
         || machine_projects.iter().any(|p| {

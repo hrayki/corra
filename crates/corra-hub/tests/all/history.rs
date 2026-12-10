@@ -137,9 +137,11 @@ async fn reading_a_thread_gives_its_last_turns_and_a_push_finds_the_newest() {
     let hub = hub(dir.path()).await;
     let t = long_thread(&hub).await;
 
-    let read = corra_hub::manage::run(
+    let read = corra_hub::tools::call(
         &hub,
-        &t,
+        new_id(),
+        t.id,
+        "turn",
         "threads.read",
         json!({ "thread": t.id.to_string(), "last": 2 }),
     )
@@ -164,9 +166,11 @@ async fn a_thread_an_agent_starts_knows_which_thread_started_it() {
     let hub = hub(dir.path()).await;
     let parent = long_thread(&hub).await;
     let project = hub.db().project(parent.project).await.unwrap().unwrap();
-    let started = corra_hub::manage::run(
+    let started = corra_hub::tools::call(
         &hub,
-        &parent,
+        new_id(),
+        parent.id,
+        "turn",
         "threads.start",
         json!({ "project": project.name, "prompt": "check the logs", "follow": false }),
     )

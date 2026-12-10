@@ -172,13 +172,12 @@ and runners reject P-256 CA certificate chains.
 
 Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests with their reviews and inline review
 comments, checks, re-running a workflow run, issues, merging, and creating a repo, which joins the thread's project at
-once so its machine can push to it),
-`secret.request`, thread tools scoped to their project, one-shot reminders (`reminders.set`, `reminders.list`,
-`reminders.cancel`), and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight
-to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything else an agent does is
-governed by the harness's own permission mode, picked per thread; corra adds no approvals of its own. A thread's keys,
-env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to pick up
-changes.
+once so its machine can push to it), `secret.request`, the thread tools, one-shot reminders (`reminders.set`,
+`reminders.list`, `reminders.cancel`), and Exa web search tools when `exa.api_key` is saved in Settings. A requested
+secret goes straight to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything
+else an agent does is governed by the harness's own permission mode, picked per thread; corra adds no approvals of its
+own. A thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same
+session to pick up changes.
 
 A manager project is trusted with everything but the hub's keys: its threads get the tools that manage corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
@@ -334,7 +333,12 @@ follower gets a short message. Cross-project follow notes carry status only, wit
 `threads.start` is followed by the one that started it. Each thread has one follower, and following can't go in a
 circle. A turn that ends with subagents still running is reported once they finish, even across a hub restart.
 `threads.settle` settles a thread or reopens it, like Settle in the app: settling deletes its fresh machine, and the
-caller stops following it. A thread can settle threads in its own project; a manager thread can settle any.
+caller stops following it.
+
+The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
+settle threads in any project but a manager one. Only a manager project's threads control a manager project's threads,
+start threads in it, or start a thread on a machine that runs one other than their own. A new thread in the caller's
+project starts on the caller's machine, and one in another project on that project's machine.
 
 A thread can coordinate a swarm with the `swarm.*` tools: it starts workers, each with a role, a prompt and any agent,
 model and effort, and they nest under it in the sidebar. By default a worker gets a git worktree of each repo in the

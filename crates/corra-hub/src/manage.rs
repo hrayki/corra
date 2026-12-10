@@ -95,61 +95,6 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     };
     let all = vec![
         tool(
-            "threads.list",
-            "List corra threads on every machine: id, title, project, machine, status, and the model, effort and permission mode each runs with.",
-            json!({
-                "project": { "type": "string", "description": "Only this project's threads." },
-                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] }
-            }),
-            &[],
-        ),
-        tool(
-            "threads.read",
-            "Read the end of a thread: its model, effort and permission mode, what the user asked, what the agent answered and which tools it ran.",
-            json!({ "thread": thread, "last": { "type": "integer", "description": "How many turns to read. Defaults to 3." } }),
-            &["thread"],
-        ),
-        tool(
-            "threads.start",
-            "Start a new thread with its own agent working on a prompt. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false.",
-            json!({
-                "project": { "type": "string", "description": "The project's name." },
-                "prompt": { "type": "string", "description": "The task for the new agent." },
-                "agent": { "type": "string", "enum": agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
-                "on": { "type": "string", "description": "A machine's name. Leave out for the project's usual machine." },
-                "model": { "type": "string", "description": "Optional model id." },
-                "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                "follow": { "type": "boolean", "description": "False to start it without following it." },
-                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with this project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
-                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine (1 to 24, default 4). Ignored unless fresh is true." }
-            }),
-            &["project", "prompt"],
-        ),
-        tool(
-            "threads.send",
-            "Send a message to a thread's agent. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends.",
-            json!({ "thread": thread, "message": { "type": "string" }, "queue": { "type": "boolean", "description": "True to hold the message until the agent's turn ends." } }),
-            &["thread", "message"],
-        ),
-        tool(
-            "threads.stop",
-            "Stop a thread's agent mid-turn.",
-            json!({ "thread": thread }),
-            &["thread"],
-        ),
-        tool(
-            "threads.follow",
-            "Follow a thread, or stop following it. While you follow a thread you get a message when it finishes a turn, stops with an error or waits on the user. A thread has one follower, so following it takes it over from any other.",
-            json!({ "thread": thread, "follow": { "type": "boolean", "description": "False to stop following. Defaults to true." } }),
-            &["thread"],
-        ),
-        tool(
-            "threads.settle",
-            "Settle a thread, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one.",
-            json!({ "thread": thread, "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." } }),
-            &["thread"],
-        ),
-        tool(
             "threads.move",
             "Move an idle thread to another machine, with its conversation and uncommitted work.",
             json!({ "thread": thread, "to": { "type": "string", "description": "A machine's name. Leave out for the project's own remote machine." } }),
@@ -286,13 +231,6 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
 }
 
 const MANAGE_ACTIONS: &[&str] = &[
-    "threads.list",
-    "threads.read",
-    "threads.start",
-    "threads.send",
-    "threads.stop",
-    "threads.follow",
-    "threads.settle",
     "threads.move",
     "projects.list",
     "projects.create",
@@ -314,21 +252,34 @@ pub fn is_manage(action: &str) -> bool {
     MANAGE_ACTIONS.contains(&action)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Read,
+    Control,
+}
+
 pub async fn find_thread_scoped(
     hub: &HubRef,
     key: &str,
-    project: Option<ProjectId>,
+    from: &Project,
+    reach: Reach,
 ) -> Result<Thread> {
-    let threads: Vec<Thread> = hub
-        .db()
-        .threads()
-        .await?
-        .into_iter()
-        .filter(|t| project.is_none_or(|p| t.project == p))
-        .collect();
-    crate::follow::pick(&threads, key)
+    let threads = hub.db().threads().await?;
+    let t = crate::follow::pick(&threads, key)
         .cloned()
-        .map_err(|e| anyhow!(e))
+        .map_err(|e| anyhow!(e))?;
+    let manager = hub
+        .db()
+        .project(t.project)
+        .await?
+        .is_some_and(|p| p.trusted);
+    if reach == Reach::Control && !from.trusted && manager {
+        bail!(
+            "{} is a manager project's thread, which only manager threads can control",
+            t.title
+        );
+    }
+    Ok(t)
 }
 
 fn shared_agents(hub: &HubRef) -> Value {
@@ -349,10 +300,6 @@ fn shared_agents(hub: &HubRef) -> Value {
             "telemetry": h.shared.telemetry,
         })).collect::<Vec<_>>(),
     })
-}
-
-async fn find_thread(hub: &HubRef, key: &str) -> Result<Thread> {
-    find_thread_scoped(hub, key, None).await
 }
 
 async fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
@@ -462,13 +409,8 @@ fn digest(events: &[StoredEvent], last: usize) -> Value {
     json!(turns.into_iter().skip(skip).collect::<Vec<_>>())
 }
 
-pub async fn read_thread(
-    hub: &HubRef,
-    key: &str,
-    last: usize,
-    project: Option<ProjectId>,
-) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project).await?;
+pub async fn read_thread(hub: &HubRef, key: &str, last: usize, from: &Project) -> Result<Value> {
+    let t = find_thread_scoped(hub, key, from, Reach::Read).await?;
     let last = last.max(1);
     let from = hub
         .db()
@@ -489,14 +431,14 @@ pub async fn read_thread(
     }))
 }
 
-pub async fn follow_thread(
+async fn follow_thread(
     hub: &HubRef,
     caller: &Thread,
+    from: &Project,
     key: &str,
     follow: bool,
-    project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -511,14 +453,14 @@ pub async fn follow_thread(
     }
 }
 
-pub async fn settle_thread(
+async fn settle_thread(
     hub: &HubRef,
     caller: &Thread,
+    from: &Project,
     key: &str,
     settled: bool,
-    project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -539,15 +481,15 @@ pub async fn settle_thread(
     Ok(json!({ "thread": t.id, "title": t.title, "settled": settled }))
 }
 
-pub async fn send_thread(
+async fn send_thread(
     hub: &HubRef,
     caller: &Thread,
+    from: &Project,
     key: &str,
     message: String,
     queue: bool,
-    project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -556,13 +498,8 @@ pub async fn send_thread(
     Ok(json!({ "sent_to": t.title }))
 }
 
-pub async fn stop_thread(
-    hub: &HubRef,
-    caller: &Thread,
-    key: &str,
-    project: Option<ProjectId>,
-) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project).await?;
+async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {
+    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
     let quiet = hub.follower(t.id).await == Some(caller.id)
         && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
     if quiet {
@@ -586,47 +523,41 @@ pub async fn stop_thread(
     }
 }
 
-pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> Result<Value> {
+pub async fn run_thread_tool(
+    hub: &HubRef,
+    caller: &Thread,
+    from: &Project,
+    action: &str,
+    input: &Value,
+) -> Result<Value> {
+    let key = || text(input, "thread");
     match action {
-        "threads.list" => list_threads(hub, caller, &input).await,
+        "threads.list" => list_threads(hub, caller, input).await,
         "threads.read" => {
             let last = input["last"].as_u64().unwrap_or(3) as usize;
-            read_thread(hub, &text(&input, "thread")?, last, None).await
+            read_thread(hub, &key()?, last, from).await
         }
-        "threads.start" => start_thread(hub, caller, &input).await,
-        "threads.follow" => {
-            follow_thread(
-                hub,
-                caller,
-                &text(&input, "thread")?,
-                input["follow"].as_bool().unwrap_or(true),
-                None,
-            )
-            .await
-        }
+        "threads.start" => start_thread(hub, caller, from, input).await,
         "threads.send" => {
-            send_thread(
-                hub,
-                caller,
-                &text(&input, "thread")?,
-                text(&input, "message")?,
-                input["queue"].as_bool().unwrap_or(false),
-                None,
-            )
-            .await
+            let queue = input["queue"].as_bool().unwrap_or(false);
+            send_thread(hub, caller, from, &key()?, text(input, "message")?, queue).await
         }
-        "threads.stop" => stop_thread(hub, caller, &text(&input, "thread")?, None).await,
+        "threads.stop" => stop_thread(hub, caller, from, &key()?).await,
+        "threads.follow" => {
+            let follow = input["follow"].as_bool().unwrap_or(true);
+            follow_thread(hub, caller, from, &key()?, follow).await
+        }
         "threads.settle" => {
-            settle_thread(
-                hub,
-                caller,
-                &text(&input, "thread")?,
-                input["settled"].as_bool().unwrap_or(true),
-                None,
-            )
-            .await
+            let settled = input["settled"].as_bool().unwrap_or(true);
+            settle_thread(hub, caller, from, &key()?, settled).await
         }
-        "threads.move" => move_thread(hub, &input).await,
+        _ => bail!("unknown tool {action}"),
+    }
+}
+
+pub async fn run(hub: &HubRef, from: &Project, action: &str, input: Value) -> Result<Value> {
+    match action {
+        "threads.move" => move_thread(hub, from, &input).await,
         "projects.list" => list_projects(hub).await,
         "projects.create" => create_project(hub, &input).await,
         "projects.update" => {
@@ -740,13 +671,41 @@ async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Va
     Ok(json!(list))
 }
 
-async fn start_thread(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
+async fn start_thread(
+    hub: &HubRef,
+    caller: &Thread,
+    from: &Project,
+    input: &Value,
+) -> Result<Value> {
     let target_agent = agent_named(input["agent"].as_str(), caller.agent)?;
-    let p = find_project(hub, &text(input, "project")?).await?;
+    let p = match input["project"].as_str() {
+        Some(name) => find_project(hub, name).await?,
+        None => from.clone(),
+    };
+    if p.trusted && !from.trusted {
+        bail!(
+            "{} is a manager project, which only manager threads can start threads in",
+            p.name
+        );
+    }
     let machine = match input["on"].as_str() {
         Some(n) => Some(find_machine(hub, n).await?.id),
+        None if p.id == caller.project => caller.machine,
         None => None,
     };
+    let lands_on = match machine {
+        Some(m) => Some(m),
+        None => hub.project_machine(&p).await?,
+    };
+    if let Some(m) = lands_on
+        && !from.trusted
+        && Some(m) != caller.machine
+        && hub.machine_projects(m).await?.iter().any(|x| x.trusted)
+    {
+        bail!(
+            "that machine runs a manager project, so only manager threads can start threads on it"
+        );
+    }
     let base = crate::tools::child_settings(caller, target_agent);
     let settings = AgentSettings {
         model: input["model"].as_str().map(String::from).or(base.model),
@@ -783,8 +742,8 @@ async fn start_thread(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Va
     }))
 }
 
-async fn move_thread(hub: &HubRef, input: &Value) -> Result<Value> {
-    let t = find_thread(hub, &text(input, "thread")?).await?;
+async fn move_thread(hub: &HubRef, from: &Project, input: &Value) -> Result<Value> {
+    let t = find_thread_scoped(hub, &text(input, "thread")?, from, Reach::Control).await?;
     let machine = match input["to"].as_str() {
         Some(n) => Some(find_machine(hub, n).await?.id),
         None => None,

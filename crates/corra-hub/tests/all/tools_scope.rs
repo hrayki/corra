@@ -50,55 +50,39 @@ async fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title:
     t
 }
 
+async fn cloud_project(hub: &HubRef, name: &str, trusted: bool) -> (Project, MachineId) {
+    let p = hub
+        .create_project(NewProject {
+            name: name.into(),
+            provider: Some("modal".into()),
+            trusted,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: format!("m-{name}"),
+            provider: "modal".into(),
+            kind: Some("vm".into()),
+            status: MachineStatus::Connected,
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: format!("h-{name}"),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    (p, m.id)
+}
+
 #[tokio::test]
-async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_or_manager() {
+async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() {
     let (_dir, hub) = test_hub().await;
-    let alpha = hub
-        .create_project(NewProject {
-            name: "alpha".into(),
-            provider: Some("modal".into()),
-            trusted: false,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let beta = hub
-        .create_project(NewProject {
-            name: "beta".into(),
-            provider: Some("modal".into()),
-            trusted: false,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let m_alpha = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "m-alpha".into(),
-            provider: "modal".into(),
-            kind: Some("vm".into()),
-            status: MachineStatus::Connected,
-            project: Some(alpha.id),
-            size: "4x8".into(),
-            token_hash: "h1".into(),
-            provider_ref: None,
-        })
-        .await
-        .unwrap();
-    let m_beta = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "m-beta".into(),
-            provider: "modal".into(),
-            kind: Some("vm".into()),
-            status: MachineStatus::Connected,
-            project: Some(beta.id),
-            size: "4x8".into(),
-            token_hash: "h2".into(),
-            provider_ref: None,
-        })
-        .await
-        .unwrap();
+    let (alpha, m_alpha) = cloud_project(&hub, "alpha", false).await;
+    let (beta, m_beta) = cloud_project(&hub, "beta", false).await;
+    let (ops, m_ops) = cloud_project(&hub, "ops", true).await;
 
     let defs = corra_hub::tools::defs_for(&hub, &alpha).await;
     let actions: Vec<&str> = defs.iter().map(|d| d.action.as_str()).collect();
@@ -109,113 +93,98 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
         "threads.send",
         "threads.stop",
         "threads.follow",
+        "threads.settle",
     ] {
         assert!(actions.contains(&expected), "missing {expected}");
     }
-    for forbidden in [
-        "threads.move",
-        "projects.list",
-        "projects.create",
-        "machines.list",
-        "env.list",
-    ] {
+    for forbidden in ["threads.move", "projects.list", "machines.list", "env.list"] {
         assert!(!actions.contains(&forbidden), "unexpected {forbidden}");
     }
 
-    let caller = add_thread(&hub, alpha.id, m_alpha.id, "alpha caller").await;
-    let peer = add_thread(&hub, alpha.id, m_alpha.id, "alpha peer").await;
-    let foreign = add_thread(&hub, beta.id, m_beta.id, "beta secret").await;
-
-    hub.append(
-        peer.id,
-        None,
-        now_ms(),
-        Event::TurnStarted {
-            turn: "t1".into(),
-            input: vec![InputPart::Text {
-                text: "peer prompt".into(),
-            }],
-            settings: AgentSettings::default(),
-            cause: None,
-        },
-    )
-    .await
-    .unwrap();
-    hub.append(
-        foreign.id,
-        None,
-        now_ms(),
-        Event::TurnStarted {
-            turn: "t1".into(),
-            input: vec![InputPart::Text {
-                text: "foreign secret".into(),
-            }],
-            settings: AgentSettings::default(),
-            cause: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    let list = corra_hub::tools::call(&hub, m_alpha.id, caller.id, "t1", "threads.list", json!({}))
+    let caller = add_thread(&hub, alpha.id, m_alpha, "alpha caller").await;
+    let foreign = add_thread(&hub, beta.id, m_beta, "beta work").await;
+    let managed = add_thread(&hub, ops.id, m_ops, "ops work").await;
+    for (t, text) in [(&foreign, "beta prompt"), (&managed, "ops prompt")] {
+        hub.append(
+            t.id,
+            None,
+            now_ms(),
+            Event::TurnStarted {
+                turn: "t1".into(),
+                input: vec![InputPart::Text { text: text.into() }],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
         .await
         .unwrap();
-    let ids: Vec<&str> = list
+    }
+    let call = |action: &'static str, input: serde_json::Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, m_alpha, caller.id, "t1", action, input).await }
+    };
+
+    let list = call("threads.list", json!({})).await.unwrap();
+    let projects: Vec<&str> = list
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| v["id"].as_str().unwrap())
+        .map(|v| v["project"].as_str().unwrap())
         .collect();
-    assert!(ids.contains(&caller.id.to_string().as_str()));
-    assert!(ids.contains(&peer.id.to_string().as_str()));
-    assert!(!ids.contains(&foreign.id.to_string().as_str()));
+    for name in ["alpha", "beta", "ops"] {
+        assert!(projects.contains(&name), "{name} in {projects:?}");
+    }
+    for (t, asked) in [(&foreign, "beta prompt"), (&managed, "ops prompt")] {
+        let read = call("threads.read", json!({ "thread": t.id.to_string() }))
+            .await
+            .unwrap();
+        assert_eq!(read["turns"][0]["asked"], asked);
+    }
 
-    let read_peer = corra_hub::tools::call(
-        &hub,
-        m_alpha.id,
-        caller.id,
-        "t1",
-        "threads.read",
-        json!({ "thread": peer.id.to_string() }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(read_peer["turns"][0]["asked"], "peer prompt");
-
-    let followed = corra_hub::tools::call(
-        &hub,
-        m_alpha.id,
-        caller.id,
-        "t1",
+    let followed = call(
         "threads.follow",
-        json!({ "thread": peer.id.to_string(), "follow": true }),
+        json!({ "thread": foreign.id.to_string() }),
     )
     .await
     .unwrap();
-    assert_eq!(followed["following"], "alpha peer");
-    assert_eq!(hub.follower(peer.id).await, Some(caller.id));
+    assert_eq!(followed["following"], "beta work");
+    assert_eq!(hub.follower(foreign.id).await, Some(caller.id));
+    let started = call(
+        "threads.start",
+        json!({ "project": "beta", "prompt": "help" }),
+    )
+    .await
+    .unwrap();
+    let child: ThreadId = started["thread"].as_str().unwrap().parse().unwrap();
+    let child = hub.db().thread(child).await.unwrap().unwrap();
+    assert_eq!(child.project, beta.id);
 
+    let managed_id = managed.id.to_string();
     for (action, payload) in [
-        ("threads.read", json!({ "thread": foreign.id.to_string() })),
         (
             "threads.send",
-            json!({ "thread": foreign.id.to_string(), "message": "hi" }),
+            json!({ "thread": managed_id, "message": "hi" }),
         ),
-        ("threads.stop", json!({ "thread": foreign.id.to_string() })),
-        (
-            "threads.follow",
-            json!({ "thread": foreign.id.to_string(), "follow": true }),
-        ),
+        ("threads.stop", json!({ "thread": managed_id })),
+        ("threads.follow", json!({ "thread": managed_id })),
+        ("threads.settle", json!({ "thread": managed_id })),
+        ("threads.start", json!({ "project": "ops", "prompt": "hi" })),
+        ("threads.start", json!({ "on": "m-ops", "prompt": "hi" })),
         ("projects.list", json!({})),
         ("env.list", json!({})),
     ] {
-        assert!(
-            corra_hub::tools::call(&hub, m_alpha.id, caller.id, "t1", action, payload)
-                .await
-                .is_err(),
-            "{action} should be rejected for non-manager / foreign project"
-        );
+        let refused = call(action, payload).await;
+        assert!(refused.is_err(), "{action} was let through: {refused:?}");
     }
+    assert_eq!(hub.follower(managed.id).await, None);
+    assert!(
+        hub.db()
+            .threads()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.project != ops.id || t.id == managed.id)
+    );
 }
 
 #[test]
