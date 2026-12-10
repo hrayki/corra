@@ -8,13 +8,15 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
+use corra_proto::reply::{PushKey, Subscribed};
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::auth::AppState;
+use crate::calls::reply;
 use crate::hub::{HubRef, Outbound};
 
 pub async fn runner_ws(
@@ -398,15 +400,18 @@ async fn handle_app_call(
     call: AppCall,
 ) -> Result<Value> {
     Ok(match call {
-        AppCall::Ping => Value::Null,
+        AppCall::Ping => reply((), |r| r.ping)?,
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
-            Value::Null
+            reply((), |r| r.presence)?
         }
-        AppCall::PushKey => json!({
-            "key": crate::notify::public_key(hub)?,
-            "on": crate::notify::subscribed(hub, &client.session),
-        }),
+        AppCall::PushKey => reply(
+            PushKey {
+                key: crate::notify::public_key(hub)?,
+                on: crate::notify::subscribed(hub, &client.session),
+            },
+            |r| r.push_key,
+        )?,
         AppCall::PushSubscribe {
             endpoint,
             p256dh,
@@ -420,17 +425,20 @@ async fn handle_app_call(
                 &p256dh,
                 &auth,
             )?;
-            Value::Null
+            reply((), |r| r.push_subscribe)?
         }
         AppCall::PushUnsubscribe => {
             crate::notify::unsubscribe(hub, &client.session)?;
-            Value::Null
+            reply((), |r| r.push_unsubscribe)?
         }
         AppCall::PushTest => {
             crate::notify::test(hub, &client.session);
-            Value::Null
+            reply((), |r| r.push_test)?
         }
-        AppCall::Sessions => crate::auth::list_sessions(hub, Some(&client.session))?,
+        AppCall::Sessions => reply(
+            crate::auth::list_sessions(hub, Some(&client.session))?,
+            |r| r.sessions,
+        )?,
         AppCall::Subscribe {
             thread,
             after_seq,
@@ -494,13 +502,13 @@ async fn handle_app_call(
                     items: hub.queued(thread),
                 },
             );
-            json!({ "last_seq": after })
+            reply(Subscribed { last_seq: after }, |r| r.subscribe)?
         }
         AppCall::Unsubscribe { thread } => {
             if subs.lock().unwrap().remove(&thread) {
                 hub.watch(thread, false);
             }
-            Value::Null
+            reply((), |r| r.unsubscribe)?
         }
         call @ (AppCall::CreateThread { .. } | AppCall::ForkThread { .. }) => {
             let asked = matches!(&call, AppCall::CreateThread { input, .. } if !input.is_empty());

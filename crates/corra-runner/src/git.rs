@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use corra_proto::reply::{ChangedFile, RepoChanges};
 use corra_proto::{FileChange, RepoCheckpoint, ThreadId};
 use tokio::process::Command;
 
@@ -43,7 +44,7 @@ pub fn repos(root: &Path) -> Vec<(String, PathBuf)> {
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-pub async fn uncommitted(root: &Path) -> serde_json::Value {
+pub async fn uncommitted(root: &Path) -> Vec<RepoChanges> {
     let mut out = vec![];
     for (name, path) in repos(root) {
         let base = match git(&path, &["rev-parse", "--verify", "-q", "HEAD"], &[]).await {
@@ -56,13 +57,13 @@ pub async fn uncommitted(root: &Path) -> serde_json::Value {
                 let mut it = line.splitn(3, '\t');
                 let (a, r, p) = (it.next(), it.next(), it.next());
                 let Some(p) = p else { continue };
-                files.push(serde_json::json!({
-                    "path": p,
-                    "added": a.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
-                    "removed": r.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
-                    "binary": a == Some("-"),
-                    "untracked": false,
-                }));
+                files.push(ChangedFile {
+                    path: p.to_string(),
+                    added: a.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+                    removed: r.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+                    binary: a == Some("-"),
+                    untracked: false,
+                });
             }
         }
         if let Ok(list) = git(&path, &["ls-files", "--others", "--exclude-standard"], &[]).await {
@@ -77,13 +78,13 @@ pub async fn uncommitted(root: &Path) -> serde_json::Value {
                     },
                     Err(_) => (0, false),
                 };
-                files.push(serde_json::json!({
-                    "path": p,
-                    "added": lines,
-                    "removed": 0,
-                    "binary": binary,
-                    "untracked": true,
-                }));
+                files.push(ChangedFile {
+                    path: p.to_string(),
+                    added: lines,
+                    removed: 0,
+                    binary,
+                    untracked: true,
+                });
             }
         }
         let branch = git(&path, &["symbolic-ref", "--short", "HEAD"], &[])
@@ -91,11 +92,14 @@ pub async fn uncommitted(root: &Path) -> serde_json::Value {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| (base != EMPTY_TREE).then(|| base.chars().take(7).collect::<String>()));
-        out.push(
-            serde_json::json!({ "repo": name, "base": base, "branch": branch, "files": files }),
-        );
+        out.push(RepoChanges {
+            repo: name,
+            base,
+            branch,
+            files,
+        });
     }
-    serde_json::Value::Array(out)
+    out
 }
 
 fn line_count(bytes: &[u8]) -> u64 {

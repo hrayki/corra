@@ -15,7 +15,9 @@ import { call, state, updateSettings } from '../../lib/store'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { agoText, bytes } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
-import type { HubVersion } from '../../proto/HubVersion'
+import type { DeviceForm } from '../../proto/DeviceForm'
+import type { SignInMethod } from '../../proto/SignInMethod'
+import type { SignedIn } from '../../proto/SignedIn'
 import { Btn } from '../controls'
 import { SwitchConfirm, going } from '../HubSwitch'
 import { AddRow, InlineConfirm } from '../controls'
@@ -51,7 +53,7 @@ function VersionTitle(props: { version: string }) {
 }
 
 function Version() {
-  const [info, { mutate, refetch }] = createResource(() => call<HubVersion>({ op: 'hub_version', check: false }))
+  const [info, { mutate, refetch }] = createResource(() => call({ op: 'hub_version', check: false }))
   const [checking, setChecking] = createSignal(false)
   const [pendingSwitch, setPendingSwitch] = createSignal<{ to: string; back: boolean } | null>(null)
   createEffect(
@@ -71,7 +73,7 @@ function Version() {
     setChecking(true)
     setError('')
     try {
-      mutate(await call<HubVersion>({ op: 'hub_version', check: true }))
+      mutate(await call({ op: 'hub_version', check: true }))
     } catch (e) {
       setError(errorText(e))
     }
@@ -243,25 +245,13 @@ function Version() {
   )
 }
 
-type SessionRow = {
-  id: string
-  current: boolean
-  method: 'key' | 'pair' | 'cli'
-  title: string
-  form?: 'phone' | 'tablet' | 'desktop' | null
-  created: number
-  used?: number | null
-  expires: number
-  push?: boolean
-}
-
-const METHODS: Record<SessionRow['method'], string> = {
+const METHODS: Record<SignInMethod, string> = {
   key: 'Signed in with the key',
   pair: 'Paired with a code',
   cli: 'Added on the hub',
 }
 
-function DeviceIcon(props: { form?: SessionRow['form'] }) {
+function DeviceIcon(props: { form: DeviceForm | null }) {
   return (
     <Switch fallback={<MonitorSmartphone size={16} />}>
       <Match when={props.form === 'phone'}>
@@ -277,8 +267,8 @@ function DeviceIcon(props: { form?: SessionRow['form'] }) {
   )
 }
 
-function sessionDetail(s: SessionRow): string {
-  const parts = [METHODS[s.method] ?? 'Signed in', agoText(s.created)]
+function sessionDetail(s: SignedIn): string {
+  const parts = [METHODS[s.method], agoText(s.created)]
   if (s.used && !s.current) parts.push(`last used ${agoText(s.used)}`)
   if (s.push) parts.push('notifications on')
   return parts.join(' · ')
@@ -289,7 +279,7 @@ function Devices() {
   const { run, error, fail: setError } = useAction()
   const [sessions, { refetch }] = createResource(
     () => state.conn === 'open',
-    (up) => (up ? call<SessionRow[]>({ op: 'sessions' }) : Promise.resolve([] as SessionRow[])),
+    (up) => (up ? call({ op: 'sessions' }) : Promise.resolve([] as SignedIn[])),
   )
   const addDevice = async () => {
     return run(async () => {
@@ -364,7 +354,7 @@ function Devices() {
 }
 
 function Data() {
-  const [status] = createResource(() => call<{ db_bytes: number | null }>({ op: 'db_stats' }))
+  const [status] = createResource(() => call({ op: 'db_stats' }))
   const [error, setError] = createSignal('')
   return (
     <Section title="Data">

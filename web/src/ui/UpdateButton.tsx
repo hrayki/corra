@@ -5,7 +5,6 @@ import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import RefreshCw from 'lucide-solid/icons/refresh-cw'
 import Check from 'lucide-solid/icons/check'
 import { call, state } from '../lib/store'
-import type { HubVersion } from '../proto/HubVersion'
 import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
 import { desktop } from '../lib/bridge'
@@ -47,7 +46,7 @@ export function UpdateButton() {
     setCurrent(false)
     try {
       const [hubRes, deskRes] = await Promise.allSettled([
-        state.hubUpdate !== null ? call<HubVersion>({ op: 'hub_version', check: true }) : Promise.resolve(null),
+        state.hubUpdate !== null ? call({ op: 'hub_version', check: true }) : Promise.resolve(null),
         desk() ? desk()!.updates.check() : Promise.resolve(null),
       ])
       const hubVal = hubRes.status === 'fulfilled' ? hubRes.value : null

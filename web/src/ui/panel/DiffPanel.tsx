@@ -3,7 +3,8 @@ import ChevronRight from 'lucide-solid/icons/chevron-right'
 import { call, state } from '../../lib/store'
 import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
-import { changesOf, refreshChanges, totals, type ChangedFile } from '../../lib/changes'
+import { changesOf, refreshChanges, totals } from '../../lib/changes'
+import type { ChangedFile } from '../../proto/ChangedFile'
 import { agoText } from '../../lib/format'
 import { machineAway, threadMachine } from '../../lib/machines'
 import { WakeNotice } from './WakeNotice'
@@ -90,8 +91,8 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
       const args = f.untracked
         ? ['diff', '--no-color', '--no-index', '--', '/dev/null', f.path]
         : ['diff', '--no-color', '--find-renames', f.base, '--', f.path]
-      const res = await call<{ stdout: string; stderr: string; code: number }>({ op: 'git', thread: props.thread, repo: props.repo, args })
-      if (res.code > 1 || (res.code === 1 && !f.untracked)) throw new Error(plainGit(res.stderr))
+      const res = await call({ op: 'git', thread: props.thread, repo: props.repo, args })
+      if (res.code !== 0 && !(res.code === 1 && f.untracked)) throw new Error(plainGit(res.stderr))
       return parseDiff(res.stdout)[0]
     },
   )
@@ -165,7 +166,7 @@ function RepoDiff(props: { thread: string; range: Range; focus?: string }) {
   const [diff] = createResource(
     () => ({ ...props.range }),
     async (r) => {
-      const res = await call<{ stdout: string; stderr: string; code: number }>({
+      const res = await call({
         op: 'git',
         thread: props.thread,
         repo: r.repo,

@@ -13,6 +13,7 @@ use super::machine::machine_info_with_cache;
 use super::{Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
 use crate::{agents, files, git};
+use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -55,8 +56,8 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
     Ok(ws)
 }
 
-fn reply(out: &OutTx, id: u64, result: Result<serde_json::Value, String>) {
-    let (ok, err) = match result {
+fn reply<T: serde::Serialize>(out: &OutTx, id: u64, result: Result<T, String>) {
+    let (ok, err) = match result.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())) {
         Ok(v) => (Some(v), None),
         Err(e) => (None, Some(e)),
     };
@@ -403,12 +404,12 @@ impl Runner {
                     &extra_env,
                     self.bg_tx.clone(),
                 );
-                let r = r.map(|()| serde_json::json!({ "term": term }));
+                let r = r.map(|()| TermOpened { term });
                 reply(out, id, r.map_err(|e| format!("{e:#}")));
             }
             RunnerRequest::TermAttach { term } => {
                 let r = self.terms.scrollback(&term);
-                let r = r.map(|d| serde_json::json!({ "data": d }));
+                let r = r.map(|data| TermScreen { data });
                 reply(out, id, r.map_err(|e| format!("{e:#}")));
             }
             RunnerRequest::Stop { thread } => self.stop_and_answer(id, thread, out),
@@ -466,13 +467,17 @@ impl Runner {
             )
         });
         let r = if !self.upgrade.has_newer() {
-            Ok(serde_json::json!({ "status": "up_to_date" }))
+            Ok(RunnerUpdateReply {
+                status: RunnerUpdate::UpToDate,
+            })
         } else if busy {
             Err("A thread is active on this machine; wait for it to finish before updating the runner.".into())
         } else {
             self.upgrade.soon();
             self.update();
-            Ok(serde_json::json!({ "status": "updating" }))
+            Ok(RunnerUpdateReply {
+                status: RunnerUpdate::Updating,
+            })
         };
         reply(out, id, r);
     }

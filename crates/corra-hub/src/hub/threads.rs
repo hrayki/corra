@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
+use corra_proto::reply::History;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 
 use rusqlite::{OptionalExtension, params};
 
 use super::runner::Session;
-use super::{Delivery, History, Hub, Outbound, title_from};
+use super::{Delivery, Hub, Outbound, title_from};
 use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
 const STRAY_AFTER_MS: i64 = 60_000;

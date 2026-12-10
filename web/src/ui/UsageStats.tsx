@@ -18,7 +18,7 @@ import { prefs } from '../lib/prefs'
 const SHOWN_THREADS = 12
 
 export function usageReport(range: UsageRange, thread?: string): Promise<UsageReport> {
-  return call<UsageReport>({ op: 'usage_stats', range, thread })
+  return call({ op: 'usage_stats', range, thread })
 }
 
 export const finishedTurns = () =>

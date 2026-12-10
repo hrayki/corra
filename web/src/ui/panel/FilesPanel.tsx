@@ -15,13 +15,14 @@ import { Markdown } from '../Markdown'
 import { machineAway, projectOf } from '../../lib/machines'
 import { WakeNotice } from './WakeNotice'
 import { errorText } from '../../lib/action'
+import type { DirEntry } from '../../proto/DirEntry'
+import type { FileContent } from '../../proto/FileContent'
 
-type Entry = { name: string; dir: boolean; size: number }
 type Opened = { path: string; line?: number; find?: boolean }
 
 async function downloadPath(thread: string, path: string) {
   try {
-    const { url } = await call<{ url: string }>({ op: 'prepare_download', thread, path })
+    const { url } = await call({ op: 'prepare_download', thread, path })
     const a = document.createElement('a')
     a.href = url
     a.download = ''
@@ -95,7 +96,7 @@ async function projectFiles(thread: string): Promise<string[]> {
   const repos = ['.', ...(projectOf(thread)?.repos.map((r) => r.name) ?? [])]
   const lists = await Promise.all(
     repos.map((repo) =>
-      call<{ code: number; stdout: string }>({ op: 'git', thread, repo, args: ['ls-files', '--cached', '--others', '--exclude-standard'] })
+      call({ op: 'git', thread, repo, args: ['ls-files', '--cached', '--others', '--exclude-standard'] })
         .then((r) => (r.code === 0 ? r.stdout.split('\n').filter(Boolean) : []).map((f) => (repo === '.' ? f : `${repo}/${f}`)))
         .catch(() => [] as string[]),
     ),
@@ -236,7 +237,7 @@ function Crumbs(props: { path: string; onReveal: (dir: string) => void }) {
 function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
   const [list] = createResource(
     () => props.path,
-    async (p) => (await call<{ entries: Entry[] }>({ op: 'list_dir', thread: props.thread, path: p || '.' })).entries,
+    async (p) => (await call({ op: 'list_dir', thread: props.thread, path: p || '.' })).entries,
   )
   return (
     <Show when={!list.error} fallback={<p class="px-3 py-1 text-[12px] text-bad">{String(list.error?.message ?? '')}</p>}>
@@ -256,7 +257,7 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
   )
 }
 
-function Node(props: { thread: string; e: Entry; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
+function Node(props: { thread: string; e: DirEntry; path: string; depth: number; onOpen: (p: string) => void; selected: string | null }) {
   const [expanded, setExpanded] = createSignal(false)
   createEffect(() => {
     if (props.e.dir && (props.selected === props.path || props.selected?.startsWith(props.path + '/'))) setExpanded(true)
@@ -298,8 +299,7 @@ function Node(props: { thread: string; e: Entry; path: string; depth: number; on
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 
-type FileData = { text?: string; base64?: string; size: number; truncated: boolean }
-type Found = (FileData & { path: string }) | { matches: string[] }
+type Found = FileContent | { matches: string[] }
 
 async function locate(thread: string, path: string): Promise<string[]> {
   if (!filesEndingIn([path], path).length) return []
@@ -319,7 +319,7 @@ function FileView(props: {
   const [file] = createResource(
     () => props.path,
     async (p): Promise<Found> => {
-      const read = async (path: string) => ({ ...(await call<FileData>({ op: 'read_file', thread: props.thread, path })), path })
+      const read = async (path: string) => ({ ...(await call({ op: 'read_file', thread: props.thread, path })), path })
       try {
         return await read(p)
       } catch (e) {

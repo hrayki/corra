@@ -35,7 +35,9 @@ The harnesses and sandboxes corra supports, and what's particular to each, are i
 
 `ws.rs` only carries messages over the app's and the runners' WebSockets. `calls.rs` routes each app call, and each tool
 call a runner makes, to a method of the hub, which keeps its state private behind those methods; nothing inside the hub
-calls back into `calls.rs`. A machine's status moves only along its lifecycle (`machine_states_before` in `db.rs`), and
+calls back into `calls.rs`. What each app call answers is a type in `crates/corra-proto/src/reply.rs`, one field of
+`AppReplies` per call: `calls.rs` names that field for every call, so a handler that answers with another type doesn't
+build, and the app's `call()` takes its reply type from the same table. A machine's status moves only along its lifecycle (`machine_states_before` in `db.rs`), and
 how an event moves a thread's status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders,
 the machine sweep, compaction, housekeeping) runs as its own task, so a slow one holds up none of the others.
 

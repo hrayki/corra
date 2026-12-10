@@ -843,7 +843,7 @@ async fn sign_ins_stored_before_their_method_keep_their_names() {
         }
     }
     let hub = migrate(dir.path());
-    let listed = corra_hub::auth::list_sessions(&hub, None).unwrap();
+    let listed = serde_json::to_value(corra_hub::auth::list_sessions(&hub, None).unwrap()).unwrap();
     let mut seen: Vec<(String, String, Option<String>)> = listed
         .as_array()
         .unwrap()
@@ -1301,10 +1301,9 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     assert!(strings("SELECT name FROM sqlite_master WHERE name = 'kv'").is_empty());
 
     let signed_in = corra_hub::auth::list_sessions(&hub, None).unwrap();
-    let signed_in = signed_in.as_array().unwrap();
     assert_eq!(signed_in.len(), 1);
-    assert_eq!(signed_in[0]["title"], "Firefox on Linux");
-    assert_eq!(signed_in[0]["push"], true);
+    assert_eq!(signed_in[0].title, "Firefox on Linux");
+    assert!(signed_in[0].push);
     assert_eq!(
         strings("SELECT client FROM push_subscriptions"),
         ["desktop"]

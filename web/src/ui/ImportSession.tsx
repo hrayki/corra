@@ -3,7 +3,8 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from 'lucide-solid/icons/search'
 import { state } from '../lib/store'
-import { claudeSessions, importSession, type ClaudeSession } from '../lib/machines'
+import { claudeSessions, importSession } from '../lib/machines'
+import type { SessionFile } from '../proto/SessionFile'
 import { ago, bytes } from '../lib/format'
 import { Menu } from './menus'
 import { paired } from '../lib/catalog'
@@ -33,12 +34,9 @@ export function ImportSession(props: { machine?: string }) {
   )
   const filtered = createMemo(() => {
     const needle = q().trim().toLowerCase()
-    const list = sessions()
-    return (Array.isArray(list) ? list : []).filter(
-      (s) => !needle || s.title.toLowerCase().includes(needle) || s.cwd.toLowerCase().includes(needle),
-    )
+    return (sessions() ?? []).filter((s) => !needle || s.title.toLowerCase().includes(needle) || s.cwd.toLowerCase().includes(needle))
   })
-  const bring = async (s: ClaudeSession) => {
+  const bring = async (s: SessionFile) => {
     setError('')
     setBusy(s.id)
     try {

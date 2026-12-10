@@ -439,14 +439,14 @@ export function Composer(props: { thread: Thread }) {
     const client = crypto.randomUUID()
     const pending = addPending(props.thread.id, shown, queued, client)
     try {
-      const r = await call<{ queued?: boolean } | null>({
+      const r = await call({
         op: 'send',
         thread: props.thread.id,
         input: parts,
         queue: queued,
         client_id: client,
       })
-      settlePending(props.thread.id, pending, r?.queued ?? queued)
+      settlePending(props.thread.id, pending, r.queued)
     } catch (e) {
       dropPending(props.thread.id, pending)
       setError(errorText(e))

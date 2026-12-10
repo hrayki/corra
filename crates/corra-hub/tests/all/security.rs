@@ -294,8 +294,8 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         .unwrap()
         .to_string();
     let sessions = corra_hub::auth::list_sessions(&state.hub, None).unwrap();
-    assert_eq!(sessions.as_array().unwrap().len(), 1);
-    let sid = sessions[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(sessions.len(), 1);
+    let sid = sessions[0].id.clone();
     subscribe(&state.hub, &sid);
     assert!(corra_hub::notify::subscribed(&state.hub, &sid));
 
@@ -339,10 +339,8 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
 fn signed_in(hub: &corra_hub::hub::HubRef) -> Vec<String> {
     corra_hub::auth::list_sessions(hub, None)
         .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["id"].as_str().unwrap().to_string())
+        .into_iter()
+        .map(|s| s.id)
         .collect()
 }
 

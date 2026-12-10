@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
+use corra_proto::reply::{Imported, SessionFile};
 use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
-use serde_json::{Value, json};
 
 use crate::hub::{HubRef, NewProject};
 
@@ -15,30 +15,26 @@ fn project_at(hub: &HubRef, machine: MachineId, cwd: &str) -> Option<Project> {
     })
 }
 
-pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<Value> {
+pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<Vec<SessionFile>> {
     let known: std::collections::HashSet<String> = hub
         .db()
         .threads()?
         .into_iter()
         .filter_map(|t| t.session_id)
         .collect();
-    let list = hub
-        .runner_request(machine, RunnerRequest::ClaudeSessions)
-        .await?;
-    let out: Vec<Value> = list
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let list: Vec<SessionFile> = serde_json::from_value(
+        hub.runner_request(machine, RunnerRequest::ClaudeSessions)
+            .await?,
+    )?;
+    Ok(list
         .into_iter()
-        .filter(|x| !x["id"].as_str().is_some_and(|id| known.contains(id)))
+        .filter(|x| !known.contains(&x.id))
         .take(300)
-        .map(|mut x| {
-            let cwd = x["cwd"].as_str().unwrap_or_default().to_string();
-            x["project"] = json!(project_at(hub, machine, &cwd).map(|p| p.id));
-            x
+        .map(|x| SessionFile {
+            project: project_at(hub, machine, &x.cwd).map(|p| p.id),
+            ..x
         })
-        .collect();
-    Ok(json!(out))
+        .collect())
 }
 
 fn folder_name(cwd: &str) -> String {
@@ -58,7 +54,7 @@ pub async fn session(
     machine: MachineId,
     session: &str,
     project: Option<ProjectId>,
-) -> Result<Value> {
+) -> Result<Imported> {
     let chosen = match project {
         Some(id) => Some(
             hub.db()
@@ -144,5 +140,8 @@ pub async fn session(
     if let Some(stored) = hub.db().thread(t.id)? {
         hub.publish_thread(&stored);
     }
-    Ok(json!({ "thread": t.id, "project": p.id }))
+    Ok(Imported {
+        thread: t.id,
+        project: p.id,
+    })
 }

@@ -66,28 +66,14 @@ export function projectMachine(p: Project): Machine | undefined {
     .sort((a, b) => b.created_at - a.created_at)[0]
 }
 
-export type DirList = {
-  path: string
-  exists: boolean
-  git: boolean
-  parent: string | null
-  home: string
-  entries: { name: string; path: string; git: boolean }[]
-}
+export const folders = (machine: string, path: string) => call({ op: 'list_folders', machine, path })
 
-export type ClaudeSession = { id: string; cwd: string; title: string; updated_at: number; size: number; project: string | null }
-
-export const folders = (machine: string, path: string) => call<DirList>({ op: 'list_folders', machine, path })
-
-export const claudeSessions = (machine: string) => call<ClaudeSession[]>({ op: 'claude_sessions', machine })
+export const claudeSessions = (machine: string) => call({ op: 'claude_sessions', machine })
 
 export const importSession = (machine: string, session: string, project?: string) =>
-  call<{ thread: string; project: string }>({ op: 'import_session', machine, session, ...(project ? { project } : {}) })
+  call({ op: 'import_session', machine, session, ...(project ? { project } : {}) })
 
-export type PairingCode = { code: string; expires_in: number; hub_url: string; command: string }
-
-export const createPairingCode = (name?: string) =>
-  call<PairingCode>({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
+export const createPairingCode = (name?: string) => call({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
 
 export const isPersonalMachine = (m: Machine) => paired(m.provider) && m.status !== 'destroyed'
 

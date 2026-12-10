@@ -4,10 +4,10 @@ import { state } from '../lib/store'
 import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
+import type { SetupInfo } from '../proto/SetupInfo'
 import { Menu } from './menus'
 import { ProviderIcon } from './icons'
 
-export type SetupRow = { name: string; repos: string[]; env: string[] }
 export type ProjectPlace = { key: string; label: string; provider: string }
 
 export const MAIN_POLICY = [
@@ -124,7 +124,7 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
   )
 }
 
-export function SetupPicker(props: { setups: SetupRow[]; value: string | null | undefined; onChange: (name: string | null) => void }) {
+export function SetupPicker(props: { setups: SetupInfo[]; value: string | null | undefined; onChange: (name: string | null) => void }) {
   return (
     <Menu
       label="Setup"

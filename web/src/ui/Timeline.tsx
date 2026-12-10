@@ -581,7 +581,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
 
 async function forkAt(thread: string, turn: string) {
   try {
-    const t = await call<{ id: string }>({ op: 'fork_thread', thread, turn })
+    const t = await call({ op: 'fork_thread', thread, turn })
     go({ kind: 'thread', id: t.id })
   } catch (e) {
     pushToast(errorText(e))
@@ -730,7 +730,7 @@ function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], 
     if (!props.thread || busy()) return
     setBusy(true)
     try {
-      const { url } = await call<{ url: string }>({ op: 'prepare_download', thread: props.thread, path: props.item.path })
+      const { url } = await call({ op: 'prepare_download', thread: props.thread, path: props.item.path })
       const a = document.createElement('a')
       a.href = url
       a.download = filename()

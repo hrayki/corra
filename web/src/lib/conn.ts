@@ -1,6 +1,7 @@
 import { createSignal, type Accessor } from 'solid-js'
 import type { AppCall } from '../proto/AppCall'
 import type { HubToApp } from '../proto/HubToApp'
+import type { Reply } from './reply'
 
 export const SIGNED_OUT = 4401
 export const HEARTBEAT_MS = 15_000
@@ -231,11 +232,11 @@ export class Conn {
     this.ws?.close()
   }
 
-  call<T = unknown>(body: AppCall): Promise<T> {
+  call<C extends AppCall>(body: C): Promise<Reply<C>> {
     const id = this.nextId++
     const text = JSON.stringify({ ...body, id })
     const again = body.op === 'send' && !!body.client_id
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<Reply<C>>((resolve, reject) => {
       const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.pending.set(id, p)

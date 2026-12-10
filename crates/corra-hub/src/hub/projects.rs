@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
+use corra_proto::reply::ProjectRuntime;
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
 
 use super::{Hub, NewProject, Outbound};
 
@@ -311,7 +311,7 @@ impl Hub {
             .collect()
     }
 
-    pub fn project_runtime_info(&self, project: ProjectId) -> Result<Value> {
+    pub fn project_runtime_info(&self, project: ProjectId) -> Result<ProjectRuntime> {
         let p = self
             .db
             .project(project)?
@@ -326,13 +326,13 @@ impl Hub {
         if p.trusted {
             tools.extend(["projects.*", "machines.*", "credentials.*"]);
         }
-        Ok(json!({
-            "stage": self.project_stage(project),
-            "setup": self.project_setup_log(project),
-            "env_injected": env_set,
-            "manager_env": manager_env,
-            "tools": tools,
-        }))
+        Ok(ProjectRuntime {
+            stage: self.project_stage(project),
+            setup: self.project_setup_log(project),
+            env_injected: env_set,
+            manager_env,
+            tools: tools.into_iter().map(String::from).collect(),
+        })
     }
 
     pub fn attach_repo(

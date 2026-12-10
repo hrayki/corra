@@ -68,7 +68,7 @@ export function TerminalPanel(props: { thread: string }) {
       id = fresh ? undefined : prefs.terminal(props.thread).get()
       if (id) {
         try {
-          const r = await call<{ data: string }>({ op: 'term_attach', thread: props.thread, term: id })
+          const r = await call({ op: 'term_attach', thread: props.thread, term: id })
           term.write(b64bytes(r.data))
           void call({ op: 'term_resize', thread: props.thread, term: id, cols, rows })
         } catch {
@@ -76,7 +76,7 @@ export function TerminalPanel(props: { thread: string }) {
         }
       }
       if (!id) {
-        const r = await call<{ term: string }>({ op: 'term_open', thread: props.thread, cols, rows })
+        const r = await call({ op: 'term_open', thread: props.thread, cols, rows })
         id = r.term
         prefs.terminal(props.thread).set(id)
       }

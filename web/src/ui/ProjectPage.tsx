@@ -10,7 +10,6 @@ import KeyRound from 'lucide-solid/icons/key-round'
 import X from 'lucide-solid/icons/x'
 import { backgroundOn, call, state } from '../lib/store'
 import type { Project } from '../proto/Project'
-import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
 import { kindOf, providerLabel, providerOf } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
@@ -23,35 +22,28 @@ import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
 import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
-import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
+import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces } from './ProjectForm'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { useAction } from '../lib/action'
-
-type RuntimeInfo = {
-  stage?: string
-  setup?: SetupLog
-  env_injected: string[]
-  manager_env: string[]
-  tools: string[]
-}
+import type { CallOf } from '../lib/reply'
 
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
-  const [setups] = createResource(() => call<SetupRow[]>({ op: 'list_setups' }).catch(() => []))
+  const [setups] = createResource(() => call({ op: 'list_setups' }).catch(() => []))
   const [runtime, { refetch: refetchRuntime }] = createResource(
     () => (p() ? [props.id, p()!.trusted, p()!.env.join(',')] : null),
-    () => call<RuntimeInfo>({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
+    () => call({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
   )
   const { run, busy, error } = useAction()
   const [confirming, setConfirming] = createSignal<'reset' | 'manager' | 'delete' | null>(null)
   const [logOpen, setLogOpen] = createSignal(false)
 
-  const send = async (fields: Record<string, unknown>) => {
+  const send = async (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => {
     await call({ op: 'update_project', project: props.id, ...fields })
     void refetchRuntime()
   }
-  const update = (fields: Record<string, unknown>) => run(() => send(fields))
+  const update = (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => run(() => send(fields))
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]

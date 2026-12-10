@@ -26,9 +26,8 @@ import {
 } from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
-import type { AppCall } from '../proto/AppCall'
+import type { CallOf } from '../lib/reply'
 import type { InputPart } from '../proto/InputPart'
-import type { Thread } from '../proto/Thread'
 import type { Project } from '../proto/Project'
 import type { Machine } from '../proto/Machine'
 import { needsYou, toneText } from '../lib/status'
@@ -165,7 +164,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
       prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
       const pendingFiles = input.files()
-      const createOpts = (initialInput: InputPart[]): AppCall => {
+      const createOpts = (initialInput: InputPart[]): CallOf<'create_thread'> => {
         if (t.kind === 'machine') {
           const cwd = folder().trim() || '~'
           prefs.lastFolder(t.machine.id).set(cwd)
@@ -191,7 +190,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
         }
       }
       if (pendingFiles.length) {
-        const thread = await call<Thread>(createOpts([]))
+        const thread = await call(createOpts([]))
         const inline = sendsLocally(thread.id)
         const sent = { images: input.images(), files: pendingFiles }
         const outgoing: Outgoing[] = [
@@ -223,7 +222,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
         })
       } else {
         const parts = input.parts()
-        const thread = await call<Thread>(createOpts(parts))
+        const thread = await call(createOpts(parts))
         addPending(thread.id, parts, false)
         input.clear()
         go({ kind: 'thread', id: thread.id })

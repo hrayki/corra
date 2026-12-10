@@ -1,5 +1,6 @@
 import type { AppCall } from '../proto/AppCall'
 import type { HubToApp } from '../proto/HubToApp'
+import type { Reply } from './reply'
 
 export type DesktopUpdateState = {
   status: 'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'restarting' | 'up_to_date' | 'error'
@@ -30,7 +31,7 @@ export type CorraDesktopApi = {
   }
   local: {
     connected(): Promise<boolean>
-    call<T = unknown>(body: AppCall): Promise<T>
+    call<C extends AppCall>(body: C): Promise<Reply<C>>
     onMessage(cb: (msg: HubToApp) => void): () => void
     onConnected(cb: (up: boolean) => void): () => void
   }

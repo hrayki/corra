@@ -92,7 +92,7 @@ export async function pushState(): Promise<PushState> {
   if (Notification.permission === 'denied') return 'blocked'
   if (Notification.permission !== 'granted') return 'off'
   if (pushSupported()) {
-    const { on } = await call<{ on: boolean }>({ op: 'push_key' })
+    const { on } = await call({ op: 'push_key' })
     const reg = await navigator.serviceWorker.getRegistration()
     const sub = await reg?.pushManager.getSubscription()
     pushing = !!(on && sub)
@@ -109,7 +109,7 @@ export async function turnOn() {
   await navigator.serviceWorker.register('/sw.js').catch(() => {})
   if (!pushSupported()) return
   try {
-    const { key } = await call<{ key: string }>({ op: 'push_key' })
+    const { key } = await call({ op: 'push_key' })
     await register(key)
   } catch {
     pushing = false
@@ -130,7 +130,7 @@ export async function refreshPush() {
   if (!pushSupported() || Notification.permission !== 'granted') return
   const reg = await navigator.serviceWorker.getRegistration()
   if (!(await reg?.pushManager.getSubscription()) && !prefs.notifyOpen.get()) return
-  const { key } = await call<{ key: string }>({ op: 'push_key' })
+  const { key } = await call({ op: 'push_key' })
   await register(key)
 }
 

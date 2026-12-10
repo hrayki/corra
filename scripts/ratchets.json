@@ -313,7 +313,6 @@
   "unsafe-cast": {
     "web/src/lib/markdown.ts": 1,
     "web/src/ui/Terminal.tsx": 1,
-    "web/src/ui/actions.ts": 1,
     "web/src/ui/tools.tsx": 1
   }
 }

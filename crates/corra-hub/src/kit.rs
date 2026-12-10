@@ -6,19 +6,12 @@ use anyhow::Result;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use corra_proto::reply::SetupInfo;
 use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
-use serde::Serialize;
 
 use crate::auth::AppState;
 use crate::hub::Hub;
-
-#[derive(Clone, Serialize)]
-pub struct SetupInfo {
-    pub name: String,
-    pub repos: Vec<String>,
-    pub env: Vec<String>,
-}
 
 pub struct Kit {
     pub repo: String,

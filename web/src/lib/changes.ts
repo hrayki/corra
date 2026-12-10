@@ -1,22 +1,10 @@
 import { createStore } from 'solid-js/store'
 import { call } from './store'
 import { errorText } from './action'
+import type { BranchPr } from '../proto/BranchPr'
+import type { RepoChanges } from '../proto/RepoChanges'
 
-export type ChangedFile = { path: string; added: number; removed: number; binary: boolean; untracked: boolean }
-export type RepoChanges = { repo: string; base: string; branch?: string; files: ChangedFile[] }
 export type Changes = { repos: RepoChanges[]; at: number; error?: string }
-
-export type BranchPr = {
-  repo: string
-  number: number
-  title: string
-  url: string
-  draft: boolean
-  state: string
-  head: string
-  base: string
-  checks?: { total: number; failing: number; pending: number } | null
-}
 
 const [changes, setChanges] = createStore<Record<string, Changes | undefined>>({})
 const [prs, setPrs] = createStore<Record<string, BranchPr | null | undefined>>({})
@@ -56,8 +44,7 @@ export async function refreshChanges(thread: string) {
   if (inFlight.has(thread)) return
   inFlight.add(thread)
   try {
-    const raw = await call<RepoChanges[]>({ op: 'changes', thread })
-    const repos = Array.isArray(raw) ? raw : []
+    const repos = await call({ op: 'changes', thread })
     const v: Changes = { repos, at: Date.now() }
     setChanges(thread, v)
     const b = repos.find((r) => r.branch)
@@ -83,7 +70,7 @@ export async function refreshPr(thread: string, repo: string | undefined, branch
   if (prInFlight.get(thread) === key) return
   prInFlight.set(thread, key)
   try {
-    const r = await call<BranchPr | null>({ op: 'thread_pr', thread, ...(repo ? { repo } : {}), branch })
+    const r = await call({ op: 'thread_pr', thread, ...(repo ? { repo } : {}), branch })
     setPrs(thread, r ?? null)
   } catch {
     setPrs(thread, null)

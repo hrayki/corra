@@ -298,20 +298,20 @@ pub fn is_quota_error(error: Option<&str>) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> anyhow::Result<Value> {
+pub async fn refresh_for(
+    hub: &HubRef,
+    agent: Option<AgentKind>,
+) -> anyhow::Result<Vec<AgentUsage>> {
     if agent.is_none_or(|a| a == AgentKind::Antigravity) {
         check_antigravity(hub, false);
     }
     let now = now_ms();
     match agent {
-        Some(a) => Ok(serde_json::to_value(refresh(hub, a, true).await?)?),
-        None => {
-            let out: Vec<AgentUsage> = AgentKind::ALL
-                .into_iter()
-                .filter_map(|a| load(hub, a, now))
-                .collect();
-            Ok(serde_json::to_value(out)?)
-        }
+        Some(a) => Ok(vec![refresh(hub, a, true).await?]),
+        None => Ok(AgentKind::ALL
+            .into_iter()
+            .filter_map(|a| load(hub, a, now))
+            .collect()),
     }
 }
 

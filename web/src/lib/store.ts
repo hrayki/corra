@@ -17,7 +17,7 @@ import type { Live } from './status'
 import type { HubToApp } from '../proto/HubToApp'
 import type { StoredEvent } from '../proto/StoredEvent'
 import type { AppCall } from '../proto/AppCall'
-import type { Found } from '../proto/Found'
+import type { Reply } from './reply'
 import type { SetupLog } from '../proto/SetupLog'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentUsage } from '../proto/AgentUsage'
@@ -195,21 +195,19 @@ function transportFor(c: AppCall) {
 }
 
 export async function github(op: 'github_auth' | 'github_sign_in' | 'github_cancel_sign_in' | 'github_sign_out') {
-  setState('github', await call<GithubSignIn>({ op }))
+  setState('github', await call({ op }))
 }
 
 export function sendsLocally(thread: string): boolean {
   return transportFor({ op: 'send', thread, input: [], queue: false }) === 'local'
 }
 
-function dispatchCall<T = unknown>(c: AppCall): Promise<T> {
+function dispatchCall<C extends AppCall>(c: C): Promise<Reply<C>> {
   const d = desktop()
   const target = transportFor(c)
-  if (target === 'local' && d) {
-    return d.local.call<T>(c)
-  }
+  if (target === 'local' && d) return d.local.call(c)
   if (!conn) return Promise.reject(new Error("The hub isn't connected"))
-  return conn.call<T>(c)
+  return conn.call(c)
 }
 
 let pendingId = 0
@@ -249,10 +247,10 @@ export function takeRestored(thread: string): DraftRestore | null {
 
 export async function stopThread(thread: string) {
   stoppedAt.set(thread, Date.now())
-  const r = await call<{ unsent?: Queued[] }>({ op: 'interrupt', thread })
+  const { unsent } = await call({ op: 'interrupt', thread })
   restoreDraft(
     thread,
-    (r?.unsent ?? []).map((q) => textOf(q.input)),
+    unsent.map((q) => textOf(q.input)),
   )
 }
 
@@ -361,7 +359,7 @@ export function loadItemDetail(thread: string, itemId: string, seq: number): Pro
   const existing = fetchingDetail.get(key)
   if (existing) return existing
   const p = (async () => {
-    const full = await call<StoredEvent>({ op: 'event_detail', thread, seq })
+    const full = await call({ op: 'event_detail', thread, seq })
     if (full.kind !== 'item_completed' && full.kind !== 'item_started') return
     const list = raw.get(thread)
     if (list) {
@@ -391,7 +389,7 @@ export function loadEarlier(id: string, toSeq?: number): Promise<void> {
   const from = state.earlier[id]
   if (from == null) return Promise.resolve()
   const load = (async () => {
-    const r = await call<{ events: StoredEvent[]; from_seq: number; earlier: boolean }>({
+    const r = await call({
       op: 'earlier',
       thread: id,
       before_seq: from,
@@ -410,12 +408,11 @@ export function loadEarlier(id: string, toSeq?: number): Promise<void> {
 export const loadingEarlier = (id: string) => fetching.get(id)
 
 export function findIn(id: string, query: string) {
-  return call<Found>({ op: 'find', thread: id, query })
+  return call({ op: 'find', thread: id, query })
 }
 
 export async function refreshUsage(agent?: AgentKind) {
-  const r = await call<AgentUsage | AgentUsage[]>({ op: 'refresh_usage', ...(agent ? { agent } : {}) })
-  const list = Array.isArray(r) ? r : r ? [r] : []
+  const list = await call({ op: 'refresh_usage', ...(agent ? { agent } : {}) })
   batch(() => {
     for (const u of list) setState('usage', u.agent, u)
   })
@@ -423,7 +420,7 @@ export async function refreshUsage(agent?: AgentKind) {
 }
 
 export async function updateSettings(change: SettingChange) {
-  const next = await call<HubSettings>({ op: 'set_settings', settings: change })
+  const next = await call({ op: 'set_settings', settings: change })
   setState('settings', next)
   return next
 }
@@ -439,7 +436,7 @@ function setPicks(picks: AgentPick[]) {
 
 export async function refreshCatalogState() {
   if (state.conn !== 'open') return
-  setState('providers', await call<ProviderInfo[]>({ op: 'list_providers' }).catch(() => state.providers))
+  setState('providers', await call({ op: 'list_providers' }).catch(() => state.providers))
 }
 
 function putThread(t: Thread) {
@@ -806,8 +803,8 @@ export async function boot() {
   await connectHub(sameOrigin().replace(/^ws/, 'http'), false)
 }
 
-export function call<T = unknown>(c: AppCall): Promise<T> {
-  return dispatchCall<T>(c)
+export function call<C extends AppCall>(c: C): Promise<Reply<C>> {
+  return dispatchCall(c)
 }
 
 export function openThread(id: string) {

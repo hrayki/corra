@@ -7,10 +7,11 @@ import { openRename } from '../lib/dialogs'
 import { holdsTurn } from '../lib/status'
 import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
+import type { CallOf } from '../lib/reply'
 
 export function threadActions(t: Thread, onError: (message: string) => void): MenuItem[] {
   const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
-  const set = (body: Record<string, unknown>) => run(call({ op: 'update_thread', thread: t.id, ...body } as never))
+  const set = (body: Omit<CallOf<'update_thread'>, 'op' | 'thread'>) => run(call({ op: 'update_thread', thread: t.id, ...body }))
   const items: MenuItem[] = [
     { label: t.pinned_at ? 'Unpin' : 'Pin', onSelect: () => set({ pinned: !t.pinned_at }) },
     {
@@ -29,7 +30,7 @@ export function threadActions(t: Thread, onError: (message: string) => void): Me
     },
     {
       label: 'Fork',
-      onSelect: () => run(call<{ id: string }>({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
+      onSelect: () => run(call({ op: 'fork_thread', thread: t.id }).then((n) => go({ kind: 'thread', id: n.id }))),
     },
   ]
   if (state.conn === 'open') {

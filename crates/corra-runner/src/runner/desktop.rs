@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use corra_proto::app::{AppCall, HubToApp, LocalState};
 use corra_proto::runner::{RunnerMsg, RunnerRequest};
 use corra_proto::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::commands::Send;
@@ -14,6 +14,7 @@ use crate::agents::SessionCmd;
 use crate::files;
 use crate::local::socket::{LocalCommand, send_app_msg};
 use crate::local::store::{LocalStore, LocalThread};
+use corra_proto::reply::{History, Interrupted, Sent, Subscribed, TermOpened, TermScreen};
 
 type Subs = Arc<Mutex<HashSet<ThreadId>>>;
 
@@ -246,8 +247,8 @@ impl Runner {
         let call = match call {
             AppCall::Presence { .. } => return client.ok(Value::Null),
             AppCall::GetSettings => return client.answer(Ok(self.local_settings())),
-            AppCall::ListProviders => return client.ok(json!([ProviderInfo::existing()])),
-            AppCall::ListTools => return client.ok(json!([])),
+            AppCall::ListProviders => return client.answer(Ok(vec![ProviderInfo::existing()])),
+            AppCall::ListTools => return client.answer(Ok(Vec::<ToolInfo>::new())),
             call @ (AppCall::Subscribe { .. }
             | AppCall::Unsubscribe { .. }
             | AppCall::Earlier { .. }
@@ -341,7 +342,7 @@ impl Runner {
     fn thread_call(&mut self, client: &Client, store: &LocalStore, call: AppCall) {
         if let AppCall::Interrupt { thread } = call {
             self.cmd(thread, SessionCmd::Interrupt);
-            client.ok(json!({ "unsent": 0 }));
+            client.answer(Ok(Interrupted { unsent: vec![] }));
         } else if let AppCall::StopAgent { thread, tool } = call {
             self.cmd(thread, SessionCmd::StopTask { tool });
             client.ok(Value::Null);
@@ -395,7 +396,7 @@ impl Runner {
             self.open_local_term(client, store, thread, cols, rows);
         } else if let AppCall::TermAttach { term, .. } = call {
             let data = self.terms.scrollback(&term);
-            client.answer(data.map(|data| json!({ "data": data })));
+            client.answer(data.map(|data| TermScreen { data }));
         } else if let AppCall::TermInput { term, data, .. } = call {
             self.terms.input(&term, &data);
             client.ok(Value::Null);
@@ -521,7 +522,7 @@ impl Runner {
             tx,
         );
         if sent {
-            client.ok(json!({ "queued": false }));
+            client.answer(Ok(Sent { queued: false }));
         } else {
             client.err("no such thread");
         }
@@ -551,7 +552,7 @@ impl Runner {
         match opened {
             Ok(()) => {
                 self.local_terms.insert(term.clone(), thread);
-                client.ok(json!({ "term": term }));
+                client.answer(Ok(TermOpened { term }));
             }
             Err(e) => client.err(format!("{e:#}")),
         }
@@ -602,7 +603,9 @@ fn subscribe(client: &Client, store: &LocalStore, thread: ThreadId, after_seq: i
         thread,
         items: vec![],
     });
-    client.ok(json!({ "last_seq": last_sent }));
+    client.answer(Ok(Subscribed {
+        last_seq: last_sent,
+    }));
 }
 
 fn needs_hub(client: &Client) {
@@ -624,9 +627,11 @@ fn read_call(client: &Client, store: &LocalStore, subs: &Subs, call: AppCall) {
     } = call
     {
         let events = store.events_before(thread, before_seq);
-        client.answer(
-            events.map(|events| json!({ "events": events, "from_seq": 0, "earlier": false })),
-        );
+        client.answer(events.map(|events| History {
+            events,
+            from_seq: 0,
+            earlier: false,
+        }));
     } else if let AppCall::EventDetail { thread, seq } = call {
         match store.event_at(thread, seq) {
             Ok(None) => client.err("no such event"),

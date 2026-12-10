@@ -9,7 +9,7 @@ import { useAction } from '../../lib/action'
 const [secretNames, secretsRes] = createRoot(() =>
   createResource(
     () => state.conn === 'open',
-    (up) => (up ? call<string[]>({ op: 'list_secrets' }) : Promise.resolve([] as string[])),
+    (up) => (up ? call({ op: 'list_secrets' }) : Promise.resolve([] as string[])),
   ),
 )
 

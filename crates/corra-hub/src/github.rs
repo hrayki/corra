@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
+use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, HubRef};
@@ -95,13 +96,15 @@ pub struct Gh<'a> {
     repo: String,
 }
 
+type PrKey = (String, String);
+
 #[derive(Default)]
 pub struct PrCache(
-    std::sync::Mutex<std::collections::HashMap<(String, String), (std::time::Instant, Value)>>,
+    std::sync::Mutex<std::collections::HashMap<PrKey, (std::time::Instant, Option<BranchPr>)>>,
 );
 
 impl PrCache {
-    pub(crate) fn fresh(&self, key: &(String, String)) -> Option<Value> {
+    pub(crate) fn fresh(&self, key: &PrKey) -> Option<Option<BranchPr>> {
         self.0
             .lock()
             .unwrap()
@@ -110,7 +113,7 @@ impl PrCache {
             .map(|(_, v)| v.clone())
     }
 
-    pub(crate) fn keep(&self, key: (String, String), v: Value) {
+    pub(crate) fn keep(&self, key: (String, String), v: Option<BranchPr>) {
         self.0
             .lock()
             .unwrap()
@@ -604,61 +607,69 @@ pub async fn branch_pr(
     project: &Project,
     repo: Option<&str>,
     branch: &str,
-) -> Result<Value> {
+) -> Result<Option<BranchPr>> {
     let branch = branch.trim();
     if branch.is_empty() || matches!(branch, "HEAD" | "main" | "master") {
-        return Ok(Value::Null);
+        return Ok(None);
     }
     let input = match repo.filter(|r| !r.is_empty() && *r != ".") {
         Some(r) => json!({ "repo": r }),
         None => json!({}),
     };
     let Ok(gh) = Gh::new(hub, project, &input).await else {
-        return Ok(Value::Null);
+        return Ok(None);
     };
     let cache_key = (gh.repo().to_string(), branch.to_string());
     if let Some(cached) = hub.cached_pr(&cache_key) {
         return Ok(cached);
     }
     let Some((owner, _)) = gh.repo().split_once('/') else {
-        return Ok(Value::Null);
+        return Ok(None);
     };
     let query = format!(
         "/pulls?state=open&head={}:{}&per_page=1",
         path_part(owner),
         path_part(branch)
     );
-    let result = match gh.get(&query).await {
-        Ok(v) => {
-            if let Some(p) = v.as_array().and_then(|a| a.first()) {
-                let sha = p["head"]["sha"].as_str().unwrap_or_default();
-                let checks = if sha.is_empty() {
-                    Value::Null
-                } else {
-                    checks_summary(&gh, sha).await.unwrap_or(Value::Null)
-                };
-                json!({
-                    "repo": gh.repo(),
-                    "number": p["number"],
-                    "title": p["title"],
-                    "url": p["html_url"],
-                    "draft": p["draft"],
-                    "state": p["state"],
-                    "head": p["head"]["ref"],
-                    "base": p["base"]["ref"],
-                    "checks": checks,
-                })
-            } else {
-                Value::Null
-            }
-        }
-        Err(_) => Value::Null,
+    let found = match gh.get(&query).await {
+        Ok(v) => v.as_array().and_then(|a| a.first()).cloned(),
+        Err(_) => None,
+    };
+    let result = match found {
+        Some(p) => Some(open_pr(&gh, &p).await?),
+        None => None,
     };
     hub.keep_pr(cache_key, result.clone());
     Ok(result)
 }
 
-pub async fn list_repos(hub: &HubRef) -> Result<Value> {
+async fn open_pr(gh: &Gh<'_>, p: &Value) -> Result<BranchPr> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let sha = p["head"]["sha"].as_str().unwrap_or_default();
+    let checks = if sha.is_empty() {
+        None
+    } else {
+        checks_summary(gh, sha)
+            .await
+            .ok()
+            .and_then(|c| serde_json::from_value::<ChecksSummary>(c).ok())
+    };
+    Ok(BranchPr {
+        repo: gh.repo().to_string(),
+        number: p["number"]
+            .as_u64()
+            .ok_or_else(|| anyhow!("GitHub sent a pull request without a number"))?,
+        title: text(&p["title"]),
+        url: text(&p["html_url"]),
+        draft: p["draft"].as_bool().unwrap_or(false),
+        state: text(&p["state"]),
+        head: text(&p["head"]["ref"]),
+        base: text(&p["base"]["ref"]),
+        checks,
+    })
+}
+
+pub async fn list_repos(hub: &HubRef) -> Result<Vec<GithubRepo>> {
     let api = Api::new(hub).await?;
     let mut out = vec![];
     for page in 1..=5 {
@@ -669,18 +680,12 @@ pub async fn list_repos(hub: &HubRef) -> Result<Value> {
                 None,
             )
             .await?;
-        let Some(list) = v.as_array() else { break };
-        for r in list {
-            out.push(serde_json::json!({
-                "full_name": r["full_name"],
-                "private": r["private"],
-                "description": r["description"],
-                "pushed_at": r["pushed_at"],
-            }));
-        }
-        if list.len() < 100 {
+        let page: Vec<GithubRepo> = serde_json::from_value(v)?;
+        let full = page.len() == 100;
+        out.extend(page);
+        if !full {
             break;
         }
     }
-    Ok(Value::Array(out))
+    Ok(out)
 }

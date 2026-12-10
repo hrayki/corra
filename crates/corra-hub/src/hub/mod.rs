@@ -177,12 +177,6 @@ pub struct ProjectChange {
     pub trusted: Option<bool>,
 }
 
-pub struct History {
-    pub events: Vec<StoredEvent>,
-    pub from_seq: i64,
-    pub earlier: bool,
-}
-
 impl Hub {
     pub fn new(
         db: Db,
@@ -463,11 +457,14 @@ impl Hub {
         self.usage.claim(agent, now, gap)
     }
 
-    pub(crate) fn cached_pr(&self, key: &(String, String)) -> Option<Value> {
+    pub(crate) fn cached_pr(
+        &self,
+        key: &(String, String),
+    ) -> Option<Option<corra_proto::reply::BranchPr>> {
         self.pr_cache.fresh(key)
     }
 
-    pub(crate) fn keep_pr(&self, key: (String, String), pr: Value) {
+    pub(crate) fn keep_pr(&self, key: (String, String), pr: Option<corra_proto::reply::BranchPr>) {
         self.pr_cache.keep(key, pr);
     }
 
@@ -519,16 +516,16 @@ impl Hub {
         Ok(())
     }
 
-    pub fn pairing_command(&self, name: Option<String>) -> Value {
+    pub fn pairing_command(&self, name: Option<String>) -> corra_proto::reply::PairingCode {
         let (code, expires_in) = self.create_machine_pairing_code(name);
         let hub_url = self.providers.hub_url.trim_end_matches('/').to_string();
         let command = format!("corra-runner pair --hub {hub_url} --code {code}");
-        serde_json::json!({
-            "code": code,
-            "expires_in": expires_in,
-            "hub_url": hub_url,
-            "command": command,
-        })
+        corra_proto::reply::PairingCode {
+            code,
+            expires_in,
+            hub_url,
+            command,
+        }
     }
 
     pub fn create_machine_pairing_code(&self, name: Option<String>) -> (String, u64) {

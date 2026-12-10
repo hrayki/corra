@@ -6,7 +6,7 @@ import type { Project } from '../proto/Project'
 const [envSecrets, res] = createRoot(() =>
   createResource(
     () => state.conn === 'open',
-    (up) => (up ? call<EnvSecret[]>({ op: 'list_env' }) : Promise.resolve([] as EnvSecret[])),
+    (up) => (up ? call({ op: 'list_env' }) : Promise.resolve([] as EnvSecret[])),
   ),
 )
 
@@ -30,7 +30,7 @@ export function freeLabel(base: string) {
 }
 
 export async function saveEnv(fields: { key?: string; label: string; var: string; value?: string }) {
-  const saved = await call<EnvSecret>({ op: 'set_env', ...fields })
+  const saved = await call({ op: 'set_env', ...fields })
   await res.refetch()
   return saved
 }

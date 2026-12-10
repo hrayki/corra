@@ -5,18 +5,15 @@ import Search from 'lucide-solid/icons/search'
 import X from 'lucide-solid/icons/x'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { call, state } from '../lib/store'
-import type { Project } from '../proto/Project'
 import { ago } from '../lib/format'
 import { providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
 import { envSecrets, freeLabel, saveEnv, savedEnv } from '../lib/envs'
-import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
+import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, SetupPicker, projectPlaces } from './ProjectForm'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { errorText, useAction } from '../lib/action'
-
-type RepoRow = { full_name: string; private: boolean; description: string | null; pushed_at: string }
 
 export function NewProject() {
   const hubUp = () => state.conn === 'open'
@@ -24,9 +21,9 @@ export function NewProject() {
   const [repos] = createResource(hubUp, async (up) => {
     if (!up) return []
     try {
-      const list = await call<RepoRow[]>({ op: 'list_repos' })
+      const list = await call({ op: 'list_repos' })
       setReposError('')
-      return Array.isArray(list) ? list : []
+      return list
     } catch (e) {
       const m = errorText(e)
       setReposError(
@@ -39,7 +36,7 @@ export function NewProject() {
       return []
     }
   })
-  const [setups] = createResource(hubUp, (up) => (up ? call<SetupRow[]>({ op: 'list_setups' }) : Promise.resolve([])))
+  const [setups] = createResource(hubUp, (up) => (up ? call({ op: 'list_setups' }) : Promise.resolve([])))
 
   const [q, setQ] = createSignal('')
   const [picked, setPicked] = createSignal<string[]>([])
@@ -98,7 +95,7 @@ export function NewProject() {
         env.push(c === 'new' ? (await saveEnv({ label: freeLabel(`${v} — ${projectName()}`), var: v, value: values()[v] })).key : c)
       }
       env.push(...extraEnv())
-      const made = await call<Project>({
+      const made = await call({
         op: 'create_project',
         name: projectName(),
         repos: picked(),
@@ -165,7 +162,7 @@ export function NewProject() {
                             <span class="block truncate text-[12px] text-mute">{r.description}</span>
                           </Show>
                         </span>
-                        <span class="num shrink-0 text-[11.5px] text-faint">{ago(Date.parse(r.pushed_at))}</span>
+                        <span class="num shrink-0 text-[11.5px] text-faint">{r.pushed_at ? ago(Date.parse(r.pushed_at)) : ''}</span>
                       </label>
                     )}
                   </For>

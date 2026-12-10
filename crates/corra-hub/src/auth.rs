@@ -10,9 +10,10 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use corra_proto::now_ms;
+use corra_proto::reply::{DeviceForm, SignInMethod, SignedIn};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::db::Readable;
 use crate::hub::{HubRef, Outbound, hash_token, new_token};
@@ -184,7 +185,7 @@ pub fn session_valid(hub: &HubRef, token: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
+pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Vec<SignedIn>> {
     let now = now_ms();
     let sessions: Vec<Session> = hub.db().write(|c| {
         c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
@@ -193,30 +194,25 @@ pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
             .readable("the sign-ins")
     })?;
     let pushed = crate::notify::subscribed_sessions(hub.db())?;
-    let mut out: Vec<Value> = sessions
+    let mut out: Vec<SignedIn> = sessions
         .iter()
         .map(|s| {
             let d = describe_session(s);
-            json!({
-                "id": s.id,
-                "current": current == Some(s.id.as_str()),
-                "push": pushed.contains(&s.id),
-                "method": d.method,
-                "title": d.title,
-                "form": d.form,
-                "created": s.created_at,
-                "used": s.used_at,
-                "expires": s.expires_at,
-            })
+            SignedIn {
+                id: s.id.clone(),
+                current: current == Some(s.id.as_str()),
+                push: pushed.contains(&s.id),
+                method: d.method,
+                title: d.title,
+                form: d.form,
+                created: s.created_at,
+                used: s.used_at,
+                expires: s.expires_at,
+            }
         })
         .collect();
-    out.sort_by_key(|v| {
-        (
-            !v["current"].as_bool().unwrap_or(false),
-            -v["created"].as_i64().unwrap_or(0),
-        )
-    });
-    Ok(json!(out))
+    out.sort_by_key(|v| (!v.current, -v.created));
+    Ok(out)
 }
 
 pub fn session_exists(hub: &HubRef, id: &str) -> bool {
@@ -318,17 +314,17 @@ fn create_session(
 }
 
 struct SessionLook {
-    method: &'static str,
+    method: SignInMethod,
     title: String,
-    form: Option<String>,
+    form: Option<DeviceForm>,
 }
 
 fn describe_session(s: &Session) -> SessionLook {
     let text = |v: &Option<String>| v.clone().filter(|x| !x.is_empty());
     let method = match s.method.as_str() {
-        "key" => "key",
-        "pair" => "pair",
-        _ => "cli",
+        "key" => SignInMethod::Key,
+        "pair" => SignInMethod::Pair,
+        _ => SignInMethod::Cli,
     };
     let (browser, os) = (text(&s.browser), text(&s.os));
     let name = Some(s.name.clone()).filter(|n| !n.is_empty());
@@ -337,13 +333,19 @@ fn describe_session(s: &Session) -> SessionLook {
         (_, Some(b), Some(o)) => format!("{b} on {o}"),
         (_, None, Some(o)) => o.clone(),
         (_, Some(b), None) => b.clone(),
-        (_, None, None) if method == "key" => "A browser".into(),
+        (_, None, None) if method == SignInMethod::Key => "A browser".into(),
         (_, None, None) => "A device".into(),
+    };
+    let form = match s.form.as_deref() {
+        Some("phone") => Some(DeviceForm::Phone),
+        Some("tablet") => Some(DeviceForm::Tablet),
+        Some("desktop") => Some(DeviceForm::Desktop),
+        _ => None,
     };
     SessionLook {
         method,
         title,
-        form: text(&s.form),
+        form,
     }
 }
 
