@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use corra_proto::*;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::swarm::wake::{Member, Outcome, Step, Wake};
 use crate::swarm::{Stepped, Worker};
@@ -142,7 +142,11 @@ pub fn schema_of(path: &Path) -> Result<Option<i64>> {
     if !path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
     Ok(Some(conn.pragma_query_value(
         None,
         "user_version",
@@ -1722,5 +1726,29 @@ mod tests {
         let err = Db::open(&path, Checkpoints::Sqlite).err().unwrap();
         assert!(is_newer_database(&err), "{err:#}");
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION + 1));
+    }
+
+    #[test]
+    fn checking_the_schema_after_a_stop_keeps_the_write_ahead_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir.path().join("running");
+        let stopped = dir.path().join("stopped");
+        std::fs::create_dir(&running).unwrap();
+        std::fs::create_dir(&stopped).unwrap();
+        let db = Db::open(&running.join("corra.db"), Checkpoints::Litestream).unwrap();
+        db.with(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
+            .unwrap();
+        for f in ["corra.db", "corra.db-wal", "corra.db-shm"] {
+            std::fs::copy(running.join(f), stopped.join(f)).unwrap();
+        }
+        drop(db);
+        let wal = stopped.join("corra.db-wal");
+        let before = std::fs::metadata(&wal).unwrap().len();
+        assert!(before > 0);
+        assert_eq!(
+            schema_of(&stopped.join("corra.db")).unwrap(),
+            Some(SCHEMA_VERSION)
+        );
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
     }
 }
