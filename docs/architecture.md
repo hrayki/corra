@@ -122,6 +122,10 @@ frames, and connections only to its own address.
 With a bucket set, the hub runs under Litestream: an empty disk is restored from the bucket and every change streams
 back to it, so the hub needs no volume. Session files live in the database too.
 
+Only Litestream checkpoints the database. Under it, the hub turns off SQLite's automatic checkpoints and reads the
+schema version through a read-only connection before Litestream starts. Anything else that folds the WAL into the
+database leaves Litestream unable to prove it has every change, and it uploads the whole database again.
+
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
 and exits if it loses it or can't renew for 15. On SIGTERM it stops renewing, has Litestream copy its last changes, then

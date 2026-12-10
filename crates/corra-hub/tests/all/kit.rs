@@ -161,6 +161,7 @@ async fn a_paired_machine_serving_two_projects_gets_both_setups() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub;

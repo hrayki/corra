@@ -46,7 +46,11 @@ impl Provider for Cloud {
 
 fn test_hub() -> (tempfile::TempDir, HubRef, Arc<Cloud>) {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("corra.db")).unwrap();
+    let db = Db::open(
+        &dir.path().join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+    )
+    .unwrap();
     let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
     let hub = Hub::new(
         db,

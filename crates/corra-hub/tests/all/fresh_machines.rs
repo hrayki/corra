@@ -106,6 +106,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();

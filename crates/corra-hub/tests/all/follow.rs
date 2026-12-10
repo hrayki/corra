@@ -67,6 +67,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();

@@ -73,6 +73,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         data: dir.path().to_path_buf(),
         public_url: format!("http://{addr}"),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();

@@ -59,6 +59,7 @@ async fn personal_pc_pairing_defaults_ad_hoc_folders_and_opt_in_toggles() {
         data: dir.path().to_path_buf(),
         public_url: base_url.clone(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();

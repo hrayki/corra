@@ -7,6 +7,7 @@ fn hub(dir: &std::path::Path) -> HubRef {
         data: dir.into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state

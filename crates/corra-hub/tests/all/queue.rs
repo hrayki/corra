@@ -12,6 +12,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state
@@ -192,6 +193,7 @@ async fn a_queue_survives_a_hub_restart() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state
@@ -634,6 +636,7 @@ async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state
