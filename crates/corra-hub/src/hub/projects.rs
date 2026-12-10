@@ -69,6 +69,7 @@ impl Hub {
             name,
             repos,
             default_machine: machine,
+            computer: machine.filter(|_| n.computer),
             provider: provider.clone(),
             kind: None,
             size: "4x8".into(),
@@ -479,6 +480,9 @@ impl Hub {
     }
 
     pub fn computer_project(&self, machine: MachineId) -> Result<Project> {
+        if let Some(p) = self.db.project_of_computer(machine)? {
+            return Ok(p);
+        }
         let m = self
             .db
             .machine(machine)?
@@ -496,21 +500,17 @@ impl Hub {
         ) {
             bail!("{} has been removed", m.name);
         }
-        if let Some(p) = self
-            .db
-            .projects()?
-            .into_iter()
-            .filter(|p| p.default_machine == Some(machine))
-            .min_by_key(|p| (p.created_at, p.id))
-        {
-            return Ok(p);
-        }
-        self.create_project(NewProject {
+        let made = self.create_project(NewProject {
             name: corra_proto::computer_project_name(&m.name),
             machine: Some(machine),
+            computer: true,
             path: Some("~".into()),
             ..Default::default()
-        })
+        });
+        match made {
+            Ok(p) => Ok(p),
+            Err(e) => self.db.project_of_computer(machine)?.ok_or(e),
+        }
     }
 
     pub async fn rerun_setup(self: &Arc<Self>, project: ProjectId) -> Result<SetupLog> {

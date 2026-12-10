@@ -89,8 +89,8 @@ itself. Every ten minutes the hub deletes any machine on its providers that it d
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.
 
-A paired computer gets a project named after it when it pairs, running there with its folder at `~`; other projects can
-run on it too. Threads Desktop starts on it while the hub is away join the oldest project placed on it. Claude Code uses
+A paired computer gets its own project, named after it, when it pairs, running there with its folder at `~`; other
+projects can run on it too. Threads Desktop starts on it while the hub is away join its own project. Claude Code uses
 that computer's own binary and login by default unless the hub token is turned on for that machine in Settings, and the
 agents keep their own settings there unless the shared agent settings are.
 

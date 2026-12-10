@@ -1335,13 +1335,14 @@ function seed() {
           `a project named ${p.name} already exists (${clash.id}); seed into a fresh dev hub`,
         );
       db.prepare(
-        "INSERT INTO projects (id, name, repos, default_machine, provider, size, settings, created_at, trusted, kind, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, repos = excluded.repos, default_machine = excluded.default_machine, provider = excluded.provider, size = excluded.size, settings = excluded.settings, created_at = excluded.created_at, trusted = excluded.trusted, kind = excluded.kind, path = excluded.path",
+        "INSERT INTO projects (id, name, repos, default_machine, computer, provider, size, settings, created_at, trusted, kind, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, repos = excluded.repos, default_machine = excluded.default_machine, computer = excluded.computer, provider = excluded.provider, size = excluded.size, settings = excluded.settings, created_at = excluded.created_at, trusted = excluded.trusted, kind = excluded.kind, path = excluded.path",
       ).run(
         pid,
         p.name,
         JSON.stringify(
           p.repos.map((r) => ({ name: r, github: `example/${r}` })),
         ),
+        p.paired ? id("a", p.machine) : null,
         p.paired ? id("a", p.machine) : null,
         m.provider,
         p.paired ? "existing" : "4x8",

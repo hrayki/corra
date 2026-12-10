@@ -75,21 +75,24 @@ fn row_counts(path: &Path) -> BTreeMap<String, i64> {
 
 fn computers_without_a_project(path: &Path) -> i64 {
     let c = rusqlite::Connection::open(path).unwrap();
-    let personal: bool = c
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = 'personal_machine'",
-            [],
+    let has = |column: &str| -> bool {
+        c.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = ?1",
+            [column],
             |r| r.get(0),
         )
-        .unwrap();
-    let placed = if personal {
-        "SELECT COALESCE(personal_machine, default_machine) AS m FROM projects"
+        .unwrap()
+    };
+    let linked = if has("computer") {
+        return 0;
+    } else if has("personal_machine") {
+        "SELECT personal_machine FROM projects WHERE personal_machine IS NOT NULL"
     } else {
-        "SELECT default_machine AS m FROM projects"
+        "SELECT value FROM kv WHERE key LIKE 'personal_project_owner:%'"
     };
     c.query_row(
         &format!(
-            "SELECT COUNT(*) FROM machines WHERE provider = ?1 AND status NOT IN ('destroying', 'destroyed') AND id NOT IN (SELECT m FROM ({placed}) WHERE m IS NOT NULL)"
+            "SELECT COUNT(*) FROM machines WHERE provider = ?1 AND status NOT IN ('destroying', 'destroyed') AND id NOT IN ({linked})"
         ),
         [EXISTING_PROVIDER],
         |r| r.get(0),
@@ -1433,10 +1436,10 @@ fn old_computer(c: &rusqlite::Connection, name: &str, status: &str) -> MachineId
 }
 
 #[tokio::test]
-async fn personal_projects_become_ordinary_ones_and_every_computer_gets_a_project() {
+async fn personal_projects_become_ordinary_ones_and_every_computer_gets_its_own() {
     let dir = fixture_of("corra-v25.db");
     let path = dir.path().join("corra.db");
-    let (laptop, personal, desk, gone) = {
+    let (laptop, personal, desk, gone, placed) = {
         let c = rusqlite::Connection::open(&path).unwrap();
         let id = |sql: &str| -> uuid::Uuid {
             c.query_row(sql, [], |r| r.get::<_, String>(0))
@@ -1448,33 +1451,51 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_a_projec
         let personal = id("SELECT id FROM projects WHERE personal_machine IS NOT NULL");
         let desk = old_computer(&c, "fixture", "offline");
         let gone = old_computer(&c, "old desk", "destroyed");
-        (laptop, personal, desk, gone)
+        let placed = id("SELECT id FROM projects WHERE name = 'fixture'");
+        c.execute(
+            "UPDATE projects SET default_machine = ?1, created_at = 1 WHERE id = ?2",
+            [desk.to_string(), placed.to_string()],
+        )
+        .unwrap();
+        (laptop, personal, desk, gone, placed)
     };
 
     let hub = migrate(dir.path());
     let projects = hub.db().projects().unwrap();
     let own = projects.iter().find(|p| p.id == personal).unwrap();
     assert_eq!(
-        (own.name.as_str(), own.default_machine, own.path.as_deref()),
-        ("laptop", Some(laptop), Some("~"))
+        (
+            own.name.as_str(),
+            own.default_machine,
+            own.computer,
+            own.path.as_deref()
+        ),
+        ("laptop", Some(laptop), Some(laptop), Some("~"))
     );
+    assert_eq!(hub.computer_project(laptop).unwrap().id, personal);
     let made: Vec<(&str, Option<&str>)> = projects
         .iter()
-        .filter(|p| p.default_machine == Some(desk))
+        .filter(|p| p.computer == Some(desk))
         .map(|p| (p.name.as_str(), p.path.as_deref()))
         .collect();
     assert_eq!(
         made,
         [("fixture-2", Some("~"))],
-        "a computer whose name a project has gets the next free name"
+        "a computer gets its own project beside one placed on it, named after it or the next free name"
     );
-    assert!(!projects.iter().any(|p| p.default_machine == Some(gone)));
-    assert_eq!(hub.computer_project(desk).unwrap().name, "fixture-2");
+    assert_eq!(
+        hub.computer_project(desk).unwrap().name,
+        "fixture-2",
+        "the computer's threads go to its own project, not the older one placed on it"
+    );
+    let other = projects.iter().find(|p| p.id == placed).unwrap();
+    assert_eq!((other.default_machine, other.computer), (Some(desk), None));
+    assert!(!projects.iter().any(|p| p.computer == Some(gone)));
 }
 
 #[tokio::test]
 async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
-    let dir = fixture_of("corra-v26.db");
+    let dir = fixture_of("corra-v25.db");
     let path = dir.path().join("corra.db");
     let named: Option<String> = rusqlite::Connection::open(&path)
         .unwrap()

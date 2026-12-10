@@ -24,6 +24,7 @@ const project = (id: string, name: string, provider: string, default_machine?: s
   name,
   repos: [],
   default_machine,
+  computer: provider === 'existing' ? default_machine : undefined,
   provider,
   size: '',
   settings: {},
@@ -66,6 +67,24 @@ test('offline startup with only local daemon produces a complete snapshot', () =
   assert.equal(merged.threads.length, 1)
   assert.equal(merged.localMachineId, 'm-local')
   assert.ok(merged.localThreadIds.has('t-1'))
+})
+
+test("a local thread joins its computer's own project, not another placed on that computer", () => {
+  const hub: SourceSnapshot = {
+    machines: [machine('m-local', 'laptop', 'existing', 'offline')],
+    projects: [
+      { ...project('p-app', 'app', 'existing', 'm-local'), computer: undefined, created_at: 0 },
+      project('p-own', 'laptop', 'existing', 'm-local'),
+    ],
+    threads: [],
+  }
+  const local: SourceSnapshot = {
+    machines: [machine('m-local', 'laptop', 'existing', 'connected')],
+    projects: [project('p-local', 'laptop', 'existing', 'm-local')],
+    threads: [thread('t-offline', 'p-local', 'm-local', 'idle')],
+  }
+  const merged = mergeSources(hub, local)
+  assert.equal(merged.threads.find((t) => t.id === 't-offline')?.project, 'p-own')
 })
 
 test('online merge combines cloud projects with local computer without duplicating synced threads', () => {

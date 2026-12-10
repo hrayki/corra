@@ -25,6 +25,7 @@ const project = (id: string, default_machine?: string): Project => ({
   name: id,
   repos: [],
   default_machine,
+  computer: default_machine,
   provider: 'existing',
   size: '',
   settings: {},

@@ -287,6 +287,7 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         name,
         repos,
         machine,
+        computer: false,
         path,
         provider,
         kind,

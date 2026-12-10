@@ -142,6 +142,7 @@ pub struct NewProject {
     pub name: String,
     pub repos: Vec<String>,
     pub machine: Option<MachineId>,
+    pub computer: bool,
     pub path: Option<String>,
     pub provider: Option<String>,
     pub kind: Option<String>,

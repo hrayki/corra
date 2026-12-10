@@ -5,12 +5,8 @@ import type { Thread } from '../proto/Thread'
 
 export function computerProject(projects: Iterable<Project>, machine: string | null | undefined): Project | undefined {
   if (!machine) return undefined
-  let found: Project | undefined
-  for (const p of projects) {
-    if (p.default_machine !== machine) continue
-    if (!found || p.created_at < found.created_at || (p.created_at === found.created_at && p.id < found.id)) found = p
-  }
-  return found
+  for (const p of projects) if (p.computer === machine) return p
+  return undefined
 }
 
 export type SourceSnapshot = {

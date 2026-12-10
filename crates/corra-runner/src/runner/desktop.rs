@@ -144,6 +144,7 @@ impl Runner {
             name: machine.name.clone(),
             repos: vec![],
             default_machine: Some(machine.id),
+            computer: Some(machine.id),
             provider: EXISTING_PROVIDER.into(),
             kind: None,
             size: String::new(),

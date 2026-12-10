@@ -371,9 +371,9 @@ impl Db {
 
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script FROM projects ORDER BY name",
-            )?;
+            let mut st = c.prepare(&format!(
+                "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name"
+            ))?;
             st.query_map([], row_project)?.collect()
         })
     }
@@ -381,7 +381,7 @@ impl Db {
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script FROM projects WHERE id = ?1",
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
                 [id.to_string()],
                 row_project,
             )
@@ -392,7 +392,7 @@ impl Db {
     pub fn insert_project(&self, p: &Project) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO projects(id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"),
                 params![
                     p.id.to_string(),
                     p.name,
@@ -410,7 +410,8 @@ impl Db {
                     p.kind,
                     json(&p.tools),
                     json(&p.packages),
-                    p.script
+                    p.script,
+                    p.computer.map(|m| m.to_string())
                 ],
             )
             .map(|_| ())
@@ -447,8 +448,19 @@ impl Db {
     pub fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script FROM projects WHERE name = ?1",
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE name = ?1"),
                 [name],
+                row_project,
+            )
+            .optional()
+        })
+    }
+
+    pub fn project_of_computer(&self, machine: MachineId) -> Result<Option<Project>> {
+        self.with(|c| {
+            c.query_row(
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE computer = ?1"),
+                [machine.to_string()],
                 row_project,
             )
             .optional()
@@ -1462,6 +1474,8 @@ fn record_usage(
     }
 }
 
+const PROJECT_COLUMNS: &str = "id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
+
 const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, w_swarm, w_role, w_workspace, w_branch, w_worktree, w_finished FROM threads LEFT JOIN (SELECT w.thread AS w_thread, w.swarm AS w_swarm, w.role AS w_role, w.workspace AS w_workspace, w.branch AS w_branch, w.worktree AS w_worktree, s.finished_at IS NOT NULL AS w_finished FROM swarm_workers w JOIN swarms s ON s.id = w.swarm) ON w_thread = threads.id";
 
 const WORKER_SELECT: &str = "SELECT w.thread, w.swarm, w.role, w.workspace, w.branch, w.worktree, s.finished_at IS NOT NULL, w.batch, w.wake, w.outcome, w.error, w.summary FROM swarm_workers w JOIN swarms s ON s.id = w.swarm";
@@ -1512,6 +1526,7 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         tools: parse(r.get(14)?),
         packages: parse(r.get(15)?),
         script: r.get(16)?,
+        computer: opt_uuid(r.get(17)?),
         env: parse(r.get(10)?),
         allow_main: r.get(11)?,
         trusted: r.get(12)?,

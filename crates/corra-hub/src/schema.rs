@@ -903,6 +903,7 @@ CREATE TABLE new_projects (
     allow_main INTEGER NOT NULL DEFAULT 0,
     trusted INTEGER NOT NULL DEFAULT 0,
     kind TEXT,
+    computer TEXT UNIQUE REFERENCES machines(id) ON DELETE SET NULL,
     setup_ok INTEGER,
     setup_at INTEGER,
     setup_ran TEXT,
@@ -910,10 +911,10 @@ CREATE TABLE new_projects (
     setup_failed TEXT
 );
 INSERT INTO new_projects (id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
-    allow_main, trusted, kind, setup_ok, setup_at, setup_ran, setup_log, setup_failed)
+    allow_main, trusted, kind, computer, setup_ok, setup_at, setup_ran, setup_log, setup_failed)
   SELECT id, name, repos, COALESCE(personal_machine, default_machine), provider, size, settings, created_at,
     CASE WHEN personal_machine IS NOT NULL THEN '~' ELSE path END, setup, env, allow_main, trusted, kind,
-    setup_ok, setup_at, setup_ran, setup_log, setup_failed
+    personal_machine, setup_ok, setup_at, setup_ran, setup_log, setup_failed
   FROM projects;
 DROP TABLE projects;
 ALTER TABLE new_projects RENAME TO projects;
@@ -924,7 +925,7 @@ fn computer_projects(tx: &Transaction) -> Result<()> {
     let alone: Vec<(String, String)> = tx
         .prepare(
             "SELECT id, name FROM machines WHERE provider = ?1 AND status NOT IN ('destroying', 'destroyed')
-               AND id NOT IN (SELECT default_machine FROM projects WHERE default_machine IS NOT NULL)
+               AND id NOT IN (SELECT computer FROM projects WHERE computer IS NOT NULL)
              ORDER BY created_at",
         )?
         .query_map([EXISTING_PROVIDER], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -946,7 +947,7 @@ fn computer_projects(tx: &Transaction) -> Result<()> {
             i += 1;
         }
         tx.execute(
-            "INSERT INTO projects (id, name, default_machine, provider, size, created_at, path) VALUES (?1, ?2, ?3, ?4, '4x8', ?5, '~')",
+            "INSERT INTO projects (id, name, default_machine, computer, provider, size, created_at, path) VALUES (?1, ?2, ?3, ?3, ?4, '4x8', ?5, '~')",
             params![new_id().to_string(), name, machine, EXISTING_PROVIDER, now_ms()],
         )?;
     }

@@ -101,8 +101,8 @@ fn own_project(hub: &HubRef, machine: MachineId) -> Project {
         .projects()
         .unwrap()
         .into_iter()
-        .find(|p| p.default_machine == Some(machine))
-        .expect("pairing gives the computer a project")
+        .find(|p| p.computer == Some(machine))
+        .expect("pairing gives the computer its own project")
 }
 
 async fn start(hub: &HubRef, project: ProjectId, cwd: Option<&str>) -> Thread {
