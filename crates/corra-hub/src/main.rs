@@ -101,11 +101,7 @@ async fn run() -> Result<()> {
     {
         return serve(cli.data, listen, public_url, dev_no_auth).await;
     }
-    let checkpoints = if corra_hub::storage::from_env()?.is_some() {
-        Checkpoints::Litestream
-    } else {
-        Checkpoints::Sqlite
-    };
+    let checkpoints = Checkpoints::under_litestream(corra_hub::storage::from_env()?.is_some());
     let db = Db::open(&cli.data.join("corra.db"), checkpoints)?;
     match cli.cmd {
         Cmd::Serve { .. } => unreachable!(),
@@ -244,11 +240,7 @@ async fn serve(
         data: data.clone(),
         public_url,
         dev_no_auth,
-        checkpoints: if storage.is_some() {
-            Checkpoints::Litestream
-        } else {
-            Checkpoints::Sqlite
-        },
+        checkpoints: Checkpoints::under_litestream(storage.is_some()),
     })?;
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind(listen).await?;

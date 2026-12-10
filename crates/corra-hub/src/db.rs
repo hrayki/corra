@@ -276,6 +276,12 @@ pub enum Checkpoints {
     Litestream,
 }
 
+impl Checkpoints {
+    pub fn under_litestream(yes: bool) -> Self {
+        if yes { Self::Litestream } else { Self::Sqlite }
+    }
+}
+
 impl Db {
     pub fn open(path: &Path, checkpoints: Checkpoints) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;

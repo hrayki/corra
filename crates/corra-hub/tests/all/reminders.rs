@@ -8,16 +8,20 @@ use corra_proto::*;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-#[tokio::test]
-async fn reminders_schedule_persist_cancel_and_fire_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
+fn build(dir: &std::path::Path) -> corra_hub::Built {
+    corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
         checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn reminders_schedule_persist_cancel_and_fire_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = build(dir.path());
     let hub = built.state.hub.clone();
 
     let machine = hub
@@ -209,13 +213,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
 #[tokio::test]
 async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
     let dir = tempfile::tempdir().unwrap();
-    let built = corra_hub::build(corra_hub::Options {
-        data: dir.path().to_path_buf(),
-        public_url: "http://127.0.0.1:1".into(),
-        dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
-    })
-    .unwrap();
+    let built = build(dir.path());
     let hub = built.state.hub.clone();
 
     let machine = hub
