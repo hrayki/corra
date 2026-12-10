@@ -11,7 +11,7 @@ import { Btn, inputClass } from '../controls'
 import { AddRow, InlineConfirm } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
-import { ExtLink, KeyRow, secretNames } from './shared'
+import { ExtLink, KeyRow } from './shared'
 import type { Tone } from '../../lib/status'
 import { github } from '../../lib/hub'
 import { state } from '../../lib/state'
@@ -19,21 +19,8 @@ import { now } from '../../lib/now'
 import type { GithubSignIn } from '../../proto/GithubSignIn'
 import { errorText, useAction } from '../../lib/action'
 
-const KNOWN = new Set([
-  'claude.token',
-  'anthropic.api_key',
-  'gemini.api_key',
-  'openai.api_key',
-  'codex.access_token',
-  'opencode.api_key',
-  'openrouter.api_key',
-  'exa.api_key',
-])
-
 export function KeysPage() {
   const cloudProviders = () => providers().filter((p) => p.creates_machines && p.credentials.length > 0)
-  const others = () =>
-    (secretNames() ?? []).filter((n) => !KNOWN.has(n) && !providers().some((p) => p.credentials.some((c) => c.name === n)))
   return (
     <Page title="Keys">
       <Section title="Services">
@@ -64,13 +51,6 @@ export function KeysPage() {
         </Section>
       </Show>
       <EnvVars />
-      <Show when={others().length}>
-        <Section title="Other keys" hint="Saved earlier; nothing in corra reads them">
-          <Card>
-            <For each={others()}>{(n) => <KeyRow name={n} label={n} />}</For>
-          </Card>
-        </Section>
-      </Show>
     </Page>
   )
 }

@@ -493,7 +493,7 @@ mod tests {
         assert!(agy_off.is_empty());
 
         let mut prefs = hub.machine_prefs(machine.id).await;
-        prefs.use_hub_claude = true;
+        prefs.use_hub_logins = true;
         hub.set_machine_prefs(machine.id, prefs).await.unwrap();
 
         let claude_on = hub

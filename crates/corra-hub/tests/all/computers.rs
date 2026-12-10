@@ -193,7 +193,7 @@ async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
     let project = own_project(&hub, machine).await.id;
     let mut m = hub.db().machine(machine).await.unwrap().unwrap();
     hub.decorate_machine(&mut m);
-    assert!(!m.use_hub_claude);
+    assert!(!m.use_hub_logins);
     let mut rx = connect_runner(&hub, machine).await;
     start(&hub, project, None).await;
     assert!(!has_hub_claude(&prompt_on(&hub, machine, &mut rx).await));
@@ -203,7 +203,7 @@ async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
         AppCall::UpdateMachine {
             machine,
             name: None,
-            use_hub_claude: Some(true),
+            use_hub_logins: Some(true),
             apply_setup: None,
         },
     )

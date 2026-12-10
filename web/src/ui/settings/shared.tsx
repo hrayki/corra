@@ -15,7 +15,6 @@ const [secretNames, secretsRes] = createRoot(() =>
   ),
 )
 
-export { secretNames }
 export const hasSecret = (n: string) => !!secretNames()?.includes(n)
 export const refreshKeys = () => {
   void secretsRes.refetch()

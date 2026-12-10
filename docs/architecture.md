@@ -91,8 +91,8 @@ for that thread and destroys it when idle or when the thread is deleted.
 
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
 first connects), running there with its folder at `~`; other projects can run on it too. Threads Desktop starts on it
-while the hub is away join its own project. Claude Code uses that computer's own binary and login by default unless the
-hub token is turned on for that machine in Settings. Corra installs and writes nothing there, neither a project's setup
+while the hub is away join its own project. Agents use that computer's own installs and logins unless "Use the hub's
+agent logins" is on for it in Settings. Corra installs and writes nothing there, neither a project's setup
 nor the shared skills, unless "Apply corra's setup on this computer" is on for it; the shared rules and the settings an
 agent takes per session reach corra's threads either way.
 
@@ -152,6 +152,12 @@ Settings lists every signed-in device, and signing one out ends it at once.
 
 An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
 attached to the projects that use it.
+
+Every key the hub keeps has one kind in `crates/corra-hub/src/keys.rs`: an agent login (`AgentKind::logins` names each
+agent's, in order of preference, with the variable it sets), a cloud key (each provider declares its own), a hub service
+(Exa), or an internal key the hub writes itself (its GitHub sign-in, the Web Push key, machine tokens and env var
+values). Settings sets and lists only the first three, and changing an agent login rechecks that agent's usage. The hub
+keeps no key outside the registry.
 
 Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
 channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or

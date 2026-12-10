@@ -65,8 +65,8 @@ Any Linux computer can be paired from Settings › Machines with a one-time pair
 with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and `CORRA_TOKEN_FILE`
 (or `CORRA_TOKEN`).
 
-Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent keys" per machine in
-Settings › Machines to send them the hub's keys instead, and "Apply corra's setup on this computer" to let corra install
+Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
+Settings › Machines to send them the hub's agent logins instead, and "Apply corra's setup on this computer" to let corra install
 projects' tools, packages and setup scripts and the shared skills there. Pass `--local-socket` (default `~/.corra/local.sock`) so Corra
 Desktop can talk to the runner directly when offline. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process
 with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS rejects

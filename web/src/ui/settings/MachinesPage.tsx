@@ -137,7 +137,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
     return id ? state.projects[id] : computerProject(Object.values(state.projects), m().id)
   }
   const updateRunner = () => updating.run(() => call({ op: 'update_runner', machine: m().id }))
-  const setPref = (patch: { use_hub_claude?: boolean; apply_setup?: boolean }) =>
+  const setPref = (patch: { use_hub_logins?: boolean; apply_setup?: boolean }) =>
     saving.run(() => call({ op: 'update_machine', machine: m().id, ...patch }))
   return (
     <>
@@ -239,12 +239,12 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         </Show>
       </Row>
       <Show when={options() && personal() && !gone() && state.conn === 'open'}>
-        <Row inset indent title="Use the hub's agent keys" detail="Off uses this computer's own logins.">
+        <Row inset indent title="Use the hub's agent logins" detail="Off uses this computer's own logins.">
           <Toggle
-            label="Use the hub's agent keys"
-            on={m().use_hub_claude}
+            label="Use the hub's agent logins"
+            on={m().use_hub_logins}
             disabled={saving.busy()}
-            onChange={(v) => void setPref({ use_hub_claude: v })}
+            onChange={(v) => void setPref({ use_hub_logins: v })}
           />
         </Row>
         <Row

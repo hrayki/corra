@@ -124,17 +124,26 @@ async fn computers_without_a_project(path: &Path) -> i64 {
     .unwrap()
 }
 
-fn github_keys(path: &Path) -> i64 {
+fn secret_names(path: &Path) -> Vec<String> {
     let c = rusqlite::Connection::open(path).unwrap();
-    if !table_exists(&c, "secrets") {
-        return 0;
-    }
-    c.query_row(
-        "SELECT COUNT(*) FROM secrets WHERE name IN ('github.token', 'github.oauth')",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap()
+    let sql = if table_exists(&c, "secrets") {
+        "SELECT name FROM secrets"
+    } else {
+        "SELECT substr(key, 8) FROM kv WHERE key >= 'secret:' AND key < 'secret;'"
+    };
+    c.prepare(sql)
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn github_keys(path: &Path) -> usize {
+    secret_names(path)
+        .iter()
+        .filter(|n| *n == "github.token" || *n == "github.oauth")
+        .count()
 }
 
 fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
@@ -183,14 +192,18 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         assert_eq!(schema_of(&path).unwrap(), Some(version), "{name}");
         let mut before = row_counts(&path);
         let computers_alone = computers_without_a_project(&path).await;
-        let github_keys = if version < 31 { github_keys(&path) } else { 0 };
+        let cloud_keys = Providers::new("http://127.0.0.1:1".into()).key_names();
+        let known = |n: &str| corra_hub::keys::kind_of(n, &cloud_keys).is_some();
+        let kept: Vec<String> = secret_names(&path)
+            .into_iter()
+            .filter(|n| known(n) && !(version < 31 && n == corra_hub::keys::GITHUB_SIGN_IN))
+            .filter(|n| !n.starts_with("machine_token.") && n != corra_hub::keys::KEY_CHECK)
+            .collect();
+        before.remove("secrets");
         let hub = migrate(dir.path()).await;
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
         *before.get_mut("projects").unwrap() += computers_alone;
-        if let Some(n) = before.get_mut("secrets") {
-            *n -= github_keys;
-        }
         for (table, n) in &before {
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }
@@ -222,7 +235,12 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
                 "{name}: machine {id}"
             );
         }
-        for secret in hub.secrets().names().await.unwrap() {
+        let names = hub.secrets().names().await.unwrap();
+        for secret in &kept {
+            assert!(names.contains(secret), "{name}: kept {secret}");
+        }
+        for secret in names {
+            assert!(known(&secret), "{name}: dropped {secret}");
             assert!(
                 hub.secrets().get(&secret).await.unwrap().is_some(),
                 "{name}: secret {secret}"
@@ -455,7 +473,7 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
     hub.set_machine_prefs(
         laptop.id,
         corra_hub::hub::MachinePrefs {
-            use_hub_claude: true,
+            use_hub_logins: true,
             apply_setup: false,
         },
     )
@@ -1317,7 +1335,7 @@ async fn machine_and_project_records_move_into_their_rows() {
 
     let hub = migrate(dir.path()).await;
     let m = hub.db().machine(laptop).await.unwrap().unwrap();
-    assert_eq!((m.use_hub_claude, m.apply_setup), (true, false));
+    assert_eq!((m.use_hub_logins, m.apply_setup), (true, false));
     let fresh = hub.ephemeral_info(sleeper).await.unwrap();
     assert_eq!((fresh.thread, fresh.expires_at), (lead, 4_102_444_800_000));
     let since = hub.db().machine_since(sleeper).await.unwrap();
@@ -1729,4 +1747,70 @@ async fn a_saved_github_token_and_a_sign_in_with_fewer_scopes_are_dropped() {
         hub.secrets().get("env.FOO").await.unwrap().as_deref(),
         Some("bar")
     );
+}
+
+#[tokio::test]
+async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
+    let dir = fixture_of("corra-v31.db");
+    let path = dir.path().join("corra.db");
+    let kept = [
+        "claude.token",
+        "anthropic.api_key",
+        "gemini.api_key",
+        "openai.api_key",
+        "codex.access_token",
+        "opencode.api_key",
+        "openrouter.api_key",
+        "exa.api_key",
+        "modal.token_id",
+        "modal.token_secret",
+        "sprites.token",
+        "daytona.api_key",
+        "daytona.api_url",
+        "e2b.api_key",
+        "e2b.template",
+        "e2b.domain",
+        "push.vapid",
+        "github.oauth",
+        "env.0193b2",
+    ];
+    let unread = [
+        "github.token",
+        "fly.api_token",
+        "push.other",
+        "envy",
+        "railway.token",
+    ];
+    let c = rusqlite::Connection::open(&path).unwrap();
+    for n in kept.iter().chain(&unread) {
+        c.execute(
+            "INSERT OR REPLACE INTO secrets (name, sealed) VALUES (?1, 'sealed')",
+            [n],
+        )
+        .unwrap();
+    }
+    let laptop: String = c
+        .query_row("SELECT id FROM machines WHERE name = 'laptop'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    drop(c);
+    migrate(dir.path()).await;
+    let names = secret_names(&path);
+    for n in kept {
+        assert!(names.iter().any(|x| x == n), "kept {n}");
+    }
+    for n in unread {
+        assert!(!names.iter().any(|x| x == n), "dropped {n}");
+    }
+    assert!(names.contains(&"key-check".to_string()));
+    let on: bool = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT use_hub_logins FROM machines WHERE id = ?1",
+            [laptop],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(on);
 }

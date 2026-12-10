@@ -5,16 +5,6 @@ use rusqlite::OptionalExtension;
 use super::Hub;
 use crate::db::Readable;
 
-const SECRET: &str = "env.";
-
-pub fn is_credential(name: &str) -> bool {
-    !(name.starts_with(SECRET)
-        || name.starts_with("machine_token.")
-        || name.starts_with("push.")
-        || name == crate::github_auth::SECRET
-        || name == "key-check")
-}
-
 struct Meta {
     label: String,
     var: String,
@@ -59,15 +49,14 @@ impl Hub {
             .map_or_else(|| key.to_string(), |m| m.var)
     }
 
+    fn in_settings(&self, name: &str) -> bool {
+        crate::keys::kind_of(name, &self.providers.key_names()).is_some_and(|k| k.set_in_settings())
+    }
+
     pub async fn set_credential(&self, name: &str, value: &str) -> Result<()> {
         let name = name.trim();
-        if name.is_empty()
-            || !is_credential(name)
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        {
-            bail!("a credential name may use letters, digits, '.', '_' and '-'");
+        if !self.in_settings(name) {
+            bail!("Settings has no key called {name}");
         }
         self.providers.check_credential(name, value)?;
         self.secrets.set(name, value.trim()).await?;
@@ -76,8 +65,8 @@ impl Hub {
     }
 
     pub async fn delete_credential(&self, name: &str) -> Result<()> {
-        if !is_credential(name) {
-            bail!("there's no credential called {name}");
+        if !self.in_settings(name) {
+            bail!("Settings has no key called {name}");
         }
         self.secrets.delete(name).await?;
         self.credential_changed(name).await;
@@ -90,14 +79,14 @@ impl Hub {
             .names()
             .await?
             .into_iter()
-            .filter(|n| is_credential(n))
+            .filter(|n| self.in_settings(n))
             .collect())
     }
 
     async fn exa_key(&self) -> Result<Option<String>> {
         Ok(self
             .secrets
-            .get(crate::exa::SECRET_NAME)
+            .get(crate::keys::EXA)
             .await?
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()))
@@ -108,7 +97,7 @@ impl Hub {
             Ok(Some(key)) => self.exa.defs(&self.http, key).await,
             Ok(None) => Vec::new(),
             Err(e) => {
-                tracing::warn!("couldn't read {}: {e:#}", crate::exa::SECRET_NAME);
+                tracing::warn!("couldn't read {}: {e:#}", crate::keys::EXA);
                 Vec::new()
             }
         }
@@ -128,11 +117,11 @@ impl Hub {
     }
 
     async fn credential_changed(&self, name: &str) {
-        if name == "claude.token" {
-            self.usage.reset(AgentKind::Claude);
-            crate::usage::publish_current(self, AgentKind::Claude).await;
+        for agent in crate::keys::agents_signing_in_with(name) {
+            self.usage.reset(agent);
+            crate::usage::publish_current(self, agent).await;
         }
-        if name == crate::exa::SECRET_NAME {
+        if name == crate::keys::EXA {
             self.exa.invalidate();
         }
     }
@@ -222,7 +211,7 @@ impl Hub {
             }
         }
         if let Some(v) = value {
-            self.secrets.set(&format!("{SECRET}{key}"), v).await?;
+            self.secrets.set(&crate::keys::env_value(&key), v).await?;
         }
         let row = [key.clone(), label.to_string(), var.to_string()];
         self.db.write(move |c| {
@@ -239,7 +228,7 @@ impl Hub {
     }
 
     pub async fn delete_env(&self, key: &str) -> Result<()> {
-        self.secrets.delete(&format!("{SECRET}{key}")).await?;
+        self.secrets.delete(&crate::keys::env_value(key)).await?;
         let row = key.to_owned();
         self.db
             .write(move |c| c.execute("DELETE FROM env_vars WHERE key = ?1", [row]))
@@ -323,7 +312,7 @@ impl Hub {
     pub async fn project_env(&self, p: &Project) -> Vec<(String, String)> {
         let mut out = Vec::with_capacity(p.env.len());
         for key in &p.env {
-            if let Ok(Some(v)) = self.secrets.get(&format!("{SECRET}{key}")).await {
+            if let Ok(Some(v)) = self.secrets.get(&crate::keys::env_value(key)).await {
                 out.push((self.env_var_of(key).await, v));
             }
         }

@@ -10,7 +10,6 @@ use serde_json::Value;
 use crate::hub::{Hub, HubRef, Outbound};
 
 pub const DEFAULT_CLIENT_ID: &str = "Ov23lijJlo3xM7rgmIzV";
-pub const SECRET: &str = "github.oauth";
 pub const SCOPE: &str = "repo workflow read:org gist delete_repo write:packages admin:org";
 const REFRESH_AHEAD_MS: i64 = 5 * 60 * 1000;
 const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings → Keys";
@@ -153,7 +152,7 @@ fn web(hub: &Hub) -> String {
 
 pub async fn stored(hub: &Hub) -> Option<Tokens> {
     hub.secrets()
-        .get(SECRET)
+        .get(crate::keys::GITHUB_SIGN_IN)
         .await
         .ok()
         .flatten()
@@ -161,7 +160,9 @@ pub async fn stored(hub: &Hub) -> Option<Tokens> {
 }
 
 async fn save(hub: &Hub, t: &Tokens) -> Result<()> {
-    hub.secrets().set(SECRET, &serde_json::to_string(t)?).await
+    hub.secrets()
+        .set(crate::keys::GITHUB_SIGN_IN, &serde_json::to_string(t)?)
+        .await
 }
 
 async fn sign_in_count(hub: &Hub) -> u64 {
@@ -413,7 +414,7 @@ pub async fn sign_out(hub: &Hub) -> Result<()> {
     {
         let mut signed_in = hub.github_auth.signed_in.lock().await;
         *signed_in += 1;
-        hub.secrets().delete(SECRET).await?;
+        hub.secrets().delete(crate::keys::GITHUB_SIGN_IN).await?;
     }
     cancel(hub).await;
     Ok(())

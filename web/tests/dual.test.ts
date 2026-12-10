@@ -15,7 +15,7 @@ const machine = (id: string, name: string, provider: string, status: Machine['st
   update_pending: false,
   sleeping: false,
   ephemeral: false,
-  use_hub_claude: false,
+  use_hub_logins: false,
   apply_setup: false,
 })
 

@@ -522,7 +522,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
         .await?;
     if let Err(e) = hub
         .secrets()
-        .delete(&format!("machine_token.{machine}"))
+        .delete(&crate::keys::machine_token(machine))
         .await
     {
         tracing::warn!(machine = %m.name, "couldn't delete the machine's token: {e:#}");

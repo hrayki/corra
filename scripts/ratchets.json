@@ -1,6 +1,6 @@
 {
   "agent-check": {
-    "crates/corra-hub/src/hub/mod.rs": 5,
+    "crates/corra-hub/src/hub/mod.rs": 1,
     "crates/corra-hub/src/hub/threads.rs": 1,
     "crates/corra-hub/src/schedule.rs": 1,
     "crates/corra-hub/src/usage.rs": 11,

@@ -667,7 +667,7 @@ impl Db {
     pub async fn machines(&self) -> Result<Vec<Machine>> {
         self.read(move |c| {
             let mut st = c.prepare(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
             )?;
             st.query_map([], row_machine)?.collect()
         }).await
@@ -676,7 +676,7 @@ impl Db {
     pub async fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
         self.read(move |c| {
             c.query_row(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_setup FROM machines WHERE id = ?1",
+                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE id = ?1",
                 [id.to_string()],
                 row_machine,
             )
@@ -963,7 +963,7 @@ impl Db {
     pub async fn set_machine_prefs(
         &self,
         id: MachineId,
-        use_hub_claude: Option<bool>,
+        use_hub_logins: Option<bool>,
         apply_setup: Option<bool>,
     ) -> Result<bool> {
         self.write(move |c| -> rusqlite::Result<_> {
@@ -978,8 +978,8 @@ impl Db {
                 return Ok(false);
             };
             c.execute(
-                "UPDATE machines SET use_hub_claude = COALESCE(?2, use_hub_claude), apply_setup = COALESCE(?3, apply_setup) WHERE id = ?1",
-                params![id.to_string(), use_hub_claude, apply_setup],
+                "UPDATE machines SET use_hub_logins = COALESCE(?2, use_hub_logins), apply_setup = COALESCE(?3, apply_setup) WHERE id = ?1",
+                params![id.to_string(), use_hub_logins, apply_setup],
             )?;
             Ok(apply_setup.is_some_and(|v| v != was))
         })
@@ -1928,7 +1928,7 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
         sleeping: false,
         ephemeral: r.get(10)?,
         expires_at: r.get(11)?,
-        use_hub_claude: r.get(12)?,
+        use_hub_logins: r.get(12)?,
         apply_setup: r.get(13)?,
     })
 }

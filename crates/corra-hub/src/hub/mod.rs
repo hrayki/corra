@@ -48,7 +48,7 @@ pub struct Delivery {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MachinePrefs {
-    pub use_hub_claude: bool,
+    pub use_hub_logins: bool,
     pub apply_setup: bool,
 }
 
@@ -122,29 +122,6 @@ pub const TRUSTED_ENV: &[(&str, &str)] = &[
     ("modal.token_id", "MODAL_TOKEN_ID"),
     ("modal.token_secret", "MODAL_TOKEN_SECRET"),
 ];
-
-type KeyChoices = &'static [(&'static str, &'static str)];
-
-pub fn agent_keys(agent: AgentKind) -> &'static [KeyChoices] {
-    match agent {
-        AgentKind::Claude => &[&[
-            ("claude.token", "CLAUDE_CODE_OAUTH_TOKEN"),
-            ("anthropic.api_key", "ANTHROPIC_API_KEY"),
-        ]],
-        AgentKind::Antigravity => &[&[("gemini.api_key", "GEMINI_API_KEY")]],
-        AgentKind::Codex => &[&[
-            ("codex.access_token", "CODEX_ACCESS_TOKEN"),
-            ("openai.api_key", "OPENAI_API_KEY"),
-        ]],
-        AgentKind::Opencode => &[
-            &[("opencode.api_key", "OPENCODE_API_KEY")],
-            &[("openrouter.api_key", "OPENROUTER_API_KEY")],
-            &[("anthropic.api_key", "ANTHROPIC_API_KEY")],
-            &[("openai.api_key", "OPENAI_API_KEY")],
-            &[("gemini.api_key", "GEMINI_API_KEY")],
-        ],
-    }
-}
 
 #[derive(Default)]
 pub struct NewProject {
@@ -373,7 +350,7 @@ impl Hub {
         m.update_pending = Self::machine_update_pending(m, want.as_deref());
         m.sleeping = self.going_to_sleep(m.id);
         let prefs = Self::prefs_of(m);
-        m.use_hub_claude = prefs.use_hub_claude;
+        m.use_hub_logins = prefs.use_hub_logins;
         m.apply_setup = prefs.apply_setup;
     }
 
@@ -414,12 +391,12 @@ impl Hub {
     fn prefs_of(m: &Machine) -> MachinePrefs {
         if m.provider != "existing" {
             return MachinePrefs {
-                use_hub_claude: true,
+                use_hub_logins: true,
                 apply_setup: true,
             };
         }
         MachinePrefs {
-            use_hub_claude: m.use_hub_claude,
+            use_hub_logins: m.use_hub_logins,
             apply_setup: m.apply_setup,
         }
     }
@@ -437,7 +414,7 @@ impl Hub {
 
     pub async fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
-            .set_machine_prefs(id, Some(prefs.use_hub_claude), Some(prefs.apply_setup))
+            .set_machine_prefs(id, Some(prefs.use_hub_logins), Some(prefs.apply_setup))
             .await
             .map(|_| ())
     }
@@ -497,7 +474,7 @@ impl Hub {
         self: &Arc<Self>,
         machine: MachineId,
         name: Option<&str>,
-        use_hub_claude: Option<bool>,
+        use_hub_logins: Option<bool>,
         apply_setup: Option<bool>,
     ) -> Result<()> {
         let m = self
@@ -512,10 +489,10 @@ impl Hub {
             .providers
             .get(&m.provider)
             .is_some_and(|p| !p.creates_machines());
-        if (use_hub_claude.is_some() || apply_setup.is_some()) && paired {
+        if (use_hub_logins.is_some() || apply_setup.is_some()) && paired {
             let shared_changed = self
                 .db
-                .set_machine_prefs(machine, use_hub_claude, apply_setup)
+                .set_machine_prefs(machine, use_hub_logins, apply_setup)
                 .await?;
             if shared_changed {
                 self.forget_prepared(machine);
@@ -986,16 +963,16 @@ impl Hub {
     ) -> Result<Vec<(String, String)>> {
         let mut env = vec![];
         if include_keys {
-            for choices in agent_keys(agent) {
-                for (secret, var) in *choices {
+            for group in agent.logins() {
+                for login in *group {
                     let value = self
                         .secrets
-                        .get(secret)
+                        .get(login.key)
                         .await?
                         .map(|s| s.split_whitespace().collect::<String>())
                         .filter(|s| !s.is_empty());
                     if let Some(v) = value {
-                        env.push((var.to_string(), v));
+                        env.push((login.var.to_string(), v));
                         break;
                     }
                 }
@@ -1020,7 +997,7 @@ impl Hub {
         agent: AgentKind,
         machine: MachineId,
     ) -> Result<Vec<(String, String)>> {
-        self.agent_env_with_keys(agent, self.machine_prefs(machine).await.use_hub_claude)
+        self.agent_env_with_keys(agent, self.machine_prefs(machine).await.use_hub_logins)
             .await
     }
 

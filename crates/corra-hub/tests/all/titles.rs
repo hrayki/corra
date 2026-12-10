@@ -46,7 +46,7 @@ async fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<H
     hub.set_machine_prefs(
         m.id,
         corra_hub::hub::MachinePrefs {
-            use_hub_claude: true,
+            use_hub_logins: true,
             apply_setup: false,
         },
     )

@@ -13,6 +13,7 @@ pub mod github_auth;
 pub mod gitproxy;
 pub mod hub;
 pub mod import;
+pub mod keys;
 pub mod lifecycle;
 pub mod manage;
 pub mod notify;

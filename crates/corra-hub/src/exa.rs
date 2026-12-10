@@ -9,7 +9,6 @@ use crate::hub::hash_token;
 
 pub const DEFAULT_MCP_URL: &str =
     "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_run";
-pub const SECRET_NAME: &str = "exa.api_key";
 
 const TOOLS_CACHE_TTL: Duration = Duration::from_secs(3600);
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -259,7 +258,10 @@ impl Exa {
             bail!("unknown Exa tool {tool}");
         }
         let key = key.ok_or_else(|| {
-            anyhow!("the hub has no Exa API key yet; add {SECRET_NAME} in Settings")
+            anyhow!(
+                "the hub has no Exa API key yet; add {} in Settings → Keys",
+                crate::keys::EXA
+            )
         })?;
         let url = self.url.lock().unwrap().clone();
         let args = if input.is_null() { json!({}) } else { input };

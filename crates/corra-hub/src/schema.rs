@@ -145,6 +145,7 @@ const MIGRATIONS: &[Migration] = &[
     blob_store,
     session_files,
     github_sign_in_only,
+    key_registry,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1069,6 +1070,22 @@ fn github_sign_in_only(tx: &Transaction) -> Result<()> {
         "DELETE FROM secrets WHERE name IN ('github.token', 'github.oauth')",
         [],
     )?;
+    Ok(())
+}
+
+const KEY_REGISTRY: &str = r#"
+DELETE FROM secrets
+WHERE name NOT IN ('key-check', 'push.vapid', 'github.oauth', 'exa.api_key', 'claude.token', 'anthropic.api_key',
+    'gemini.api_key', 'codex.access_token', 'openai.api_key', 'opencode.api_key', 'openrouter.api_key',
+    'modal.token_id', 'modal.token_secret', 'sprites.token', 'daytona.api_key', 'daytona.api_url', 'e2b.api_key',
+    'e2b.template', 'e2b.domain')
+  AND NOT (name >= 'machine_token.' AND name < 'machine_token/')
+  AND NOT (name >= 'env.' AND name < 'env/');
+ALTER TABLE machines RENAME COLUMN use_hub_claude TO use_hub_logins;
+"#;
+
+fn key_registry(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(KEY_REGISTRY)?;
     Ok(())
 }
 

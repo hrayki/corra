@@ -136,7 +136,7 @@ impl Runner {
             sleeping: false,
             ephemeral: false,
             expires_at: None,
-            use_hub_claude: false,
+            use_hub_logins: false,
             apply_setup: false,
         }
     }

@@ -624,13 +624,13 @@ async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::UpdateMachine {
         machine,
         name,
-        use_hub_claude,
+        use_hub_logins,
         apply_setup,
     } = call
     else {
         return Err(misrouted());
     };
-    hub.change_machine(machine, name.as_deref(), use_hub_claude, apply_setup)
+    hub.change_machine(machine, name.as_deref(), use_hub_logins, apply_setup)
         .await?;
     Ok(())
 }

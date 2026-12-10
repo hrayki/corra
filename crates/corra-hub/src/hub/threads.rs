@@ -579,7 +579,7 @@ impl Hub {
         };
         let local_claude = matches!(
             self.db.machine(machine).await,
-            Ok(Some(m)) if m.provider == "existing" && !m.use_hub_claude
+            Ok(Some(m)) if m.provider == "existing" && !m.use_hub_logins
         );
         let env = match self.agent_env_for_machine(AgentKind::Claude, machine).await {
             Ok(env) if !env.is_empty() || local_claude => env,

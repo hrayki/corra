@@ -123,7 +123,7 @@ pub(crate) async fn sign_in_to_github(hub: &corra_hub::hub::Hub, token: &str) {
     };
     hub.secrets()
         .set(
-            corra_hub::github_auth::SECRET,
+            corra_hub::keys::GITHUB_SIGN_IN,
             &serde_json::to_string(&tokens).unwrap(),
         )
         .await

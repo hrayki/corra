@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::db::Readable;
 use crate::hub::{Hub, Outbound};
 
-const VAPID: &str = "push.vapid";
 const LOOKING_FOR: Duration = Duration::from_secs(150);
 const BODY_CHARS: usize = 160;
 
@@ -311,13 +310,13 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
 }
 
 async fn vapid_key(hub: &Hub) -> Result<SecretKey> {
-    if let Some(saved) = hub.secrets().get(VAPID).await? {
+    if let Some(saved) = hub.secrets().get(crate::keys::VAPID).await? {
         return SecretKey::from_slice(&crate::webpush::unb64(&saved)?)
             .context("the saved push key is broken");
     }
     let key = crate::webpush::new_key();
     hub.secrets()
-        .set(VAPID, &crate::webpush::b64(&key.to_bytes()))
+        .set(crate::keys::VAPID, &crate::webpush::b64(&key.to_bytes()))
         .await?;
     Ok(key)
 }

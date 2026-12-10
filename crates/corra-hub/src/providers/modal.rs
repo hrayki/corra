@@ -114,16 +114,8 @@ impl Modal {
     }
 
     async fn call<T: DeserializeOwned>(&self, hub: &Hub, req: &Request) -> Result<T> {
-        let id = hub
-            .secrets()
-            .get("modal.token_id")
-            .await?
-            .ok_or_else(|| anyhow!("add modal.token_id in Settings → Credentials"))?;
-        let secret = hub
-            .secrets()
-            .get("modal.token_secret")
-            .await?
-            .ok_or_else(|| anyhow!("add modal.token_secret in Settings → Credentials"))?;
+        let id = super::http::secret(hub, "modal.token_id").await?;
+        let secret = super::http::secret(hub, "modal.token_secret").await?;
         let mut child = tokio::process::Command::new(&self.helper)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())

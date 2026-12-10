@@ -134,7 +134,7 @@ pub enum AppCall {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
-        use_hub_claude: Option<bool>,
+        use_hub_logins: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         apply_setup: Option<bool>,

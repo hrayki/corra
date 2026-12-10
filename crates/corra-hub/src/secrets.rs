@@ -67,8 +67,7 @@ impl Secrets {
     }
 
     async fn check_key(&self) -> Result<()> {
-        const CHECK: &str = "key-check";
-        match self.get(CHECK).await {
+        match self.get(crate::keys::KEY_CHECK).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
                 if let Some(first) = self.names().await?.into_iter().next() {
@@ -76,7 +75,7 @@ impl Secrets {
                         anyhow!("the master key doesn't open the saved credentials: CORRA_MASTER_KEY and master.key differ, or the key changed")
                     })?;
                 }
-                self.set(CHECK, "corra").await
+                self.set(crate::keys::KEY_CHECK, "corra").await
             }
             Err(_) => bail!(
                 "the master key doesn't open the saved credentials: CORRA_MASTER_KEY and master.key differ, or the key changed"
@@ -144,8 +143,8 @@ impl Secrets {
     pub async fn names(&self) -> Result<Vec<String>> {
         self.db
             .read(move |c| {
-                c.prepare("SELECT name FROM secrets WHERE name != 'key-check' ORDER BY name")?
-                    .query_map([], |r| r.get(0))?
+                c.prepare("SELECT name FROM secrets WHERE name != ?1 ORDER BY name")?
+                    .query_map([crate::keys::KEY_CHECK], |r| r.get(0))?
                     .collect()
             })
             .await

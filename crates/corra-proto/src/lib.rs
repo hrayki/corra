@@ -91,6 +91,39 @@ impl AgentKind {
     pub fn harness(&self) -> HarnessInfo {
         HarnessInfo::of(*self)
     }
+    pub fn logins(&self) -> &'static [&'static [LoginKey]] {
+        const CLAUDE_TOKEN: LoginKey = LoginKey::new("claude.token", "CLAUDE_CODE_OAUTH_TOKEN");
+        const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");
+        const GEMINI: LoginKey = LoginKey::new("gemini.api_key", "GEMINI_API_KEY");
+        const CODEX_TOKEN: LoginKey = LoginKey::new("codex.access_token", "CODEX_ACCESS_TOKEN");
+        const OPENAI: LoginKey = LoginKey::new("openai.api_key", "OPENAI_API_KEY");
+        const OPENCODE: LoginKey = LoginKey::new("opencode.api_key", "OPENCODE_API_KEY");
+        const OPENROUTER: LoginKey = LoginKey::new("openrouter.api_key", "OPENROUTER_API_KEY");
+        match self {
+            AgentKind::Claude => &[&[CLAUDE_TOKEN, ANTHROPIC]],
+            AgentKind::Antigravity => &[&[GEMINI]],
+            AgentKind::Codex => &[&[CODEX_TOKEN, OPENAI]],
+            AgentKind::Opencode => &[
+                &[OPENCODE],
+                &[OPENROUTER],
+                &[ANTHROPIC],
+                &[OPENAI],
+                &[GEMINI],
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginKey {
+    pub key: &'static str,
+    pub var: &'static str,
+}
+
+impl LoginKey {
+    const fn new(key: &'static str, var: &'static str) -> Self {
+        LoginKey { key, var }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,7 +648,7 @@ pub struct Machine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub expires_at: Option<i64>,
-    pub use_hub_claude: bool,
+    pub use_hub_logins: bool,
     pub apply_setup: bool,
 }
 

@@ -490,6 +490,15 @@ impl Providers {
         "existing"
     }
 
+    pub fn key_names(&self) -> Vec<&'static str> {
+        self.by_name
+            .read()
+            .unwrap()
+            .values()
+            .flat_map(|p| p.describe().credentials.iter().map(|c| c.name))
+            .collect()
+    }
+
     pub fn check_credential(&self, name: &str, value: &str) -> Result<()> {
         for p in self.by_name.read().unwrap().values() {
             for c in p.describe().credentials {
@@ -605,7 +614,7 @@ impl Providers {
         let _minting = self.minting.lock().await;
         let token = match hub
             .secrets()
-            .get(&format!("machine_token.{machine}"))
+            .get(&crate::keys::machine_token(machine))
             .await?
         {
             Some(t) => t,
@@ -613,7 +622,7 @@ impl Providers {
                 let t = new_token("cm");
                 hub.db().set_machine_token(machine, &hash_token(&t)).await?;
                 hub.secrets()
-                    .set(&format!("machine_token.{machine}"), &t)
+                    .set(&crate::keys::machine_token(machine), &t)
                     .await?;
                 t
             }

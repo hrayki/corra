@@ -261,7 +261,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     assert!(err_no_key.to_string().contains("exa.api_key"));
 
     hub.secrets()
-        .set(corra_hub::exa::SECRET_NAME, "exa-secret-1")
+        .set(corra_hub::keys::EXA, "exa-secret-1")
         .await
         .unwrap();
 
@@ -347,15 +347,13 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     assert!(bad_name.to_string().contains("unknown Exa tool"));
 
     hub.secrets()
-        .set(corra_hub::exa::SECRET_NAME, "exa-secret-2")
+        .set(corra_hub::keys::EXA, "exa-secret-2")
         .await
         .unwrap();
     let _refetched = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 2);
 
-    hub.delete_credential(corra_hub::exa::SECRET_NAME)
-        .await
-        .unwrap();
+    hub.delete_credential(corra_hub::keys::EXA).await.unwrap();
     let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
         !defs_after_delete

@@ -204,7 +204,7 @@ async fn store(hub: &HubRef, fake: &Shared, expires_in_ms: i64, refresh_expires_
     }
     hub.secrets()
         .set(
-            github_auth::SECRET,
+            corra_hub::keys::GITHUB_SIGN_IN,
             &serde_json::to_string(&Tokens {
                 access_token: "ghu_1".into(),
                 expires_at: Some(now + expires_in_ms),
@@ -298,7 +298,7 @@ async fn device_flow_waits_slows_down_then_stores_every_token_field() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n == github_auth::SECRET)
+            .any(|n| n == corra_hub::keys::GITHUB_SIGN_IN)
     );
 }
 
@@ -402,7 +402,7 @@ async fn a_revoked_sign_in_that_never_expires_asks_to_sign_in_again() {
     let (_dir, hub, fake) = rig().await;
     hub.secrets()
         .set(
-            github_auth::SECRET,
+            corra_hub::keys::GITHUB_SIGN_IN,
             &serde_json::to_string(&Tokens {
                 access_token: "ghu_revoked".into(),
                 expires_at: None,
@@ -554,7 +554,10 @@ async fn a_refresh_that_fails_for_now_keeps_the_sign_in_until_the_token_expires(
     let mut t = stored(&hub).await;
     t.expires_at = Some(now_ms() - 1_000);
     hub.secrets()
-        .set(github_auth::SECRET, &serde_json::to_string(&t).unwrap())
+        .set(
+            corra_hub::keys::GITHUB_SIGN_IN,
+            &serde_json::to_string(&t).unwrap(),
+        )
         .await
         .unwrap();
     let mut apps = hub.subscribe();

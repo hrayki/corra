@@ -16,7 +16,7 @@ const machine = (id: string, status: Machine['status']): Machine => ({
   update_pending: false,
   sleeping: false,
   ephemeral: false,
-  use_hub_claude: false,
+  use_hub_logins: false,
   apply_setup: false,
 })
 
