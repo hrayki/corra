@@ -273,7 +273,7 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
         .stderr(Stdio::piped())
         .env_remove("CORRA_TOKEN")
         .env_remove("CORRA_TOKEN_FILE")
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(20), cmd.output())
@@ -337,7 +337,7 @@ fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
 
 pub fn env(cmd: &mut Command) {
     cmd.env_remove("GEMINI_API_KEY")
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 
