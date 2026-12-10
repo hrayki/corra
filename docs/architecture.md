@@ -187,13 +187,13 @@ gets them with `--append-system-prompt`, Antigravity through `_meta.antigravity.
 `systemPrompt`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has
 no system prompt. A change to any of them restarts an idle thread's agent on the same session at its next message.
 
-The hub reaches GitHub with either a token saved in Settings or a GitHub sign-in through an OAuth App's device flow. A
-sign-in's access token lasts eight hours; the hub refreshes it with its refresh token shortly before then or when
-GitHub rejects it, one refresh at a time, and saves the new pair in one write. When GitHub refuses a refresh or the
-refresh token runs out, Settings asks to sign in again, and the saved token, if any, is used meanwhile. It does the same
-while the access token has run out and refreshes keep failing. A refresh that finishes after Disconnect doesn't sign the
-hub back in. A manager machine's `GH_TOKEN` is the access token from when its thread's process started, so it stops
-working at the next refresh; the thread picks up the new one at its next message after a turn.
+The hub reaches GitHub only through its own GitHub sign-in, an OAuth App's device flow asking for the `repo`, `workflow`,
+`read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes. A sign-in's access token can expire; the hub
+refreshes it with its refresh token shortly before then or when GitHub rejects it, one refresh at a time, and saves the
+new pair in one write. When GitHub refuses a refresh or the refresh token runs out, Settings asks to sign in again. It
+does the same while the access token has run out and refreshes keep failing. A refresh that finishes after Disconnect
+doesn't sign the hub back in. A manager machine's `GH_TOKEN` is the access token from when its thread's process started,
+so it stops working at the next refresh; the thread picks up the new one at its next message after a turn.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address.

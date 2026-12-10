@@ -111,3 +111,21 @@ mod all {
     mod wake;
     mod window;
 }
+
+pub(crate) async fn sign_in_to_github(hub: &corra_hub::hub::Hub, token: &str) {
+    let tokens = corra_hub::github_auth::Tokens {
+        access_token: token.into(),
+        expires_at: None,
+        refresh_token: None,
+        refresh_expires_at: None,
+        login: "octocat".into(),
+        needs_sign_in: false,
+    };
+    hub.secrets()
+        .set(
+            corra_hub::github_auth::SECRET,
+            &serde_json::to_string(&tokens).unwrap(),
+        )
+        .await
+        .unwrap();
+}

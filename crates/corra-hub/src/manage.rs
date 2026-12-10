@@ -256,7 +256,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         tool(
             "credentials.set",
             "Store a credential in the hub, replacing any with that name.",
-            json!({ "name": { "type": "string", "description": "Like github.token or modal.token_id." }, "value": { "type": "string" } }),
+            json!({ "name": { "type": "string", "description": "Like modal.token_id." }, "value": { "type": "string" } }),
             &["name", "value"],
         ),
         tool(

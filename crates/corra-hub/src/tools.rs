@@ -338,7 +338,7 @@ fn all_defs() -> Vec<ToolDef> {
             "Create a GitHub repo and add it to this project, so you can push to it right away. While the machine is awake, the empty repo is cloned into the project folder; the answer says where.",
             json!({
                 "name": { "type": "string", "description": "The repo's name: letters, digits, '-', '_' and '.'." },
-                "org": { "type": "string", "description": "An organization to create it in. Defaults to the account the hub's GitHub key belongs to." },
+                "org": { "type": "string", "description": "An organization to create it in. Defaults to the account the hub is signed in to GitHub as." },
                 "description": { "type": "string", "description": "One line shown on GitHub." },
                 "private": { "type": "boolean", "description": "False for a public repo. Defaults to true." }
             }),

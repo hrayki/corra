@@ -144,6 +144,7 @@ const MIGRATIONS: &[Migration] = &[
     shared_agent_settings,
     blob_store,
     session_files,
+    github_sign_in_only,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1060,6 +1061,14 @@ INSERT INTO moving SELECT id FROM threads;
 
 fn session_files(tx: &Transaction) -> Result<()> {
     tx.execute_batch(SESSION_FILES)?;
+    Ok(())
+}
+
+fn github_sign_in_only(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "DELETE FROM secrets WHERE name IN ('github.token', 'github.oauth')",
+        [],
+    )?;
     Ok(())
 }
 

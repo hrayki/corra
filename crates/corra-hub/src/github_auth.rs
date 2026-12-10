@@ -9,12 +9,13 @@ use serde_json::Value;
 
 use crate::hub::{Hub, HubRef, Outbound};
 
-pub const DEFAULT_CLIENT_ID: Option<&str> = Some("Ov23lijJlo3xM7rgmIzV");
-pub const PAT: &str = "github.token";
+pub const DEFAULT_CLIENT_ID: &str = "Ov23lijJlo3xM7rgmIzV";
 pub const SECRET: &str = "github.oauth";
-const SCOPE: &str = "repo workflow";
+pub const SCOPE: &str = "repo workflow read:org gist delete_repo write:packages admin:org";
 const REFRESH_AHEAD_MS: i64 = 5 * 60 * 1000;
 const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings → Keys";
+const SIGNED_OUT: &str =
+    "the hub isn't signed in to GitHub; sign in with GitHub in Settings → Keys";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
@@ -58,7 +59,7 @@ enum Flow {
 
 pub struct GithubAuth {
     pub web: Mutex<String>,
-    pub client_id: Mutex<Option<String>>,
+    pub client_id: Mutex<String>,
     refreshing: tokio::sync::Mutex<()>,
     flow: Mutex<(u64, Flow)>,
     signed_in: tokio::sync::Mutex<u64>,
@@ -67,10 +68,11 @@ pub struct GithubAuth {
 
 impl Default for GithubAuth {
     fn default() -> Self {
-        let client_id = match std::env::var("CORRA_GITHUB_CLIENT_ID") {
-            Ok(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
-            Err(_) => DEFAULT_CLIENT_ID.map(String::from),
-        };
+        let client_id = std::env::var("CORRA_GITHUB_CLIENT_ID")
+            .ok()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| DEFAULT_CLIENT_ID.into());
         GithubAuth {
             web: Mutex::new("https://github.com".into()),
             client_id: Mutex::new(client_id),
@@ -136,7 +138,7 @@ async fn post_form(hub: &Hub, path: &str, fields: &[(&str, &str)]) -> reqwest::R
         .await
 }
 
-fn client_id(hub: &Hub) -> Option<String> {
+fn client_id(hub: &Hub) -> String {
     hub.github_auth.client_id.lock().unwrap().clone()
 }
 
@@ -185,21 +187,8 @@ fn retryable(error: &str) -> bool {
     )
 }
 
-async fn pat(hub: &Hub) -> Option<String> {
-    hub.secrets()
-        .get(PAT)
-        .await
-        .ok()
-        .flatten()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-pub async fn current(hub: &Hub) -> Option<String> {
-    match stored(hub).await {
-        Some(t) if usable(&t, now_ms()) => Some(t.access_token),
-        _ => pat(hub).await,
-    }
+pub async fn current(hub: &Hub) -> Option<Tokens> {
+    stored(hub).await.filter(|t| usable(t, now_ms()))
 }
 
 pub async fn token(hub: &Hub) -> Result<String> {
@@ -218,36 +207,25 @@ pub async fn token(hub: &Hub) -> Result<String> {
             }
         }
     }
-    let signed_in = stored(hub).await.is_some();
-    pat(hub).await.ok_or_else(|| {
-        if signed_in {
-            anyhow!(SIGN_IN_AGAIN)
-        } else {
-            anyhow!(
-                "the hub has no GitHub credential yet; sign in with GitHub or add a token in Settings → Keys"
-            )
-        }
-    })
+    if stored(hub).await.is_some() {
+        bail!(SIGN_IN_AGAIN)
+    }
+    bail!(SIGNED_OUT)
 }
 
-pub async fn token_after_rejected(hub: &Hub, rejected: &str) -> Option<String> {
+pub async fn token_after_rejected(hub: &Hub, rejected: &str) -> Result<String> {
     let seen = sign_in_count(hub).await;
-    let mut t = stored(hub).await?;
+    let mut t = stored(hub).await.ok_or_else(|| anyhow!(SIGNED_OUT))?;
     if t.needs_sign_in {
-        return None;
+        bail!(SIGN_IN_AGAIN);
     }
     if t.refresh_token.is_none() {
         if t.access_token != rejected {
-            return Some(t.access_token);
+            return Ok(t.access_token);
         }
-        let _ = needs_sign_in(hub, seen, &mut t).await;
-        return pat(hub).await;
+        return needs_sign_in(hub, seen, &mut t).await;
     }
-    match refresh(hub, rejected).await {
-        Ok(fresh) => Some(fresh),
-        Err(_) if stored(hub).await.is_some_and(|t| t.needs_sign_in) => pat(hub).await,
-        Err(_) => None,
-    }
+    refresh(hub, rejected).await
 }
 
 pub async fn keep_fresh(hub: &Hub) {
@@ -279,7 +257,7 @@ async fn refresh(hub: &Hub, seen: &str) -> Result<String> {
     if t.refresh_expires_at.is_some_and(|at| at <= now) {
         return needs_sign_in(hub, sign_in, &mut t).await;
     }
-    let client = client_id(hub).ok_or_else(|| anyhow!("this hub has no GitHub client ID"))?;
+    let client = client_id(hub);
     let v = post_form(
         hub,
         "/login/oauth/access_token",
@@ -347,9 +325,6 @@ pub async fn status(hub: &Hub) -> GithubSignIn {
             GithubSignIn::Expired { login: t.login }
         };
     }
-    if client_id(hub).is_none() {
-        return GithubSignIn::Off;
-    }
     match &hub.github_auth.flow.lock().unwrap().1 {
         Flow::Idle { error } => GithubSignIn::SignedOut {
             error: error.clone(),
@@ -381,8 +356,7 @@ fn set_flow(hub: &Hub, generation: u64, flow: Flow) -> bool {
 }
 
 pub async fn start(hub: &HubRef) -> Result<GithubSignIn> {
-    let client = client_id(hub)
-        .ok_or_else(|| anyhow!("this hub has no GitHub client ID, so add a token instead"))?;
+    let client = client_id(hub);
     let v = post_form(
         hub,
         "/login/device/code",

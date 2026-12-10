@@ -166,10 +166,11 @@ async fn hub_internal_keys_are_out_of_reach_of_credential_calls() {
     let (hub, _) = setup(dir.path()).await;
     hub.secrets().set("push.vapid", "k").await.unwrap();
     hub.secrets().set("machine_token.abc", "t").await.unwrap();
-    hub.secrets().set("github.token", "g").await.unwrap();
+    hub.secrets().set("exa.api_key", "e").await.unwrap();
+    crate::sign_in_to_github(&hub, "g").await;
     let listed = exec_call(&hub, AppCall::ListSecrets).await.unwrap();
     let listed: Vec<String> = serde_json::from_value(listed).unwrap();
-    assert!(listed.contains(&"github.token".to_string()));
+    assert_eq!(listed, ["exa.api_key"]);
     assert!(
         !listed
             .iter()

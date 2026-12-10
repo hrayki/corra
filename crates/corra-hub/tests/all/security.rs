@@ -127,7 +127,6 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
         );
     }
 
-    // On /git/*, cg_ token passes authentication (and hits the "no GitHub credential" 403, NOT 401!)
     let git_res = client
         .get(format!(
             "{url}/git/acme/app.git/info/refs?service=git-upload-pack"
@@ -142,7 +141,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
             .text()
             .await
             .unwrap()
-            .contains("no GitHub credential")
+            .contains("isn't signed in to GitHub")
     );
 
     // Rotating the machine's token immediately invalidates old cg_ tokens
@@ -451,7 +450,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     );
 
     // Streaming git-receive-pack rejects bad gzip cleanly via the HTTP route
-    hub.secrets().set("github.token", "ghp_fake").await.unwrap();
+    crate::sign_in_to_github(hub, "ghp_fake").await;
     let git_token = hub.git_token(m.id).await.unwrap();
     let bad_gz = client
         .post(format!("{url}/git/acme/app.git/git-receive-pack"))

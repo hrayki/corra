@@ -11,7 +11,7 @@ import { Btn, inputClass } from '../controls'
 import { AddRow, InlineConfirm } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
-import { ExtLink, KeyRow, hasSecret, secretNames } from './shared'
+import { ExtLink, KeyRow, secretNames } from './shared'
 import type { Tone } from '../../lib/status'
 import { github } from '../../lib/hub'
 import { state } from '../../lib/state'
@@ -27,7 +27,6 @@ const KNOWN = new Set([
   'codex.access_token',
   'opencode.api_key',
   'openrouter.api_key',
-  'github.token',
   'exa.api_key',
 ])
 
@@ -76,13 +75,6 @@ export function KeysPage() {
   )
 }
 
-const tokenHint = () => (
-  <>
-    Fine-grained token (Contents, Pull requests and Issues write; Actions and Checks read) from{' '}
-    <ExtLink href="https://github.com/settings/personal-access-tokens/new" label="GitHub" />.
-  </>
-)
-
 const githubIcon = () => (
   <IconBox>
     <GitHubIcon size={16} class="text-ink" />
@@ -91,7 +83,6 @@ const githubIcon = () => (
 
 function GitHub() {
   const [error, setError] = createSignal('')
-  const [tokenOpen, setTokenOpen] = createSignal(false)
   const [copied, setCopied] = createSignal(false)
   createEffect(() => {
     if (state.conn === 'open') void github('github_auth').catch((e) => setError(errorText(e)))
@@ -101,7 +92,6 @@ function GitHub() {
     return github(op).catch((e) => setError(errorText(e)))
   }
   const auth = () => state.github
-  const hasToken = () => hasSecret('github.token')
   const copy = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code)
@@ -121,24 +111,17 @@ function GitHub() {
       case 'waiting':
         return { tone: 'accent', text: 'Waiting for GitHub' }
       default:
-        return hasToken() ? { tone: 'ok', text: 'Token' } : { tone: 'off', text: 'Not set' }
+        return { tone: 'off', text: 'Not signed in' }
     }
   }
   const detail = () => {
     const a = auth()
-    if (a?.state === 'expired')
-      return hasToken()
-        ? `Sign in again as ${a.login}. Until then the saved token is used.`
-        : `Sign in again as ${a.login} to keep using repos, PRs and issues.`
+    if (a?.state === 'expired') return `Sign in again as ${a.login} to keep using repos, PRs and issues.`
     if (a?.state === 'signed_in') return 'Repos, PRs and issues. Corra refreshes the sign-in on its own.'
-    if (a?.state === 'waiting') return 'Repos, PRs and issues.'
-    return 'Repos, PRs and issues. Sign in with GitHub, or add a token.'
+    return 'Repos, PRs and issues.'
   }
   return (
-    <Show
-      when={auth() && auth()!.state !== 'off'}
-      fallback={<KeyRow name="github.token" label="GitHub" icon={githubIcon()} hint={<>Repos, PRs and issues. {tokenHint()}</>} />}
-    >
+    <>
       <Row
         wide
         icon={githubIcon()}
@@ -175,15 +158,6 @@ function GitHub() {
             </Btn>
           </Match>
           <Match when={auth()?.state === 'signed_out'}>
-            <Btn
-              small
-              kind={tokenOpen() ? 'ghost' : 'plain'}
-              class={tokenOpen() ? 'bg-ink/5 text-ink' : ''}
-              onClick={() => setTokenOpen(!tokenOpen())}
-            >
-              Token
-              <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': tokenOpen() }} />
-            </Btn>
             <Btn small kind="primary" onClick={() => void act('github_sign_in')}>
               Sign in with GitHub
             </Btn>
@@ -211,13 +185,10 @@ function GitHub() {
           </div>
         )}
       </Show>
-      <Show when={auth()?.state === 'signed_out' && tokenOpen()}>
-        <KeyRow inset indent name="github.token" label="Personal access token" hint={tokenHint()} />
-      </Show>
       <Show when={error() || (auth()?.state === 'signed_out' && (auth() as Extract<GithubSignIn, { state: 'signed_out' }>).error)}>
         {(e) => <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{e()}</p>}
       </Show>
-    </Show>
+    </>
   )
 }
 

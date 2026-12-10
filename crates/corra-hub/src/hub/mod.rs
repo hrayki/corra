@@ -119,7 +119,6 @@ pub struct Hub {
 pub type HubRef = Arc<Hub>;
 
 pub const TRUSTED_ENV: &[(&str, &str)] = &[
-    ("github.token", "GH_TOKEN"),
     ("modal.token_id", "MODAL_TOKEN_ID"),
     ("modal.token_secret", "MODAL_TOKEN_SECRET"),
 ];
@@ -757,12 +756,11 @@ impl Hub {
 
     pub async fn trusted_env(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
+        if let Some(t) = crate::github_auth::current(self).await {
+            out.push(("GH_TOKEN".to_string(), t.access_token));
+        }
         for (secret, var) in TRUSTED_ENV {
-            let v = if *secret == crate::github_auth::PAT {
-                crate::github_auth::current(self).await
-            } else {
-                self.secrets.get(secret).await.ok().flatten()
-            };
+            let v = self.secrets.get(secret).await.ok().flatten();
             if let Some(v) = v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
                 out.push((var.to_string(), v));
             }

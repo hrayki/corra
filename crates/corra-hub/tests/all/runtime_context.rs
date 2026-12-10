@@ -28,10 +28,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         .save_env(None, "Stripe test", "STRIPE_KEY", Some("sk_test_value_1"))
         .await
         .unwrap();
-    hub.secrets()
-        .set("github.token", "ghp_value_2")
-        .await
-        .unwrap();
+    crate::sign_in_to_github(&hub, "ghp_value_2").await;
     hub.secrets()
         .set("modal.token_id", "ak-value-3")
         .await

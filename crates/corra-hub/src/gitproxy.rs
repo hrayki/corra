@@ -381,7 +381,7 @@ async fn handle(
         let resp = if method == Method::GET {
             let first = build(&gh).send().await?;
             if first.status() == reqwest::StatusCode::UNAUTHORIZED
-                && let Some(fresh) = crate::github_auth::token_after_rejected(&s.hub, &gh).await
+                && let Ok(fresh) = crate::github_auth::token_after_rejected(&s.hub, &gh).await
             {
                 build(&fresh).send().await?
             } else {

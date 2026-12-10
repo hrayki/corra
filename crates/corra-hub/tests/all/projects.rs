@@ -21,7 +21,7 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
     hub.secrets().set("env.FOO", "1").await.unwrap();
-    hub.secrets().set("github.token", "ghp_test").await.unwrap();
+    crate::sign_in_to_github(&hub, "ghp_test").await;
 
     let p = hub
         .create_project(NewProject {

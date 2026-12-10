@@ -277,7 +277,7 @@ async fn rig() -> (Rig, String, HubRef) {
         thread: new_id(),
     };
     let (url, hub) = serve(&rig).await;
-    hub.secrets().set("github.token", "fake").await.unwrap();
+    crate::sign_in_to_github(&hub, "fake").await;
     let m = hub
         .db()
         .insert_machine(NewMachine {

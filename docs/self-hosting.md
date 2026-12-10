@@ -40,8 +40,7 @@ And if you need them:
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
 - `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of corra's
-  own. The app needs Device Flow on; corra sends no client secret. Set it empty to hide Sign in with GitHub and use only
-  a token.
+  own. The app needs Device Flow on; corra sends no client secret.
 
 Open the address, sign in with the key, and in Settings add:
 
@@ -52,10 +51,9 @@ Open the address, sign in with the key, and in Settings add:
 - `opencode.api_key` (OpenCode Zen) and `openrouter.api_key`, optional, for OpenCode. Without any key it runs free
   models.
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
-- GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo` and
-  `workflow` scopes, and the hub refreshes the sign-in on its own. Or add `github.token` instead: fine-grained, for your
-  repos, with Contents, Pull requests and Issues read and write, Actions and Checks read. While you're signed in, the
-  sign-in is used instead of the token.
+- GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo`,
+  `workflow`, `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes, and the hub refreshes the
+  sign-in on its own. It is the hub's only way to GitHub.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, and `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.

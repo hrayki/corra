@@ -51,9 +51,7 @@ impl<'a> Api<'a> {
         if r.status() != reqwest::StatusCode::UNAUTHORIZED {
             return Ok(r);
         }
-        let Some(fresh) = crate::github_auth::token_after_rejected(self.hub, &token).await else {
-            return Ok(r);
-        };
+        let fresh = crate::github_auth::token_after_rejected(self.hub, &token).await?;
         *self.token.lock().unwrap() = fresh.clone();
         Ok(build(&fresh).send().await?)
     }

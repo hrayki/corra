@@ -812,7 +812,6 @@ pub struct SharedSession {
 #[serde(tag = "state", rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", ts(export))]
 pub enum GithubSignIn {
-    Off,
     SignedOut {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]

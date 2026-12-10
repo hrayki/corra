@@ -124,6 +124,29 @@ async fn computers_without_a_project(path: &Path) -> i64 {
     .unwrap()
 }
 
+fn github_keys(path: &Path) -> i64 {
+    let c = rusqlite::Connection::open(path).unwrap();
+    if !table_exists(&c, "secrets") {
+        return 0;
+    }
+    c.query_row(
+        "SELECT COUNT(*) FROM secrets WHERE name IN ('github.token', 'github.oauth')",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
+    c.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap()
+        > 0
+}
+
 fn machine_ids(path: &Path) -> Vec<MachineId> {
     let c = rusqlite::Connection::open(path).unwrap();
     c.prepare("SELECT id FROM machines")
@@ -160,10 +183,14 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         assert_eq!(schema_of(&path).unwrap(), Some(version), "{name}");
         let mut before = row_counts(&path);
         let computers_alone = computers_without_a_project(&path).await;
+        let github_keys = if version < 31 { github_keys(&path) } else { 0 };
         let hub = migrate(dir.path()).await;
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
         *before.get_mut("projects").unwrap() += computers_alone;
+        if let Some(n) = before.get_mut("secrets") {
+            *n -= github_keys;
+        }
         for (table, n) in &before {
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }
@@ -240,9 +267,10 @@ async fn thread(
 
 async fn fixture_project(hub: &HubRef) -> Project {
     hub.secrets()
-        .set("github.token", "fixture-github-token")
+        .set("exa.api_key", "fixture-exa-key")
         .await
         .unwrap();
+    crate::sign_in_to_github(hub, "fixture-github-sign-in").await;
     hub.secrets().set("env.FOO", "bar").await.unwrap();
     hub.set_pick(
         AgentKind::Claude,
@@ -691,10 +719,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
         hub.picks().await[0].settings.effort.as_deref(),
         Some("high")
     );
-    assert_eq!(
-        hub.secrets().get("github.token").await.unwrap().as_deref(),
-        Some("fixture-github-token")
-    );
+    assert_eq!(hub.secrets().get("github.token").await.unwrap(), None);
     drop(hub);
     open(dir.path()).await.unwrap();
 }
@@ -1679,5 +1704,29 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
             .iter()
             .any(|c| c == "setup" || c == "setup_ran" || c == "setup_repo"),
         "{left:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_saved_github_token_and_a_sign_in_with_fewer_scopes_are_dropped() {
+    let dir = fixture_of("corra-v30.db");
+    let path = dir.path().join("corra.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO secrets (name, sealed) VALUES ('github.oauth', 'old.sign-in')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(github_keys(&path), 2);
+    let hub = migrate(dir.path()).await;
+    assert_eq!(github_keys(&path), 0);
+    assert_eq!(
+        corra_hub::github_auth::status(&hub).await,
+        GithubSignIn::SignedOut { error: None }
+    );
+    assert_eq!(
+        hub.secrets().get("env.FOO").await.unwrap().as_deref(),
+        Some("bar")
     );
 }
