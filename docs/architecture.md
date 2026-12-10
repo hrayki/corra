@@ -133,9 +133,11 @@ the rules join corra's own system prompt, the git identity is the session's `GIT
 memory, attribution and telemetry go through each agent's own flags, environment or config override. A project's setup
 lists the skills' files by SHA-256, and the runner fetches the ones it lacks from the hub's `/runner/skill/<sha256>` into
 `~/.corra/agents/.claude/skills/`, one skill at a time, so one that fails leaves the others in place. Skills hold up to
-5 MB each and 50 MB together. Claude Code loads them through `--add-dir` and OpenCode through its `skills` config. Codex and Antigravity read skills only from a folder in the home folder, so the runner
-links them into `~/.agents/skills` and `~/.gemini/skills`, and leaves alone any skill there it didn't link. What an agent
-can't do is in its `HarnessInfo`, and the page says so next to the setting.
+5 MB each and 50 MB together. Claude Code loads them through `--add-dir`. Codex, OpenCode and Antigravity read skills
+only from folders in the home folder, so the runner links them into `~/.agents/skills` (Codex and OpenCode) and
+`~/.gemini/skills`, and leaves alone any skill there it didn't link. Codex reads its telemetry settings only when its
+app-server starts, so with telemetry off the runner starts it through codex-acp's `CODEX_PATH` with those settings as
+`-c` flags. What an agent can't do is in its `HarnessInfo`, and the page says so next to the setting.
 
 Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself.
 

@@ -266,7 +266,7 @@ impl HarnessInfo {
                 supports_background_work: true,
                 supports_effort: true,
                 installs_itself: true,
-                shared: SharedReach::new(Session, Missing, Missing, Missing),
+                shared: SharedReach::new(Files, Missing, Missing, Missing),
                 modes: vec![
                     mode("build", "Build"),
                     mode("plan", "Plan"),

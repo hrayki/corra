@@ -51,7 +51,10 @@ function notes(parts: (string | undefined)[]): string | undefined {
 
 export function AgentsPage() {
   return (
-    <Page title="Agents" subtitle="What every agent gets on corra's machines, and on computers that use these settings.">
+    <Page
+      title="Agents"
+      subtitle="What every agent gets in corra's threads. Skills reach a paired computer only while it applies corra's setup."
+    >
       <Section title="Sign-in">
         <Card>
           <ClaudeAgent />

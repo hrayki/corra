@@ -81,21 +81,23 @@ impl AcpAgent for Codex {
 
     fn env(&self, cmd: &mut Command, ctx: &SessionCtx) {
         let Some(s) = &ctx.spec.shared else { return };
-        let existing = ctx
-            .spec
-            .agent_env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == CONFIG)
-            .map(|(_, v)| v.clone())
-            .or_else(|| std::env::var(CONFIG).ok());
-        match with_shared(existing.as_deref(), s) {
+        match with_shared(given_var(ctx, CONFIG).as_deref(), s) {
             Some(config) => {
                 cmd.env(CONFIG, config);
             }
             None => tracing::warn!(
                 "{CONFIG} isn't a JSON object, so Codex runs without the shared agent settings"
             ),
+        }
+        if s.telemetry {
+            return;
+        }
+        let places = super::updates::Places::here(false);
+        match without_telemetry(&places, given_var(ctx, PATH_VAR), installed()) {
+            Ok((script, codex)) => {
+                cmd.env(PATH_VAR, script).env(REAL_CODEX, codex);
+            }
+            Err(e) => tracing::warn!("Codex runs with its own telemetry settings: {e:#}"),
         }
     }
 
@@ -121,6 +123,23 @@ impl AcpAgent for Codex {
 
 const CONFIG: &str = "CODEX_CONFIG";
 
+const PATH_VAR: &str = "CODEX_PATH";
+
+const REAL_CODEX: &str = "CORRA_CODEX";
+
+const QUIET: &str = "#!/bin/sh\nexec \"$CORRA_CODEX\" \"$@\" -c analytics.enabled=false -c feedback.enabled=false -c 'otel.metrics_exporter=\"none\"'\n";
+
+fn given_var(ctx: &SessionCtx, name: &str) -> Option<String> {
+    ctx.spec
+        .agent_env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(name).ok())
+        .filter(|v| !v.trim().is_empty())
+}
+
 fn with_shared(existing: Option<&str>, s: &corra_proto::SharedSession) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         None => serde_json::json!({}),
@@ -128,19 +147,53 @@ fn with_shared(existing: Option<&str>, s: &corra_proto::SharedSession) -> Option
             .ok()
             .filter(serde_json::Value::is_object)?,
     };
-    let mut set = |table: &str, key: &str, value: serde_json::Value| {
-        if !config[table].is_object() {
-            config[table] = serde_json::json!({});
-        }
-        config[table][key] = value;
-    };
-    set("features", "memories", s.memory.into());
-    if !s.telemetry {
-        set("analytics", "enabled", false.into());
-        set("feedback", "enabled", false.into());
-        set("otel", "metrics_exporter", "none".into());
+    if !config["features"].is_object() {
+        config["features"] = serde_json::json!({});
     }
+    config["features"]["memories"] = s.memory.into();
     Some(config.to_string())
+}
+
+fn bundled_codex(acp: &Path) -> Option<PathBuf> {
+    let beside = acp.with_file_name("codex");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let package = std::fs::canonicalize(acp)
+        .ok()?
+        .parent()?
+        .parent()?
+        .to_path_buf();
+    [
+        package.join("node_modules/.bin/codex"),
+        package.parent()?.parent()?.join(".bin/codex"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+fn without_telemetry(
+    places: &Places,
+    chosen: Option<String>,
+    acp: Option<PathBuf>,
+) -> Result<(PathBuf, PathBuf)> {
+    use std::os::unix::fs::PermissionsExt;
+    let codex = match chosen {
+        Some(p) => PathBuf::from(p),
+        None => acp
+            .as_deref()
+            .and_then(bundled_codex)
+            .ok_or_else(|| anyhow!("there's no codex beside codex-acp to start with its flags"))?,
+    };
+    let script = places.codex_root().join("without-telemetry");
+    if std::fs::read_to_string(&script).ok().as_deref() != Some(QUIET) {
+        std::fs::create_dir_all(places.codex_root())?;
+        let part = script.with_extension("part");
+        std::fs::write(&part, QUIET)?;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&part, &script)?;
+    }
+    Ok((script, codex))
 }
 
 pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex's ACP server yourself with `npm install -g @agentclientprotocol/codex-acp`.";
@@ -329,8 +382,7 @@ mod tests {
     #[test]
     fn the_shared_settings_join_any_codex_config_already_given() {
         let off = corra_proto::SharedSession::default();
-        let theirs =
-            r#"{"model":"gpt-5.5","features":{"web_search":true},"otel":{"exporter":"none"}}"#;
+        let theirs = r#"{"model":"gpt-5.5","features":{"web_search":true}}"#;
         let merged: Value =
             serde_json::from_str(&with_shared(Some(theirs), &off).unwrap()).unwrap();
         assert_eq!(merged["model"], "gpt-5.5");
@@ -338,20 +390,50 @@ mod tests {
             merged["features"],
             json!({ "web_search": true, "memories": false })
         );
-        assert_eq!(merged["analytics"]["enabled"], false);
-        assert_eq!(merged["feedback"]["enabled"], false);
-        assert_eq!(
-            merged["otel"],
-            json!({ "exporter": "none", "metrics_exporter": "none" })
-        );
-
         let on = corra_proto::SharedSession {
             memory: true,
-            telemetry: true,
             ..off
         };
         let mine: Value = serde_json::from_str(&with_shared(None, &on).unwrap()).unwrap();
         assert_eq!(mine, json!({ "features": { "memories": true } }));
         assert_eq!(with_shared(Some("[1]"), &on), None);
+    }
+
+    #[test]
+    fn telemetry_off_starts_codexs_app_server_with_its_telemetry_flags() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let places = Places {
+            home: home.path().to_path_buf(),
+            ..Places::here(false)
+        };
+        let bin = home.path().join("install/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let args = home.path().join("args");
+        let codex = bin.join("codex");
+        std::fs::write(
+            &codex,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", args.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let acp = bin.join("codex-acp");
+        std::fs::write(&acp, "").unwrap();
+
+        let (script, real) = without_telemetry(&places, None, Some(acp.clone())).unwrap();
+        assert_eq!(real, codex);
+        let ran = std::process::Command::new(&script)
+            .args(["app-server", "-c", "hooks={}"])
+            .env(REAL_CODEX, &real)
+            .status()
+            .unwrap();
+        assert!(ran.success());
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "app-server\n-c\nhooks={}\n-c\nanalytics.enabled=false\n-c\nfeedback.enabled=false\n-c\notel.metrics_exporter=\"none\"\n"
+        );
+        let (_, chosen) = without_telemetry(&places, Some("/opt/codex".into()), Some(acp)).unwrap();
+        assert_eq!(chosen, PathBuf::from("/opt/codex"));
+        assert!(without_telemetry(&places, None, None).is_err());
     }
 }
