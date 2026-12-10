@@ -64,6 +64,7 @@ async fn apps_hear_about_a_new_release_when_its_found_and_when_they_connect() {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let addr = listen(corra_hub::finish(built.router)).await;
 

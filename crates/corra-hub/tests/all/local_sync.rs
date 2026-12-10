@@ -73,6 +73,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     tokio::spawn(async move {
@@ -92,6 +93,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
             provider_ref: None,
             status: MachineStatus::Offline,
         })
+        .await
         .unwrap();
     let tok_b = new_token("cm");
     let _machine_b = hub
@@ -106,6 +108,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
             provider_ref: None,
             status: MachineStatus::Offline,
         })
+        .await
         .unwrap();
 
     let base_ws = format!("ws://{addr}");
@@ -130,7 +133,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     .await
     .unwrap();
     assert_eq!(next_ack(&mut ws_a).await, (tid, 0));
-    let synced = hub.db().thread(tid).unwrap().unwrap();
+    let synced = hub.db().thread(tid).await.unwrap().unwrap();
     let mut published = None;
     while let Ok(msg) = apps.try_recv() {
         if let corra_hub::hub::Outbound::All(HubToApp::Project { project }) = &*msg
@@ -188,11 +191,23 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         assert_eq!(next_ack(&mut ws_a).await, (tid, *seq));
     }
 
-    let stored_t = hub.db().thread(tid).unwrap().expect("synced thread exists");
+    let stored_t = hub
+        .db()
+        .thread(tid)
+        .await
+        .unwrap()
+        .expect("synced thread exists");
     assert_eq!(stored_t.machine, Some(machine_a.id));
     assert_eq!(stored_t.cwd, "/home/alex/code/corra");
     assert_eq!(stored_t.title, "Offline refactor");
-    assert_eq!(hub.db().events_between(tid, 0, i64::MAX).unwrap().len(), 3);
+    assert_eq!(
+        hub.db()
+            .events_between(tid, 0, i64::MAX)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
 
     ws_a.send(Message::Text(
         serde_json::to_string(&sync_msg).unwrap().into(),
@@ -213,7 +228,11 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         assert_eq!(next_ack(&mut ws_a).await, (tid, *seq));
     }
     assert_eq!(
-        hub.db().events_between(tid, 0, i64::MAX).unwrap().len(),
+        hub.db()
+            .events_between(tid, 0, i64::MAX)
+            .await
+            .unwrap()
+            .len(),
         3,
         "replaying already-acked events must not duplicate rows"
     );
@@ -235,7 +254,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let after = hub.db().thread(tid).unwrap().unwrap();
+    let after = hub.db().thread(tid).await.unwrap().unwrap();
     assert_eq!(after.machine, Some(machine_a.id));
     assert_eq!(after.title, "Offline refactor");
 
@@ -256,7 +275,14 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         (tid, 4),
         "a runner keeps resending an event the hub never acks"
     );
-    assert_eq!(hub.db().events_between(tid, 0, i64::MAX).unwrap().len(), 3);
+    assert_eq!(
+        hub.db()
+            .events_between(tid, 0, i64::MAX)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 #[tokio::test]
@@ -270,6 +296,7 @@ async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connect
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     tokio::spawn(async move {
@@ -290,6 +317,7 @@ async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connect
             provider_ref: None,
             status: MachineStatus::Offline,
         })
+        .await
         .unwrap();
     let mut apps = hub.subscribe();
     let _ws = connect_runner(&format!("ws://{addr}"), &token).await;

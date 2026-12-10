@@ -173,14 +173,17 @@ where
     }
 }
 
-pub fn secret(hub: &Hub, name: &str) -> Result<String> {
-    optional_secret(hub, name)?.ok_or_else(|| anyhow!("add {name} in Settings → Keys"))
+pub async fn secret(hub: &Hub, name: &str) -> Result<String> {
+    optional_secret(hub, name)
+        .await?
+        .ok_or_else(|| anyhow!("add {name} in Settings → Keys"))
 }
 
-pub fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {
+pub async fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {
     Ok(hub
         .secrets()
-        .get(name)?
+        .get(name)
+        .await?
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty()))
 }

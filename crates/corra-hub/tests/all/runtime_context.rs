@@ -3,14 +3,14 @@ use corra_hub::hub::{Hub, HubRef, NewProject};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 
-fn test_hub() -> (tempfile::TempDir, HubRef) {
+async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(
         &dir.path().join("corra.db"),
         corra_hub::db::Checkpoints::Sqlite,
     )
     .unwrap();
-    let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
+    let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();
     let hub = Hub::new(
         db,
         Providers::new("http://127.0.0.1".into()),
@@ -22,14 +22,22 @@ fn test_hub() -> (tempfile::TempDir, HubRef) {
 
 #[tokio::test]
 async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
-    let (_dir, hub) = test_hub();
+    let (_dir, hub) = test_hub().await;
     let stripe = hub
         .save_env(None, "Stripe test", "STRIPE_KEY", Some("sk_test_value_1"))
+        .await
         .unwrap();
-    hub.secrets().set("github.token", "ghp_value_2").unwrap();
-    hub.secrets().set("modal.token_id", "ak-value-3").unwrap();
+    hub.secrets()
+        .set("github.token", "ghp_value_2")
+        .await
+        .unwrap();
+    hub.secrets()
+        .set("modal.token_id", "ak-value-3")
+        .await
+        .unwrap();
     hub.secrets()
         .set("modal.token_secret", "as-value-4")
+        .await
         .unwrap();
     let web = hub
         .create_project(NewProject {
@@ -38,6 +46,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
             env: vec![stripe.key.clone()],
             ..Default::default()
         })
+        .await
         .unwrap();
     let ops = hub
         .create_project(NewProject {
@@ -48,9 +57,10 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
             trusted: true,
             ..Default::default()
         })
+        .await
         .unwrap();
 
-    let normal = hub.runtime_context(&web, &hub.given_env(&web));
+    let normal = hub.runtime_context(&web, &hub.given_env(&web).await);
     assert_eq!(
         normal,
         "Corra runtime for this thread:\n\
@@ -59,7 +69,7 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
          - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );
 
-    let manager = hub.runtime_context(&ops, &hub.given_env(&ops));
+    let manager = hub.runtime_context(&ops, &hub.given_env(&ops).await);
     assert_eq!(
         manager,
         "Corra runtime for this thread:\n\

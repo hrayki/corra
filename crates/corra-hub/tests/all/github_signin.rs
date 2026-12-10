@@ -178,7 +178,7 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         corra_hub::db::Checkpoints::Sqlite,
     )
     .unwrap();
-    let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
+    let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();
     let hub = Hub::new(
         db,
         Providers::new("http://127.0.0.1".into()),
@@ -191,7 +191,7 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
     (dir, hub, fake)
 }
 
-fn store(hub: &HubRef, fake: &Shared, expires_in_ms: i64, refresh_expires_in_ms: i64) {
+async fn store(hub: &HubRef, fake: &Shared, expires_in_ms: i64, refresh_expires_in_ms: i64) {
     let now = now_ms();
     {
         let mut f = fake.lock().unwrap();
@@ -211,11 +211,12 @@ fn store(hub: &HubRef, fake: &Shared, expires_in_ms: i64, refresh_expires_in_ms:
             })
             .unwrap(),
         )
+        .await
         .unwrap();
 }
 
-fn stored(hub: &HubRef) -> Tokens {
-    github_auth::stored(hub).expect("tokens are stored")
+async fn stored(hub: &HubRef) -> Tokens {
+    github_auth::stored(hub).await.expect("tokens are stored")
 }
 
 #[tokio::test]
@@ -258,7 +259,7 @@ async fn device_flow_waits_slows_down_then_stores_every_token_field() {
         }
     }
 
-    let t = stored(&hub);
+    let t = stored(&hub).await;
     assert_eq!(t.access_token, "ghu_1");
     assert_eq!(t.refresh_token.as_deref(), Some("ghr_1"));
     let expires = t.expires_at.unwrap() - before;
@@ -281,7 +282,7 @@ async fn device_flow_waits_slows_down_then_stores_every_token_field() {
         assert_eq!(p.get("device_code").map(String::as_str), Some("dev-1"));
         assert!(!p.contains_key("client_secret"));
     }
-    assert_eq!(github_auth::current(&hub).as_deref(), Some("ghu_1"));
+    assert_eq!(github_auth::current(&hub).await.as_deref(), Some("ghu_1"));
     let listed = corra_hub::calls::exec_call(&hub, AppCall::ListSecrets)
         .await
         .unwrap();
@@ -314,13 +315,13 @@ async fn a_denied_sign_in_shows_why_and_stores_nothing() {
             break;
         }
     }
-    assert!(github_auth::stored(&hub).is_none());
+    assert!(github_auth::stored(&hub).await.is_none());
 }
 
 #[tokio::test]
 async fn concurrent_callers_spend_the_refresh_token_once_and_rotate_both_tokens() {
     let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 60_000, 86_400_000);
+    store(&hub, &fake, 60_000, 86_400_000).await;
 
     let calls: Vec<_> = (0..6)
         .map(|_| {
@@ -332,14 +333,15 @@ async fn concurrent_callers_spend_the_refresh_token_once_and_rotate_both_tokens(
         assert_eq!(c.await.unwrap(), "ghu_2");
     }
 
-    let f = fake.lock().unwrap();
-    assert_eq!(f.refreshes.len(), 1);
-    let r = &f.refreshes[0];
-    assert_eq!(r.get("client_id").map(String::as_str), Some("test-client"));
-    assert_eq!(r.get("refresh_token").map(String::as_str), Some("ghr_1"));
-    assert!(!r.contains_key("client_secret"));
-    drop(f);
-    let t = stored(&hub);
+    {
+        let f = fake.lock().unwrap();
+        assert_eq!(f.refreshes.len(), 1);
+        let r = &f.refreshes[0];
+        assert_eq!(r.get("client_id").map(String::as_str), Some("test-client"));
+        assert_eq!(r.get("refresh_token").map(String::as_str), Some("ghr_1"));
+        assert!(!r.contains_key("client_secret"));
+    }
+    let t = stored(&hub).await;
     assert_eq!(t.access_token, "ghu_2");
     assert_eq!(t.refresh_token.as_deref(), Some("ghr_2"));
     assert!(t.expires_at.unwrap() > now_ms() + 28_000_000);
@@ -349,7 +351,7 @@ async fn concurrent_callers_spend_the_refresh_token_once_and_rotate_both_tokens(
 #[tokio::test]
 async fn a_token_far_from_expiry_is_used_without_refreshing() {
     let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 3_600_000, 86_400_000);
+    store(&hub, &fake, 3_600_000, 86_400_000).await;
     assert_eq!(github_auth::token(&hub).await.unwrap(), "ghu_1");
     assert!(fake.lock().unwrap().refreshes.is_empty());
 }
@@ -357,35 +359,41 @@ async fn a_token_far_from_expiry_is_used_without_refreshing() {
 #[tokio::test]
 async fn an_expired_refresh_token_asks_to_sign_in_again() {
     let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 60_000, -1);
+    store(&hub, &fake, 60_000, -1).await;
     let err = github_auth::token(&hub).await.unwrap_err().to_string();
     assert!(err.contains("sign in again"), "{err}");
     assert!(fake.lock().unwrap().refreshes.is_empty());
     assert_eq!(
-        github_auth::status(&hub),
+        github_auth::status(&hub).await,
         GithubSignIn::Expired {
             login: "octocat".into()
         }
     );
-    assert_eq!(github_auth::current(&hub), None);
+    assert_eq!(github_auth::current(&hub).await, None);
 }
 
 #[tokio::test]
 async fn a_rejected_refresh_token_asks_to_sign_in_again_and_falls_back_to_a_saved_token() {
     let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 60_000, 86_400_000);
+    store(&hub, &fake, 60_000, 86_400_000).await;
     fake.lock().unwrap().refresh = "ghr_other".into();
-    hub.secrets().set(github_auth::PAT, "github_pat_x").unwrap();
+    hub.secrets()
+        .set(github_auth::PAT, "github_pat_x")
+        .await
+        .unwrap();
 
     assert_eq!(github_auth::token(&hub).await.unwrap(), "github_pat_x");
     assert_eq!(fake.lock().unwrap().refreshes.len(), 1);
     assert_eq!(
-        github_auth::status(&hub),
+        github_auth::status(&hub).await,
         GithubSignIn::Expired {
             login: "octocat".into()
         }
     );
-    assert_eq!(github_auth::current(&hub).as_deref(), Some("github_pat_x"));
+    assert_eq!(
+        github_auth::current(&hub).await.as_deref(),
+        Some("github_pat_x")
+    );
 }
 
 #[tokio::test]
@@ -404,8 +412,12 @@ async fn a_revoked_sign_in_that_never_expires_gives_way_to_a_saved_token() {
             })
             .unwrap(),
         )
+        .await
         .unwrap();
-    hub.secrets().set(github_auth::PAT, "github_pat_x").unwrap();
+    hub.secrets()
+        .set(github_auth::PAT, "github_pat_x")
+        .await
+        .unwrap();
     fake.lock().unwrap().access = "github_pat_x".into();
     let p = hub
         .create_project(NewProject {
@@ -414,8 +426,9 @@ async fn a_revoked_sign_in_that_never_expires_gives_way_to_a_saved_token() {
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
-    let t = thread_on(&hub, p.id);
+    let t = thread_on(&hub, p.id).await;
 
     let made = tokio::time::timeout(
         Duration::from_secs(10),
@@ -435,12 +448,15 @@ async fn a_revoked_sign_in_that_never_expires_gives_way_to_a_saved_token() {
     assert_eq!(made["repo"], "octocat/api");
     assert!(fake.lock().unwrap().refreshes.is_empty());
     assert_eq!(
-        github_auth::status(&hub),
+        github_auth::status(&hub).await,
         GithubSignIn::Expired {
             login: "octocat".into()
         }
     );
-    assert_eq!(github_auth::current(&hub).as_deref(), Some("github_pat_x"));
+    assert_eq!(
+        github_auth::current(&hub).await.as_deref(),
+        Some("github_pat_x")
+    );
 }
 
 fn auth_published(apps: &mut tokio::sync::broadcast::Receiver<Arc<Outbound>>) -> Vec<GithubSignIn> {
@@ -458,7 +474,7 @@ async fn disconnecting_while_a_refresh_is_in_flight_stays_signed_out() {
     let (_dir, hub, fake) = rig().await;
     let gate = Arc::new(tokio::sync::Notify::new());
     fake.lock().unwrap().gate = Some(gate.clone());
-    store(&hub, &fake, 60_000, 86_400_000);
+    store(&hub, &fake, 60_000, 86_400_000).await;
     let refreshing = tokio::spawn({
         let hub = hub.clone();
         async move { github_auth::token(&hub).await }
@@ -471,21 +487,21 @@ async fn disconnecting_while_a_refresh_is_in_flight_stays_signed_out() {
     .await
     .expect("the refresh never reached GitHub");
 
-    github_auth::sign_out(&hub).unwrap();
+    github_auth::sign_out(&hub).await.unwrap();
     gate.notify_one();
     let answer = refreshing.await.unwrap();
 
     assert!(answer.is_err(), "{answer:?}");
     assert_eq!(fake.lock().unwrap().refreshes.len(), 1);
     assert!(
-        github_auth::stored(&hub).is_none(),
+        github_auth::stored(&hub).await.is_none(),
         "the refresh signed the hub back in"
     );
     assert_eq!(
-        github_auth::status(&hub),
+        github_auth::status(&hub).await,
         GithubSignIn::SignedOut { error: None }
     );
-    assert_eq!(github_auth::current(&hub), None);
+    assert_eq!(github_auth::current(&hub).await, None);
 }
 
 #[tokio::test]
@@ -497,12 +513,15 @@ async fn a_refresh_github_refuses_for_good_asks_to_sign_in_again() {
         "unsupported_grant_type",
     ] {
         let (_dir, hub, fake) = rig().await;
-        store(&hub, &fake, 60_000, 86_400_000);
+        store(&hub, &fake, 60_000, 86_400_000).await;
         fake.lock().unwrap().refusal = Some((
             StatusCode::OK,
             json!({ "error": error, "error_description": "no" }).to_string(),
         ));
-        hub.secrets().set(github_auth::PAT, "github_pat_x").unwrap();
+        hub.secrets()
+            .set(github_auth::PAT, "github_pat_x")
+            .await
+            .unwrap();
         let mut apps = hub.subscribe();
 
         assert_eq!(
@@ -513,10 +532,10 @@ async fn a_refresh_github_refuses_for_good_asks_to_sign_in_again() {
         let expired = GithubSignIn::Expired {
             login: "octocat".into(),
         };
-        assert_eq!(github_auth::status(&hub), expired, "{error}");
+        assert_eq!(github_auth::status(&hub).await, expired, "{error}");
         assert_eq!(auth_published(&mut apps), [expired], "{error}");
         assert_eq!(
-            github_auth::current(&hub).as_deref(),
+            github_auth::current(&hub).await.as_deref(),
             Some("github_pat_x"),
             "{error}"
         );
@@ -526,8 +545,11 @@ async fn a_refresh_github_refuses_for_good_asks_to_sign_in_again() {
 #[tokio::test]
 async fn a_refresh_that_fails_for_now_keeps_the_sign_in_until_the_token_expires() {
     let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 60_000, 86_400_000);
-    hub.secrets().set(github_auth::PAT, "github_pat_x").unwrap();
+    store(&hub, &fake, 60_000, 86_400_000).await;
+    hub.secrets()
+        .set(github_auth::PAT, "github_pat_x")
+        .await
+        .unwrap();
     for (status, body) in [
         (
             StatusCode::BAD_GATEWAY,
@@ -541,39 +563,43 @@ async fn a_refresh_that_fails_for_now_keeps_the_sign_in_until_the_token_expires(
         fake.lock().unwrap().refusal = Some((status, body));
         assert_eq!(github_auth::token(&hub).await.unwrap(), "ghu_1");
         assert_eq!(
-            github_auth::status(&hub),
+            github_auth::status(&hub).await,
             GithubSignIn::SignedIn {
                 login: "octocat".into()
             }
         );
     }
 
-    let mut t = stored(&hub);
+    let mut t = stored(&hub).await;
     t.expires_at = Some(now_ms() - 1_000);
     hub.secrets()
         .set(github_auth::SECRET, &serde_json::to_string(&t).unwrap())
+        .await
         .unwrap();
     let mut apps = hub.subscribe();
     github_auth::keep_fresh(&hub).await;
     let expired = GithubSignIn::Expired {
         login: "octocat".into(),
     };
-    assert_eq!(github_auth::status(&hub), expired);
+    assert_eq!(github_auth::status(&hub).await, expired);
     assert_eq!(auth_published(&mut apps), [expired]);
-    assert_eq!(github_auth::current(&hub).as_deref(), Some("github_pat_x"));
-    assert!(!stored(&hub).needs_sign_in);
+    assert_eq!(
+        github_auth::current(&hub).await.as_deref(),
+        Some("github_pat_x")
+    );
+    assert!(!stored(&hub).await.needs_sign_in);
 
     fake.lock().unwrap().refusal = None;
     github_auth::keep_fresh(&hub).await;
     let signed_in = GithubSignIn::SignedIn {
         login: "octocat".into(),
     };
-    assert_eq!(github_auth::status(&hub), signed_in);
+    assert_eq!(github_auth::status(&hub).await, signed_in);
     assert_eq!(auth_published(&mut apps), [signed_in]);
-    assert_eq!(github_auth::current(&hub).as_deref(), Some("ghu_2"));
+    assert_eq!(github_auth::current(&hub).await.as_deref(), Some("ghu_2"));
 }
 
-fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
+async fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
     let m = hub
         .db()
         .insert_machine(NewMachine {
@@ -586,6 +612,7 @@ fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
             token_hash: "h".into(),
             provider_ref: None,
         })
+        .await
         .unwrap();
     let now = now_ms();
     let t = Thread {
@@ -609,14 +636,14 @@ fn thread_on(hub: &HubRef, project: ProjectId) -> Thread {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     t
 }
 
 #[tokio::test]
 async fn a_normal_project_creates_a_repo_without_asking_and_gets_it_attached() {
     let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 3_600_000, 86_400_000);
+    store(&hub, &fake, 3_600_000, 86_400_000).await;
     fake.lock().unwrap().access = "ghu_revoked".into();
     fake.lock().unwrap().refresh = "ghr_1".into();
     let p = hub
@@ -626,11 +653,13 @@ async fn a_normal_project_creates_a_repo_without_asking_and_gets_it_attached() {
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
-    let t = thread_on(&hub, p.id);
+    let t = thread_on(&hub, p.id).await;
     let machine = t.machine.unwrap();
     assert!(
         corra_hub::tools::defs_for(&hub, &p)
+            .await
             .iter()
             .any(|d| d.action == "github.repo.create")
     );
@@ -660,7 +689,7 @@ async fn a_normal_project_creates_a_repo_without_asking_and_gets_it_attached() {
             json!({ "name": "api", "private": true, "description": "The API" })
         )]
     );
-    let repos = hub.db().project(p.id).unwrap().unwrap().repos;
+    let repos = hub.db().project(p.id).await.unwrap().unwrap().repos;
     assert_eq!(
         repos,
         vec![
@@ -679,7 +708,10 @@ async fn a_normal_project_creates_a_repo_without_asking_and_gets_it_attached() {
 #[tokio::test]
 async fn a_repo_in_an_org_can_be_public_and_a_taken_name_is_refused_before_github() {
     let (_dir, hub, fake) = rig().await;
-    hub.secrets().set(github_auth::PAT, "ghu_pat").unwrap();
+    hub.secrets()
+        .set(github_auth::PAT, "ghu_pat")
+        .await
+        .unwrap();
     fake.lock().unwrap().access = "ghu_pat".into();
     let p = hub
         .create_project(NewProject {
@@ -688,8 +720,9 @@ async fn a_repo_in_an_org_can_be_public_and_a_taken_name_is_refused_before_githu
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
-    let t = thread_on(&hub, p.id);
+    let t = thread_on(&hub, p.id).await;
     let machine = t.machine.unwrap();
 
     let taken = corra_hub::tools::call(

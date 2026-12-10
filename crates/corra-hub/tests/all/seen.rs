@@ -2,25 +2,27 @@ use corra_hub::hub::{HubRef, Outbound};
 use corra_proto::app::HubToApp;
 use corra_proto::*;
 
-fn open(dir: &std::path::Path) -> HubRef {
+async fn open(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
 }
 
-fn new_thread(hub: &HubRef) -> ThreadId {
+async fn new_thread(hub: &HubRef) -> ThreadId {
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -43,13 +45,13 @@ fn new_thread(hub: &HubRef) -> ThreadId {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     t.id
 }
 
-fn add(hub: &HubRef, thread: ThreadId, event: Event) -> i64 {
-    hub.append(thread, None, now_ms(), event).unwrap();
-    hub.db().thread(thread).unwrap().unwrap().last_seq
+async fn add(hub: &HubRef, thread: ThreadId, event: Event) -> i64 {
+    hub.append(thread, None, now_ms(), event).await.unwrap();
+    hub.db().thread(thread).await.unwrap().unwrap().last_seq
 }
 
 fn started(turn: &str, text: &str) -> Event {
@@ -72,8 +74,8 @@ fn ended(turn: &str, outcome: TurnOutcome) -> Event {
     }
 }
 
-fn read_state(hub: &HubRef, thread: ThreadId) -> (i64, i64) {
-    let t = hub.db().thread(thread).unwrap().unwrap();
+async fn read_state(hub: &HubRef, thread: ThreadId) -> (i64, i64) {
+    let t = hub.db().thread(thread).await.unwrap().unwrap();
     (t.last_reply_seq, t.seen_seq)
 }
 
@@ -92,12 +94,12 @@ fn published(
 #[tokio::test]
 async fn only_a_finished_reply_counts_and_what_was_seen_sticks() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = open(dir.path());
-    let thread = new_thread(&hub);
+    let hub = open(dir.path()).await;
+    let thread = new_thread(&hub).await;
 
-    add(&hub, thread, started("t1", "fix the login"));
-    let reply = add(&hub, thread, ended("t1", TurnOutcome::Completed));
-    assert_eq!(read_state(&hub, thread), (reply, 0));
+    add(&hub, thread, started("t1", "fix the login")).await;
+    let reply = add(&hub, thread, ended("t1", TurnOutcome::Completed)).await;
+    assert_eq!(read_state(&hub, thread).await, (reply, 0));
 
     add(
         &hub,
@@ -106,7 +108,8 @@ async fn only_a_finished_reply_counts_and_what_was_seen_sticks() {
             turn: "t1".into(),
             repos: vec![],
         },
-    );
+    )
+    .await;
     add(
         &hub,
         thread,
@@ -114,48 +117,50 @@ async fn only_a_finished_reply_counts_and_what_was_seen_sticks() {
             level: NoticeLevel::Info,
             text: "Machine went to sleep".into(),
         },
-    );
+    )
+    .await;
     add(
         &hub,
         thread,
         Event::SettingsChanged {
             settings: AgentSettings::default(),
         },
-    );
-    add(&hub, thread, started("t2", "and the logout"));
-    add(&hub, thread, ended("t2", TurnOutcome::Interrupted));
-    add(&hub, thread, started("t3", "again"));
-    add(&hub, thread, ended("t3", TurnOutcome::Failed));
+    )
+    .await;
+    add(&hub, thread, started("t2", "and the logout")).await;
+    add(&hub, thread, ended("t2", TurnOutcome::Interrupted)).await;
+    add(&hub, thread, started("t3", "again")).await;
+    add(&hub, thread, ended("t3", TurnOutcome::Failed)).await;
     corra_hub::schedule::quiet_turn(&hub, thread);
-    add(&hub, thread, started("t4", corra_hub::schedule::COMPACT));
-    let last = add(&hub, thread, ended("t4", TurnOutcome::Completed));
+    add(&hub, thread, started("t4", corra_hub::schedule::COMPACT)).await;
+    let last = add(&hub, thread, ended("t4", TurnOutcome::Completed)).await;
     assert!(last > reply + 8);
-    assert_eq!(read_state(&hub, thread), (reply, 0));
+    assert_eq!(read_state(&hub, thread).await, (reply, 0));
 
     let mut rx = hub.subscribe();
-    hub.mark_seen(thread, reply).unwrap();
-    assert_eq!(read_state(&hub, thread), (reply, reply));
+    hub.mark_seen(thread, reply).await.unwrap();
+    assert_eq!(read_state(&hub, thread).await, (reply, reply));
     assert_eq!(published(&mut rx), [(reply, reply)]);
 
-    hub.mark_seen(thread, reply - 1).unwrap();
-    hub.mark_seen(thread, reply).unwrap();
-    assert_eq!(read_state(&hub, thread), (reply, reply));
+    hub.mark_seen(thread, reply - 1).await.unwrap();
+    hub.mark_seen(thread, reply).await.unwrap();
+    assert_eq!(read_state(&hub, thread).await, (reply, reply));
     assert_eq!(published(&mut rx), []);
 
-    hub.mark_seen(thread, last + 50).unwrap();
-    assert_eq!(read_state(&hub, thread), (reply, last));
+    hub.mark_seen(thread, last + 50).await.unwrap();
+    assert_eq!(read_state(&hub, thread).await, (reply, last));
 
-    hub.mark_unread(thread).unwrap();
-    assert_eq!(read_state(&hub, thread), (reply, reply - 1));
+    hub.mark_unread(thread).await.unwrap();
+    assert_eq!(read_state(&hub, thread).await, (reply, reply - 1));
     assert_eq!(published(&mut rx), [(reply, last), (reply, reply - 1)]);
 
-    add(&hub, thread, started("t5", "one more"));
-    let next = add(&hub, thread, ended("t5", TurnOutcome::Completed));
-    assert_eq!(read_state(&hub, thread), (next, reply - 1));
-    hub.mark_seen(thread, next).unwrap();
+    add(&hub, thread, started("t5", "one more")).await;
+    let next = add(&hub, thread, ended("t5", TurnOutcome::Completed)).await;
+    assert_eq!(read_state(&hub, thread).await, (next, reply - 1));
+    hub.mark_seen(thread, next).await.unwrap();
 
     drop(rx);
     drop(hub);
-    let hub = open(dir.path());
-    assert_eq!(read_state(&hub, thread), (next, next));
+    let hub = open(dir.path()).await;
+    assert_eq!(read_state(&hub, thread).await, (next, next));
 }

@@ -71,7 +71,7 @@ pub async fn upload(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let machine = match s.hub.machine_for_upload(thread).await {
@@ -135,7 +135,7 @@ pub async fn serve_to_runner(
     headers: HeaderMap,
     Path(transfer): Path<String>,
 ) -> Response {
-    let Some(machine) = s.hub.auth_machine_bearer(&headers) else {
+    let Some(machine) = s.hub.auth_machine_bearer(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Some(slot) = s.hub.uploads().take(&transfer, machine) else {

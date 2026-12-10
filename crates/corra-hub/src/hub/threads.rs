@@ -22,16 +22,24 @@ pub enum Cwd {
 }
 
 impl Hub {
-    pub fn history_before(&self, thread: ThreadId, before: i64, turns: i64) -> Result<History> {
-        let starts = self.db.turn_starts_before(thread, before, turns + 1)?;
+    pub async fn history_before(
+        &self,
+        thread: ThreadId,
+        before: i64,
+        turns: i64,
+    ) -> Result<History> {
+        let starts = self
+            .db
+            .turn_starts_before(thread, before, turns + 1)
+            .await?;
         let (from, earlier) = match starts.get(turns as usize) {
             Some(_) => (starts[turns as usize - 1], true),
             None => (0, false),
         };
-        let mut events = self.db.events_between(thread, from, before)?;
+        let mut events = self.db.events_between(thread, from, before).await?;
         if earlier
             && before == i64::MAX
-            && let Some(s) = self.db.last_of_kind_before(thread, "session", from)?
+            && let Some(s) = self.db.last_of_kind_before(thread, "session", from).await?
         {
             events.insert(0, s);
         }
@@ -42,61 +50,65 @@ impl Hub {
         })
     }
 
-    pub fn tail_start(&self, thread: ThreadId, turns: i64) -> Result<(i64, bool)> {
-        let starts = self.db.turn_starts_before(thread, i64::MAX, turns + 1)?;
+    pub async fn tail_start(&self, thread: ThreadId, turns: i64) -> Result<(i64, bool)> {
+        let starts = self
+            .db
+            .turn_starts_before(thread, i64::MAX, turns + 1)
+            .await?;
         Ok(match starts.get(turns as usize) {
             Some(_) => (starts[turns as usize - 1], true),
             None => (0, false),
         })
     }
 
-    pub fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<()> {
-        if self.db.mark_seen(thread, seq)? {
-            self.publish_read(thread)?;
+    pub async fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<()> {
+        if self.db.mark_seen(thread, seq).await? {
+            self.publish_read(thread).await?;
         }
         Ok(())
     }
 
-    pub fn mark_unread(&self, thread: ThreadId) -> Result<()> {
-        if self.db.mark_unread(thread)? {
-            self.publish_read(thread)?;
+    pub async fn mark_unread(&self, thread: ThreadId) -> Result<()> {
+        if self.db.mark_unread(thread).await? {
+            self.publish_read(thread).await?;
         }
         Ok(())
     }
 
-    fn publish_read(&self, thread: ThreadId) -> Result<()> {
-        if let Some(t) = self.db.thread(thread)? {
+    async fn publish_read(&self, thread: ThreadId) -> Result<()> {
+        if let Some(t) = self.db.thread(thread).await? {
             self.publish_thread(&t);
         }
         Ok(())
     }
 
-    pub fn follower(&self, thread: ThreadId) -> Option<ThreadId> {
-        self.db.follower(thread).ok().flatten()
+    pub async fn follower(&self, thread: ThreadId) -> Option<ThreadId> {
+        self.db.follower(thread).await.ok().flatten()
     }
 
-    pub fn set_follower(&self, thread: ThreadId, follower: Option<ThreadId>) {
-        let _ = self.db.set_follower(thread, follower);
+    pub async fn set_follower(&self, thread: ThreadId, follower: Option<ThreadId>) {
+        let _ = self.db.set_follower(thread, follower).await;
     }
 
-    fn followed(&self, thread: ThreadId) -> Option<(ThreadId, Thread, String)> {
-        let follower = self.follower(thread).filter(|f| *f != thread)?;
-        let t = self.db.thread(thread).ok()??;
-        let project = self.db.project(t.project).ok()??.name;
+    async fn followed(&self, thread: ThreadId) -> Option<(ThreadId, Thread, String)> {
+        let follower = self.follower(thread).await.filter(|f| *f != thread)?;
+        let t = self.db.thread(thread).await.ok()??;
+        let project = self.db.project(t.project).await.ok()??.name;
         Some((follower, t, project))
     }
 
-    pub fn tell_follower(&self, thread: ThreadId, event: &Event) {
-        crate::swarm::on_event(self, thread, event);
+    pub async fn tell_follower(&self, thread: ThreadId, event: &Event) {
+        crate::swarm::on_event(self, thread, event).await;
         if !matches!(event, Event::TurnCompleted { .. } | Event::Request { .. }) {
             return;
         }
-        let Some((follower, t, project)) = self.followed(thread) else {
+        let Some((follower, t, project)) = self.followed(thread).await else {
             return;
         };
         let same_project = self
             .db
             .thread(follower)
+            .await
             .ok()
             .flatten()
             .is_some_and(|f| f.project == t.project);
@@ -116,6 +128,7 @@ impl Hub {
                 Event::TurnCompleted { turn, .. } => self
                     .db
                     .events_tail(thread, 200)
+                    .await
                     .ok()
                     .and_then(|tail| crate::follow::last_message(&tail, turn)),
                 _ => None,
@@ -125,22 +138,23 @@ impl Hub {
             crate::follow::status_note(&t, &project, event)
         };
         if let Some(text) = text {
-            self.say_to(thread, follower, text);
+            self.say_to(thread, follower, text).await;
         }
     }
 
-    pub fn tell_follower_text(&self, thread: ThreadId, what: &str) {
-        crate::swarm::on_failure(self, thread, what);
-        if let Some((follower, t, project)) = self.followed(thread) {
-            self.say_to(thread, follower, crate::follow::line(&t, &project, what));
+    pub async fn tell_follower_text(&self, thread: ThreadId, what: &str) {
+        crate::swarm::on_failure(self, thread, what).await;
+        if let Some((follower, t, project)) = self.followed(thread).await {
+            self.say_to(thread, follower, crate::follow::line(&t, &project, what))
+                .await;
         }
     }
 
-    pub(crate) fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
-        match self.db.thread(follower) {
+    pub(crate) async fn say_to(&self, thread: ThreadId, follower: ThreadId, text: String) {
+        match self.db.thread(follower).await {
             Ok(Some(f)) if f.hidden_at.is_none() => {}
             _ => {
-                self.set_follower(thread, None);
+                self.set_follower(thread, None).await;
                 return;
             }
         }
@@ -155,71 +169,79 @@ impl Hub {
         });
     }
 
-    pub fn delivering(&self, thread: ThreadId) -> bool {
+    pub async fn delivering(&self, thread: ThreadId) -> bool {
         self.delivering.lock().unwrap().contains_key(&thread)
             || self
                 .db
-                .with(|c| {
+                .read(move |c| {
                     c.query_row(
                         "SELECT EXISTS (SELECT 1 FROM deliveries WHERE thread = ?1)",
                         [thread.to_string()],
                         |r| r.get(0),
                     )
                 })
+                .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
                     false
                 })
     }
 
-    pub fn start_pending(&self, t: &Thread) -> Result<bool> {
+    pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
         Ok(t.status == ThreadStatus::Starting
             && self.delivering.lock().unwrap().contains_key(&t.id)
-            && self.db.open_turn(t.id)?.is_none())
+            && self.db.open_turn(t.id).await?.is_none())
     }
 
-    pub fn deliveries(&self) -> Vec<(String, Delivery)> {
-        let found = self.db.with(|c| {
-            c.prepare("SELECT id, thread, input, settings, at FROM deliveries ORDER BY at")?
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        Delivery {
-                            thread: uuid(r.get(1)?),
-                            input: from_json(2, r.get(2)?)?,
-                            settings: r
-                                .get::<_, Option<String>>(3)?
-                                .map(|s| from_json(3, s))
-                                .transpose()?,
-                            at: r.get(4)?,
-                        },
-                    ))
-                })?
-                .readable("the messages on their way")
-        });
+    pub async fn deliveries(&self) -> Vec<(String, Delivery)> {
+        let found = self
+            .db
+            .read(move |c| {
+                c.prepare("SELECT id, thread, input, settings, at FROM deliveries ORDER BY at")?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            Delivery {
+                                thread: uuid(r.get(1)?),
+                                input: from_json(2, r.get(2)?)?,
+                                settings: r
+                                    .get::<_, Option<String>>(3)?
+                                    .map(|s| from_json(3, s))
+                                    .transpose()?,
+                                at: r.get(4)?,
+                            },
+                        ))
+                    })?
+                    .readable("the messages on their way")
+            })
+            .await;
         found.unwrap_or_else(|e| {
             tracing::warn!("couldn't read the messages on their way: {e:#}");
             vec![]
         })
     }
 
-    pub fn took(&self, delivery: &str) {
-        let taken = self.db.write(|tx| {
-            let thread: Option<String> = tx
-                .query_row(
-                    "DELETE FROM deliveries WHERE id = ?1 RETURNING thread",
-                    [delivery],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(thread) = thread {
-                tx.execute(
-                    "UPDATE threads SET moved_from = NULL, resume_at = NULL WHERE id = ?1",
-                    [thread],
-                )?;
-            }
-            Ok(())
-        });
+    pub async fn took(&self, delivery: &str) {
+        let id = delivery.to_string();
+        let taken = self
+            .db
+            .write(move |tx| -> rusqlite::Result<()> {
+                let thread: Option<String> = tx
+                    .query_row(
+                        "DELETE FROM deliveries WHERE id = ?1 RETURNING thread",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(thread) = thread {
+                    tx.execute(
+                        "UPDATE threads SET moved_from = NULL, resume_at = NULL WHERE id = ?1",
+                        [thread],
+                    )?;
+                }
+                Ok(())
+            })
+            .await;
         if let Err(e) = taken {
             tracing::warn!(
                 delivery,
@@ -228,18 +250,19 @@ impl Hub {
         }
     }
 
-    pub fn redeliver_to(self: &Arc<Self>, machine: MachineId) {
-        for (id, d) in self.deliveries() {
-            if self.machine_of(d.thread) == Some(machine) {
+    pub async fn redeliver_to(self: &Arc<Self>, machine: MachineId) {
+        for (id, d) in self.deliveries().await {
+            if self.machine_of(d.thread).await == Some(machine) {
                 self.redeliver(id, d);
             }
         }
     }
 
-    pub fn redeliver_unconnected(self: &Arc<Self>) {
-        for (id, d) in self.deliveries() {
+    pub async fn redeliver_unconnected(self: &Arc<Self>) {
+        for (id, d) in self.deliveries().await {
             if !self
                 .machine_of(d.thread)
+                .await
                 .is_some_and(|m| self.runner_connected(m))
             {
                 self.redeliver(id, d);
@@ -247,9 +270,10 @@ impl Hub {
         }
     }
 
-    pub(crate) fn machine_of(&self, thread: ThreadId) -> Option<MachineId> {
+    pub(crate) async fn machine_of(&self, thread: ThreadId) -> Option<MachineId> {
         self.db
             .thread(thread)
+            .await
             .ok()
             .flatten()
             .and_then(|t| t.machine)
@@ -260,24 +284,26 @@ impl Hub {
         tokio::spawn(async move {
             let thread = d.thread;
             if let Err(e) = hub.deliver_tracked(id, d).await {
-                hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"));
-                let _ = hub.set_thread_status(thread, ThreadStatus::Error);
+                hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
+                    .await;
+                let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
             }
         });
     }
 
-    pub fn forget_deliveries_before(&self, at: i64) {
+    pub async fn forget_deliveries_before(&self, at: i64) {
         if let Err(e) = self
             .db
-            .with(|c| c.execute("DELETE FROM deliveries WHERE at < ?1", [at]))
+            .write(move |c| c.execute("DELETE FROM deliveries WHERE at < ?1", [at]))
+            .await
         {
             tracing::warn!("couldn't forget old messages on their way: {e:#}");
         }
     }
 
-    pub fn settle_strays(&self, now: i64) -> Result<()> {
-        for t in self.db.threads()? {
-            if self.delivering(t.id) || now - t.updated_at < STRAY_AFTER_MS {
+    pub async fn settle_strays(&self, now: i64) -> Result<()> {
+        for t in self.db.threads().await? {
+            if self.delivering(t.id).await || now - t.updated_at < STRAY_AFTER_MS {
                 continue;
             }
             match t.status {
@@ -288,15 +314,15 @@ impl Hub {
                         Some(Session::NoRunner) | None => t.status == ThreadStatus::Starting,
                     };
                     if gone {
-                        self.runner_status(t.id, ThreadStatus::Idle)?;
+                        self.runner_status(t.id, ThreadStatus::Idle).await?;
                     }
                 }
                 ThreadStatus::Idle
                     if t.hidden_at.is_none()
-                        && !self.queued(t.id).is_empty()
-                        && self.db.last_outcome(t.id)? != Some(TurnOutcome::Failed) =>
+                        && !self.queued(t.id).await.is_empty()
+                        && self.db.last_outcome(t.id).await? != Some(TurnOutcome::Failed) =>
                 {
-                    self.send_next_queued(t.id);
+                    self.send_next_queued(t.id).await;
                 }
                 _ => {}
             }
@@ -304,31 +330,32 @@ impl Hub {
         Ok(())
     }
 
-    pub fn set_thread_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
-        let changed = self.db.modify_thread(thread, |t| {
-            if t.status == status {
-                return false;
-            }
-            t.status = status;
-            t.updated_at = now_ms();
-            true
-        })?;
+    pub async fn set_thread_status(&self, thread: ThreadId, status: ThreadStatus) -> Result<()> {
+        let changed = self
+            .db
+            .modify_thread(thread, move |t| {
+                if t.status == status {
+                    return false;
+                }
+                t.status = status;
+                t.updated_at = now_ms();
+                true
+            })
+            .await?;
         if let Some(t) = changed {
             self.publish_thread(&t);
         }
         Ok(())
     }
 
-    pub fn hub_notice(&self, thread: ThreadId, level: NoticeLevel, text: impl Into<String>) {
-        let _ = self.append(
-            thread,
-            None,
-            now_ms(),
-            Event::Notice {
-                level,
-                text: text.into(),
-            },
-        );
+    pub async fn hub_notice(&self, thread: ThreadId, level: NoticeLevel, text: impl Into<String>) {
+        let notice = Event::Notice {
+            level,
+            text: text.into(),
+        };
+        if let Err(e) = Box::pin(self.append(thread, None, now_ms(), notice)).await {
+            tracing::warn!(%thread, "couldn't add a notice to the thread: {e:#}");
+        }
     }
 
     pub async fn create_thread(
@@ -388,15 +415,17 @@ impl Hub {
         fresh: bool,
         max_hours: Option<u32>,
     ) -> Result<Thread> {
-        let t = self.add_thread(
-            project, agent, machine, cwd, settings, &input, fresh, max_hours,
-        )?;
+        let t = self
+            .add_thread(
+                project, agent, machine, cwd, settings, &input, fresh, max_hours,
+            )
+            .await?;
         self.start_thread(&t, input);
         Ok(t)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn add_thread(
+    pub async fn add_thread(
         self: &Arc<Self>,
         project: ProjectId,
         agent: AgentKind,
@@ -409,13 +438,14 @@ impl Hub {
     ) -> Result<Thread> {
         let p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let resolved_cwd = match cwd {
             Cwd::Picked(c) if !c.trim().is_empty() => c.trim().to_string(),
             Cwd::Picked(_) | Cwd::Project => Self::project_cwd(&p),
         };
-        let mut s = match self.pick(agent) {
+        let mut s = match self.pick(agent).await {
             Some(k) => AgentSettings {
                 permission_mode: None,
                 ..k.settings
@@ -428,11 +458,14 @@ impl Hub {
         };
         s.merge(&settings);
         let id = new_id();
-        let resolved_machine = if fresh {
-            let m = self.providers.reserve_ephemeral(self, &p, id, max_hours)?;
-            Some(m.id)
+        let (resolved_machine, _reserving) = if fresh {
+            let (m, reserving) = self
+                .providers
+                .reserve_ephemeral(self, &p, id, max_hours)
+                .await?;
+            (Some(m.id), Some(reserving))
         } else {
-            machine.or(p.default_machine)
+            (machine.or(p.default_machine), None)
         };
         let now = now_ms();
         let t = Thread {
@@ -456,12 +489,13 @@ impl Hub {
             started_by: None,
             worker: None,
         };
-        if let Err(e) = self.db.insert_thread(&t) {
+        if let Err(e) = self.db.insert_thread(&t).await {
             if fresh
                 && let Some(m) = resolved_machine
                 && let Err(e) = self
                     .db
                     .retire_machine(m, &super::hash_token(&super::new_token("removed")))
+                    .await
             {
                 tracing::warn!(machine = %m, "couldn't drop a temporary machine no thread took: {e:#}");
             }
@@ -480,9 +514,11 @@ impl Hub {
             match hub.deliver(id, input, None).await {
                 Ok(()) => hub.name_thread(id, &seed, &first).await,
                 Err(e) => {
-                    hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"));
-                    let _ = hub.set_thread_status(id, ThreadStatus::Error);
-                    hub.tell_follower_text(id, &format!("couldn't start: {e:#}"));
+                    hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"))
+                        .await;
+                    let _ = hub.set_thread_status(id, ThreadStatus::Error).await;
+                    hub.tell_follower_text(id, &format!("couldn't start: {e:#}"))
+                        .await;
                 }
             }
         });
@@ -501,14 +537,21 @@ impl Hub {
         if text.is_empty() || text.starts_with('/') {
             return;
         }
-        let Some(machine) = self.db.thread(id).ok().flatten().and_then(|t| t.machine) else {
+        let Some(machine) = self
+            .db
+            .thread(id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|t| t.machine)
+        else {
             return;
         };
         let local_claude = matches!(
-            self.db.machine(machine),
+            self.db.machine(machine).await,
             Ok(Some(m)) if m.provider == "existing" && !m.use_hub_claude
         );
-        let env = match self.agent_env_for_machine(AgentKind::Claude, machine) {
+        let env = match self.agent_env_for_machine(AgentKind::Claude, machine).await {
             Ok(env) if !env.is_empty() || local_claude => env,
             _ => return,
         };
@@ -537,13 +580,17 @@ impl Hub {
         if title.is_empty() || title.chars().count() > 80 {
             return;
         }
-        let named = self.db.modify_thread(id, |t| {
-            if t.title != seed {
-                return false;
-            }
-            t.title = title;
-            true
-        });
+        let seed = seed.to_string();
+        let named = self
+            .db
+            .modify_thread(id, move |t| {
+                if t.title != seed {
+                    return false;
+                }
+                t.title = title;
+                true
+            })
+            .await;
         if let Ok(Some(t)) = named {
             self.publish_thread(&t);
         }
@@ -562,51 +609,64 @@ fn title_prompt(text: &str) -> String {
 }
 
 impl Hub {
-    pub fn queued(&self, thread: ThreadId) -> Vec<Queued> {
-        self.db.with(|c| queue_of(c, thread)).unwrap_or_else(|e| {
-            tracing::warn!(%thread, "couldn't read the queue: {e:#}");
-            vec![]
-        })
+    pub async fn queued(&self, thread: ThreadId) -> Vec<Queued> {
+        self.db
+            .read(move |c| queue_of(c, thread))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(%thread, "couldn't read the queue: {e:#}");
+                vec![]
+            })
     }
 
     fn publish_queue(&self, thread: ThreadId, items: Vec<Queued>) {
         self.publish(Outbound::Thread(thread, HubToApp::Queue { thread, items }));
     }
 
-    pub(crate) fn take_queue(&self, thread: ThreadId) -> Result<Vec<Queued>> {
-        let items = self.db.write(|tx| {
-            let items = queue_of(tx, thread)?;
-            tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
-            Ok(items)
-        })?;
+    pub(crate) async fn take_queue(&self, thread: ThreadId) -> Result<Vec<Queued>> {
+        let items = self
+            .db
+            .write(move |tx| -> rusqlite::Result<_> {
+                let items = queue_of(tx, thread)?;
+                tx.execute("DELETE FROM queue WHERE thread = ?1", [thread.to_string()])?;
+                Ok(items)
+            })
+            .await?;
         if !items.is_empty() {
             self.publish_queue(thread, vec![]);
         }
         Ok(items)
     }
 
-    fn take_queued(&self, thread: ThreadId, id: Option<&str>) -> Result<Option<Queued>> {
-        let taken = self.db.write(|tx| {
-            let mut items = queue_of(tx, thread)?;
-            let Some(at) = items.iter().position(|q| id.is_none_or(|id| q.id == id)) else {
-                return Ok(None);
-            };
-            let item = items.remove(at);
-            tx.execute(
-                "DELETE FROM queue WHERE thread = ?1 AND id = ?2",
-                params![thread.to_string(), item.id],
-            )?;
-            Ok(Some((item, items)))
-        })?;
+    async fn take_queued(&self, thread: ThreadId, id: Option<&str>) -> Result<Option<Queued>> {
+        let id = id.map(str::to_string);
+        let taken = self
+            .db
+            .write(move |tx| -> rusqlite::Result<_> {
+                let mut items = queue_of(tx, thread)?;
+                let Some(at) = items
+                    .iter()
+                    .position(|q| id.as_deref().is_none_or(|id| q.id == id))
+                else {
+                    return Ok(None);
+                };
+                let item = items.remove(at);
+                tx.execute(
+                    "DELETE FROM queue WHERE thread = ?1 AND id = ?2",
+                    params![thread.to_string(), item.id],
+                )?;
+                Ok(Some((item, items)))
+            })
+            .await?;
         Ok(taken.map(|(item, items)| {
             self.publish_queue(thread, items);
             item
         }))
     }
 
-    pub fn busy(&self, thread: ThreadId) -> bool {
+    pub async fn busy(&self, thread: ThreadId) -> bool {
         matches!(
-            self.db.thread(thread),
+            self.db.thread(thread).await,
             Ok(Some(t)) if matches!(
                 t.status,
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
@@ -614,7 +674,7 @@ impl Hub {
         )
     }
 
-    pub fn enqueue(
+    pub async fn enqueue(
         &self,
         thread: ThreadId,
         input: Vec<InputPart>,
@@ -625,27 +685,31 @@ impl Hub {
             input,
             at: now_ms(),
         };
-        let items = self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO queue (thread, id, input, at) VALUES (?1, ?2, ?3, ?4)",
-                params![thread.to_string(), item.id, json(&item.input), item.at],
-            )?;
-            queue_of(tx, thread)
-        })?;
+        let (queued_id, queued_input, queued_at) = (item.id.clone(), json(&item.input), item.at);
+        let items = self
+            .db
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO queue (thread, id, input, at) VALUES (?1, ?2, ?3, ?4)",
+                    params![thread.to_string(), queued_id, queued_input, queued_at],
+                )?;
+                queue_of(tx, thread)
+            })
+            .await?;
         self.publish_queue(thread, items);
         Ok(item)
     }
 
-    pub fn first_send(&self, id: &str) -> bool {
-        self.db.first_send(id, now_ms()).unwrap_or(true)
+    pub async fn first_send(&self, id: &str) -> bool {
+        self.db.first_send(id, now_ms()).await.unwrap_or(true)
     }
 
-    pub fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
-        self.take_queued(thread, Some(id))
+    pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
+        self.take_queued(thread, Some(id)).await
     }
 
-    pub(crate) fn send_next_queued(&self, thread: ThreadId) {
-        let next = match self.take_queued(thread, None) {
+    pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
+        let next = match self.take_queued(thread, None).await {
             Ok(Some(next)) => next,
             Ok(None) => return,
             Err(e) => {
@@ -673,43 +737,47 @@ impl Hub {
             .map(|_| ())
     }
 
-    pub async fn send_once(
+    pub fn send_once(
         self: &Arc<Self>,
         thread: ThreadId,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
         queue: bool,
         client_id: Option<String>,
-    ) -> Result<bool> {
-        if let Some(id) = &client_id
-            && !self.first_send(id)
-        {
-            return Ok(self.queued(thread).iter().any(|q| q.id == *id));
-        }
-        if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
-            && let Some(m) = self.machine_of(thread)
-        {
-            self.used_beyond_compacting(m);
-        }
-        if queue && self.busy(thread) {
-            self.enqueue(thread, input, client_id)?;
-            return Ok(true);
-        }
-        let hub = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = hub.deliver(thread, input, settings).await {
-                hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"));
-                let _ = hub.set_thread_status(thread, ThreadStatus::Error);
-                hub.tell_follower_text(thread, &format!("couldn't take a message: {e:#}"));
-                if let Some(client_id) = client_id {
-                    hub.publish(Outbound::Thread(
-                        thread,
-                        HubToApp::NotSent { thread, client_id },
-                    ));
-                }
+    ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
+        Box::pin(async move {
+            if let Some(id) = &client_id
+                && !self.first_send(id).await
+            {
+                return Ok(self.queued(thread).await.iter().any(|q| q.id == *id));
             }
-        });
-        Ok(false)
+            if !matches!(&input[..], [InputPart::Text { text }] if text == crate::schedule::COMPACT)
+                && let Some(m) = self.machine_of(thread).await
+            {
+                self.used_beyond_compacting(m);
+            }
+            if queue && self.busy(thread).await {
+                self.enqueue(thread, input, client_id).await?;
+                return Ok(true);
+            }
+            let hub = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = hub.deliver(thread, input, settings).await {
+                    hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
+                        .await;
+                    let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
+                    hub.tell_follower_text(thread, &format!("couldn't take a message: {e:#}"))
+                        .await;
+                    if let Some(client_id) = client_id {
+                        hub.publish(Outbound::Thread(
+                            thread,
+                            HubToApp::NotSent { thread, client_id },
+                        ));
+                    }
+                }
+            });
+            Ok(false)
+        })
     }
 
     async fn deliver(
@@ -725,18 +793,18 @@ impl Hub {
             settings,
             at: now_ms(),
         };
-        self.db.with(|c| {
+        let row = (
+            id.clone(),
+            json(&d.input),
+            d.settings.as_ref().map(json),
+            d.at,
+        );
+        self.db.write(move |c| {
             c.execute(
                 "INSERT INTO deliveries (id, thread, input, settings, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    id,
-                    thread.to_string(),
-                    json(&d.input),
-                    d.settings.as_ref().map(json),
-                    d.at
-                ],
+                params![row.0, thread.to_string(), row.1, row.2, row.3],
             )
-        })?;
+        }).await?;
         self.deliver_tracked(id, d).await
     }
 
@@ -749,7 +817,8 @@ impl Hub {
         if r.is_err()
             && let Err(e) = self
                 .db
-                .with(|c| c.execute("DELETE FROM deliveries WHERE id = ?1", [&id]))
+                .write(move |c| c.execute("DELETE FROM deliveries WHERE id = ?1", [&id]))
+                .await
         {
             tracing::warn!(%thread, "couldn't drop a message that failed to go: {e:#}");
         }
@@ -770,13 +839,17 @@ impl Hub {
         settings: Option<AgentSettings>,
         delivery: Option<String>,
     ) -> Result<()> {
-        let changed = self.db.modify_thread(thread, |t| {
-            let unsettled = t.settled_at.take().is_some();
-            if let Some(s) = &settings {
-                t.settings.merge(s);
-            }
-            unsettled || settings.is_some()
-        })?;
+        let merged = settings.clone();
+        let changed = self
+            .db
+            .modify_thread(thread, move |t| {
+                let unsettled = t.settled_at.take().is_some();
+                if let Some(s) = &merged {
+                    t.settings.merge(s);
+                }
+                unsettled || merged.is_some()
+            })
+            .await?;
         let mut t = match changed {
             Some(t) => {
                 self.publish_thread(&t);
@@ -784,40 +857,44 @@ impl Hub {
             }
             None => self
                 .db
-                .thread(thread)?
+                .thread(thread)
+                .await?
                 .ok_or_else(|| anyhow!("no such thread"))?,
         };
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
         {
-            self.set_thread_status(thread, ThreadStatus::Starting)?;
+            self.set_thread_status(thread, ThreadStatus::Starting)
+                .await?;
             self.wait_for_sleep(m).await;
         }
         if !t.machine.is_some_and(|m| self.runner_connected(m)) {
-            self.set_thread_status(thread, ThreadStatus::Starting)?;
+            self.set_thread_status(thread, ThreadStatus::Starting)
+                .await?;
         }
         let machine = self.ensure_machine(&mut t).await?;
         self.touch_machine(machine);
-        if let Some(log) = self.take_setup_failed(t.project)? {
+        if let Some(log) = self.take_setup_failed(t.project).await? {
             self.hub_notice(
                 thread,
                 NoticeLevel::Warning,
                 format!("The machine's setup failed, so it may be missing tools. The end of its log:\n\n```\n{log}\n```"),
-            );
+            ).await;
         }
         let p = self
             .db
-            .project(t.project)?
+            .project(t.project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let tools = crate::tools::defs_for_async(self, &p).await;
-        let given = self.given_env(&p);
+        let given = self.given_env(&p).await;
         let context = self.runtime_context(&p, &given);
         let agent_env = {
-            let mut env = self.agent_env_for_machine(t.agent, machine)?;
+            let mut env = self.agent_env_for_machine(t.agent, machine).await?;
             env.extend(given);
             env
         };
-        let notes = self.launch_notes(thread)?;
+        let notes = self.launch_notes(thread).await?;
         let spec = StartSpec {
             thread,
             project: Some(t.project),
@@ -826,7 +903,7 @@ impl Hub {
             extra_dirs: vec![],
             resume_session: t.session_id.clone(),
             settings: t.settings.clone(),
-            next_seq: self.db.runner_seq(thread)? + 1,
+            next_seq: self.db.runner_seq(thread).await? + 1,
             tools,
             repos: p.repos.clone(),
             agent_env,
@@ -852,10 +929,11 @@ impl Hub {
 
     pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
         if let Some(m) = t.machine {
-            if self.is_ephemeral(m) {
+            if self.is_ephemeral(m).await {
                 let p = self
                     .db
-                    .project(t.project)?
+                    .project(t.project)
+                    .await?
                     .ok_or_else(|| anyhow!("no such project"))?;
                 return self.providers.ensure_ephemeral(self, &p, m).await;
             }
@@ -863,7 +941,7 @@ impl Hub {
                 self.prepare_paired(t.project, m).await?;
                 return Ok(m);
             }
-            let machine = self.db.machine(m)?;
+            let machine = self.db.machine(m).await?;
             if let Some(machine) = machine
                 && machine.provider == "existing"
                 && machine.status != MachineStatus::Destroyed
@@ -873,14 +951,15 @@ impl Hub {
         }
         let p = self
             .db
-            .project(t.project)?
+            .project(t.project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
         self.prepare_paired(p.id, m).await?;
         if t.machine != Some(m) {
             t.machine = Some(m);
-            self.db.reset_runner_seq(t.id)?;
-            self.db.update_thread(t)?;
+            self.db.reset_runner_seq(t.id).await?;
+            self.db.update_thread(t).await?;
             self.publish_thread(t);
         }
         Ok(m)
@@ -891,23 +970,28 @@ impl Hub {
         project: ProjectId,
         machine: MachineId,
     ) -> Result<()> {
-        if self.makes_machine(machine) || self.prepared(machine, project) {
+        if self.makes_machine(machine).await || self.prepared(machine, project) {
             return Ok(());
         }
         let p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         self.prepare_setup(&p, machine).await?;
         self.mark_prepared(machine, project);
         Ok(())
     }
 
-    pub fn change_thread(self: &Arc<Self>, thread: ThreadId, c: super::ThreadChange) -> Result<()> {
+    pub async fn change_thread(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        c: super::ThreadChange,
+    ) -> Result<()> {
         let now = now_ms();
         let t = self
             .db
-            .modify_thread(thread, |t| {
+            .modify_thread(thread, move |t| {
                 if let Some(title) = c.title {
                     t.title = title;
                 }
@@ -921,10 +1005,11 @@ impl Hub {
                     t.hidden_at = h.then_some(now);
                 }
                 true
-            })?
+            })
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         if c.hidden == Some(true) {
-            crate::reminders::clear_thread(self, thread);
+            crate::reminders::clear_thread(self, thread).await;
         }
         self.publish_thread(&t);
         if c.settled == Some(true) || c.hidden == Some(true) {
@@ -934,18 +1019,22 @@ impl Hub {
             });
         }
         if let Some(s) = c.settings {
-            self.update_settings(thread, s)?;
+            self.update_settings(thread, s).await?;
         }
         Ok(())
     }
 
-    pub fn update_settings(&self, thread: ThreadId, settings: AgentSettings) -> Result<()> {
+    pub async fn update_settings(&self, thread: ThreadId, settings: AgentSettings) -> Result<()> {
         let t = self
             .db
-            .modify_thread(thread, |t| {
-                t.settings.merge(&settings);
-                true
-            })?
+            .modify_thread(thread, {
+                let settings = settings.clone();
+                move |t| {
+                    t.settings.merge(&settings);
+                    true
+                }
+            })
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         self.publish_thread(&t);
         if let Some(m) = t.machine
@@ -959,7 +1048,8 @@ impl Hub {
     pub async fn machine_for_thread(&self, thread: ThreadId) -> Result<(Thread, MachineId)> {
         let t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let m = t
             .machine
@@ -967,10 +1057,10 @@ impl Hub {
         if self.runner_connected(m) {
             return Ok((t, m));
         }
-        let Some(machine) = self.db.machine(m)? else {
+        let Some(machine) = self.db.machine(m).await? else {
             bail!("This thread's machine is gone. Send a message to carry on on a new one.");
         };
-        if !self.makes_machine(m) {
+        if !self.makes_machine(m).await {
             bail!("{} is offline.", machine.name);
         }
         match machine.status {
@@ -992,7 +1082,8 @@ impl Hub {
     pub async fn machine_for_upload(self: &Arc<Self>, thread: ThreadId) -> Result<MachineId> {
         let mut t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
@@ -1004,9 +1095,9 @@ impl Hub {
         Ok(m)
     }
 
-    pub fn mark_started_by(&self, thread: ThreadId, parent: ThreadId) {
-        let _ = self.db.set_started_by(thread, parent);
-        if let Ok(Some(t)) = self.db.thread(thread) {
+    pub async fn mark_started_by(&self, thread: ThreadId, parent: ThreadId) {
+        let _ = self.db.set_started_by(thread, parent).await;
+        if let Ok(Some(t)) = self.db.thread(thread).await {
             self.publish_thread(&t);
         }
     }
@@ -1015,19 +1106,19 @@ impl Hub {
         let Some(days) = self.retention_days() else {
             return Ok(0);
         };
-        let threads = self.db.threads()?;
-        let needed: HashSet<ThreadId> = self.db.with(|c| {
+        let threads = self.db.threads().await?;
+        let needed: HashSet<ThreadId> = self.db.read(move |c| {
             c.prepare("SELECT fork_thread FROM threads WHERE session_id IS NULL AND fork_thread IS NOT NULL")?
                 .query_map([], |r| Ok(uuid(r.get(0)?)))?
                 .collect()
-        })?;
+        }).await?;
         let mut n = 0;
         for t in threads {
             let old = t.hidden_at.is_some_and(|at| now - at > days * 86_400_000);
             if old
                 && t.pinned_at.is_none()
                 && !needed.contains(&t.id)
-                && self.db.thread(t.id)?.is_some()
+                && self.db.thread(t.id).await?.is_some()
             {
                 self.delete_thread(t.id).await?;
                 n += 1;
@@ -1039,7 +1130,8 @@ impl Hub {
     pub async fn delete_thread(self: &Arc<Self>, thread: ThreadId) -> Result<()> {
         let t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         if t.hidden_at.is_none() {
             bail!("move the thread to the trash first");
@@ -1049,11 +1141,11 @@ impl Hub {
     }
 
     pub(crate) async fn discard_thread(self: &Arc<Self>, t: &Thread) -> Result<()> {
-        crate::reminders::clear_thread(self, t.id);
+        crate::reminders::clear_thread(self, t.id).await;
         self.stop_live(t);
         self.cleanup_uploads(t);
         crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
-        self.remove_thread(t.id)
+        self.remove_thread(t.id).await
     }
 
     pub(crate) fn cleanup_uploads(&self, t: &Thread) {
@@ -1064,30 +1156,33 @@ impl Hub {
         }
     }
 
-    pub fn auto_settle(&self, now: i64) -> Result<usize> {
+    pub async fn auto_settle(&self, now: i64) -> Result<usize> {
         let Some(days) = self.auto_settle_days() else {
             return Ok(0);
         };
         let cutoff = days * 86_400_000;
         let mut n = 0;
-        for t in self.db.threads()? {
+        for t in self.db.threads().await? {
             if t.hidden_at.is_some()
                 || t.settled_at.is_some()
                 || t.pinned_at.is_some()
                 || t.status != ThreadStatus::Idle
-                || self.delivering(t.id)
-                || !self.queued(t.id).is_empty()
+                || self.delivering(t.id).await
+                || !self.queued(t.id).await.is_empty()
             {
                 continue;
             }
             if now - t.updated_at >= cutoff
-                && let Some(t) = self.db.modify_thread(t.id, |t| {
-                    let idle = t.settled_at.is_none() && t.status == ThreadStatus::Idle;
-                    if idle {
-                        t.settled_at = Some(now);
-                    }
-                    idle
-                })?
+                && let Some(t) = self
+                    .db
+                    .modify_thread(t.id, move |t| {
+                        let idle = t.settled_at.is_none() && t.status == ThreadStatus::Idle;
+                        if idle {
+                            t.settled_at = Some(now);
+                        }
+                        idle
+                    })
+                    .await?
             {
                 self.publish_thread(&t);
                 n += 1;
@@ -1096,8 +1191,8 @@ impl Hub {
         Ok(n)
     }
 
-    pub fn remove_thread(&self, thread: ThreadId) -> Result<()> {
-        self.db.delete_thread(thread)?;
+    pub async fn remove_thread(&self, thread: ThreadId) -> Result<()> {
+        self.db.delete_thread(thread).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
@@ -1111,7 +1206,8 @@ impl Hub {
     ) -> Result<Thread> {
         let mut t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         if matches!(
             t.status,
@@ -1124,12 +1220,14 @@ impl Hub {
         }
         let p = self
             .db
-            .project(t.project)?
+            .project(t.project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         if let Some(m) = target {
             let tm = self
                 .db
-                .machine(m)?
+                .machine(m)
+                .await?
                 .ok_or_else(|| anyhow!("no such machine"))?;
             if !self.runner_connected(m) {
                 bail!("{} is offline", tm.name);
@@ -1166,7 +1264,8 @@ impl Hub {
         }
         t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         t.machine = target;
         t.status = ThreadStatus::Idle;
@@ -1175,11 +1274,11 @@ impl Hub {
             Some(m) if p.default_machine == Some(m) => Self::project_cwd(&p),
             _ => format!("~/projects/{}", p.name),
         };
-        self.db.reset_runner_seq(thread)?;
-        self.db.update_thread(&t)?;
+        self.db.reset_runner_seq(thread).await?;
+        self.db.update_thread(&t).await?;
         self.publish_thread(&t);
         if from_cwd != t.cwd {
-            self.set_moved_from(thread, &from_cwd)?;
+            self.set_moved_from(thread, &from_cwd).await?;
         }
         Ok(t)
     }
@@ -1191,13 +1290,14 @@ impl Hub {
     ) -> Result<Thread> {
         let t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let session = t
             .session_id
             .clone()
             .ok_or_else(|| anyhow!("this thread hasn't started a session yet"))?;
-        let marks = self.db.turn_marks(thread)?;
+        let marks = self.db.turn_marks(thread).await?;
         let (seq, anchor) = turn_end(&marks, turn.as_deref())
             .ok_or_else(|| anyhow!("that turn hasn't finished"))?;
         let now = now_ms();
@@ -1218,28 +1318,29 @@ impl Hub {
             worker: None,
             ..t.clone()
         };
-        self.db.insert_thread(&n)?;
-        self.db.copy_events(thread, n.id, seq)?;
-        self.db.with(|c| {
+        self.db.insert_thread(&n).await?;
+        self.db.copy_events(thread, n.id, seq).await?;
+        self.db.write(move |c| {
             c.execute(
                 "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
                 params![n.id.to_string(), session, anchor, thread.to_string()],
             )
-        })?;
+        }).await?;
         let n = self
             .db
-            .thread(n.id)?
+            .thread(n.id)
+            .await?
             .ok_or_else(|| anyhow!("fork failed"))?;
         self.publish_thread(&n);
         Ok(n)
     }
 
-    pub fn rewind_point(
+    pub async fn rewind_point(
         &self,
         thread: ThreadId,
         turn: &str,
     ) -> Result<(i64, Option<String>, Vec<String>)> {
-        let marks = self.db.turn_marks(thread)?;
+        let marks = self.db.turn_marks(thread).await?;
         let (seq, anchor) =
             turn_before(&marks, turn).ok_or_else(|| anyhow!("can't rewind to that turn"))?;
         let turns = marks
@@ -1256,7 +1357,8 @@ impl Hub {
     pub async fn rewind_thread(self: &Arc<Self>, thread: ThreadId, turn: String) -> Result<()> {
         let t = self
             .db
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         if matches!(
             t.status,
@@ -1264,7 +1366,7 @@ impl Hub {
         ) {
             bail!("stop the agent first");
         }
-        let (seq, anchor, turns) = self.rewind_point(thread, &turn)?;
+        let (seq, anchor, turns) = self.rewind_point(thread, &turn).await?;
         let mut t = t;
         let machine = match t.machine {
             Some(m) if self.runner_connected(m) => m,
@@ -1282,15 +1384,16 @@ impl Hub {
             Duration::from_secs(60),
         )
         .await?;
-        self.db.delete_events_after(thread, seq)?;
+        self.db.delete_events_after(thread, seq).await?;
         match anchor {
-            Some(a) => self.set_resume_at(thread, &a)?,
+            Some(a) => self.set_resume_at(thread, &a).await?,
             None => {
                 self.db
-                    .modify_thread(thread, |t| t.session_id.take().is_some())?;
+                    .modify_thread(thread, move |t| t.session_id.take().is_some())
+                    .await?;
             }
         }
-        if let Some(t2) = self.db.thread(thread)? {
+        if let Some(t2) = self.db.thread(thread).await? {
             self.publish_thread(&t2);
         }
         self.publish(Outbound::All(HubToApp::Reset { thread }));
@@ -1442,8 +1545,8 @@ pub struct LaunchNotes {
 }
 
 impl Hub {
-    pub fn launch_notes(&self, thread: ThreadId) -> Result<LaunchNotes> {
-        self.db.with(|c| {
+    pub async fn launch_notes(&self, thread: ThreadId) -> Result<LaunchNotes> {
+        self.db.read(move |c| {
             c.query_row(
                 "SELECT moved_from, fork_session, fork_message, fork_thread, resume_at FROM threads WHERE id = ?1",
                 [thread.to_string()],
@@ -1463,27 +1566,33 @@ impl Hub {
                     })
                 },
             )
-        })
+        }).await
     }
 
-    pub fn set_moved_from(&self, thread: ThreadId, from: &str) -> Result<()> {
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE threads SET moved_from = ?2 WHERE id = ?1",
-                params![thread.to_string(), from],
-            )
-            .map(|_| ())
-        })
+    pub async fn set_moved_from(&self, thread: ThreadId, from: &str) -> Result<()> {
+        let from = from.to_string();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE threads SET moved_from = ?2 WHERE id = ?1",
+                    params![thread.to_string(), from],
+                )
+                .map(|_| ())
+            })
+            .await
     }
 
-    pub fn set_resume_at(&self, thread: ThreadId, message: &str) -> Result<()> {
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE threads SET resume_at = ?2 WHERE id = ?1",
-                params![thread.to_string(), message],
-            )
-            .map(|_| ())
-        })
+    pub async fn set_resume_at(&self, thread: ThreadId, message: &str) -> Result<()> {
+        let message = message.to_string();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE threads SET resume_at = ?2 WHERE id = ?1",
+                    params![thread.to_string(), message],
+                )
+                .map(|_| ())
+            })
+            .await
     }
 }
 

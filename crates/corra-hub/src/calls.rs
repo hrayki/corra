@@ -13,7 +13,7 @@ use crate::hub::HubRef;
 
 const EARLIER_TURNS: i64 = 6;
 
-pub fn from_runner(
+pub async fn from_runner(
     hub: &HubRef,
     machine: MachineId,
     tx: &tokio::sync::mpsc::UnboundedSender<HubMsg>,
@@ -21,7 +21,7 @@ pub fn from_runner(
 ) -> Result<()> {
     match msg {
         RunnerMsg::AgentUsage { usage } => {
-            crate::usage::ingest_usage(hub, usage);
+            crate::usage::ingest_usage(hub, usage).await;
             Ok(())
         }
         RunnerMsg::Call {
@@ -31,7 +31,7 @@ pub fn from_runner(
             action,
             input,
         } => {
-            if !hub.machine_of(thread).is_some_and(|m| m == machine) {
+            if !hub.machine_of(thread).await.is_some_and(|m| m == machine) {
                 crate::hub::tell(
                     tx,
                     HubMsg::CallResult {
@@ -71,7 +71,7 @@ pub fn from_runner(
         | RunnerMsg::TermExit { .. }
         | RunnerMsg::Took { .. }
         | RunnerMsg::ThreadEnded { .. }
-        | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg),
+        | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg).await,
     }
 }
 
@@ -100,13 +100,15 @@ fn to<'a, T: serde::Serialize + 'a>(
     Box::pin(async move { value(reply.await?) })
 }
 
-fn interrupt(hub: &HubRef, thread: ThreadId) -> Result<Interrupted> {
-    hub.interrupt(thread).map(|unsent| Interrupted { unsent })
+async fn interrupt(hub: &HubRef, thread: ThreadId) -> Result<Interrupted> {
+    hub.interrupt(thread)
+        .await
+        .map(|unsent| Interrupted { unsent })
 }
 
-fn db_stats(hub: &HubRef) -> DbStats {
+async fn db_stats(hub: &HubRef) -> DbStats {
     DbStats {
-        db_bytes: hub.db().size_bytes().ok(),
+        db_bytes: hub.db().size_bytes().await.ok(),
     }
 }
 
@@ -126,9 +128,9 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::WakeProject { .. } => to(wake_project(hub, c), |r| r.wake_project),
         call @ AppCall::SleepProject { .. } => to(sleep_project(hub, call), |r| r.sleep_project),
         c @ AppCall::RerunSetup { .. } => to(rerun_setup(hub, c), |r| r.rerun_setup),
-        AppCall::ProjectSetupLog { project } => to(ready(hub.project_runtime_info(project)), |r| {
-            r.project_setup_log
-        }),
+        AppCall::ProjectSetupLog { project } => {
+            to(hub.project_runtime_info(project), |r| r.project_setup_log)
+        }
         call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
         AppCall::ListRepos => to(crate::github::list_repos(hub), |r| r.list_repos),
         call @ AppCall::UpdateProject { .. } => to(update_project(hub, call), |r| r.update_project),
@@ -137,7 +139,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::Send { .. } => to(send_call(hub, c), |r| r.send),
         call @ AppCall::DeleteThread { .. } => to(delete_thread(hub, call), |r| r.delete_thread),
         c @ AppCall::Unqueue { .. } => to(unqueue(hub, c), |r| r.unqueue),
-        AppCall::Interrupt { thread } => to(ready(interrupt(hub, thread)), |r| r.interrupt),
+        AppCall::Interrupt { thread } => to(interrupt(hub, thread), |r| r.interrupt),
         c @ AppCall::MarkSeen { .. } => to(mark_seen(hub, c), |r| r.mark_seen),
         c @ AppCall::MarkUnread { .. } => to(mark_unread(hub, c), |r| r.mark_unread),
         c @ AppCall::SetResume { .. } => to(set_resume(hub, c), |r| r.set_resume),
@@ -177,24 +179,22 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
             to(prepare_download(hub, call), |r| r.prepare_download)
         }
         c @ AppCall::Git { .. } => to(git_call(hub, c), |r| r.git),
-        AppCall::ListEnv => to(ready(hub.env_secrets()), |r| r.list_env),
+        AppCall::ListEnv => to(hub.env_secrets(), |r| r.list_env),
         c @ AppCall::SetEnv { .. } => to(set_env(hub, c), |r| r.set_env),
         c @ AppCall::DeleteEnv { .. } => to(delete_env(hub, c), |r| r.delete_env),
         c @ AppCall::SetSecret { .. } => to(set_secret(hub, c), |r| r.set_secret),
         call @ AppCall::DeleteSecret { .. } => to(delete_secret(hub, call), |r| r.delete_secret),
-        AppCall::ListSecrets => to(ready(hub.credential_names()), |r| r.list_secrets),
-        AppCall::GithubAuth => to(ready(Ok(crate::github_auth::status(hub))), |r| {
-            r.github_auth
-        }),
+        AppCall::ListSecrets => to(hub.credential_names(), |r| r.list_secrets),
+        AppCall::GithubAuth => to(github_auth(hub), |r| r.github_auth),
         AppCall::GithubSignIn => to(crate::github_auth::start(hub), |r| r.github_sign_in),
         AppCall::GithubCancelSignIn => to(github_cancel_sign_in(hub), |r| r.github_cancel_sign_in),
         AppCall::GithubSignOut => to(github_sign_out(hub), |r| r.github_sign_out),
-        AppCall::ListProviders => to(ready(Ok(hub.providers().info(hub))), |r| r.list_providers),
-        AppCall::ListTools => to(ready(Ok(crate::tools::info(hub))), |r| r.list_tools),
-        AppCall::DbStats => to(ready(Ok(db_stats(hub))), |r| r.db_stats),
+        AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
+        AppCall::ListTools => to(list_tools(hub), |r| r.list_tools),
+        AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
         c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
-        AppCall::Sessions => to(ready(crate::auth::list_sessions(hub, None)), |r| r.sessions),
+        AppCall::Sessions => to(crate::auth::list_sessions(hub, None), |r| r.sessions),
         call @ AppCall::RevokeSession { .. } => to(revoke_session(hub, call), |r| r.revoke_session),
         AppCall::GetSettings => to(ready(Ok(hub.settings())), |r| r.get_settings),
         c @ AppCall::SetSettings { .. } => to(set_settings(hub, c), |r| r.set_settings),
@@ -216,6 +216,18 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     }
 }
 
+async fn github_auth(hub: &HubRef) -> Result<GithubSignIn> {
+    Ok(crate::github_auth::status(hub).await)
+}
+
+async fn list_providers(hub: &HubRef) -> Result<Vec<ProviderInfo>> {
+    Ok(hub.providers().info(hub).await)
+}
+
+async fn list_tools(hub: &HubRef) -> Result<Vec<ToolInfo>> {
+    Ok(crate::tools::info(hub).await)
+}
+
 async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
     let AppCall::Earlier {
         thread,
@@ -225,41 +237,30 @@ async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
     else {
         return Err(misrouted());
     };
-    Ok({
-        let hub = hub.clone();
-
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            let turns = match to_seq {
-                Some(to) => EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to)?),
-                None => EARLIER_TURNS,
-            };
-            let mut h = hub.history_before(thread, before_seq, turns)?;
-            crate::hub::threads::slim_events(&mut h.events);
-            Ok(h)
-        })
-        .await??
-    })
+    let turns = match to_seq {
+        Some(to) => EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to).await?),
+        None => EARLIER_TURNS,
+    };
+    let mut h = hub.history_before(thread, before_seq, turns).await?;
+    crate::hub::threads::slim_events(&mut h.events);
+    Ok(h)
 }
 
 async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
     let AppCall::EventDetail { thread, seq } = call else {
         return Err(misrouted());
     };
-    Ok({
-        let hub = hub.clone();
-        let ev = tokio::task::spawn_blocking(move || hub.db().event_at(thread, seq)).await??;
-        ev.ok_or_else(|| anyhow!("no such event"))?
-    })
+    hub.db()
+        .event_at(thread, seq)
+        .await?
+        .ok_or_else(|| anyhow!("no such event"))
 }
 
 async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {
     let AppCall::Find { thread, query } = call else {
         return Err(misrouted());
     };
-    Ok({
-        let hub = hub.clone();
-        tokio::task::spawn_blocking(move || hub.find(thread, &query)).await??
-    })
+    hub.find(thread, &query).await
 }
 
 async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
@@ -301,14 +302,15 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         allow_main: allow_main.unwrap_or(false),
         trusted: trusted.unwrap_or(false),
     })
+    .await
 }
 
 async fn add_repo(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::AddRepo { project, github } = call else {
         return Err(misrouted());
     };
-    hub.attach_repo(project, &github)?;
-    hub.reapply_setup(project);
+    hub.attach_repo(project, &github).await?;
+    hub.reapply_setup(project).await;
     Ok(())
 }
 
@@ -316,7 +318,7 @@ async fn remove_repo(hub: &HubRef, call: AppCall) -> Result<Project> {
     let AppCall::RemoveRepo { project, name } = call else {
         return Err(misrouted());
     };
-    hub.remove_repo(project, &name)
+    hub.remove_repo(project, &name).await
 }
 
 async fn delete_project(hub: &HubRef, call: AppCall) -> Result<()> {
@@ -399,6 +401,7 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
             trusted,
         },
     )
+    .await
 }
 
 async fn thread_pr(hub: &HubRef, call: AppCall) -> Result<Option<BranchPr>> {
@@ -413,11 +416,13 @@ async fn thread_pr(hub: &HubRef, call: AppCall) -> Result<Option<BranchPr>> {
     Ok({
         let t = hub
             .db()
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let p = hub
             .db()
-            .project(t.project)?
+            .project(t.project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         crate::github::branch_pr(hub, &p, repo.as_deref(), &branch).await?
     })
@@ -482,7 +487,8 @@ async fn unqueue(hub: &HubRef, call: AppCall) -> Result<()> {
         return Err(misrouted());
     };
     let queued = hub
-        .unqueue(thread, &item)?
+        .unqueue(thread, &item)
+        .await?
         .ok_or_else(|| anyhow!("that message already went"))?;
     if send {
         hub.send(thread, queued.input, None, false).await?;
@@ -494,7 +500,7 @@ async fn mark_seen(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::MarkSeen { thread, seq } = call else {
         return Err(misrouted());
     };
-    hub.mark_seen(thread, seq)?;
+    hub.mark_seen(thread, seq).await?;
     Ok(())
 }
 
@@ -502,7 +508,7 @@ async fn mark_unread(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::MarkUnread { thread } = call else {
         return Err(misrouted());
     };
-    hub.mark_unread(thread)?;
+    hub.mark_unread(thread).await?;
     Ok(())
 }
 
@@ -510,7 +516,7 @@ async fn set_resume(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::SetResume { thread, on } = call else {
         return Err(misrouted());
     };
-    crate::schedule::set_resume(hub, thread, on)?;
+    crate::schedule::set_resume(hub, thread, on).await?;
     Ok(())
 }
 
@@ -518,7 +524,7 @@ async fn cancel_reminder(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::CancelReminder { thread, reminder } = call else {
         return Err(misrouted());
     };
-    crate::reminders::cancel(hub, thread, &reminder)?;
+    crate::reminders::cancel(hub, thread, &reminder).await?;
     Ok(())
 }
 
@@ -526,7 +532,7 @@ async fn stop_agent(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::StopAgent { thread, tool } = call else {
         return Err(misrouted());
     };
-    hub.stop_task(thread, tool)?;
+    hub.stop_task(thread, tool).await?;
     Ok(())
 }
 
@@ -540,7 +546,7 @@ async fn respond(hub: &HubRef, call: AppCall) -> Result<()> {
         return Err(misrouted());
     };
     hub.until_attached(&request).await;
-    hub.respond(thread, request, response)?;
+    hub.respond(thread, request, response).await?;
     Ok(())
 }
 
@@ -554,7 +560,7 @@ async fn answer_secret(hub: &HubRef, call: AppCall) -> Result<()> {
         return Err(misrouted());
     };
     hub.until_attached(&request).await;
-    hub.answer_secret(thread, request, value)?;
+    hub.answer_secret(thread, request, value).await?;
     Ok(())
 }
 
@@ -579,7 +585,8 @@ async fn update_thread(hub: &HubRef, call: AppCall) -> Result<()> {
             hidden,
             settings,
         },
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -627,7 +634,8 @@ async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {
     else {
         return Err(misrouted());
     };
-    hub.change_machine(machine, name.as_deref(), use_hub_claude, apply_setup)?;
+    hub.change_machine(machine, name.as_deref(), use_hub_claude, apply_setup)
+        .await?;
     Ok(())
 }
 
@@ -777,7 +785,8 @@ async fn prepare_download(hub: &HubRef, call: AppCall) -> Result<Download> {
     Ok({
         let t = hub
             .db()
-            .thread(thread)?
+            .thread(thread)
+            .await?
             .ok_or_else(|| anyhow!("no such thread"))?;
         let ticket = hub.downloads().prepare(thread, resolve(&t.cwd, &path));
         Download {
@@ -812,13 +821,14 @@ async fn set_env(hub: &HubRef, call: AppCall) -> Result<EnvSecret> {
         return Err(misrouted());
     };
     hub.save_env(key.as_deref(), &label, &var, value.as_deref())
+        .await
 }
 
 async fn delete_env(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::DeleteEnv { key } = call else {
         return Err(misrouted());
     };
-    hub.delete_env(&key)?;
+    hub.delete_env(&key).await?;
     Ok(())
 }
 
@@ -826,7 +836,7 @@ async fn set_secret(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::SetSecret { name, value } = call else {
         return Err(misrouted());
     };
-    hub.set_credential(&name, &value)?;
+    hub.set_credential(&name, &value).await?;
     Ok(())
 }
 
@@ -834,21 +844,21 @@ async fn delete_secret(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::DeleteSecret { name } = call else {
         return Err(misrouted());
     };
-    hub.delete_credential(&name)?;
+    hub.delete_credential(&name).await?;
     Ok(())
 }
 
 async fn github_cancel_sign_in(hub: &HubRef) -> Result<GithubSignIn> {
     Ok({
-        crate::github_auth::cancel(hub);
-        crate::github_auth::status(hub)
+        crate::github_auth::cancel(hub).await;
+        crate::github_auth::status(hub).await
     })
 }
 
 async fn github_sign_out(hub: &HubRef) -> Result<GithubSignIn> {
     Ok({
-        crate::github_auth::sign_out(hub)?;
-        crate::github_auth::status(hub)
+        crate::github_auth::sign_out(hub).await?;
+        crate::github_auth::status(hub).await
     })
 }
 
@@ -871,7 +881,7 @@ async fn revoke_session(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::RevokeSession { session } = call else {
         return Err(misrouted());
     };
-    crate::auth::revoke_session(hub, &session)?;
+    crate::auth::revoke_session(hub, &session).await?;
     Ok(())
 }
 
@@ -879,36 +889,35 @@ async fn set_settings(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
     let AppCall::SetSettings { settings } = call else {
         return Err(misrouted());
     };
-    hub.change_setting(settings)
+    hub.change_setting(settings).await
 }
 
 async fn set_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
     let AppCall::SetSkill { name, files } = call else {
         return Err(misrouted());
     };
-    hub.set_skill(&name, files)
+    hub.set_skill(&name, files).await
 }
 
 async fn delete_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
     let AppCall::DeleteSkill { name } = call else {
         return Err(misrouted());
     };
-    hub.delete_skill(&name)
+    hub.delete_skill(&name).await
 }
 
 async fn set_pick(hub: &HubRef, call: AppCall) -> Result<Vec<AgentPick>> {
     let AppCall::SetPick { agent, settings } = call else {
         return Err(misrouted());
     };
-    hub.set_pick(agent, &settings)
+    hub.set_pick(agent, &settings).await
 }
 
 async fn usage_stats(hub: &HubRef, call: AppCall) -> Result<UsageReport> {
     let AppCall::UsageStats { range, thread } = call else {
         return Err(misrouted());
     };
-    let hub = hub.clone();
-    tokio::task::spawn_blocking(move || hub.db().usage_report(range, thread, now_ms())).await?
+    hub.db().usage_report(range, thread, now_ms()).await
 }
 
 fn resolve(cwd: &str, path: &str) -> String {

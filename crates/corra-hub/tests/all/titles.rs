@@ -7,25 +7,27 @@ use corra_proto::*;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-fn open(dir: &std::path::Path) -> HubRef {
+async fn open(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
 }
 
-fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>) {
+async fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>) {
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let m = hub
         .db()
@@ -39,6 +41,7 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     hub.set_machine_prefs(
         m.id,
@@ -47,9 +50,10 @@ fn setup(hub: &HubRef) -> (ProjectId, MachineId, mpsc::UnboundedReceiver<HubMsg>
             apply_setup: false,
         },
     )
+    .await
     .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.attach_runner(m.id, tx, Default::default());
+    hub.attach_runner(m.id, tx, Default::default()).await;
     (p.id, m.id, rx)
 }
 
@@ -76,13 +80,13 @@ async fn title_asked(
 
 async fn title_of(hub: &HubRef, thread: ThreadId, want: &str) -> String {
     for _ in 0..50 {
-        let t = hub.db().thread(thread).unwrap().unwrap().title;
+        let t = hub.db().thread(thread).await.unwrap().unwrap().title;
         if t == want {
             return t;
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    hub.db().thread(thread).unwrap().unwrap().title
+    hub.db().thread(thread).await.unwrap().unwrap().title
 }
 
 fn text(s: &str) -> Vec<InputPart> {
@@ -93,9 +97,12 @@ fn text(s: &str) -> Vec<InputPart> {
 async fn claude_titles_a_new_thread_of_either_agent_from_its_first_message() {
     for agent in [AgentKind::Claude, AgentKind::Antigravity] {
         let dir = tempfile::tempdir().unwrap();
-        let hub = open(dir.path());
-        hub.secrets().set("claude.token", "oauth-token").unwrap();
-        let (project, machine, mut rx) = setup(&hub);
+        let hub = open(dir.path()).await;
+        hub.secrets()
+            .set("claude.token", "oauth-token")
+            .await
+            .unwrap();
+        let (project, machine, mut rx) = setup(&hub).await;
         let first =
             "Split the session store into a reader and a writer, and keep one cache for both.";
         let t = hub
@@ -130,9 +137,12 @@ async fn claude_titles_a_new_thread_of_either_agent_from_its_first_message() {
 #[tokio::test]
 async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = open(dir.path());
-    hub.secrets().set("claude.token", "oauth-token").unwrap();
-    let (project, machine, mut rx) = setup(&hub);
+    let hub = open(dir.path()).await;
+    hub.secrets()
+        .set("claude.token", "oauth-token")
+        .await
+        .unwrap();
+    let (project, machine, mut rx) = setup(&hub).await;
     let t = hub
         .create_thread(
             project,
@@ -144,10 +154,13 @@ async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
         .await
         .unwrap();
     let (id, _, _) = title_asked(&hub, machine, &mut rx).await;
-    let mut renamed = hub.db().thread(t.id).unwrap().unwrap();
+    let mut renamed = hub.db().thread(t.id).await.unwrap().unwrap();
     renamed.title = "Login flake".into();
-    hub.db().update_thread(&renamed).unwrap();
+    hub.db().update_thread(&renamed).await.unwrap();
     hub.resolve_pending(machine, id, Ok(json!({ "title": "Fix flaky login test" })));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(hub.db().thread(t.id).unwrap().unwrap().title, "Login flake");
+    assert_eq!(
+        hub.db().thread(t.id).await.unwrap().unwrap().title,
+        "Login flake"
+    );
 }

@@ -47,7 +47,7 @@ impl Sprites {
         query: &[(&str, String)],
         body: Option<Value>,
     ) -> Result<Value> {
-        let token = secret(hub, "sprites.token")?;
+        let token = secret(hub, "sprites.token").await?;
         let url = format!("{}{path}", self.api);
         self.http
             .call(hub.http(), |c| {
@@ -212,7 +212,7 @@ impl Provider for Sprites {
                 Method::POST,
                 "/v1/sprites",
                 &[],
-                Some(create_request(&name, &runner_label(hub))),
+                Some(create_request(&name, &runner_label(hub).await)),
             )
             .await?;
         let name = made["name"].as_str().unwrap_or(&name).to_string();
@@ -255,7 +255,7 @@ impl Provider for Sprites {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let label = runner_label(hub);
+        let label = runner_label(hub).await;
         let label = &label;
         every_page(|next| {
             Box::pin(async move {

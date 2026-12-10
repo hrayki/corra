@@ -172,7 +172,7 @@ pub async fn serve(
     headers: HeaderMap,
     Path(ticket): Path<String>,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some((thread, path)) = s.hub.downloads().lookup(&ticket) else {
@@ -247,7 +247,7 @@ pub async fn receive(
     Path(transfer): Path<String>,
     body: Body,
 ) -> Response {
-    let Some(machine) = s.hub.auth_machine_bearer(&headers) else {
+    let Some(machine) = s.hub.auth_machine_bearer(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Some(slot) = s.hub.downloads().take(&transfer, machine) else {

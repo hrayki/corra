@@ -14,89 +14,101 @@ pub fn auto_resume(hub: &Hub) -> bool {
     hub.settings().auto_resume
 }
 
-fn set_continue(db: &Db, thread: ThreadId, resets_at: Option<i64>) -> Result<()> {
-    db.with(|c| {
+async fn set_continue(db: &Db, thread: ThreadId, resets_at: Option<i64>) -> Result<()> {
+    db.write(move |c| {
         c.execute(
             "UPDATE threads SET limit_resets_at = ?2, resume_off = 0 WHERE id = ?1",
             params![thread.to_string(), resets_at],
         )
         .map(|_| ())
     })
+    .await
 }
 
-pub fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
-    if resets_at > now_ms() && tries(hub, thread) < MAX_TRIES && auto_resume(hub) {
-        if let Err(e) = set_continue(hub.db(), thread, Some(resets_at)) {
+pub async fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
+    if resets_at > now_ms() && tries(hub, thread).await < MAX_TRIES && auto_resume(hub) {
+        if let Err(e) = set_continue(hub.db(), thread, Some(resets_at)).await {
             tracing::warn!(%thread, "couldn't plan to continue after the usage limit: {e:#}");
             return;
         }
         hub.set_live_status(
             thread,
             json!({ "continue_at": continue_time(resets_at), "continue_off": false }),
-        );
+        )
+        .await;
     }
 }
 
-pub fn cancel_continue(hub: &Hub, thread: ThreadId) {
-    if planned_continue(hub, thread).is_some() {
-        if let Err(e) = set_continue(hub.db(), thread, None) {
+pub async fn cancel_continue(hub: &Hub, thread: ThreadId) {
+    if planned_continue(hub, thread).await.is_some() {
+        if let Err(e) = set_continue(hub.db(), thread, None).await {
             tracing::warn!(%thread, "couldn't cancel continuing after the usage limit: {e:#}");
             return;
         }
-        hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }));
+        hub.set_live_status(thread, json!({ "continue_at": 0, "continue_off": false }))
+            .await;
     }
 }
 
-fn continue_state(db: &Db, thread: ThreadId) -> Option<(i64, bool)> {
-    let found = db.with(|c| {
+async fn continue_state(db: &Db, thread: ThreadId) -> Option<(i64, bool)> {
+    let found = db.read(move |c| {
         c.query_row(
             "SELECT limit_resets_at, resume_off FROM threads WHERE id = ?1 AND limit_resets_at IS NOT NULL",
             [thread.to_string()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-    });
+    }).await;
     found.unwrap_or_else(|e| {
         tracing::warn!(%thread, "couldn't read the plan to continue: {e:#}");
         None
     })
 }
 
-pub fn resume_off(hub: &Hub, thread: ThreadId) -> bool {
-    continue_state(hub.db(), thread).is_some_and(|(_, off)| off)
+pub async fn resume_off(hub: &Hub, thread: ThreadId) -> bool {
+    continue_state(hub.db(), thread)
+        .await
+        .is_some_and(|(_, off)| off)
 }
 
-pub fn set_resume(hub: &Hub, thread: ThreadId, on: bool) -> Result<()> {
-    let changed = hub.db().with(|c| {
-        c.execute(
-            "UPDATE threads SET resume_off = ?2 WHERE id = ?1 AND limit_resets_at IS NOT NULL",
-            params![thread.to_string(), !on],
-        )
-    })?;
+pub async fn set_resume(hub: &Hub, thread: ThreadId, on: bool) -> Result<()> {
+    let changed = hub
+        .db()
+        .write(move |c| {
+            c.execute(
+                "UPDATE threads SET resume_off = ?2 WHERE id = ?1 AND limit_resets_at IS NOT NULL",
+                params![thread.to_string(), !on],
+            )
+        })
+        .await?;
     if changed == 0 {
         anyhow::bail!("This thread isn't waiting for a usage limit to reset.");
     }
-    hub.set_live_status(thread, json!({ "continue_off": !on }));
+    hub.set_live_status(thread, json!({ "continue_off": !on }))
+        .await;
     Ok(())
 }
 
-pub fn planned_continue(hub: &Hub, thread: ThreadId) -> Option<i64> {
-    continue_state(hub.db(), thread).map(|(at, _)| at)
+pub async fn planned_continue(hub: &Hub, thread: ThreadId) -> Option<i64> {
+    continue_state(hub.db(), thread).await.map(|(at, _)| at)
 }
 
 pub fn continue_time(resets_at: i64) -> i64 {
     resets_at + AFTER_RESET_MS
 }
 
-fn tries(hub: &Hub, thread: ThreadId) -> u32 {
-    let found = hub.db().with(|c| {
-        c.query_row(
-            "SELECT resumes FROM threads WHERE id = ?1",
-            [thread.to_string()],
-            |r| r.get(0),
-        )
-        .optional()
-    });
+async fn tries(hub: &Hub, thread: ThreadId) -> u32 {
+    let found = hub
+        .db()
+        .read(move |c| {
+            c.query_row(
+                "SELECT resumes FROM threads WHERE id = ?1",
+                [thread.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await;
     found
         .unwrap_or_else(|e| {
             tracing::warn!(%thread, "couldn't read how often the thread continued: {e:#}");
@@ -105,52 +117,57 @@ fn tries(hub: &Hub, thread: ThreadId) -> u32 {
         .unwrap_or(0)
 }
 
-fn set_tries(db: &Db, thread: ThreadId, n: u32) -> Result<()> {
-    db.with(|c| {
+async fn set_tries(db: &Db, thread: ThreadId, n: u32) -> Result<()> {
+    db.write(move |c| {
         c.execute(
             "UPDATE threads SET resumes = ?2 WHERE id = ?1",
             params![thread.to_string(), n],
         )
         .map(|_| ())
     })
+    .await
 }
 
-pub fn reset_resumes(db: &Db, thread: ThreadId) {
-    if let Err(e) = set_tries(db, thread, 0) {
+pub async fn reset_resumes(db: &Db, thread: ThreadId) {
+    if let Err(e) = set_tries(db, thread, 0).await {
         tracing::warn!(%thread, "couldn't reset how often the thread continued: {e:#}");
     }
 }
 
 pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
     let on = auto_resume(hub);
-    let planned: Vec<ThreadId> = hub.db().with(|c| {
-        c.prepare("SELECT id FROM threads WHERE limit_resets_at IS NOT NULL")?
-            .query_map([], |r| Ok(uuid(r.get(0)?)))?
-            .collect()
-    })?;
+    let planned: Vec<ThreadId> = hub
+        .db()
+        .read(move |c| {
+            c.prepare("SELECT id FROM threads WHERE limit_resets_at IS NOT NULL")?
+                .query_map([], |r| Ok(uuid(r.get(0)?)))?
+                .collect()
+        })
+        .await?;
     for thread in planned {
-        let Some(at) = planned_continue(hub, thread) else {
+        let Some(at) = planned_continue(hub, thread).await else {
             continue;
         };
         if !on {
-            cancel_continue(hub, thread);
+            cancel_continue(hub, thread).await;
             continue;
         }
         if continue_time(at) > now {
             continue;
         }
-        let off = resume_off(hub, thread);
-        cancel_continue(hub, thread);
+        let off = resume_off(hub, thread).await;
+        cancel_continue(hub, thread).await;
         if off {
             continue;
         }
-        let Some(t) = hub.db().thread(thread)? else {
+        let Some(t) = hub.db().thread(thread).await? else {
             continue;
         };
-        if t.hidden_at.is_some() || t.status == ThreadStatus::Waiting || hub.busy(thread) {
+        if t.hidden_at.is_some() || t.status == ThreadStatus::Waiting || hub.busy(thread).await {
             continue;
         }
-        set_tries(hub.db(), thread, tries(hub, thread) + 1)?;
+        let tried = tries(hub, thread).await;
+        set_tries(hub.db(), thread, tried + 1).await?;
         tracing::info!(%thread, "the usage limit reset, so the thread continues");
         hub.send(
             thread,
@@ -168,8 +185,9 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
 pub const COMPACT: &str = "/compact";
 const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-pub fn cache_ttl(hub: &Hub) -> i64 {
-    let has = |k: &str| hub.secrets().get(k).ok().flatten().is_some();
+pub async fn cache_ttl(hub: &Hub) -> i64 {
+    let saved = hub.secrets().names().await.unwrap_or_default();
+    let has = |k: &str| saved.iter().any(|n| n == k);
     if !has("claude.token") && has("anthropic.api_key") {
         5 * 60 * 1000
     } else {
@@ -192,34 +210,37 @@ fn row_cache_use(r: &rusqlite::Row) -> rusqlite::Result<CacheUse> {
     })
 }
 
-pub fn cache_use(hub: &Hub, thread: ThreadId) -> Option<CacheUse> {
-    let found = hub.db().with(|c| {
+pub async fn cache_use(hub: &Hub, thread: ThreadId) -> Option<CacheUse> {
+    let found = hub.db().read(move |c| {
         c.query_row(
             "SELECT cache_tokens, cache_at, cache_tried FROM threads WHERE id = ?1 AND cache_tokens IS NOT NULL",
             [thread.to_string()],
             row_cache_use,
         )
         .optional()
-    });
+    }).await;
     found.unwrap_or_else(|e| {
         tracing::warn!(%thread, "couldn't read the thread's cache use: {e:#}");
         None
     })
 }
 
-fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
-    let saved = hub.db().with(|conn| {
-        conn.execute(
+async fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
+    let saved = hub
+        .db()
+        .write(move |conn| {
+            conn.execute(
             "UPDATE threads SET cache_tokens = ?2, cache_at = ?3, cache_tried = ?4 WHERE id = ?1",
             params![thread.to_string(), c.tokens as i64, c.at, c.tried],
         )
-    });
+        })
+        .await;
     if let Err(e) = saved {
         tracing::warn!(%thread, "couldn't record the thread's cache use: {e:#}");
     }
 }
 
-pub fn note_cache_use(hub: &Hub, thread: ThreadId, tokens: u64, at: i64) {
+pub async fn note_cache_use(hub: &Hub, thread: ThreadId, tokens: u64, at: i64) {
     save_cache_use(
         hub,
         thread,
@@ -228,7 +249,8 @@ pub fn note_cache_use(hub: &Hub, thread: ThreadId, tokens: u64, at: i64) {
             at,
             tried: false,
         },
-    );
+    )
+    .await;
 }
 
 pub fn quiet_turn(hub: &Hub, thread: ThreadId) {
@@ -248,40 +270,40 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
     if !settings.compact_idle {
         return Ok(());
     }
-    let ttl = cache_ttl(hub);
+    let ttl = cache_ttl(hub).await;
     let (lead, min_left) = if ttl <= 10 * 60 * 1000 {
         (90_000, 15_000)
     } else {
         (12 * 60 * 1000, 30_000)
     };
     let over = settings.compact_over;
-    if crate::usage::blocked(hub, AgentKind::Claude, now) {
+    if crate::usage::blocked(hub, AgentKind::Claude, now).await {
         return Ok(());
     }
-    let cached: Vec<(ThreadId, CacheUse)> = hub.db().with(|c| {
+    let cached: Vec<(ThreadId, CacheUse)> = hub.db().read(move |c| {
         c.prepare(
             "SELECT cache_tokens, cache_at, cache_tried, id FROM threads WHERE cache_tokens IS NOT NULL",
         )?
         .query_map([], |r| Ok((uuid(r.get(3)?), row_cache_use(r)?)))?
         .collect()
-    })?;
+    }).await?;
     for (thread, mut c) in cached {
         if c.tried || c.tokens < over || now < c.at + ttl - lead || now > c.at + ttl - min_left {
             continue;
         }
-        let Some(t) = hub.db().thread(thread)? else {
+        let Some(t) = hub.db().thread(thread).await? else {
             continue;
         };
         if t.hidden_at.is_some()
             || t.agent != AgentKind::Claude
             || t.status != ThreadStatus::Idle
-            || !hub.queued(thread).is_empty()
-            || planned_continue(hub, thread).is_some()
+            || !hub.queued(thread).await.is_empty()
+            || planned_continue(hub, thread).await.is_some()
         {
             continue;
         }
         c.tried = true;
-        save_cache_use(hub, thread, c);
+        save_cache_use(hub, thread, c).await;
         tracing::info!(%thread, tokens = c.tokens, "compacting an idle thread before its cache expires");
         quiet_turn(hub, thread);
         if let Some(m) = t.machine
@@ -316,34 +338,43 @@ mod tests {
             dev_no_auth: true,
             storage: None,
         })
+        .await
         .unwrap();
         let hub = built.state.hub;
 
-        assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
+        assert!(hub.agent_env(AgentKind::Claude).await.unwrap().is_empty());
 
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
             600_000,
         )))
+        .await
         .unwrap();
         assert_eq!(
-            hub.agent_env(AgentKind::Claude).unwrap(),
+            hub.agent_env(AgentKind::Claude).await.unwrap(),
             vec![(
                 "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
                 "600000".to_string()
             )]
         );
-        assert!(hub.agent_env(AgentKind::Antigravity).unwrap().is_empty());
+        assert!(
+            hub.agent_env(AgentKind::Antigravity)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Off))
+            .await
             .unwrap();
         assert_eq!(
-            hub.agent_env(AgentKind::Claude).unwrap(),
+            hub.agent_env(AgentKind::Claude).await.unwrap(),
             vec![("DISABLE_AUTO_COMPACT".to_string(), "1".to_string())]
         );
 
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Auto))
+            .await
             .unwrap();
-        assert!(hub.agent_env(AgentKind::Claude).unwrap().is_empty());
+        assert!(hub.agent_env(AgentKind::Claude).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -355,14 +386,22 @@ mod tests {
             dev_no_auth: true,
             storage: None,
         })
+        .await
         .unwrap();
         let hub = built.state.hub;
 
-        hub.secrets().set("claude.token", "hub-claude").unwrap();
-        hub.secrets().set("gemini.api_key", "hub-gemini").unwrap();
+        hub.secrets()
+            .set("claude.token", "hub-claude")
+            .await
+            .unwrap();
+        hub.secrets()
+            .set("gemini.api_key", "hub-gemini")
+            .await
+            .unwrap();
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
             500_000,
         )))
+        .await
         .unwrap();
 
         let machine = hub
@@ -377,10 +416,12 @@ mod tests {
                 status: corra_proto::MachineStatus::Connected,
                 kind: None,
             })
+            .await
             .unwrap();
 
         let claude_off = hub
             .agent_env_for_machine(AgentKind::Claude, machine.id)
+            .await
             .unwrap();
         assert_eq!(
             claude_off,
@@ -391,15 +432,17 @@ mod tests {
         );
         let agy_off = hub
             .agent_env_for_machine(AgentKind::Antigravity, machine.id)
+            .await
             .unwrap();
         assert!(agy_off.is_empty());
 
-        let mut prefs = hub.machine_prefs(machine.id);
+        let mut prefs = hub.machine_prefs(machine.id).await;
         prefs.use_hub_claude = true;
-        hub.set_machine_prefs(machine.id, prefs).unwrap();
+        hub.set_machine_prefs(machine.id, prefs).await.unwrap();
 
         let claude_on = hub
             .agent_env_for_machine(AgentKind::Claude, machine.id)
+            .await
             .unwrap();
         assert!(
             claude_on
@@ -413,6 +456,7 @@ mod tests {
         );
         let agy_on = hub
             .agent_env_for_machine(AgentKind::Antigravity, machine.id)
+            .await
             .unwrap();
         assert_eq!(
             agy_on,
@@ -429,25 +473,38 @@ mod tests {
             dev_no_auth: true,
             storage: None,
         })
+        .await
         .unwrap();
         let hub = built.state.hub;
-        let env = |agent| {
-            let mut e = hub.agent_env(agent).unwrap();
+        let env = async |agent| {
+            let mut e = hub.agent_env(agent).await.unwrap();
             e.sort();
             e
         };
         let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
-        assert!(env(AgentKind::Codex).is_empty());
-        assert!(env(AgentKind::Opencode).is_empty());
+        assert!(env(AgentKind::Codex).await.is_empty());
+        assert!(env(AgentKind::Opencode).await.is_empty());
 
-        hub.secrets().set("openai.api_key", " sk-openai\n").unwrap();
-        hub.secrets().set("anthropic.api_key", "sk-ant").unwrap();
-        hub.secrets().set("gemini.api_key", "gem").unwrap();
-        hub.secrets().set("openrouter.api_key", "sk-or").unwrap();
-        hub.secrets().set("opencode.api_key", "").unwrap();
-        assert_eq!(env(AgentKind::Codex), [pair("OPENAI_API_KEY", "sk-openai")]);
+        hub.secrets()
+            .set("openai.api_key", " sk-openai\n")
+            .await
+            .unwrap();
+        hub.secrets()
+            .set("anthropic.api_key", "sk-ant")
+            .await
+            .unwrap();
+        hub.secrets().set("gemini.api_key", "gem").await.unwrap();
+        hub.secrets()
+            .set("openrouter.api_key", "sk-or")
+            .await
+            .unwrap();
+        hub.secrets().set("opencode.api_key", "").await.unwrap();
         assert_eq!(
-            env(AgentKind::Opencode),
+            env(AgentKind::Codex).await,
+            [pair("OPENAI_API_KEY", "sk-openai")]
+        );
+        assert_eq!(
+            env(AgentKind::Opencode).await,
             [
                 pair("ANTHROPIC_API_KEY", "sk-ant"),
                 pair("GEMINI_API_KEY", "gem"),
@@ -456,14 +513,24 @@ mod tests {
             ]
         );
         assert_eq!(
-            env(AgentKind::Claude),
+            env(AgentKind::Claude).await,
             [pair("ANTHROPIC_API_KEY", "sk-ant")]
         );
 
-        hub.secrets().set("codex.access_token", "cat").unwrap();
-        hub.secrets().set("opencode.api_key", "zen").unwrap();
-        assert_eq!(env(AgentKind::Codex), [pair("CODEX_ACCESS_TOKEN", "cat")]);
-        assert!(env(AgentKind::Opencode).contains(&pair("OPENCODE_API_KEY", "zen")));
+        hub.secrets()
+            .set("codex.access_token", "cat")
+            .await
+            .unwrap();
+        hub.secrets().set("opencode.api_key", "zen").await.unwrap();
+        assert_eq!(
+            env(AgentKind::Codex).await,
+            [pair("CODEX_ACCESS_TOKEN", "cat")]
+        );
+        assert!(
+            env(AgentKind::Opencode)
+                .await
+                .contains(&pair("OPENCODE_API_KEY", "zen"))
+        );
 
         let machine = hub
             .db()
@@ -477,10 +544,12 @@ mod tests {
                 status: corra_proto::MachineStatus::Connected,
                 kind: None,
             })
+            .await
             .unwrap();
         for agent in [AgentKind::Codex, AgentKind::Opencode] {
             assert!(
                 hub.agent_env_for_machine(agent, machine.id)
+                    .await
                     .unwrap()
                     .is_empty()
             );

@@ -9,12 +9,13 @@ use corra_proto::*;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<HubMsg> {
+async fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
     hub.db()
         .move_machine(machine, MachineStatus::Connected)
+        .await
         .unwrap();
-    hub.attach_runner(machine, tx, HashSet::new());
+    hub.attach_runner(machine, tx, HashSet::new()).await;
     rx
 }
 
@@ -51,6 +52,7 @@ async fn serve(dir: &std::path::Path) -> (HubRef, String) {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     tokio::spawn(async move {
@@ -91,15 +93,17 @@ async fn pair(hub: &HubRef, base_url: &str, name: &str) -> MachineId {
     assert_eq!(again.status(), 401, "a pairing code works once");
     assert!(
         hub.auth_machine_token(paired["token"].as_str().unwrap())
+            .await
             .unwrap()
             .is_some()
     );
     paired["machine_id"].as_str().unwrap().parse().unwrap()
 }
 
-fn own_project(hub: &HubRef, machine: MachineId) -> Project {
+async fn own_project(hub: &HubRef, machine: MachineId) -> Project {
     hub.db()
         .projects()
+        .await
         .unwrap()
         .into_iter()
         .find(|p| p.computer == Some(machine))
@@ -138,10 +142,10 @@ async fn pairing_gives_a_computer_a_project_named_after_it_at_its_home() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, base_url) = serve(dir.path()).await;
     let machine = pair(&hub, &base_url, "workstation").await;
-    let project = own_project(&hub, machine);
+    let project = own_project(&hub, machine).await;
     assert_eq!(project.name, "workstation");
     assert_eq!(project.path.as_deref(), Some("~"));
-    let mut rx = connect_runner(&hub, machine);
+    let mut rx = connect_runner(&hub, machine).await;
     let t = start(&hub, project.id, None).await;
     assert_eq!((t.cwd.as_str(), t.machine), ("~", Some(machine)));
     assert_eq!(prompt_on(&hub, machine, &mut rx).await.cwd, "~");
@@ -152,8 +156,8 @@ async fn a_thread_picks_its_folder_in_any_project() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, base_url) = serve(dir.path()).await;
     let machine = pair(&hub, &base_url, "workstation").await;
-    let project = own_project(&hub, machine);
-    let mut rx = connect_runner(&hub, machine);
+    let project = own_project(&hub, machine).await;
+    let mut rx = connect_runner(&hub, machine).await;
     for folder in ["/home/alex/code/my-app", "/home/alex/scripts"] {
         let t = start(&hub, project.id, Some(folder)).await;
         assert_eq!(t.cwd, folder);
@@ -165,6 +169,7 @@ async fn a_thread_picks_its_folder_in_any_project() {
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(
         start(&hub, cloud.id, Some("~/scratch")).await.cwd,
@@ -182,13 +187,14 @@ async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
     let (hub, base_url) = serve(dir.path()).await;
     hub.secrets()
         .set("claude.token", "hub-oauth-secret")
+        .await
         .unwrap();
     let machine = pair(&hub, &base_url, "workstation").await;
-    let project = own_project(&hub, machine).id;
-    let mut m = hub.db().machine(machine).unwrap().unwrap();
+    let project = own_project(&hub, machine).await.id;
+    let mut m = hub.db().machine(machine).await.unwrap().unwrap();
     hub.decorate_machine(&mut m);
     assert!(!m.use_hub_claude);
-    let mut rx = connect_runner(&hub, machine);
+    let mut rx = connect_runner(&hub, machine).await;
     start(&hub, project, None).await;
     assert!(!has_hub_claude(&prompt_on(&hub, machine, &mut rx).await));
 
@@ -246,7 +252,7 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
             email: "ada@example.com".into(),
         },
     ] {
-        hub.change_setting(change).unwrap();
+        hub.change_setting(change).await.unwrap();
     }
     hub.set_skill(
         "review",
@@ -256,9 +262,10 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
             executable: false,
         }],
     )
+    .await
     .unwrap();
     let machine = pair(&hub, &base_url, "workstation").await;
-    let project = own_project(&hub, machine).id;
+    let project = own_project(&hub, machine).await.id;
     hub.change_project(
         project,
         ProjectChange {
@@ -268,8 +275,9 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
             ..Default::default()
         },
     )
+    .await
     .unwrap();
-    let mut rx = connect_runner(&hub, machine);
+    let mut rx = connect_runner(&hub, machine).await;
     start(&hub, project, None).await;
     let (setup, spec) = setup_then_prompt(&hub, machine, &mut rx).await;
     assert_eq!(
@@ -291,7 +299,9 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
     );
     assert!(!shared.memory && !shared.attribution && !shared.telemetry);
 
-    hub.change_machine(machine, None, None, Some(true)).unwrap();
+    hub.change_machine(machine, None, None, Some(true))
+        .await
+        .unwrap();
     start(&hub, project, None).await;
     let (setup, _) = setup_then_prompt(&hub, machine, &mut rx).await;
     assert_eq!(
@@ -314,7 +324,7 @@ async fn a_projects_rules_reach_its_threads_in_their_system_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, base_url) = serve(dir.path()).await;
     let machine = pair(&hub, &base_url, "workstation").await;
-    let project = own_project(&hub, machine).id;
+    let project = own_project(&hub, machine).await.id;
     hub.change_project(
         project,
         ProjectChange {
@@ -332,8 +342,9 @@ async fn a_projects_rules_reach_its_threads_in_their_system_prompt() {
             ..Default::default()
         },
     )
+    .await
     .unwrap();
-    let mut rx = connect_runner(&hub, machine);
+    let mut rx = connect_runner(&hub, machine).await;
     start(&hub, project, None).await;
     let (setup, spec) = setup_then_prompt(&hub, machine, &mut rx).await;
     assert_eq!(spec.rules, "Run make check before pushing.");

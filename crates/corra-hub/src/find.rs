@@ -135,16 +135,25 @@ impl Messages {
 }
 
 impl Hub {
-    pub fn find(&self, thread: ThreadId, query: &str) -> Result<Found> {
+    pub async fn find(&self, thread: ThreadId, query: &str) -> Result<Found> {
         let needle = fold(query);
         if needle.is_empty() {
             return Ok(Found::default());
         }
-        let last = self.db().thread(thread)?.map(|t| t.last_seq).unwrap_or(0);
+        let last = self
+            .db()
+            .thread(thread)
+            .await?
+            .map(|t| t.last_seq)
+            .unwrap_or(0);
         let mut messages = Messages::default();
         let mut after = 0;
         while after < last {
-            for e in self.db().messages_between(thread, after, after + CHUNK)? {
+            for e in self
+                .db()
+                .messages_between(thread, after, after + CHUNK)
+                .await?
+            {
                 messages.add(e);
             }
             after += CHUNK;
@@ -152,21 +161,22 @@ impl Hub {
         Ok(messages.found(&needle))
     }
 
-    pub fn turns_down_to(&self, thread: ThreadId, before: i64, to: i64) -> Result<i64> {
-        let held = self.db().event_at(thread, to)?;
+    pub async fn turns_down_to(&self, thread: ThreadId, before: i64, to: i64) -> Result<i64> {
+        let held = self.db().event_at(thread, to).await?;
         let start = match held.as_ref().and_then(|e| turn_of(&e.event)) {
-            Some(turn) => self.db().turn_start(thread, turn, to)?,
+            Some(turn) => self.db().turn_start(thread, turn, to).await?,
             None => None,
         };
         let start = match start {
             Some(s) => s,
             None => self
                 .db()
-                .turn_starts_before(thread, to + 1, 1)?
+                .turn_starts_before(thread, to + 1, 1)
+                .await?
                 .first()
                 .copied()
                 .unwrap_or(0),
         };
-        self.db().turns_between(thread, start, before)
+        self.db().turns_between(thread, start, before).await
     }
 }

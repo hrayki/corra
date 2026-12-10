@@ -25,9 +25,9 @@ fn fixture() -> tempfile::TempDir {
     fixture_of("corra-v18.db")
 }
 
-fn migrate(dir: &Path) -> HubRef {
+async fn migrate(dir: &Path) -> HubRef {
     let db = Db::open(&dir.join("corra.db"), corra_hub::db::Checkpoints::Sqlite).unwrap();
-    let secrets = Secrets::open(db.clone(), dir).unwrap();
+    let secrets = Secrets::open(db.clone(), dir).await.unwrap();
     Hub::new(
         db,
         Providers::new("http://127.0.0.1:1".into()),
@@ -73,9 +73,9 @@ fn row_counts(path: &Path) -> BTreeMap<String, i64> {
         .collect()
 }
 
-fn computers_without_a_project(path: &Path) -> i64 {
+async fn computers_without_a_project(path: &Path) -> i64 {
     let c = rusqlite::Connection::open(path).unwrap();
-    let has = |column: &str| -> bool {
+    let has = async |column: &str| -> bool {
         c.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = ?1",
             [column],
@@ -83,9 +83,9 @@ fn computers_without_a_project(path: &Path) -> i64 {
         )
         .unwrap()
     };
-    let linked = if has("computer") {
+    let linked = if has("computer").await {
         return 0;
-    } else if has("personal_machine") {
+    } else if has("personal_machine").await {
         "SELECT personal_machine FROM projects WHERE personal_machine IS NOT NULL"
     } else {
         "SELECT value FROM kv WHERE key LIKE 'personal_project_owner:%'"
@@ -135,8 +135,8 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         let path = dir.path().join("corra.db");
         assert_eq!(schema_of(&path).unwrap(), Some(version), "{name}");
         let mut before = row_counts(&path);
-        let computers_alone = computers_without_a_project(&path);
-        let hub = migrate(dir.path());
+        let computers_alone = computers_without_a_project(&path).await;
+        let hub = migrate(dir.path()).await;
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
         *before.get_mut("projects").unwrap() += computers_alone;
@@ -144,33 +144,43 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }
         assert_eq!(
-            hub.db().projects().unwrap().len() as i64,
+            hub.db().projects().await.unwrap().len() as i64,
             after["projects"],
             "{name}"
         );
-        let threads = hub.db().threads().unwrap();
+        let threads = hub.db().threads().await.unwrap();
         assert_eq!(threads.len() as i64, after["threads"], "{name}");
-        let events: usize = threads
-            .iter()
-            .map(|t| hub.db().events_after(t.id, 0, i64::MAX).unwrap().len())
-            .sum();
+        let mut events = 0;
+        for t in &threads {
+            events += hub
+                .db()
+                .events_after(t.id, 0, i64::MAX)
+                .await
+                .unwrap()
+                .len();
+        }
         assert_eq!(events as i64, after["events"], "{name}");
         for id in machine_ids(&path) {
             assert!(
-                hub.db().machine(id).unwrap().is_some(),
+                hub.db().machine(id).await.unwrap().is_some(),
                 "{name}: machine {id}"
             );
         }
-        for secret in hub.secrets().names().unwrap() {
+        for secret in hub.secrets().names().await.unwrap() {
             assert!(
-                hub.secrets().get(&secret).unwrap().is_some(),
+                hub.secrets().get(&secret).await.unwrap().is_some(),
                 "{name}: secret {secret}"
             );
         }
     }
 }
 
-fn thread(hub: &HubRef, project: ProjectId, machine: Option<MachineId>, title: &str) -> Thread {
+async fn thread(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+    title: &str,
+) -> Thread {
     let t = Thread {
         id: new_id(),
         project,
@@ -195,15 +205,16 @@ fn thread(hub: &HubRef, project: ProjectId, machine: Option<MachineId>, title: &
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     t
 }
 
-fn fixture_project(hub: &HubRef) -> Project {
+async fn fixture_project(hub: &HubRef) -> Project {
     hub.secrets()
         .set("github.token", "fixture-github-token")
+        .await
         .unwrap();
-    hub.secrets().set("env.FOO", "bar").unwrap();
+    hub.secrets().set("env.FOO", "bar").await.unwrap();
     hub.set_pick(
         AgentKind::Claude,
         &AgentSettings {
@@ -212,6 +223,7 @@ fn fixture_project(hub: &HubRef) -> Project {
             permission_mode: None,
         },
     )
+    .await
     .unwrap();
     hub.create_project(NewProject {
         name: "fixture".into(),
@@ -229,10 +241,11 @@ fn fixture_project(hub: &HubRef) -> Project {
         trusted: true,
         ..Default::default()
     })
+    .await
     .unwrap()
 }
 
-fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
+async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
     let laptop = hub
         .db()
         .insert_machine(NewMachine {
@@ -245,6 +258,7 @@ fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
             status: MachineStatus::Offline,
             kind: None,
         })
+        .await
         .unwrap();
     let sleeper = hub
         .db()
@@ -258,19 +272,25 @@ fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
             status: MachineStatus::Asleep,
             kind: Some("vm".into()),
         })
+        .await
         .unwrap();
     hub.db()
         .set_machine_sleep_ref(sleeper.id, Some("im-fixture"))
+        .await
         .unwrap();
     (laptop, sleeper)
 }
 
-fn fixture_swarm(hub: &HubRef, lead: &Thread, worker: &Thread) {
-    hub.db().set_started_by(worker.id, lead.id).unwrap();
-    hub.db().set_follower(worker.id, Some(lead.id)).unwrap();
+async fn fixture_swarm(hub: &HubRef, lead: &Thread, worker: &Thread) {
+    hub.db().set_started_by(worker.id, lead.id).await.unwrap();
+    hub.db()
+        .set_follower(worker.id, Some(lead.id))
+        .await
+        .unwrap();
     let swarm = hub
         .db()
         .open_or_start_swarm(lead.id, "swarm-fixture", 1_764_000_000_000)
+        .await
         .unwrap();
     hub.db()
         .insert_worker(
@@ -292,10 +312,11 @@ fn fixture_swarm(hub: &HubRef, lead: &Thread, worker: &Thread) {
             },
             1_764_000_000_000,
         )
+        .await
         .unwrap();
 }
 
-fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
+async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
     let started = |turn: &str, text: &str| Event::TurnStarted {
         turn: turn.into(),
         input: vec![InputPart::Text { text: text.into() }],
@@ -350,6 +371,7 @@ fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
     .enumerate()
     {
         hub.append(thread, None, 1_764_000_001_000 + i as i64, event)
+            .await
             .unwrap();
     }
 }
@@ -362,16 +384,17 @@ async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
         }],
         Some("queued-fixture".into()),
     )
+    .await
     .unwrap();
-    hub.note_sent(lead.id);
-    hub.set_moved_from(worker.id, "~/old").unwrap();
-    hub.set_resume_at(worker.id, "msg-fixture").unwrap();
+    hub.note_sent(lead.id).await;
+    hub.set_moved_from(worker.id, "~/old").await.unwrap();
+    hub.set_resume_at(worker.id, "msg-fixture").await.unwrap();
     hub.fork_thread(lead.id, None).await.unwrap();
-    corra_hub::schedule::plan_continue(hub, lead.id, 4_102_444_800_000);
-    corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000);
+    corra_hub::schedule::plan_continue(hub, lead.id, 4_102_444_800_000).await;
+    corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000).await;
 }
 
-fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
+async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
     hub.set_machine_prefs(
         laptop.id,
         corra_hub::hub::MachinePrefs {
@@ -379,8 +402,9 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
             apply_setup: false,
         },
     )
+    .await
     .unwrap();
-    hub.computer_project(laptop.id).unwrap();
+    hub.computer_project(laptop.id).await.unwrap();
     hub.save_project_setup_log(
         p.id,
         &SetupLog {
@@ -388,7 +412,8 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
             at: 1_764_000_004_000,
             log: "installed".into(),
         },
-    );
+    )
+    .await;
     let temporary = hub
         .db()
         .insert_machine(NewMachine {
@@ -401,6 +426,7 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
             status: MachineStatus::Connected,
             kind: Some("vm".into()),
         })
+        .await
         .unwrap();
     hub.set_ephemeral(
         temporary.id,
@@ -409,14 +435,18 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
             expires_at: 4_102_444_800_000,
         },
     )
+    .await
     .unwrap();
     hub.db()
         .set_machine_awake(temporary.id, Some(1_764_000_005_000))
+        .await
         .unwrap();
 }
 
-fn fixture_hub_records(hub: &HubRef) {
-    let token = corra_hub::auth::create_device_session(hub.db(), "fixture phone").unwrap();
+async fn fixture_hub_records(hub: &HubRef) {
+    let token = corra_hub::auth::create_device_session(hub.db(), "fixture phone")
+        .await
+        .unwrap();
     corra_hub::notify::subscribe(
         hub,
         &corra_hub::hub::hash_token(&token),
@@ -425,8 +455,10 @@ fn fixture_hub_records(hub: &HubRef) {
         &corra_hub::webpush::b64(&[4; 65]),
         &corra_hub::webpush::b64(&[1; 16]),
     )
+    .await
     .unwrap();
     hub.save_env(None, "Fixture key", "FIXTURE_KEY", Some("fixture"))
+        .await
         .unwrap();
     hub.set_skill(
         "review",
@@ -436,6 +468,7 @@ fn fixture_hub_records(hub: &HubRef) {
             executable: false,
         }],
     )
+    .await
     .unwrap();
     for change in [
         corra_proto::app::SettingChange::AgentRules("Answer plainly.".into()),
@@ -444,9 +477,9 @@ fn fixture_hub_records(hub: &HubRef) {
             email: "fixture@example.com".into(),
         },
     ] {
-        hub.change_setting(change).unwrap();
+        hub.change_setting(change).await.unwrap();
     }
-    assert!(hub.first_send("fixture-send"));
+    assert!(hub.first_send("fixture-send").await);
     corra_hub::usage::ingest_usage(
         hub,
         AgentUsage {
@@ -456,7 +489,8 @@ fn fixture_hub_records(hub: &HubRef) {
             error: None,
             refreshable: false,
         },
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -464,21 +498,27 @@ fn fixture_hub_records(hub: &HubRef) {
 async fn make_the_schema_fixture() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(old().join("master.key"), dir.path().join("master.key")).unwrap();
-    let hub = migrate(dir.path());
-    let p = fixture_project(&hub);
-    let (laptop, sleeper) = fixture_machines(&hub, p.id);
-    let lead = thread(&hub, p.id, Some(sleeper.id), "lead the fixture work");
-    let worker = thread(&hub, p.id, Some(sleeper.id), "build the fixture");
-    let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread");
+    let hub = migrate(dir.path()).await;
+    let p = fixture_project(&hub).await;
+    let (laptop, sleeper) = fixture_machines(&hub, p.id).await;
+    let lead = thread(&hub, p.id, Some(sleeper.id), "lead the fixture work").await;
+    let worker = thread(&hub, p.id, Some(sleeper.id), "build the fixture").await;
+    let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread").await;
     done.settled_at = Some(1_764_000_100_000);
     done.pinned_at = Some(1_764_000_050_000);
-    hub.db().update_thread(&done).unwrap();
-    fixture_swarm(&hub, &lead, &worker);
-    fixture_turns(&hub, &lead, &worker);
-    hub.db().file_replace(lead.id, "s.jsonl", b"{}\n").unwrap();
-    drop(hub.push_answer("fixture-push", "main", || {
-        Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
-    }));
+    hub.db().update_thread(&done).await.unwrap();
+    fixture_swarm(&hub, &lead, &worker).await;
+    fixture_turns(&hub, &lead, &worker).await;
+    hub.db()
+        .file_replace(lead.id, "s.jsonl", b"{}\n".to_vec())
+        .await
+        .unwrap();
+    drop(
+        hub.push_answer("fixture-push", "main", async {
+            Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
+        })
+        .await,
+    );
     corra_hub::reminders::schedule(
         &hub,
         lead.id,
@@ -486,10 +526,11 @@ async fn make_the_schema_fixture() {
         "check on the builder",
         4_102_444_800_000,
     )
+    .await
     .unwrap();
     fixture_thread_records(&hub, &lead, &worker).await;
-    fixture_machine_records(&hub, &p, &laptop, &lead);
-    fixture_hub_records(&hub);
+    fixture_machine_records(&hub, &p, &laptop, &lead).await;
+    fixture_hub_records(&hub).await;
     for change in [
         corra_proto::app::SettingChange::RetentionDays(Some(10)),
         corra_proto::app::SettingChange::AutoCompactWindow(corra_proto::app::AutoCompact::Tokens(
@@ -501,7 +542,7 @@ async fn make_the_schema_fixture() {
             failed: true,
         }),
     ] {
-        hub.change_setting(change).unwrap();
+        hub.change_setting(change).await.unwrap();
     }
 
     let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
@@ -517,9 +558,9 @@ async fn make_the_schema_fixture() {
 #[tokio::test]
 async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     let dir = fixture_of("corra-v18.db");
-    let hub = migrate(dir.path());
+    let hub = migrate(dir.path()).await;
 
-    let p = hub.db().project_by_name("fixture").unwrap().unwrap();
+    let p = hub.db().project_by_name("fixture").await.unwrap().unwrap();
     assert_eq!(p.provider, "modal");
     assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
     assert_eq!(p.repos[0].github.as_deref(), Some("o/r"));
@@ -527,7 +568,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert!(p.allow_main && p.trusted);
     assert_eq!(p.settings.permission_mode.as_deref(), Some("acceptEdits"));
 
-    let machines = hub.db().machines().unwrap();
+    let machines = hub.db().machines().await.unwrap();
     let laptop = machines.iter().find(|m| m.name == "laptop").unwrap();
     assert_eq!(laptop.provider, EXISTING_PROVIDER);
     let sleeper = machines.iter().find(|m| m.name == "sleeper").unwrap();
@@ -536,27 +577,31 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
         (MachineStatus::Asleep, Some("vm"))
     );
     assert_eq!(
-        hub.db().machine_sleep_ref(sleeper.id).unwrap().as_deref(),
+        hub.db()
+            .machine_sleep_ref(sleeper.id)
+            .await
+            .unwrap()
+            .as_deref(),
         Some("im-fixture")
     );
 
-    let threads = hub.db().threads().unwrap();
+    let threads = hub.db().threads().await.unwrap();
     let by_title = |title: &str| threads.iter().find(|t| t.title == title).unwrap().clone();
     let lead = by_title("lead the fixture work");
     let worker = by_title("build the fixture");
     let done = by_title("an old settled thread");
     assert!(done.settled_at.is_some() && done.pinned_at.is_some());
     assert_eq!(worker.started_by, Some(lead.id));
-    assert_eq!(hub.follower(worker.id), Some(lead.id));
+    assert_eq!(hub.follower(worker.id).await, Some(lead.id));
     assert_eq!(
-        hub.db().open_swarm(lead.id).unwrap().as_deref(),
+        hub.db().open_swarm(lead.id).await.unwrap().as_deref(),
         Some("swarm-fixture")
     );
-    let w = hub.db().worker(worker.id).unwrap().unwrap();
+    let w = hub.db().worker(worker.id).await.unwrap().unwrap();
     assert_eq!((w.info.role.as_str(), w.wake), ("builder", Wake::Batch));
     assert_eq!(lead.last_reply_seq, 3);
 
-    let events = hub.db().events_after(lead.id, 0, 100).unwrap();
+    let events = hub.db().events_after(lead.id, 0, 100).await.unwrap();
     let asked = events
         .iter()
         .find_map(|e| {
@@ -567,16 +612,20 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
             }
         })
         .unwrap();
-    assert_eq!(hub.approval(&asked).unwrap().action, "git.push");
+    assert_eq!(hub.approval(&asked).await.unwrap().action, "git.push");
     assert!(events.iter().any(|e| matches!(
         &e.event,
         Event::Notice { text, .. } if text == "started a swarm"
     )));
-    let reminders = corra_hub::reminders::all(&hub).unwrap();
+    let reminders = corra_hub::reminders::all(&hub).await.unwrap();
     assert_eq!(reminders.len(), 1);
     assert_eq!(reminders[0].message, "check on the builder");
     assert_eq!(
-        hub.db().file_read(lead.id, "s.jsonl").unwrap().as_deref(),
+        hub.db()
+            .file_read(lead.id, "s.jsonl")
+            .await
+            .unwrap()
+            .as_deref(),
         Some(&b"{}\n"[..])
     );
     let tokens: i64 = rusqlite::Connection::open(dir.path().join("corra.db"))
@@ -586,22 +635,26 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
         })
         .unwrap();
     assert_eq!(tokens, 1_200);
-    assert_eq!(hub.picks()[0].settings.effort.as_deref(), Some("high"));
     assert_eq!(
-        hub.secrets().get("github.token").unwrap().as_deref(),
+        hub.picks().await[0].settings.effort.as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        hub.secrets().get("github.token").await.unwrap().as_deref(),
         Some("fixture-github-token")
     );
     drop(hub);
-    open(dir.path()).unwrap();
+    open(dir.path()).await.unwrap();
 }
 
-fn open(dir: &std::path::Path) -> anyhow::Result<corra_hub::hub::HubRef> {
+async fn open(dir: &std::path::Path) -> anyhow::Result<corra_hub::hub::HubRef> {
     Ok(corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
-    })?
+    })
+    .await?
     .state
     .hub)
 }
@@ -609,13 +662,14 @@ fn open(dir: &std::path::Path) -> anyhow::Result<corra_hub::hub::HubRef> {
 #[tokio::test]
 async fn a_new_database_gets_the_whole_schema_and_opens_again() {
     let dir = tempfile::tempdir().unwrap();
-    drop(open(dir.path()).unwrap());
-    let hub = open(dir.path()).unwrap();
+    drop(open(dir.path()).await.unwrap());
+    let hub = open(dir.path()).await.unwrap();
     hub.create_project(corra_hub::hub::NewProject {
         name: "p".into(),
         provider: Some(EXISTING_PROVIDER.into()),
         ..Default::default()
     })
+    .await
     .unwrap();
     let v: i64 = rusqlite::Connection::open(dir.path().join("corra.db"))
         .unwrap()
@@ -709,7 +763,7 @@ async fn a_database_older_than_the_starting_schema_is_refused() {
     let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
     c.pragma_update(None, "user_version", 17).unwrap();
     drop(c);
-    let err = open(dir.path()).err().unwrap().to_string();
+    let err = open(dir.path()).await.err().unwrap().to_string();
     assert!(err.contains("schema version"), "{err}");
 }
 
@@ -721,7 +775,7 @@ async fn the_wrong_master_key_is_caught_at_start() {
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     )
     .unwrap();
-    assert!(open(dir.path()).is_err());
+    assert!(open(dir.path()).await.is_err());
 }
 
 #[tokio::test]
@@ -800,12 +854,12 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
         tid.parse::<ThreadId>().unwrap()
     };
 
-    let hub = open(dir.path()).unwrap();
+    let hub = open(dir.path()).await.unwrap();
     assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
     let mut names = vec![];
     let mut subagents = vec![];
     let mut early = vec![];
-    for e in hub.db().events_after(thread, 0, 10_000).unwrap() {
+    for e in hub.db().events_after(thread, 0, 10_000).await.unwrap() {
         if let Event::ItemStarted {
             item:
                 Item {
@@ -889,8 +943,9 @@ async fn sign_ins_stored_before_their_method_keep_their_names() {
             .unwrap();
         }
     }
-    let hub = migrate(dir.path());
-    let listed = serde_json::to_value(corra_hub::auth::list_sessions(&hub, None).unwrap()).unwrap();
+    let hub = migrate(dir.path()).await;
+    let listed =
+        serde_json::to_value(corra_hub::auth::list_sessions(&hub, None).await.unwrap()).unwrap();
     let mut seen: Vec<(String, String, Option<String>)> = listed
         .as_array()
         .unwrap()
@@ -1023,20 +1078,21 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
         .unwrap();
     assert_eq!(input, r#""hi""#);
 
-    let hub = open(dir.path()).unwrap();
-    let queued: Vec<String> = hub.queued(lead).into_iter().map(|q| q.id).collect();
+    let hub = open(dir.path()).await.unwrap();
+    let queued: Vec<String> = hub.queued(lead).await.into_iter().map(|q| q.id).collect();
     assert_eq!(queued, ["q1", "q2"]);
     let deliveries: Vec<(String, ThreadId)> = hub
         .deliveries()
+        .await
         .into_iter()
         .map(|(id, d)| (id, d.thread))
         .collect();
     assert_eq!(deliveries, [("d1".to_string(), lead)]);
-    assert!(hub.sent_messages().iter().any(|m| matches!(
+    assert!(hub.sent_messages().await.iter().any(|m| matches!(
         m,
         corra_proto::app::HubToApp::Sent { thread, at } if *thread == lead && *at == 1_764_000_002_000
     )));
-    let notes = hub.launch_notes(lead).unwrap();
+    let notes = hub.launch_notes(lead).await.unwrap();
     assert_eq!(notes.moved_from.as_deref(), Some("~/old"));
     assert_eq!(notes.resume_at.as_deref(), Some("msg-7"));
     assert_eq!(
@@ -1048,13 +1104,13 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
         })
     );
     assert_eq!(
-        corra_hub::schedule::planned_continue(&hub, lead),
+        corra_hub::schedule::planned_continue(&hub, lead).await,
         Some(4_102_444_800_000)
     );
-    assert!(corra_hub::schedule::resume_off(&hub, lead));
-    let cache = corra_hub::schedule::cache_use(&hub, lead).unwrap();
+    assert!(corra_hub::schedule::resume_off(&hub, lead).await);
+    let cache = corra_hub::schedule::cache_use(&hub, lead).await.unwrap();
     assert_eq!((cache.tokens, cache.tried), (150_000, false));
-    assert!(hub.holds_finish(worker));
+    assert!(hub.holds_finish(worker).await);
 }
 
 fn recreate_thread_files(path: &Path, create: &str) {
@@ -1173,34 +1229,38 @@ async fn machine_and_project_records_move_into_their_rows() {
         (busy, gone, laptop, sleeper, project, lead)
     };
 
-    let hub = migrate(dir.path());
-    let m = hub.db().machine(laptop).unwrap().unwrap();
+    let hub = migrate(dir.path()).await;
+    let m = hub.db().machine(laptop).await.unwrap().unwrap();
     assert_eq!((m.use_hub_claude, m.apply_setup), (true, false));
-    let fresh = hub.ephemeral_info(sleeper).unwrap();
+    let fresh = hub.ephemeral_info(sleeper).await.unwrap();
     assert_eq!((fresh.thread, fresh.expires_at), (lead, 4_102_444_800_000));
-    let since = hub.db().machine_since(sleeper).unwrap();
+    let since = hub.db().machine_since(sleeper).await.unwrap();
     assert_eq!(
         (since.starting, since.awake),
         (None, None),
         "an asleep machine is neither starting nor awake"
     );
     assert_eq!(
-        hub.db().machine_since(busy).unwrap().awake,
+        hub.db().machine_since(busy).await.unwrap().awake,
         Some(1_764_000_005_000),
         "a machine the old hub marked offline as it stopped stays awake since it woke"
     );
-    assert_eq!(hub.db().machine_provider_ref(gone).unwrap(), None);
+    assert_eq!(hub.db().machine_provider_ref(gone).await.unwrap(), None);
     assert_eq!(
-        hub.db().machine_provider_ref(busy).unwrap().as_deref(),
+        hub.db()
+            .machine_provider_ref(busy)
+            .await
+            .unwrap()
+            .as_deref(),
         Some("sb-busy")
     );
-    let own = hub.db().project(project).unwrap().unwrap();
+    let own = hub.db().project(project).await.unwrap().unwrap();
     assert_eq!(
         (own.default_machine, own.path.as_deref()),
         (Some(laptop), Some("~"))
     );
-    assert_eq!(hub.computer_project(laptop).unwrap().id, project);
-    let log = hub.project_setup_log(project).unwrap();
+    assert_eq!(hub.computer_project(laptop).await.unwrap().id, project);
+    let log = hub.project_setup_log(project).await.unwrap();
     assert_eq!((log.ok, log.at, log.log.as_str()), (false, 5, "boom"));
     let c = rusqlite::Connection::open(&path).unwrap();
     let failed: Option<String> = c
@@ -1248,7 +1308,7 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
             .unwrap();
         }
     }
-    let hub = migrate(dir.path());
+    let hub = migrate(dir.path()).await;
     assert_eq!(
         hub.settings(),
         corra_proto::app::HubSettings {
@@ -1267,10 +1327,10 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
         }
     );
     assert_eq!(
-        corra_hub::providers::hub_id(&hub),
+        corra_hub::providers::hub_id(&hub).await,
         "0123456789abcdef0123456789abcdef"
     );
-    let pick = hub.pick(AgentKind::Claude).unwrap();
+    let pick = hub.pick(AgentKind::Claude).await.unwrap();
     assert_eq!(
         (
             pick.settings.model.as_deref(),
@@ -1279,11 +1339,12 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
         (Some("opus"), Some("high"))
     );
     drop(hub);
-    let hub = migrate(dir.path());
+    let hub = migrate(dir.path()).await;
     hub.change_setting(corra_proto::app::SettingChange::RetentionDays(None))
+        .await
         .unwrap();
     drop(hub);
-    assert_eq!(migrate(dir.path()).settings().retention_days, None);
+    assert_eq!(migrate(dir.path()).await.settings().retention_days, None);
 }
 
 fn put_hub_records_in_kv(path: &Path) -> MachineId {
@@ -1343,7 +1404,7 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     let dir = fixture_of("corra-v23.db");
     let path = dir.path().join("corra.db");
     let laptop = put_hub_records_in_kv(&path);
-    let hub = migrate(dir.path());
+    let hub = migrate(dir.path()).await;
     let c = rusqlite::Connection::open(&path).unwrap();
     let strings = |sql: &str| -> Vec<String> {
         c.prepare(sql)
@@ -1355,7 +1416,7 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     };
     assert!(strings("SELECT name FROM sqlite_master WHERE name = 'kv'").is_empty());
 
-    let signed_in = corra_hub::auth::list_sessions(&hub, None).unwrap();
+    let signed_in = corra_hub::auth::list_sessions(&hub, None).await.unwrap();
     assert_eq!(signed_in.len(), 1);
     assert_eq!(signed_in[0].title, "Firefox on Linux");
     assert!(signed_in[0].push);
@@ -1370,6 +1431,7 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     assert_eq!(tokens, [format!("machine_token.{laptop}")]);
     let env: Vec<_> = hub
         .env_secrets()
+        .await
         .unwrap()
         .into_iter()
         .filter(|e| e.key.starts_with('k'))
@@ -1384,10 +1446,12 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     );
 
     let now = now_ms();
-    let reading = corra_hub::usage::load(&hub, AgentKind::Claude, now).unwrap();
+    let reading = corra_hub::usage::load(&hub, AgentKind::Claude, now)
+        .await
+        .unwrap();
     assert_eq!(reading.windows[0].used_pct, Some(40.0));
-    assert!(!hub.first_send("fresh"));
-    assert!(hub.first_send("stale"));
+    assert!(!hub.first_send("fresh").await);
+    assert!(hub.first_send("stale").await);
     assert_eq!(strings("SELECT key FROM push_grants"), ["fresh"]);
     assert_eq!(
         strings("SELECT branch FROM default_branches WHERE repo = 'o/r'"),
@@ -1420,10 +1484,11 @@ async fn session_events_saved_before_their_choice_lists_read_with_empty_lists() 
         .unwrap();
         thread.parse().unwrap()
     };
-    let hub = migrate(dir.path());
+    let hub = migrate(dir.path()).await;
     let read: Vec<_> = hub
         .db()
         .events_after(thread, 0, 10_000)
+        .await
         .unwrap()
         .into_iter()
         .filter_map(|e| {
@@ -1481,8 +1546,8 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_its_own(
         (laptop, personal, desk, gone, placed)
     };
 
-    let hub = migrate(dir.path());
-    let projects = hub.db().projects().unwrap();
+    let hub = migrate(dir.path()).await;
+    let projects = hub.db().projects().await.unwrap();
     let own = projects.iter().find(|p| p.id == personal).unwrap();
     assert_eq!(
         (
@@ -1493,7 +1558,7 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_its_own(
         ),
         ("laptop", Some(laptop), Some(laptop), Some("~"))
     );
-    assert_eq!(hub.computer_project(laptop).unwrap().id, personal);
+    assert_eq!(hub.computer_project(laptop).await.unwrap().id, personal);
     let made: Vec<(&str, Option<&str>)> = projects
         .iter()
         .filter(|p| p.computer == Some(desk))
@@ -1505,7 +1570,7 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_its_own(
         "a computer gets its own project beside one placed on it, named after it or the next free name"
     );
     assert_eq!(
-        hub.computer_project(desk).unwrap().name,
+        hub.computer_project(desk).await.unwrap().name,
         "fixture-2",
         "the computer's threads go to its own project, not the older one placed on it"
     );
@@ -1527,8 +1592,8 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
         )
         .unwrap();
     assert_eq!(named.as_deref(), Some("corra"));
-    let hub = migrate(dir.path());
-    let p = hub.db().project_by_name("fixture").unwrap().unwrap();
+    let hub = migrate(dir.path()).await;
+    let p = hub.db().project_by_name("fixture").await.unwrap().unwrap();
     assert_eq!(
         (
             p.rules.as_str(),
@@ -1539,7 +1604,7 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
         ("", 0, 0, "")
     );
     assert_eq!(p.env, ["FOO"]);
-    assert!(hub.project_setup_log(p.id).is_some_and(|l| l.ok));
+    assert!(hub.project_setup_log(p.id).await.is_some_and(|l| l.ok));
     let c = rusqlite::Connection::open(&path).unwrap();
     let left: Vec<String> = c
         .prepare("SELECT name FROM pragma_table_info('projects') UNION ALL SELECT name FROM pragma_table_info('settings')")

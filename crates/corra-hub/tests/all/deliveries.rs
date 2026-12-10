@@ -5,14 +5,15 @@ use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use tokio::sync::mpsc;
 
-fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
-    let hub = open(dir);
+async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
+    let hub = open(dir).await;
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let machine = new_id();
     let t = Thread {
@@ -29,34 +30,40 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     (hub, t.id, machine)
 }
 
-fn open(dir: &std::path::Path) -> HubRef {
+async fn open(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
 }
 
-fn connect(hub: &HubRef, machine: MachineId, live: &[ThreadId]) -> mpsc::UnboundedReceiver<HubMsg> {
+async fn connect(
+    hub: &HubRef,
+    machine: MachineId,
+    live: &[ThreadId],
+) -> mpsc::UnboundedReceiver<HubMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, live.iter().copied().collect());
+    hub.attach_runner(machine, tx, live.iter().copied().collect())
+        .await;
     for t in live {
-        hub.mark_prepared(machine, hub.db().thread(*t).unwrap().unwrap().project);
+        hub.mark_prepared(machine, hub.db().thread(*t).await.unwrap().unwrap().project);
     }
     rx
 }
@@ -82,39 +89,39 @@ fn text(s: &str) -> Vec<InputPart> {
 #[tokio::test]
 async fn a_message_the_runner_hasnt_taken_goes_again_when_it_reconnects() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine) = setup(dir.path());
-    let mut rx = connect(&hub, machine, &[thread]);
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
     hub.send(thread, text("hello"), None, false).await.unwrap();
     let first = got(&mut rx).await;
     assert!(matches!(first, HubMsg::Prompt { .. }), "{first:?}");
     let id = delivery_of(&first).expect("no delivery id");
-    assert!(hub.delivering(thread));
+    assert!(hub.delivering(thread).await);
 
-    let mut rx = connect(&hub, machine, &[thread]);
-    hub.redeliver_to(machine);
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    hub.redeliver_to(machine).await;
     let again = got(&mut rx).await;
     assert_eq!(delivery_of(&again).as_deref(), Some(id.as_str()));
 
-    hub.took(&id);
+    hub.took(&id).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(hub.deliveries().is_empty());
-    assert!(!hub.delivering(thread));
+    assert!(hub.deliveries().await.is_empty());
+    assert!(!hub.delivering(thread).await);
 }
 
 #[tokio::test]
 async fn a_message_waiting_for_its_runner_survives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (thread, machine, id) = {
-        let (hub, thread, machine) = setup(dir.path());
-        let mut rx = connect(&hub, machine, &[thread]);
+        let (hub, thread, machine) = setup(dir.path()).await;
+        let mut rx = connect(&hub, machine, &[thread]).await;
         hub.send(thread, text("hello"), None, false).await.unwrap();
         let id = delivery_of(&got(&mut rx).await).unwrap();
         (thread, machine, id)
     };
-    let hub = open(dir.path());
-    assert!(hub.delivering(thread));
-    let mut rx = connect(&hub, machine, &[thread]);
-    hub.redeliver_to(machine);
+    let hub = open(dir.path()).await;
+    assert!(hub.delivering(thread).await);
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    hub.redeliver_to(machine).await;
     let again = got(&mut rx).await;
     assert_eq!(delivery_of(&again), Some(id));
     assert!(matches!(again, HubMsg::Prompt { input, .. } if input == text("hello")));
@@ -123,10 +130,10 @@ async fn a_message_waiting_for_its_runner_survives_a_hub_restart() {
 #[tokio::test]
 async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine) = setup(dir.path());
-    hub.set_moved_from(thread, "~/old").unwrap();
-    hub.set_resume_at(thread, "msg-1").unwrap();
-    let mut rx = connect(&hub, machine, &[thread]);
+    let (hub, thread, machine) = setup(dir.path()).await;
+    hub.set_moved_from(thread, "~/old").await.unwrap();
+    hub.set_resume_at(thread, "msg-1").await.unwrap();
+    let mut rx = connect(&hub, machine, &[thread]).await;
     let notes = |m: &HubMsg| match m {
         HubMsg::Prompt { spec, delivery, .. } => (
             spec.moved_from.clone(),
@@ -148,7 +155,7 @@ async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
         "a prompt the runner hasn't taken yet leaves them for the next"
     );
 
-    hub.took(&id);
+    hub.took(&id).await;
     hub.send(thread, text("third"), None, false).await.unwrap();
     let (moved_from, resume_at, _) = notes(&got(&mut rx).await);
     assert_eq!((moved_from, resume_at), (None, None));
@@ -158,9 +165,10 @@ async fn a_prompt_keeps_moved_from_and_resume_at_until_the_runner_takes_it() {
 async fn stop_session_awaits_runner_stop_request_without_sleeping() {
     use corra_proto::runner::RunnerRequest;
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, machine) = setup(dir.path());
+    let (hub, thread, machine) = setup(dir.path()).await;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, [thread].into_iter().collect());
+    hub.attach_runner(machine, tx, [thread].into_iter().collect())
+        .await;
     let hub2 = hub.clone();
     let responder = tokio::spawn(async move {
         if let Some(HubMsg::Request {
@@ -181,7 +189,7 @@ async fn stop_session_awaits_runner_stop_request_without_sleeping() {
 #[tokio::test]
 async fn an_unreadable_message_on_its_way_leaves_the_others() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread, _) = setup(dir.path());
+    let (hub, thread, _) = setup(dir.path()).await;
     let c = crate::db_file(dir.path());
     for (id, input) in [("good", r#"[{"type":"text","text":"hi"}]"#), ("bad", "{}")] {
         c.execute(
@@ -190,6 +198,11 @@ async fn an_unreadable_message_on_its_way_leaves_the_others() {
         )
         .unwrap();
     }
-    let ids: Vec<String> = hub.deliveries().into_iter().map(|(id, _)| id).collect();
+    let ids: Vec<String> = hub
+        .deliveries()
+        .await
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     assert_eq!(ids, ["good"]);
 }

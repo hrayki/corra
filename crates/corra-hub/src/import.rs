@@ -9,8 +9,8 @@ fn same_folder(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
-fn project_at(hub: &HubRef, machine: MachineId, cwd: &str) -> Option<Project> {
-    hub.db().projects().ok()?.into_iter().find(|p| {
+async fn project_at(hub: &HubRef, machine: MachineId, cwd: &str) -> Option<Project> {
+    hub.db().projects().await.ok()?.into_iter().find(|p| {
         p.default_machine == Some(machine) && p.path.as_deref().is_some_and(|x| same_folder(x, cwd))
     })
 }
@@ -18,7 +18,8 @@ fn project_at(hub: &HubRef, machine: MachineId, cwd: &str) -> Option<Project> {
 pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<Vec<SessionFile>> {
     let known: std::collections::HashSet<String> = hub
         .db()
-        .threads()?
+        .threads()
+        .await?
         .into_iter()
         .filter_map(|t| t.session_id)
         .collect();
@@ -26,15 +27,18 @@ pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<Vec<SessionFil
         hub.runner_request(machine, RunnerRequest::ClaudeSessions)
             .await?,
     )?;
-    Ok(list
+    let mut out = Vec::new();
+    for x in list
         .into_iter()
         .filter(|x| !known.contains(&x.id))
         .take(300)
-        .map(|x| SessionFile {
-            project: project_at(hub, machine, &x.cwd).map(|p| p.id),
+    {
+        out.push(SessionFile {
+            project: project_at(hub, machine, &x.cwd).await.map(|p| p.id),
             ..x
-        })
-        .collect())
+        });
+    }
+    Ok(out)
 }
 
 fn folder_name(cwd: &str) -> String {
@@ -58,7 +62,8 @@ pub async fn session(
     let chosen = match project {
         Some(id) => Some(
             hub.db()
-                .project(id)?
+                .project(id)
+                .await?
                 .filter(|p| p.default_machine == Some(machine) && p.path.is_some())
                 .ok_or_else(|| anyhow!("that project has no folder on this machine"))?,
         ),
@@ -77,15 +82,18 @@ pub async fn session(
     let cwd = v["cwd"].as_str().unwrap_or_default().to_string();
     let p = match chosen {
         Some(p) => p,
-        None => match project_at(hub, machine, &cwd) {
+        None => match project_at(hub, machine, &cwd).await {
             Some(p) => p,
-            None => hub.create_project(NewProject {
-                name: folder_name(&cwd),
-                path: Some(cwd.clone()),
-                machine: Some(machine),
-                provider: Some("existing".into()),
-                ..Default::default()
-            })?,
+            None => {
+                hub.create_project(NewProject {
+                    name: folder_name(&cwd),
+                    path: Some(cwd.clone()),
+                    machine: Some(machine),
+                    provider: Some("existing".into()),
+                    ..Default::default()
+                })
+                .await?
+            }
         },
     };
     let history: Vec<(i64, Event)> = serde_json::from_value(v["history"].clone())?;
@@ -135,9 +143,9 @@ pub async fn session(
         started_by: None,
         worker: None,
     };
-    hub.db().upsert_imported_thread(&t)?;
-    hub.db().insert_imported_events(t.id, &events)?;
-    if let Some(stored) = hub.db().thread(t.id)? {
+    hub.db().upsert_imported_thread(&t).await?;
+    hub.db().insert_imported_events(t.id, events).await?;
+    if let Some(stored) = hub.db().thread(t.id).await? {
         hub.publish_thread(&stored);
     }
     Ok(Imported {

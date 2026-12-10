@@ -44,14 +44,14 @@ impl Provider for Cloud {
     }
 }
 
-fn test_hub() -> (tempfile::TempDir, HubRef, Arc<Cloud>) {
+async fn test_hub() -> (tempfile::TempDir, HubRef, Arc<Cloud>) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(
         &dir.path().join("corra.db"),
         corra_hub::db::Checkpoints::Sqlite,
     )
     .unwrap();
-    let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
+    let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();
     let hub = Hub::new(
         db,
         Providers::new("http://127.0.0.1".into()),
@@ -63,17 +63,23 @@ fn test_hub() -> (tempfile::TempDir, HubRef, Arc<Cloud>) {
     (dir, hub, cloud)
 }
 
-fn project(hub: &HubRef, name: &str, trusted: bool) -> Project {
+async fn project(hub: &HubRef, name: &str, trusted: bool) -> Project {
     hub.create_project(NewProject {
         name: name.into(),
         provider: Some("settlecloud".into()),
         trusted,
         ..Default::default()
     })
+    .await
     .unwrap()
 }
 
-fn machine(hub: &HubRef, name: &str, project: ProjectId, provider_ref: Option<&str>) -> MachineId {
+async fn machine(
+    hub: &HubRef,
+    name: &str,
+    project: ProjectId,
+    provider_ref: Option<&str>,
+) -> MachineId {
     hub.db()
         .insert_machine(NewMachine {
             name: name.into(),
@@ -85,11 +91,12 @@ fn machine(hub: &HubRef, name: &str, project: ProjectId, provider_ref: Option<&s
             token_hash: format!("hash-{name}"),
             provider_ref: provider_ref.map(String::from),
         })
+        .await
         .unwrap()
         .id
 }
 
-fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str) -> Thread {
+async fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str) -> Thread {
     let now = now_ms();
     let t = Thread {
         id: new_id(),
@@ -112,7 +119,7 @@ fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str) -> 
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     t
 }
 
@@ -130,18 +137,18 @@ async fn settle(
     corra_hub::tools::call(hub, machine, caller, "turn", "threads.settle", input).await
 }
 
-fn settled_at(hub: &HubRef, t: ThreadId) -> Option<i64> {
-    hub.db().thread(t).unwrap().unwrap().settled_at
+async fn settled_at(hub: &HubRef, t: ThreadId) -> Option<i64> {
+    hub.db().thread(t).await.unwrap().unwrap().settled_at
 }
 
 #[tokio::test]
 async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopens_it() {
-    let (_dir, hub, cloud) = test_hub();
-    let alpha = project(&hub, "alpha", false);
-    let m_alpha = machine(&hub, "m-alpha", alpha.id, None);
-    let m_fresh = machine(&hub, "m-fresh", alpha.id, Some("ref-fresh"));
-    let caller = thread(&hub, alpha.id, m_alpha, "caller");
-    let peer = thread(&hub, alpha.id, m_fresh, "peer");
+    let (_dir, hub, cloud) = test_hub().await;
+    let alpha = project(&hub, "alpha", false).await;
+    let m_alpha = machine(&hub, "m-alpha", alpha.id, None).await;
+    let m_fresh = machine(&hub, "m-fresh", alpha.id, Some("ref-fresh")).await;
+    let caller = thread(&hub, alpha.id, m_alpha, "caller").await;
+    let peer = thread(&hub, alpha.id, m_fresh, "peer").await;
     hub.set_ephemeral(
         m_fresh,
         &EphemeralMachine {
@@ -149,10 +156,11 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
             expires_at: now_ms() + 3_600_000,
         },
     )
+    .await
     .unwrap();
-    hub.set_follower(peer.id, Some(caller.id));
+    hub.set_follower(peer.id, Some(caller.id)).await;
 
-    let defs = corra_hub::tools::defs_for(&hub, &alpha);
+    let defs = corra_hub::tools::defs_for(&hub, &alpha).await;
     assert!(defs.iter().any(|d| d.action == "threads.settle"));
 
     let done = settle(&hub, m_alpha, caller.id, peer.id, None)
@@ -160,11 +168,11 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
         .unwrap();
     assert_eq!(done["settled"], true);
     assert_eq!(done["title"], "peer");
-    assert!(settled_at(&hub, peer.id).is_some());
-    assert_eq!(hub.follower(peer.id), None);
+    assert!(settled_at(&hub, peer.id).await.is_some());
+    assert_eq!(hub.follower(peer.id).await, None);
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while hub.db().machine(m_fresh).unwrap().unwrap().status != MachineStatus::Destroyed {
+    while hub.db().machine(m_fresh).await.unwrap().unwrap().status != MachineStatus::Destroyed {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the fresh machine was never retired"
@@ -172,9 +180,9 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(*cloud.destroyed.lock().unwrap(), vec!["ref-fresh"]);
-    assert!(!hub.is_ephemeral(m_fresh));
+    assert!(!hub.is_ephemeral(m_fresh).await);
     assert_eq!(
-        hub.db().machine(m_alpha).unwrap().unwrap().status,
+        hub.db().machine(m_alpha).await.unwrap().unwrap().status,
         MachineStatus::Connected
     );
 
@@ -182,35 +190,35 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
         .await
         .unwrap();
     assert_eq!(reopened["settled"], false);
-    assert!(settled_at(&hub, peer.id).is_none());
+    assert!(settled_at(&hub, peer.id).await.is_none());
 
     let own = settle(&hub, m_alpha, caller.id, caller.id, None)
         .await
         .unwrap_err();
     assert!(own.to_string().contains("this thread"), "{own}");
-    assert!(settled_at(&hub, caller.id).is_none());
+    assert!(settled_at(&hub, caller.id).await.is_none());
 }
 
 #[tokio::test]
 async fn only_a_manager_settles_threads_in_other_projects() {
-    let (_dir, hub, _cloud) = test_hub();
-    let alpha = project(&hub, "alpha", false);
-    let beta = project(&hub, "beta", false);
-    let boss = project(&hub, "boss", true);
-    let m_alpha = machine(&hub, "m-alpha", alpha.id, None);
-    let m_beta = machine(&hub, "m-beta", beta.id, None);
-    let m_boss = machine(&hub, "m-boss", boss.id, None);
-    let outsider = thread(&hub, alpha.id, m_alpha, "outsider");
-    let foreign = thread(&hub, beta.id, m_beta, "foreign");
-    let watcher = thread(&hub, beta.id, m_beta, "watcher");
-    let manager = thread(&hub, boss.id, m_boss, "manager");
-    hub.set_follower(foreign.id, Some(watcher.id));
+    let (_dir, hub, _cloud) = test_hub().await;
+    let alpha = project(&hub, "alpha", false).await;
+    let beta = project(&hub, "beta", false).await;
+    let boss = project(&hub, "boss", true).await;
+    let m_alpha = machine(&hub, "m-alpha", alpha.id, None).await;
+    let m_beta = machine(&hub, "m-beta", beta.id, None).await;
+    let m_boss = machine(&hub, "m-boss", boss.id, None).await;
+    let outsider = thread(&hub, alpha.id, m_alpha, "outsider").await;
+    let foreign = thread(&hub, beta.id, m_beta, "foreign").await;
+    let watcher = thread(&hub, beta.id, m_beta, "watcher").await;
+    let manager = thread(&hub, boss.id, m_boss, "manager").await;
+    hub.set_follower(foreign.id, Some(watcher.id)).await;
 
     let refused = settle(&hub, m_alpha, outsider.id, foreign.id, None).await;
     assert!(refused.is_err());
-    assert!(settled_at(&hub, foreign.id).is_none());
+    assert!(settled_at(&hub, foreign.id).await.is_none());
 
-    let defs = corra_hub::tools::defs_for(&hub, &boss);
+    let defs = corra_hub::tools::defs_for(&hub, &boss).await;
     assert_eq!(
         defs.iter().filter(|d| d.action == "threads.settle").count(),
         1
@@ -220,11 +228,11 @@ async fn only_a_manager_settles_threads_in_other_projects() {
         .await
         .unwrap();
     assert_eq!(done["settled"], true);
-    assert!(settled_at(&hub, foreign.id).is_some());
-    assert_eq!(hub.follower(foreign.id), Some(watcher.id));
+    assert!(settled_at(&hub, foreign.id).await.is_some());
+    assert_eq!(hub.follower(foreign.id).await, Some(watcher.id));
 
     settle(&hub, m_boss, manager.id, foreign.id, Some(false))
         .await
         .unwrap();
-    assert!(settled_at(&hub, foreign.id).is_none());
+    assert!(settled_at(&hub, foreign.id).await.is_none());
 }

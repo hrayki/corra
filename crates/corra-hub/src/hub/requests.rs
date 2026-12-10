@@ -132,7 +132,7 @@ pub(super) struct Requests {
     open: Mutex<HashMap<uuid::Uuid, Open>>,
     attached: Notify,
     answered: Mutex<HashMap<String, Instant>>,
-    pushes: Mutex<HashMap<String, PushAnswer>>,
+    pushes: tokio::sync::Mutex<HashMap<String, PushAnswer>>,
     runner: Mutex<HashMap<u64, (MachineId, RunnerReply)>>,
 }
 
@@ -206,13 +206,17 @@ impl Requests {
         });
     }
 
-    pub(super) async fn until_waiting(&self, id: uuid::Uuid, gone: impl Fn() -> bool) {
+    pub(super) async fn until_waiting<F: std::future::Future<Output = bool>>(
+        &self,
+        id: uuid::Uuid,
+        gone: impl Fn() -> F,
+    ) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             let attached = self.attached.notified();
             tokio::pin!(attached);
             attached.as_mut().enable();
-            if self.waiting(id) || gone() {
+            if self.waiting(id) || gone().await {
                 return;
             }
             if tokio::time::timeout_at(deadline, attached).await.is_err() {
@@ -231,24 +235,24 @@ impl Requests {
         self.answered.lock().unwrap().remove(agent);
     }
 
-    pub(super) fn push(
+    pub(super) async fn push(
         &self,
         key: &str,
-        ask: impl FnOnce() -> Result<Option<PushAnswer>>,
+        ask: impl std::future::Future<Output = Result<Option<PushAnswer>>>,
     ) -> Result<Option<PushAnswer>> {
-        let mut pushes = self.pushes.lock().unwrap();
+        let mut pushes = self.pushes.lock().await;
         if let Some(rx) = pushes.get(key) {
             return Ok(Some(rx.clone()));
         }
-        let asked = ask()?;
+        let asked = ask.await?;
         if let Some(rx) = &asked {
             pushes.insert(key.to_string(), rx.clone());
         }
         Ok(asked)
     }
 
-    pub(super) fn pushed(&self, key: &str) {
-        self.pushes.lock().unwrap().remove(key);
+    pub(super) async fn pushed(&self, key: &str) {
+        self.pushes.lock().await.remove(key);
     }
 
     pub(super) fn send_runner(

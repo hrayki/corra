@@ -13,6 +13,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     let app = corra_hub::finish(built.router);
@@ -37,6 +38,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let p = hub
         .create_project(NewProject {
@@ -45,6 +47,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -67,10 +70,10 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine.id, tx, Default::default());
+    hub.attach_runner(machine.id, tx, Default::default()).await;
     hub.mark_prepared(machine.id, thread.project);
 
     let client = reqwest::Client::new();
@@ -78,7 +81,9 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
     let unauth = client.post(&up_url).body("secret").send().await.unwrap();
     assert_eq!(unauth.status(), 401);
 
-    let session_tok = corra_hub::auth::create_device_session(hub.db(), "test").unwrap();
+    let session_tok = corra_hub::auth::create_device_session(hub.db(), "test")
+        .await
+        .unwrap();
     let payload: Vec<u8> = (0..(5 << 20)).map(|i| (i % 241) as u8).collect();
     let expected = payload.clone();
     let hub_bg = hub.clone();

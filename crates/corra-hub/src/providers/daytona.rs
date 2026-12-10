@@ -65,8 +65,9 @@ impl Daytona {
         }
     }
 
-    fn base(&self, hub: &Hub) -> Result<String> {
-        Ok(optional_secret(hub, "daytona.api_url")?
+    async fn base(&self, hub: &Hub) -> Result<String> {
+        Ok(optional_secret(hub, "daytona.api_url")
+            .await?
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| self.api.clone()))
     }
@@ -79,7 +80,7 @@ impl Daytona {
         query: &[(&str, String)],
         body: Option<Value>,
     ) -> Result<Value> {
-        let key = secret(hub, "daytona.api_key")?;
+        let key = secret(hub, "daytona.api_key").await?;
         self.http
             .call(hub.http(), |c| {
                 with_body(
@@ -100,7 +101,7 @@ impl Daytona {
         query: &[(&str, String)],
         body: Option<Value>,
     ) -> Result<Value> {
-        let url = format!("{}{path}", self.base(hub)?);
+        let url = format!("{}{path}", self.base(hub).await?);
         self.call(hub, method, &url, query, body).await
     }
 
@@ -322,14 +323,14 @@ impl Provider for Daytona {
     async fn base_image(&self, hub: &Hub) -> Result<String> {
         let recipe = format!(
             "{}:{}",
-            self.base(hub)?,
+            self.base(hub).await?,
             crate::hub::hash_token(BASE_DOCKERFILE)
         );
-        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe).await? {
             return Ok(id);
         }
         let _guard = self.building.lock().await;
-        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe).await? {
             return Ok(id);
         }
         let op = self
@@ -372,7 +373,7 @@ impl Provider for Daytona {
             }
             tokio::time::sleep(self.waits.poll).await;
         }
-        super::save_base_image(hub.db(), "daytona", &recipe, &id)?;
+        super::save_base_image(hub.db(), "daytona", &recipe, &id).await?;
         Ok(id)
     }
 
@@ -384,7 +385,7 @@ impl Provider for Daytona {
                 Method::POST,
                 "/sandboxes",
                 &[],
-                Some(create_request(&image, &req, &hub_tag(hub))),
+                Some(create_request(&image, &req, &hub_tag(hub).await)),
             )
             .await?;
         let id = op["id"]
@@ -439,7 +440,7 @@ impl Provider for Daytona {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let tag = hub_tag(hub);
+        let tag = hub_tag(hub).await;
         let labels = json!({ "corra-hub": tag }).to_string();
         match self
             .list(hub, "/sandboxes/search", Some(labels), &tag)

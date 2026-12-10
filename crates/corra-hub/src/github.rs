@@ -245,7 +245,7 @@ pub async fn create_repo(hub: &HubRef, project: &Project, input: &Value) -> Resu
         .as_str()
         .ok_or_else(|| anyhow!("GitHub didn't say what the new repo is called"))?
         .to_string();
-    let (p, attached) = hub.attach_repo(project.id, &full)?;
+    let (p, attached) = hub.attach_repo(project.id, &full).await?;
     let cloned = match attached {
         Some(m) => match hub.prepare_setup(&p, m).await {
             Ok(()) => Some(format!(

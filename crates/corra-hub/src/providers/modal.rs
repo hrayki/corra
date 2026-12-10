@@ -116,11 +116,13 @@ impl Modal {
     async fn call<T: DeserializeOwned>(&self, hub: &Hub, req: &Request) -> Result<T> {
         let id = hub
             .secrets()
-            .get("modal.token_id")?
+            .get("modal.token_id")
+            .await?
             .ok_or_else(|| anyhow!("add modal.token_id in Settings → Credentials"))?;
         let secret = hub
             .secrets()
-            .get("modal.token_secret")?
+            .get("modal.token_secret")
+            .await?
             .ok_or_else(|| anyhow!("add modal.token_secret in Settings → Credentials"))?;
         let mut child = tokio::process::Command::new(&self.helper)
             .env_clear()
@@ -213,7 +215,7 @@ pub fn create_request(image: &str, req: &CreateRequest, hub_id: &str) -> Request
 impl Modal {
     async fn start(&self, hub: &Hub, image: &str, req: CreateRequest) -> Result<String> {
         let v: SandboxReply = self
-            .call(hub, &create_request(image, &req, &super::hub_id(hub)))
+            .call(hub, &create_request(image, &req, &super::hub_id(hub).await))
             .await?;
         Ok(v.sandbox_id)
     }
@@ -286,11 +288,11 @@ impl Provider for Modal {
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
         let recipe = crate::hub::hash_token(BASE_DOCKERFILE);
-        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe).await? {
             return Ok(id);
         }
         let _guard = self.base_image_lock.lock().await;
-        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe).await? {
             return Ok(id);
         }
         let v: ImageReply = self
@@ -303,7 +305,7 @@ impl Provider for Modal {
             )
             .await?;
         let id = v.image_id;
-        super::save_base_image(hub.db(), "modal", &recipe, &id)?;
+        super::save_base_image(hub.db(), "modal", &recipe, &id).await?;
         Ok(id)
     }
 
@@ -354,7 +356,7 @@ impl Provider for Modal {
             .call(
                 hub,
                 &Request::List {
-                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub))]),
+                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub).await)]),
                 },
             )
             .await?;

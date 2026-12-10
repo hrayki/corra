@@ -14,6 +14,7 @@ async fn start_hub(dir: &std::path::Path) -> (String, corra_hub::auth::AppState,
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap();
     let state = built.state.clone();
     let app = corra_hub::finish(built.router);
@@ -53,6 +54,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let p = hub
         .create_project(NewProject {
@@ -62,6 +64,7 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = new_id();
     hub.db()
@@ -86,16 +89,21 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
             started_by: None,
             worker: None,
         })
+        .await
         .unwrap();
 
-    let git_token = hub.git_token(m.id).expect("git token");
+    let git_token = hub.git_token(m.id).await.expect("git token");
     assert!(git_token.starts_with("cg_"));
     assert_eq!(
-        hub.verify_git_token(&git_token).unwrap().map(|a| a.id),
+        hub.verify_git_token(&git_token)
+            .await
+            .unwrap()
+            .map(|a| a.id),
         Some(m.id)
     );
     assert!(
         hub.verify_git_token(&format!("{git_token}0"))
+            .await
             .unwrap()
             .is_none()
     );
@@ -142,20 +150,25 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
     let new_runner_token = new_token("cm");
     hub.db()
         .set_machine_token(m.id, &hash_token(&new_runner_token))
+        .await
         .unwrap();
-    assert!(hub.verify_git_token(&git_token).unwrap().is_none());
-    let rotated_git = hub.git_token(m.id).unwrap();
+    assert!(hub.verify_git_token(&git_token).await.unwrap().is_none());
+    let rotated_git = hub.git_token(m.id).await.unwrap();
     assert_ne!(rotated_git, git_token);
     assert_eq!(
-        hub.verify_git_token(&rotated_git).unwrap().map(|a| a.id),
+        hub.verify_git_token(&rotated_git)
+            .await
+            .unwrap()
+            .map(|a| a.id),
         Some(m.id)
     );
 
     // Destroying the machine invalidates cg_ tokens
     hub.db()
         .move_machine(m.id, MachineStatus::Destroyed)
+        .await
         .unwrap();
-    assert!(hub.verify_git_token(&rotated_git).unwrap().is_none());
+    assert!(hub.verify_git_token(&rotated_git).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -172,9 +185,10 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
 
-    let mk_thread = |machine: MachineId, updated: i64, turn: &str| -> ThreadId {
+    let mk_thread = async |machine: MachineId, updated: i64, turn: &str| -> ThreadId {
         let id = new_id();
         hub.db()
             .insert_thread(&Thread {
@@ -198,6 +212,7 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
                 started_by: None,
                 worker: None,
             })
+            .await
             .unwrap();
         hub.append(
             id,
@@ -210,18 +225,19 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
                 cause: None,
             },
         )
+        .await
         .unwrap();
         id
     };
 
-    let t_older = mk_thread(m1, 1000, "turn-old");
-    let t_newer = mk_thread(m1, 2000, "turn-new");
-    let t_other_machine = mk_thread(m2, 3000, "turn-other");
+    let t_older = mk_thread(m1, 1000, "turn-old").await;
+    let t_newer = mk_thread(m1, 2000, "turn-new").await;
+    let t_other_machine = mk_thread(m2, 3000, "turn-other").await;
 
     // Without header, falls back to most recently updated running thread
     let empty = axum::http::HeaderMap::new();
     assert_eq!(
-        corra_hub::gitproxy::asking_thread(&state, m1, &empty),
+        corra_hub::gitproxy::asking_thread(&state, m1, &empty).await,
         Some((t_newer, "turn-new".into()))
     );
 
@@ -229,7 +245,7 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("x-corra-thread", t_older.to_string().parse().unwrap());
     assert_eq!(
-        corra_hub::gitproxy::asking_thread(&state, m1, &headers),
+        corra_hub::gitproxy::asking_thread(&state, m1, &headers).await,
         Some((t_older, "turn-old".into()))
     );
 
@@ -240,7 +256,7 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
         t_other_machine.to_string().parse().unwrap(),
     );
     assert_eq!(
-        corra_hub::gitproxy::asking_thread(&state, m1, &foreign),
+        corra_hub::gitproxy::asking_thread(&state, m1, &foreign).await,
         Some((t_newer, "turn-new".into()))
     );
 }
@@ -293,11 +309,13 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         .next()
         .unwrap()
         .to_string();
-    let sessions = corra_hub::auth::list_sessions(&state.hub, None).unwrap();
+    let sessions = corra_hub::auth::list_sessions(&state.hub, None)
+        .await
+        .unwrap();
     assert_eq!(sessions.len(), 1);
     let sid = sessions[0].id.clone();
-    subscribe(&state.hub, &sid);
-    assert!(corra_hub::notify::subscribed(&state.hub, &sid));
+    subscribe(&state.hub, &sid).await;
+    assert!(corra_hub::notify::subscribed(&state.hub, &sid).await);
 
     // Logout must delete BOTH session and push subscription AND expire cookie with Path=/
     let out = client
@@ -316,35 +334,40 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         set_cookie.contains("Path=/"),
         "logout Set-Cookie missing Path=/: {set_cookie}"
     );
-    assert!(signed_in(&state.hub).is_empty());
-    assert!(!corra_hub::notify::subscribed(&state.hub, &sid));
+    assert!(signed_in(&state.hub).await.is_empty());
+    assert!(!corra_hub::notify::subscribed(&state.hub, &sid).await);
 
     // Rotating CORRA_ACCESS_KEY signs every session out and drops their push subscriptions
-    corra_hub::auth::create_device_session(state.hub.db(), "phone").unwrap();
-    let phone = signed_in(&state.hub).pop().unwrap();
-    subscribe(&state.hub, &phone);
+    corra_hub::auth::create_device_session(state.hub.db(), "phone")
+        .await
+        .unwrap();
+    let phone = signed_in(&state.hub).await.pop().unwrap();
+    subscribe(&state.hub, &phone).await;
     {
         let mut env = crate::EnvGuard::lock().await;
         env.set(
             "CORRA_ACCESS_KEY",
             "a-brand-new-access-key-for-rotation-test",
         );
-        corra_hub::auth::load_access_key(&state.hub, &state.auth, dir.path()).unwrap();
+        corra_hub::auth::load_access_key(&state.hub, &state.auth, dir.path())
+            .await
+            .unwrap();
         env.remove("CORRA_ACCESS_KEY");
     }
-    assert!(signed_in(&state.hub).is_empty());
-    assert!(!corra_hub::notify::subscribed(&state.hub, &phone));
+    assert!(signed_in(&state.hub).await.is_empty());
+    assert!(!corra_hub::notify::subscribed(&state.hub, &phone).await);
 }
 
-fn signed_in(hub: &corra_hub::hub::HubRef) -> Vec<String> {
+async fn signed_in(hub: &corra_hub::hub::HubRef) -> Vec<String> {
     corra_hub::auth::list_sessions(hub, None)
+        .await
         .unwrap()
         .into_iter()
         .map(|s| s.id)
         .collect()
 }
 
-fn subscribe(hub: &corra_hub::hub::HubRef, session: &str) {
+async fn subscribe(hub: &corra_hub::hub::HubRef, session: &str) {
     corra_hub::notify::subscribe(
         hub,
         session,
@@ -353,6 +376,7 @@ fn subscribe(hub: &corra_hub::hub::HubRef, session: &str) {
         &corra_hub::webpush::b64(&[4; 65]),
         &corra_hub::webpush::b64(&[1; 16]),
     )
+    .await
     .unwrap();
 }
 
@@ -391,6 +415,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let p = hub
         .create_project(NewProject {
@@ -400,6 +425,7 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let fake_bin = dir.path().join("fake-runner");
     let bin_bytes = vec![0x7f; 64 * 1024];
@@ -426,8 +452,8 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     );
 
     // Streaming git-receive-pack rejects bad gzip cleanly via the HTTP route
-    hub.secrets().set("github.token", "ghp_fake").unwrap();
-    let git_token = hub.git_token(m.id).unwrap();
+    hub.secrets().set("github.token", "ghp_fake").await.unwrap();
+    let git_token = hub.git_token(m.id).await.unwrap();
     let bad_gz = client
         .post(format!("{url}/git/acme/app.git/git-receive-pack"))
         .bearer_auth(&git_token)

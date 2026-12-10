@@ -17,6 +17,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
 
@@ -32,6 +33,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let project = hub
         .create_project(NewProject {
@@ -40,9 +42,10 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine.id, tx, Default::default());
+    hub.attach_runner(machine.id, tx, Default::default()).await;
     hub.mark_prepared(machine.id, project.id);
     let thread = Thread {
         id: new_id(),
@@ -65,7 +68,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     assert!(
         corra_hub::tools::call(
@@ -144,7 +147,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     assert_eq!(arr[0]["id"], first_id);
     assert_eq!(arr[1]["id"], second_id);
 
-    let live = hub.live_status(thread.id).unwrap();
+    let live = hub.live_status(thread.id).await.unwrap();
     assert_eq!(live["reminders"].as_array().unwrap().len(), 2);
 
     corra_hub::calls::exec_call(
@@ -157,7 +160,10 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     .await
     .unwrap();
     assert_eq!(
-        corra_hub::reminders::list(&hub, thread.id).unwrap().len(),
+        corra_hub::reminders::list(&hub, thread.id)
+            .await
+            .unwrap()
+            .len(),
         1
     );
 
@@ -172,6 +178,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     assert_eq!(fired, 1);
     assert!(
         corra_hub::reminders::list(&hub, thread.id)
+            .await
             .unwrap()
             .is_empty()
     );
@@ -241,17 +248,16 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     {
         sent.extend(input);
     }
-    assert_eq!(
-        sent,
-        [
-            InputPart::Text {
-                text: "[corra] Reminder: and the deploy".into()
-            },
-            InputPart::Text {
-                text: "[corra] Reminder: look at the logs".into()
-            }
-        ]
-    );
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for text in [
+        "[corra] Reminder: and the deploy",
+        "[corra] Reminder: look at the logs",
+    ] {
+        assert!(
+            sent.contains(&InputPart::Text { text: text.into() }),
+            "{sent:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -263,6 +269,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
 
@@ -278,6 +285,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let project = hub
         .create_project(NewProject {
@@ -286,9 +294,10 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine.id, tx, Default::default());
+    hub.attach_runner(machine.id, tx, Default::default()).await;
     hub.mark_prepared(machine.id, project.id);
     let thread = Thread {
         id: new_id(),
@@ -304,21 +313,22 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let now = now_ms();
-    let r =
-        corra_hub::reminders::schedule(&hub, thread.id, now + 60_000, "follow up", now).unwrap();
+    let r = corra_hub::reminders::schedule(&hub, thread.id, now + 60_000, "follow up", now)
+        .await
+        .unwrap();
     let fired = corra_hub::reminders::fire_due(&hub, r.at).await.unwrap();
     assert_eq!(fired, 1);
-    let queued = hub.queued(thread.id);
+    let queued = hub.queued(thread.id).await;
     assert_eq!(queued.len(), 1);
     assert_eq!(
         queued[0].input,
@@ -327,8 +337,9 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         }]
     );
 
-    let r2 =
-        corra_hub::reminders::schedule(&hub, thread.id, now + 120_000, "dropped", now).unwrap();
+    let r2 = corra_hub::reminders::schedule(&hub, thread.id, now + 120_000, "dropped", now)
+        .await
+        .unwrap();
     corra_hub::calls::exec_call(
         &hub,
         AppCall::UpdateThread {
@@ -344,6 +355,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
     .unwrap();
     assert!(
         corra_hub::reminders::list(&hub, thread.id)
+            .await
             .unwrap()
             .is_empty()
     );

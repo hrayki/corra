@@ -101,10 +101,10 @@ async fn run() -> Result<()> {
     {
         return serve(cli.data, listen, public_url, dev_no_auth).await;
     }
-    command(&cli.data, cli.cmd)
+    command(&cli.data, cli.cmd).await
 }
 
-fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
+async fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
     let checkpoints =
         match corra_proto::launcher::Storage::from_env().map_err(anyhow::Error::msg)? {
             Some(_) => corra_hub::db::Checkpoints::Litestream,
@@ -120,16 +120,18 @@ fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
                 bail!("{} already exists", token_file.display());
             }
             let token = new_token("cm");
-            let m = db.insert_machine(NewMachine {
-                name,
-                provider: "existing".into(),
-                project: None,
-                size: "existing".into(),
-                token_hash: hash_token(&token),
-                provider_ref: None,
-                status: MachineStatus::Offline,
-                kind: None,
-            })?;
+            let m = db
+                .insert_machine(NewMachine {
+                    name,
+                    provider: "existing".into(),
+                    project: None,
+                    size: "existing".into(),
+                    token_hash: hash_token(&token),
+                    provider_ref: None,
+                    status: MachineStatus::Offline,
+                    kind: None,
+                })
+                .await?;
             write_private(&token_file, &token)?;
             println!(
                 "machine {} ({}); its token is in {}",
@@ -140,7 +142,7 @@ fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Secret { cmd } => {
-            let secrets = secrets::Secrets::open(db, data)?;
+            let secrets = secrets::Secrets::open(db, data).await?;
             match cmd {
                 SecretCmd::Set { name } => {
                     let mut value = String::new();
@@ -148,15 +150,15 @@ fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
                     if value.trim().is_empty() {
                         bail!("give the value on stdin");
                     }
-                    secrets.set(&name, value.trim())?;
+                    secrets.set(&name, value.trim()).await?;
                     println!("saved {name}");
                 }
                 SecretCmd::Delete { name } => {
-                    secrets.delete(&name)?;
+                    secrets.delete(&name).await?;
                     println!("deleted {name}");
                 }
                 SecretCmd::List => {
-                    for n in secrets.names()? {
+                    for n in secrets.names().await? {
                         println!("{n}");
                     }
                 }
@@ -169,7 +171,7 @@ fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
             if token_file.exists() {
                 bail!("{} already exists", token_file.display());
             }
-            let token = auth::create_device_session(&db, &name)?;
+            let token = auth::create_device_session(&db, &name).await?;
             write_private(&token_file, &token)?;
             println!("device {name}; its token is in {}", token_file.display());
             Ok(())
@@ -177,7 +179,7 @@ fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
         Cmd::Machine {
             cmd: MachineCmd::List,
         } => {
-            for m in db.machines()? {
+            for m in db.machines().await? {
                 println!(
                     "{}  {}  {}  {}",
                     m.id,
@@ -249,7 +251,8 @@ async fn serve(
         public_url,
         dev_no_auth,
         storage: storage.clone(),
-    })?;
+    })
+    .await?;
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("hub listening on {listen}");

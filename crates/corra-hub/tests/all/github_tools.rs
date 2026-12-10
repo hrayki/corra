@@ -111,10 +111,11 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     hub.set_github_api(format!("http://{addr}"));
-    hub.secrets().set("github.token", "fake").unwrap();
+    hub.secrets().set("github.token", "fake").await.unwrap();
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
@@ -122,6 +123,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -137,14 +139,14 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     (dir, hub, reruns, t)
 }
 

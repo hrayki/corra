@@ -189,9 +189,9 @@ async fn handle(
     let Some(token) = machine_token(&headers) else {
         return Ok(unauthorized());
     };
-    let m = match s.hub.verify_git_token(&token)? {
+    let m = match s.hub.verify_git_token(&token).await? {
         Some(m) => m,
-        None => match s.hub.auth_machine_token(&token)? {
+        None => match s.hub.auth_machine_token(&token).await? {
             Some(m) => m,
             None => return Ok(unauthorized()),
         },
@@ -217,19 +217,18 @@ async fn handle(
         return Ok(denied("unsupported git service"));
     }
 
-    let projects = s.hub.db().projects()?;
+    let projects = s.hub.db().projects().await?;
+    let machine_project = s
+        .hub
+        .db()
+        .machine(m.id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|x| x.project);
     let machine_projects: Vec<_> = projects
         .iter()
-        .filter(|p| {
-            p.default_machine == Some(m.id)
-                || s.hub
-                    .db()
-                    .machine(m.id)
-                    .ok()
-                    .flatten()
-                    .and_then(|x| x.project)
-                    == Some(p.id)
-        })
+        .filter(|p| p.default_machine == Some(m.id) || machine_project == Some(p.id))
         .collect();
     let trusted = machine_projects.iter().any(|p| p.trusted);
     let allowed = trusted
@@ -315,11 +314,16 @@ async fn handle(
         });
         if !guarded.is_empty() && !project.is_some_and(|p| p.allow_main) {
             let key = approval_key(&full, &commands, &default);
-            if !granted(&s, &key) {
+            if !granted(&s, &key).await {
                 let shown = serde_json::json!({ "repo": full, "push": guarded });
-                let asked = s.hub.push_answer(&key, &default, || {
-                    asking_thread(&s, m.id, &headers).map(|(thread, turn)| (thread, turn, shown))
-                })?;
+                let asked = s
+                    .hub
+                    .push_answer(&key, &default, async {
+                        asking_thread(&s, m.id, &headers)
+                            .await
+                            .map(|(thread, turn)| (thread, turn, shown))
+                    })
+                    .await?;
                 let Some(mut rx) = asked else {
                     let why = format!(
                         "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
@@ -488,10 +492,11 @@ fn rejected(refs: &[(String, String)], sideband: bool) -> Response {
         .into_response()
 }
 
-fn granted(s: &AppState, key: &str) -> bool {
+async fn granted(s: &AppState, key: &str) -> bool {
+    let key = key.to_owned();
     s.hub
         .db()
-        .with(|c| {
+        .read(move |c| {
             c.query_row(
                 "SELECT 1 FROM push_grants WHERE key = ?1 AND at > ?2",
                 rusqlite::params![key, corra_proto::now_ms() - PUSH_GRANT_MS],
@@ -499,6 +504,7 @@ fn granted(s: &AppState, key: &str) -> bool {
             )
             .optional()
         })
+        .await
         .is_ok_and(|found| found.is_some())
 }
 
@@ -527,13 +533,13 @@ fn describe(new: &str, r: &str) -> String {
     }
 }
 
-pub fn asking_thread(
+pub async fn asking_thread(
     s: &AppState,
     machine: corra_proto::MachineId,
     headers: &HeaderMap,
 ) -> Option<(corra_proto::ThreadId, String)> {
-    let turn_of = |tid: corra_proto::ThreadId| -> Option<String> {
-        let events = s.hub.db().last_turns_started(tid, 1).ok()?;
+    let turn_of = async |tid: corra_proto::ThreadId| -> Option<String> {
+        let events = s.hub.db().last_turns_started(tid, 1).await.ok()?;
         events.iter().find_map(|e| match &e.event {
             corra_proto::Event::TurnStarted { turn, .. } => Some(turn.clone()),
             _ => None,
@@ -543,10 +549,10 @@ pub fn asking_thread(
         .get("x-corra-thread")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<corra_proto::ThreadId>().ok())
-        && let Ok(Some(t)) = s.hub.db().thread(tid)
+        && let Ok(Some(t)) = s.hub.db().thread(tid).await
         && t.machine == Some(machine)
         && t.hidden_at.is_none()
-        && let Some(turn) = turn_of(t.id)
+        && let Some(turn) = turn_of(t.id).await
     {
         return Some((t.id, turn));
     }
@@ -554,6 +560,7 @@ pub fn asking_thread(
         .hub
         .db()
         .threads()
+        .await
         .ok()?
         .into_iter()
         .filter(|t| t.machine == Some(machine) && t.hidden_at.is_none())
@@ -566,7 +573,7 @@ pub fn asking_thread(
                 t.updated_at,
             )
         })?;
-    Some((t.id, turn_of(t.id)?))
+    Some((t.id, turn_of(t.id).await?))
 }
 
 pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
@@ -606,14 +613,19 @@ pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
 }
 
 async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String> {
-    let cached: Option<String> = s.hub.db().with(|c| {
-        c.query_row(
-            "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
-            rusqlite::params![full, corra_proto::now_ms() - 86_400_000],
-            |r| r.get(0),
-        )
-        .optional()
-    })?;
+    let repo = full.to_owned();
+    let cached: Option<String> = s
+        .hub
+        .db()
+        .read(move |c| {
+            c.query_row(
+                "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
+                rusqlite::params![repo, corra_proto::now_ms() - 86_400_000],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await?;
     if let Some(b) = cached {
         return Ok(b);
     }
@@ -633,11 +645,12 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
         .as_str()
         .ok_or_else(|| anyhow!("no default branch"))?
         .to_string();
-    s.hub.db().with(|c| {
+    let (repo, saved) = (full.to_owned(), b.clone());
+    s.hub.db().write(move |c| {
         c.execute(
             "INSERT INTO default_branches (repo, branch, at) VALUES (?1, ?2, ?3) ON CONFLICT(repo) DO UPDATE SET branch = excluded.branch, at = excluded.at",
-            rusqlite::params![full, b, corra_proto::now_ms()],
+            rusqlite::params![repo, saved, corra_proto::now_ms()],
         )
-    })?;
+    }).await?;
     Ok(b)
 }

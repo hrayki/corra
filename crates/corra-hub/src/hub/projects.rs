@@ -13,16 +13,17 @@ use super::{Hub, NewProject, Outbound};
 use crate::db::NewSkillFile;
 
 impl Hub {
-    pub fn default_provider(&self) -> String {
+    pub async fn default_provider(&self) -> String {
         self.providers
             .info(self)
+            .await
             .into_iter()
             .find(|p| p.creates_machines && p.connected && !p.credentials.is_empty())
             .map(|p| p.name)
             .unwrap_or_else(|| self.providers.default_name().to_string())
     }
 
-    pub fn create_project(&self, n: NewProject) -> Result<Project> {
+    pub async fn create_project(&self, n: NewProject) -> Result<Project> {
         let machine = n.machine;
         let mut repos: Vec<Repo> = vec![];
         for full in &n.repos {
@@ -51,20 +52,24 @@ impl Hub {
         }
         let mut name = base.clone();
         let mut i = 2;
-        while self.db.project_by_name(&name)?.is_some() {
+        while self.db.project_by_name(&name).await?.is_some() {
             name = format!("{base}-{i}");
             i += 1;
         }
         let provider = match machine {
             Some(m) => {
                 self.db
-                    .machine(m)?
+                    .machine(m)
+                    .await?
                     .ok_or_else(|| anyhow!("no such machine"))?
                     .provider
             }
-            None => n.provider.unwrap_or_else(|| self.default_provider()),
+            None => match n.provider {
+                Some(p) => p,
+                None => self.default_provider().await,
+            },
         };
-        let env = self.resolve_env(&n.env, false)?;
+        let env = self.resolve_env(&n.env, false).await?;
         let mut p = Project {
             id: new_id(),
             name,
@@ -92,21 +97,22 @@ impl Hub {
             created_at: now_ms(),
         };
         self.place_project(&mut p, Some(provider), n.kind, n.size)?;
-        self.db.insert_project(&p)?;
+        self.db.insert_project(&p).await?;
         self.publish_project(&p);
         Ok(p)
     }
 
-    pub fn change_project(
+    pub async fn change_project(
         self: &Arc<Self>,
         project: ProjectId,
         c: super::ProjectChange,
     ) -> Result<Project> {
         let mut p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let before = self.machine_setup(&p);
+        let before = self.machine_setup(&p).await;
         if let Some(r) = c.repos {
             p.repos = r;
         }
@@ -123,7 +129,7 @@ impl Hub {
             p.script = s;
         }
         if let Some(e) = c.env {
-            p.env = self.resolve_env(&e, c.env_by_name)?;
+            p.env = self.resolve_env(&e, c.env_by_name).await?;
         }
         if let Some(a) = c.allow_main {
             p.allow_main = a;
@@ -138,43 +144,50 @@ impl Hub {
             p.settings = s;
         }
         self.place_project(&mut p, c.provider, c.kind, c.size)?;
-        self.db.update_project(&p)?;
-        crate::lifecycle::retire_moved(self, p.id);
+        self.db.update_project(&p).await?;
+        crate::lifecycle::retire_moved(self, p.id).await;
         self.publish_project(&p);
-        if self.machine_setup(&p) != before {
-            self.reapply_setup(p.id);
+        if self.machine_setup(&p).await != before {
+            self.reapply_setup(p.id).await;
         }
         Ok(p)
     }
 
-    pub fn set_skill(self: &Arc<Self>, name: &str, files: Vec<SkillFile>) -> Result<HubSettings> {
+    pub async fn set_skill(
+        self: &Arc<Self>,
+        name: &str,
+        files: Vec<SkillFile>,
+    ) -> Result<HubSettings> {
         let name = skill_name(name)?;
         let files = skill_files(files)?;
-        let settings = self.db.set_skill(name, &files, MAX_SKILLS_BYTES)?;
+        let settings = self.db.set_skill(name, files, MAX_SKILLS_BYTES).await?;
         self.publish_settings(&settings);
-        self.reapply_skills(None);
+        self.reapply_skills(None).await;
         Ok(settings)
     }
 
-    pub fn delete_skill(self: &Arc<Self>, name: &str) -> Result<HubSettings> {
-        let settings = self.db.delete_skill(name.trim())?;
+    pub async fn delete_skill(self: &Arc<Self>, name: &str) -> Result<HubSettings> {
+        let settings = self.db.delete_skill(name.trim()).await?;
         self.publish_settings(&settings);
-        self.reapply_skills(None);
+        self.reapply_skills(None).await;
         Ok(settings)
     }
 
-    pub fn reapply_skills(self: &Arc<Self>, only: Option<MachineId>) {
-        for m in self.db.machines().unwrap_or_default() {
+    pub async fn reapply_skills(self: &Arc<Self>, only: Option<MachineId>) {
+        for m in self.db.machines().await.unwrap_or_default() {
             if !self.runner_connected(m.id)
                 || only.is_some_and(|o| o != m.id)
-                || (only.is_none() && !self.machine_prefs(m.id).apply_setup)
+                || (only.is_none() && !self.machine_prefs(m.id).await.apply_setup)
             {
                 continue;
             }
-            let p = if self.makes_machine(m.id) {
-                m.project.and_then(|p| self.db.project(p).ok().flatten())
+            let p = if self.makes_machine(m.id).await {
+                match m.project {
+                    Some(p) => self.db.project(p).await.ok().flatten(),
+                    None => None,
+                }
             } else {
-                self.computer_project(m.id).ok()
+                self.computer_project(m.id).await.ok()
             };
             let Some(p) = p else { continue };
             let hub = self.clone();
@@ -186,13 +199,14 @@ impl Hub {
         }
     }
 
-    pub fn reapply_setup(self: &Arc<Self>, project: ProjectId) {
-        let Ok(Some(p)) = self.db.project(project) else {
+    pub async fn reapply_setup(self: &Arc<Self>, project: ProjectId) {
+        let Ok(Some(p)) = self.db.project(project).await else {
             return;
         };
         let machines: Vec<MachineId> = self
             .db
             .machines()
+            .await
             .unwrap_or_default()
             .into_iter()
             .filter(|m| self.runner_connected(m.id))
@@ -288,23 +302,25 @@ impl Hub {
         self.project_stages.lock().unwrap().get(&project).cloned()
     }
 
-    pub fn set_project_stage(&self, project: ProjectId, stage: Option<String>) {
-        {
-            let mut stages = self.project_stages.lock().unwrap();
-            match &stage {
-                Some(s) => {
-                    stages.insert(project, s.clone());
-                }
-                None => {
-                    stages.remove(&project);
-                }
-            }
-        }
-        self.publish_project_status(project);
+    pub async fn set_project_stage(&self, project: ProjectId, stage: Option<String>) {
+        self.note_project_stage(project, stage);
+        self.publish_project_status(project).await;
     }
 
-    pub fn project_setup_log(&self, project: ProjectId) -> Option<SetupLog> {
-        let found = self.db.with(|c| {
+    pub(crate) fn note_project_stage(&self, project: ProjectId, stage: Option<String>) {
+        let mut stages = self.project_stages.lock().unwrap();
+        match stage {
+            Some(s) => {
+                stages.insert(project, s);
+            }
+            None => {
+                stages.remove(&project);
+            }
+        }
+    }
+
+    pub async fn project_setup_log(&self, project: ProjectId) -> Option<SetupLog> {
+        let found = self.db.read(move |c| {
             c.query_row(
                 "SELECT setup_ok, setup_at, setup_log FROM projects WHERE id = ?1 AND setup_at IS NOT NULL",
                 [project.to_string()],
@@ -317,90 +333,114 @@ impl Hub {
                 },
             )
             .optional()
-        });
+        }).await;
         found.unwrap_or_else(|e| {
             tracing::warn!(%project, "couldn't read the project's setup log: {e:#}");
             None
         })
     }
 
-    pub fn save_project_setup_log(&self, project: ProjectId, log: &SetupLog) {
-        let saved = self.db.with(|c| {
-            c.execute(
+    pub async fn save_project_setup_log(&self, project: ProjectId, log: &SetupLog) {
+        let log = log.to_owned();
+        let saved = self
+            .db
+            .write(move |c| {
+                c.execute(
                 "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_log = ?4 WHERE id = ?1",
                 params![project.to_string(), log.ok, log.at, log.log],
             )
-        });
+            })
+            .await;
         if let Err(e) = saved {
             tracing::warn!(%project, "couldn't save the project's setup log: {e:#}");
         }
-        self.publish_project_status(project);
+        self.publish_project_status(project).await;
     }
 
-    pub(crate) fn set_setup_failed(&self, project: ProjectId, tail: Option<&str>) -> Result<()> {
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE projects SET setup_failed = ?2 WHERE id = ?1",
-                params![project.to_string(), tail],
-            )
-            .map(|_| ())
-        })
-    }
-
-    pub(crate) fn take_setup_failed(&self, project: ProjectId) -> Result<Option<String>> {
-        self.db.write(|tx| {
-            let tail: Option<String> = tx
-                .query_row(
-                    "SELECT setup_failed FROM projects WHERE id = ?1",
-                    [project.to_string()],
-                    |r| r.get(0),
+    pub(crate) async fn set_setup_failed(
+        &self,
+        project: ProjectId,
+        tail: Option<&str>,
+    ) -> Result<()> {
+        let tail = tail.map(str::to_string);
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE projects SET setup_failed = ?2 WHERE id = ?1",
+                    params![project.to_string(), tail],
                 )
-                .optional()?
-                .flatten();
-            if tail.is_some() {
-                tx.execute(
-                    "UPDATE projects SET setup_failed = NULL WHERE id = ?1",
-                    [project.to_string()],
-                )?;
-            }
-            Ok(tail)
-        })
+                .map(|_| ())
+            })
+            .await
     }
 
-    pub fn publish_project_status(&self, project: ProjectId) {
+    pub(crate) async fn take_setup_failed(&self, project: ProjectId) -> Result<Option<String>> {
+        self.db
+            .write(move |tx| -> rusqlite::Result<_> {
+                let tail: Option<String> = tx
+                    .query_row(
+                        "SELECT setup_failed FROM projects WHERE id = ?1",
+                        [project.to_string()],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if tail.is_some() {
+                    tx.execute(
+                        "UPDATE projects SET setup_failed = NULL WHERE id = ?1",
+                        [project.to_string()],
+                    )?;
+                }
+                Ok(tail)
+            })
+            .await
+    }
+
+    pub async fn publish_project_status(&self, project: ProjectId) {
         self.publish(Outbound::All(HubToApp::ProjectStatus {
             project,
             stage: self.project_stage(project),
-            setup: self.project_setup_log(project),
+            setup: self.project_setup_log(project).await,
         }));
     }
 
-    pub fn project_status_messages(&self) -> Vec<HubToApp> {
-        let Ok(projects) = self.db.projects() else {
+    pub async fn project_status_messages(&self) -> Vec<HubToApp> {
+        let Ok(projects) = self.db.projects().await else {
             return vec![];
         };
-        projects
-            .into_iter()
-            .filter_map(|p| {
-                let stage = self.project_stage(p.id);
-                let setup = self.project_setup_log(p.id);
-                (stage.is_some() || setup.is_some()).then_some(HubToApp::ProjectStatus {
+        let mut out = Vec::new();
+        for p in projects {
+            let stage = self.project_stage(p.id);
+            let setup = self.project_setup_log(p.id).await;
+            if stage.is_some() || setup.is_some() {
+                out.push(HubToApp::ProjectStatus {
                     project: p.id,
                     stage,
                     setup,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        out
     }
 
-    pub fn project_runtime_info(&self, project: ProjectId) -> Result<ProjectRuntime> {
+    pub async fn project_runtime_info(&self, project: ProjectId) -> Result<ProjectRuntime> {
         let p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let env_set: Vec<String> = self.project_env(&p).into_iter().map(|(k, _)| k).collect();
+        let env_set: Vec<String> = self
+            .project_env(&p)
+            .await
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         let manager_env: Vec<String> = if p.trusted {
-            self.trusted_env().into_iter().map(|(k, _)| k).collect()
+            self.trusted_env()
+                .await
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
         } else {
             vec![]
         };
@@ -410,21 +450,22 @@ impl Hub {
         }
         Ok(ProjectRuntime {
             stage: self.project_stage(project),
-            setup: self.project_setup_log(project),
+            setup: self.project_setup_log(project).await,
             env_injected: env_set,
             manager_env,
             tools: tools.into_iter().map(String::from).collect(),
         })
     }
 
-    pub fn attach_repo(
+    pub async fn attach_repo(
         &self,
         project: ProjectId,
         github: &str,
     ) -> Result<(Project, Option<MachineId>)> {
         let mut p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let full = github.trim().trim_end_matches(".git").to_string();
         let short = full.rsplit('/').next().unwrap_or(&full).to_string();
@@ -436,22 +477,24 @@ impl Hub {
                 name: short,
                 github: Some(full),
             });
-            self.db.update_project(&p)?;
+            self.db.update_project(&p).await?;
             self.publish_project(&p);
         }
         let awake = self
             .db
-            .machines()?
+            .machines()
+            .await?
             .into_iter()
             .find(|m| m.project == Some(p.id) && self.runner_connected(m.id))
             .map(|m| m.id);
         Ok((p, awake))
     }
 
-    pub fn remove_repo(&self, project: ProjectId, name: &str) -> Result<Project> {
+    pub async fn remove_repo(&self, project: ProjectId, name: &str) -> Result<Project> {
         let mut p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let before = p.repos.len();
         p.repos
@@ -459,7 +502,7 @@ impl Hub {
         if p.repos.len() == before {
             bail!("no such repo {name}");
         }
-        self.db.update_project(&p)?;
+        self.db.update_project(&p).await?;
         self.publish_project(&p);
         Ok(p)
     }
@@ -467,7 +510,8 @@ impl Hub {
     pub async fn wake_project(self: &Arc<Self>, project: ProjectId) -> Result<MachineId> {
         let p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
         self.prepare_paired(p.id, m).await?;
@@ -480,13 +524,14 @@ impl Hub {
         crate::lifecycle::sleep_project(self, project).await
     }
 
-    pub fn computer_project(&self, machine: MachineId) -> Result<Project> {
-        if let Some(p) = self.db.project_of_computer(machine)? {
+    pub async fn computer_project(&self, machine: MachineId) -> Result<Project> {
+        if let Some(p) = self.db.project_of_computer(machine).await? {
             return Ok(p);
         }
         let m = self
             .db
-            .machine(machine)?
+            .machine(machine)
+            .await?
             .ok_or_else(|| anyhow!("no such machine"))?;
         if self
             .providers
@@ -501,23 +546,26 @@ impl Hub {
         ) {
             bail!("{} has been removed", m.name);
         }
-        let made = self.create_project(NewProject {
-            name: corra_proto::computer_project_name(&m.name),
-            machine: Some(machine),
-            computer: true,
-            path: Some("~".into()),
-            ..Default::default()
-        });
+        let made = self
+            .create_project(NewProject {
+                name: corra_proto::computer_project_name(&m.name),
+                machine: Some(machine),
+                computer: true,
+                path: Some("~".into()),
+                ..Default::default()
+            })
+            .await;
         match made {
             Ok(p) => Ok(p),
-            Err(e) => self.db.project_of_computer(machine)?.ok_or(e),
+            Err(e) => self.db.project_of_computer(machine).await?.ok_or(e),
         }
     }
 
     pub async fn rerun_setup(self: &Arc<Self>, project: ProjectId) -> Result<SetupLog> {
         let p = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
         self.used_beyond_compacting(m);
@@ -530,24 +578,25 @@ impl Hub {
     pub async fn delete_project(self: &Arc<Self>, project: ProjectId) -> Result<()> {
         let _ = self
             .db
-            .project(project)?
+            .project(project)
+            .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        for t in self.db.threads_in_project(project)? {
+        for t in self.db.threads_in_project(project).await? {
             crate::swarm::delete_workers(self, &t).await?;
         }
-        for t in self.db.threads_in_project(project)? {
+        for t in self.db.threads_in_project(project).await? {
             self.discard_thread(&t).await?;
         }
         crate::lifecycle::reset_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);
-        self.db.delete_project(project)?;
+        self.db.delete_project(project).await?;
         self.publish(Outbound::All(HubToApp::ProjectRemoved { project }));
         Ok(())
     }
 }
 
 impl Hub {
-    pub fn machine_setup(&self, p: &Project) -> MachineSetup {
+    pub async fn machine_setup(&self, p: &Project) -> MachineSetup {
         let hub = self;
         MachineSetup {
             project: p.id,
@@ -557,24 +606,24 @@ impl Hub {
             tools: p.tools.clone(),
             packages: p.packages.clone(),
             script: p.script.clone(),
-            env: hub.project_env(p),
+            env: hub.project_env(p).await,
             skills: None,
         }
     }
 
-    pub fn setup_on(&self, p: &Project, machine: MachineId) -> Result<MachineSetup> {
+    pub async fn setup_on(&self, p: &Project, machine: MachineId) -> Result<MachineSetup> {
         let setup = self.machine_setup(p);
-        if !self.machine_prefs(machine).apply_setup {
+        if !self.machine_prefs(machine).await.apply_setup {
             return Ok(MachineSetup {
                 tools: vec![],
                 packages: vec![],
                 script: String::new(),
                 skills: None,
-                ..setup
+                ..setup.await
             });
         }
         let mut skills: Vec<Skill> = vec![];
-        for f in self.db.skill_files()? {
+        for f in self.db.skill_files().await? {
             let file = SkillFileRef {
                 path: f.path,
                 sha256: f.sha256,
@@ -591,7 +640,7 @@ impl Hub {
         }
         Ok(MachineSetup {
             skills: Some(skills),
-            ..setup
+            ..setup.await
         })
     }
 
@@ -607,18 +656,19 @@ impl Hub {
         force: bool,
     ) -> Result<SetupLog> {
         let hub = self;
-        hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()));
+        hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()))
+            .await;
         let result = hub
             .runner_request_timeout(
                 machine,
                 RunnerRequest::Prepare {
-                    setup: Box::new(hub.setup_on(p, machine)?),
+                    setup: Box::new(hub.setup_on(p, machine).await?),
                     force,
                 },
                 Duration::from_secs(45 * 60),
             )
             .await;
-        hub.set_project_stage(p.id, None);
+        hub.set_project_stage(p.id, None).await;
         let (ok, raw_log) = match &result {
             Ok(v) if v["ok"] == true => (true, v["log"].as_str().unwrap_or_default().to_string()),
             Ok(v) => (false, v["log"].as_str().unwrap_or_default().to_string()),
@@ -631,13 +681,13 @@ impl Hub {
             log: all_lines[all_lines.len().saturating_sub(200)..].join("\n"),
         };
         if ok {
-            hub.set_setup_failed(p.id, None)?;
+            hub.set_setup_failed(p.id, None).await?;
         } else {
             tracing::warn!(project = %p.name, "setup failed: {raw_log}");
             let tail = all_lines[all_lines.len().saturating_sub(30)..].join("\n");
-            hub.set_setup_failed(p.id, Some(&tail))?;
+            hub.set_setup_failed(p.id, Some(&tail)).await?;
         }
-        hub.save_project_setup_log(p.id, &entry);
+        hub.save_project_setup_log(p.id, &entry).await;
         Ok(entry)
     }
 }

@@ -9,19 +9,20 @@ use corra_proto::runner::{HubMsg, MachineSetup, RunnerRequest};
 use corra_proto::*;
 use tokio::sync::mpsc;
 
-fn test_hub(dir: &std::path::Path) -> HubRef {
+async fn test_hub(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
 }
 
-fn awake(
+async fn awake(
     hub: &HubRef,
     name: &str,
     provider: &str,
@@ -39,9 +40,10 @@ fn awake(
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.attach_runner(m.id, tx, HashSet::new());
+    hub.attach_runner(m.id, tx, HashSet::new()).await;
     (m.id, rx)
 }
 
@@ -71,16 +73,17 @@ fn file(path: &str, text: &str) -> SkillFile {
 #[tokio::test]
 async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
+    let hub = test_hub(dir.path()).await;
     let p = hub
         .create_project(NewProject {
             name: "arza".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
-    let (_, mut cloud) = awake(&hub, "cloud", "modal", Some(p.id));
-    let (laptop, mut computer) = awake(&hub, "laptop", EXISTING_PROVIDER, None);
+    let (_, mut cloud) = awake(&hub, "cloud", "modal", Some(p.id)).await;
+    let (laptop, mut computer) = awake(&hub, "laptop", EXISTING_PROVIDER, None).await;
 
     hub.set_skill(
         "review",
@@ -89,6 +92,7 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
             file("refs/style.md", "Short."),
         ],
     )
+    .await
     .unwrap();
     let skills = next_setup(&mut cloud).await.unwrap().skills.unwrap();
     assert_eq!(skills.len(), 1);
@@ -96,14 +100,18 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
     assert_eq!(paths, ["SKILL.md", "refs/style.md"]);
     assert!(next_setup(&mut computer).await.is_none());
 
-    hub.change_machine(laptop, None, None, Some(true)).unwrap();
+    hub.change_machine(laptop, None, None, Some(true))
+        .await
+        .unwrap();
     let on = next_setup(&mut computer).await.unwrap();
     assert_eq!(on.name, "laptop");
     assert_eq!(on.skills.unwrap()[0].name, "review");
-    hub.change_machine(laptop, None, None, Some(false)).unwrap();
+    hub.change_machine(laptop, None, None, Some(false))
+        .await
+        .unwrap();
     assert_eq!(next_setup(&mut computer).await.unwrap().skills, None);
 
-    hub.delete_skill("review").unwrap();
+    hub.delete_skill("review").await.unwrap();
     assert_eq!(next_setup(&mut cloud).await.unwrap().skills, Some(vec![]));
     assert!(hub.settings().agents.skills.is_empty());
 }
@@ -111,7 +119,7 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
 #[tokio::test]
 async fn a_skill_that_could_reach_outside_its_folder_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
+    let hub = test_hub(dir.path()).await;
     let top = file("SKILL.md", "hi");
     for (name, files) in [
         ("../evil", vec![top.clone()]),
@@ -123,7 +131,10 @@ async fn a_skill_that_could_reach_outside_its_folder_is_refused() {
         ("ok", vec![top.clone(), file("/etc/passwd", "x")]),
         ("ok", vec![file("notes.md", "no SKILL.md")]),
     ] {
-        assert!(hub.set_skill(name, files).is_err(), "{name} was taken");
+        assert!(
+            hub.set_skill(name, files).await.is_err(),
+            "{name} was taken"
+        );
     }
     assert!(hub.settings().agents.skills.is_empty());
 }
@@ -137,6 +148,7 @@ async fn serve(dir: &std::path::Path) -> (HubRef, String) {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     tokio::spawn(async move {
@@ -147,7 +159,7 @@ async fn serve(dir: &std::path::Path) -> (HubRef, String) {
     (hub, base_url)
 }
 
-fn machine_with_token(hub: &HubRef, name: &str, provider: &str) -> (MachineId, String) {
+async fn machine_with_token(hub: &HubRef, name: &str, provider: &str) -> (MachineId, String) {
     let token = corra_hub::hub::new_token("cm");
     let m = hub
         .db()
@@ -161,6 +173,7 @@ fn machine_with_token(hub: &HubRef, name: &str, provider: &str) -> (MachineId, S
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     (m.id, token)
 }
@@ -175,12 +188,14 @@ async fn a_machine_fetches_each_skill_file_by_its_hash_when_it_takes_the_skills(
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     hub.set_skill("review", vec![file("SKILL.md", "---\nname: review\n---\n")])
+        .await
         .unwrap();
-    let (cloud, cloud_token) = machine_with_token(&hub, "cloud", "modal");
-    let (laptop, laptop_token) = machine_with_token(&hub, "laptop", EXISTING_PROVIDER);
-    let skills = hub.setup_on(&p, cloud).unwrap().skills.unwrap();
+    let (cloud, cloud_token) = machine_with_token(&hub, "cloud", "modal").await;
+    let (laptop, laptop_token) = machine_with_token(&hub, "laptop", EXISTING_PROVIDER).await;
+    let skills = hub.setup_on(&p, cloud).await.unwrap().skills.unwrap();
     let f = &skills[0].files[0];
     assert_eq!(f.size, 21);
     let url = format!("{base_url}/runner/skill/{}", f.sha256);
@@ -195,7 +210,9 @@ async fn a_machine_fetches_each_skill_file_by_its_hash_when_it_takes_the_skills(
         403,
         "a computer whose switch is off gets no skills"
     );
-    hub.change_machine(laptop, None, None, Some(true)).unwrap();
+    hub.change_machine(laptop, None, None, Some(true))
+        .await
+        .unwrap();
     assert_eq!(get(&laptop_token).await.unwrap().status(), 200);
     let gone = format!("{base_url}/runner/skill/{}", "0".repeat(64));
     let missing = client.get(gone).bearer_auth(&cloud_token).send().await;
@@ -205,7 +222,7 @@ async fn a_machine_fetches_each_skill_file_by_its_hash_when_it_takes_the_skills(
 #[tokio::test]
 async fn the_shared_skills_together_stay_under_their_cap() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
+    let hub = test_hub(dir.path()).await;
     let big = base64::engine::general_purpose::STANDARD.encode(vec![b'x'; (5 << 20) - 64]);
     let skill = || {
         vec![
@@ -218,11 +235,12 @@ async fn the_shared_skills_together_stay_under_their_cap() {
         ]
     };
     for i in 0..10 {
-        hub.set_skill(&format!("big-{i}"), skill()).unwrap();
+        hub.set_skill(&format!("big-{i}"), skill()).await.unwrap();
     }
-    let err = hub.set_skill("big-10", skill()).unwrap_err();
+    let err = hub.set_skill("big-10", skill()).await.unwrap_err();
     assert!(err.to_string().contains("50 MB"), "{err:#}");
     assert_eq!(hub.settings().agents.skills.len(), 10);
     hub.set_skill("big-0", skill())
+        .await
         .expect("replacing a skill counts only its new size");
 }

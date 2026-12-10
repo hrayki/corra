@@ -7,13 +7,14 @@ fn text(s: &str) -> Vec<InputPart> {
     vec![InputPart::Text { text: s.into() }]
 }
 
-fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
+async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
@@ -23,6 +24,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -45,11 +47,11 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     (hub, t.id)
 }
 
-fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) {
+async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) {
     let event = match outcome {
         None => Event::TurnStarted {
             turn: id.into(),
@@ -66,11 +68,11 @@ fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) 
             resets_at: None,
         },
     };
-    hub.append(thread, None, now_ms(), event).unwrap();
+    hub.append(thread, None, now_ms(), event).await.unwrap();
 }
 
-fn status(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
-    hub.db().thread(thread).unwrap().unwrap().status
+async fn status(hub: &HubRef, thread: ThreadId) -> ThreadStatus {
+    hub.db().thread(thread).await.unwrap().unwrap().status
 }
 
 fn ask(
@@ -93,6 +95,7 @@ async fn open(hub: &HubRef, thread: ThreadId, n: usize) -> Vec<String> {
         let ids: Vec<String> = hub
             .db()
             .open_requests(thread)
+            .await
             .unwrap()
             .into_iter()
             .filter_map(|e| match e.event {
@@ -116,6 +119,7 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
     tokio::time::sleep(Duration::from_millis(100)).await;
     hub.db()
         .events_after(thread, 0, 1000)
+        .await
         .unwrap()
         .iter()
         .filter(
@@ -127,62 +131,62 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
 #[tokio::test]
 async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_waited() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    turn(&hub, thread, "a", None);
-    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
 
     let push = ask(&hub, thread, "a", "git.push");
     let id = open(&hub, thread, 1).await.remove(0);
-    assert_eq!(status(&hub, thread), ThreadStatus::Waiting);
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Waiting);
     hub.send(thread, text("next"), None, true).await.unwrap();
-    assert_eq!(hub.queued(thread).len(), 1);
+    assert_eq!(hub.queued(thread).await.len(), 1);
 
-    hub.respond(thread, id, allow()).unwrap();
+    hub.respond(thread, id, allow()).await.unwrap();
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
     assert_eq!(
         tried_to_send(&hub, thread).await,
         1,
         "the queue didn't move"
     );
-    assert!(hub.queued(thread).is_empty());
+    assert!(hub.queued(thread).await.is_empty());
 }
 
 #[tokio::test]
 async fn a_yes_after_a_failed_turn_shows_the_error_and_keeps_the_queue() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    turn(&hub, thread, "a", None);
-    turn(&hub, thread, "a", Some(TurnOutcome::Failed));
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
+    turn(&hub, thread, "a", Some(TurnOutcome::Failed)).await;
 
     let _push = ask(&hub, thread, "a", "git.push");
     let id = open(&hub, thread, 1).await.remove(0);
     hub.send(thread, text("next"), None, true).await.unwrap();
-    hub.respond(thread, id, allow()).unwrap();
-    assert_eq!(status(&hub, thread), ThreadStatus::Error);
+    hub.respond(thread, id, allow()).await.unwrap();
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Error);
     assert_eq!(tried_to_send(&hub, thread).await, 0);
-    assert_eq!(hub.queued(thread).len(), 1);
+    assert_eq!(hub.queued(thread).await.len(), 1);
 }
 
 #[tokio::test]
 async fn a_yes_mid_turn_shows_running_unless_another_request_still_waits() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    turn(&hub, thread, "a", None);
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
     let _one = ask(&hub, thread, "a", "github.pr_merge");
     let _two = ask(&hub, thread, "a", "github.pr_merge");
     let ids = open(&hub, thread, 2).await;
 
-    hub.respond(thread, ids[0].clone(), allow()).unwrap();
-    assert_eq!(status(&hub, thread), ThreadStatus::Waiting);
-    hub.respond(thread, ids[1].clone(), allow()).unwrap();
-    assert_eq!(status(&hub, thread), ThreadStatus::Running);
+    hub.respond(thread, ids[0].clone(), allow()).await.unwrap();
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Waiting);
+    hub.respond(thread, ids[1].clone(), allow()).await.unwrap();
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Running);
 }
 
 #[tokio::test]
 async fn stopping_a_turn_cancels_its_merge_and_secret_requests_but_not_a_push() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    turn(&hub, thread, "a", None);
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
     let merge = ask(&hub, thread, "a", "github.pr_merge");
     let push = ask(&hub, thread, "a", "git.push");
     let secret = {
@@ -191,7 +195,7 @@ async fn stopping_a_turn_cancels_its_merge_and_secret_requests_but_not_a_push() 
     };
     open(&hub, thread, 3).await;
 
-    turn(&hub, thread, "a", Some(TurnOutcome::Interrupted));
+    turn(&hub, thread, "a", Some(TurnOutcome::Interrupted)).await;
     let soon = Duration::from_secs(2);
     assert_eq!(
         tokio::time::timeout(soon, merge)
@@ -211,9 +215,9 @@ async fn stopping_a_turn_cancels_its_merge_and_secret_requests_but_not_a_push() 
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(!push.is_finished());
 
-    hub.respond(thread, left[0].clone(), allow()).unwrap();
+    hub.respond(thread, left[0].clone(), allow()).await.unwrap();
     assert!(matches!(push.await.unwrap(), RequestResponse::Allow { .. }));
-    assert_eq!(status(&hub, thread), ThreadStatus::Idle);
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Idle);
 }
 
 #[tokio::test]
@@ -221,8 +225,8 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
     use corra_hub::db::NewMachine;
     use corra_proto::app::AppCall;
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    let machine = |name: &str, provider: &str, status: MachineStatus| {
+    let (hub, thread) = setup(dir.path()).await;
+    let machine = async |name: &str, provider: &str, status: MachineStatus| {
         hub.db()
             .insert_machine(NewMachine {
                 name: name.into(),
@@ -234,13 +238,14 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
                 status,
                 kind: None,
             })
+            .await
             .unwrap()
             .id
     };
-    let place = |m: Option<MachineId>| {
-        let mut t = hub.db().thread(thread).unwrap().unwrap();
+    let place = async |m: Option<MachineId>| {
+        let mut t = hub.db().thread(thread).await.unwrap().unwrap();
         t.machine = m;
-        hub.db().update_thread(&t).unwrap();
+        hub.db().update_thread(&t).await.unwrap();
     };
     let said = |call: AppCall| async {
         corra_hub::calls::exec_call(&hub, call)
@@ -249,17 +254,23 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
             .to_string()
     };
 
-    place(None);
+    place(None).await;
     assert_eq!(
         said(AppCall::Changes { thread }).await,
         "This thread has no machine yet."
     );
-    place(Some(machine("laptop", "existing", MachineStatus::Offline)));
+    place(Some(
+        machine("laptop", "existing", MachineStatus::Offline).await,
+    ))
+    .await;
     assert_eq!(
         said(AppCall::Changes { thread }).await,
         "laptop is offline."
     );
-    place(Some(machine("corra-p-1", "modal", MachineStatus::Asleep)));
+    place(Some(
+        machine("corra-p-1", "modal", MachineStatus::Asleep).await,
+    ))
+    .await;
     for call in [
         AppCall::Changes { thread },
         AppCall::ListDir {
@@ -298,7 +309,7 @@ async fn a_thread_whose_machine_is_away_says_so_plainly() {
             "This thread's machine is gone. Send a message to carry on on a new one.",
         ),
     ] {
-        place(Some(machine("corra-p-2", "modal", status)));
+        place(Some(machine("corra-p-2", "modal", status).await)).await;
         assert_eq!(said(AppCall::Changes { thread }).await, says, "{status:?}");
     }
 }

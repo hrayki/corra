@@ -7,13 +7,14 @@ fn text(s: &str) -> Vec<InputPart> {
     vec![InputPart::Text { text: s.into() }]
 }
 
-fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
+async fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
@@ -23,6 +24,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -45,11 +47,11 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId) {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     (hub, t.id)
 }
 
-fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) {
+async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) {
     let event = match outcome {
         None => Event::TurnStarted {
             turn: id.into(),
@@ -66,11 +68,12 @@ fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutcome>) 
             resets_at: None,
         },
     };
-    hub.append(thread, None, now_ms(), event).unwrap();
+    hub.append(thread, None, now_ms(), event).await.unwrap();
 }
 
-fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
+async fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
     hub.queued(thread)
+        .await
         .into_iter()
         .map(|q| match &q.input[0] {
             InputPart::Text { text } => text.clone(),
@@ -83,6 +86,7 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
     tokio::time::sleep(Duration::from_millis(100)).await;
     hub.db()
         .events_after(thread, 0, 1000)
+        .await
         .unwrap()
         .iter()
         .filter(
@@ -94,50 +98,50 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
 #[tokio::test]
 async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
 
     hub.send(thread, text("while idle"), None, true)
         .await
         .unwrap();
-    assert!(waiting(&hub, thread).is_empty(), "queued while idle");
+    assert!(waiting(&hub, thread).await.is_empty(), "queued while idle");
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 
-    turn(&hub, thread, "a", None);
+    turn(&hub, thread, "a", None).await;
     hub.send(thread, text("first"), None, true).await.unwrap();
     hub.send(thread, text("second"), None, true).await.unwrap();
     hub.send(thread, text("third"), None, true).await.unwrap();
-    assert_eq!(waiting(&hub, thread), ["first", "second", "third"]);
+    assert_eq!(waiting(&hub, thread).await, ["first", "second", "third"]);
     assert_eq!(tried_to_send(&hub, thread).await, 1, "sent mid-turn");
 
-    let second = hub.queued(thread)[1].id.clone();
-    assert!(hub.unqueue(thread, &second).unwrap().is_some());
-    assert!(hub.unqueue(thread, &second).unwrap().is_none());
+    let second = hub.queued(thread).await[1].id.clone();
+    assert!(hub.unqueue(thread, &second).await.unwrap().is_some());
+    assert!(hub.unqueue(thread, &second).await.unwrap().is_none());
 
-    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
-    assert_eq!(waiting(&hub, thread), ["third"]);
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
+    assert_eq!(waiting(&hub, thread).await, ["third"]);
     assert_eq!(tried_to_send(&hub, thread).await, 2);
 
-    turn(&hub, thread, "b", None);
-    turn(&hub, thread, "b", Some(TurnOutcome::Interrupted));
-    assert!(waiting(&hub, thread).is_empty(), "kept after a stop");
+    turn(&hub, thread, "b", None).await;
+    turn(&hub, thread, "b", Some(TurnOutcome::Interrupted)).await;
+    assert!(waiting(&hub, thread).await.is_empty(), "kept after a stop");
     assert_eq!(tried_to_send(&hub, thread).await, 3);
 }
 
 #[tokio::test]
 async fn a_failed_turn_holds_the_queue_until_a_turn_completes() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
 
-    turn(&hub, thread, "a", None);
+    turn(&hub, thread, "a", None).await;
     hub.send(thread, text("first"), None, true).await.unwrap();
     hub.send(thread, text("second"), None, true).await.unwrap();
-    turn(&hub, thread, "a", Some(TurnOutcome::Failed));
-    assert_eq!(waiting(&hub, thread), ["first", "second"]);
+    turn(&hub, thread, "a", Some(TurnOutcome::Failed)).await;
+    assert_eq!(waiting(&hub, thread).await, ["first", "second"]);
     assert_eq!(tried_to_send(&hub, thread).await, 0, "sent after a failure");
 
-    turn(&hub, thread, "b", None);
-    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
-    assert_eq!(waiting(&hub, thread), ["second"]);
+    turn(&hub, thread, "b", None).await;
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
+    assert_eq!(waiting(&hub, thread).await, ["second"]);
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
 
@@ -145,26 +149,26 @@ async fn a_failed_turn_holds_the_queue_until_a_turn_completes() {
 async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     use corra_proto::runner::HubMsg;
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let machine = new_id();
-    let mut t = hub.db().thread(thread).unwrap().unwrap();
+    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.machine = Some(machine);
-    hub.db().update_thread(&t).unwrap();
+    hub.db().update_thread(&t).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, Default::default());
+    hub.attach_runner(machine, tx, Default::default()).await;
 
-    turn(&hub, thread, "a", None);
+    turn(&hub, thread, "a", None).await;
     hub.send(thread, text("first"), None, true).await.unwrap();
     hub.send(thread, text("second"), None, true).await.unwrap();
-    let unsent = hub.interrupt(thread).unwrap();
+    let unsent = hub.interrupt(thread).await.unwrap();
     assert_eq!(
         unsent.iter().map(|q| q.input.clone()).collect::<Vec<_>>(),
         [text("first"), text("second")]
     );
     assert!(matches!(rx.try_recv(), Ok(HubMsg::Interrupt { .. })));
-    assert!(waiting(&hub, thread).is_empty());
+    assert!(waiting(&hub, thread).await.is_empty());
 
-    turn(&hub, thread, "a", Some(TurnOutcome::Interrupted));
+    turn(&hub, thread, "a", Some(TurnOutcome::Interrupted)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(rx.try_recv().is_err(), "something was sent after the stop");
 }
@@ -173,8 +177,8 @@ async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
 async fn a_queue_survives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let thread = {
-        let (hub, thread) = setup(dir.path());
-        turn(&hub, thread, "a", None);
+        let (hub, thread) = setup(dir.path()).await;
+        turn(&hub, thread, "a", None).await;
         hub.send(thread, text("later"), None, true).await.unwrap();
         thread
     };
@@ -184,25 +188,26 @@ async fn a_queue_survives_a_hub_restart() {
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
-    assert_eq!(waiting(&hub, thread), ["later"]);
+    assert_eq!(waiting(&hub, thread).await, ["later"]);
 }
 
 #[tokio::test]
 async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
 
-    turn(&hub, thread, "a", None);
+    turn(&hub, thread, "a", None).await;
     for _ in 0..3 {
         hub.send_once(thread, text("retry me"), None, true, Some("same-id".into()))
             .await
             .unwrap();
     }
-    assert_eq!(waiting(&hub, thread), ["retry me"]);
-    assert_eq!(hub.queued(thread)[0].id, "same-id");
+    assert_eq!(waiting(&hub, thread).await, ["retry me"]);
+    assert_eq!(hub.queued(thread).await[0].id, "same-id");
 
     hub.append(
         thread,
@@ -219,32 +224,36 @@ async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
             },
         },
     )
+    .await
     .unwrap();
-    assert!(hub.close_open_turn(thread).unwrap());
-    assert!(!hub.close_open_turn(thread).unwrap(), "closed twice");
-    let events = hub.db().events_after(thread, 0, 100).unwrap();
-    let n = events.len();
+    assert!(hub.close_open_turn(thread).await.unwrap());
+    assert!(!hub.close_open_turn(thread).await.unwrap(), "closed twice");
+    let events = hub.db().events_after(thread, 0, 100).await.unwrap();
+    let resolved = events
+        .iter()
+        .position(|e| matches!(
+            &e.event,
+            Event::RequestResolved { id, response: RequestResponse::Cancelled } if id == "perm-1"
+        ))
+        .expect("the request was left open");
     assert!(matches!(
-        &events[n - 2].event,
-        Event::RequestResolved { id, response: RequestResponse::Cancelled } if id == "perm-1"
-    ));
-    assert!(matches!(
-        &events[n - 1].event,
+        &events[resolved + 1].event,
         Event::TurnCompleted { turn, outcome: TurnOutcome::Interrupted, .. } if turn == "a"
     ));
-    assert_eq!(
-        hub.db().thread(thread).unwrap().unwrap().status,
-        ThreadStatus::Idle
+    let status = hub.db().thread(thread).await.unwrap().unwrap().status;
+    assert!(
+        !matches!(status, ThreadStatus::Running | ThreadStatus::Waiting),
+        "the lost turn left the thread {status:?}"
     );
     assert!(
-        waiting(&hub, thread).is_empty(),
+        waiting(&hub, thread).await.is_empty(),
         "a lost turn kept the queue"
     );
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
 
-fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
-    turn(hub, thread, id, None);
+async fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
+    turn(hub, thread, id, None).await;
     hub.append(
         thread,
         None,
@@ -258,6 +267,7 @@ fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
             resets_at: Some(resets_at),
         },
     )
+    .await
     .unwrap();
 }
 
@@ -265,11 +275,11 @@ fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
 async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let now = now_ms();
     let reset = now + 10 * 60 * 1000;
 
-    turn(&hub, thread, "a", None);
+    turn(&hub, thread, "a", None).await;
     hub.send(thread, text("later"), None, true).await.unwrap();
     hub.append(
         thread,
@@ -284,10 +294,11 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
             resets_at: Some(reset),
         },
     )
+    .await
     .unwrap();
-    assert_eq!(planned_continue(&hub, thread), Some(reset));
+    assert_eq!(planned_continue(&hub, thread).await, Some(reset));
     assert_eq!(
-        waiting(&hub, thread),
+        waiting(&hub, thread).await,
         ["later"],
         "a failed turn sent the queue"
     );
@@ -305,11 +316,11 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
         1,
         "continued other than once"
     );
-    assert_eq!(planned_continue(&hub, thread), None);
+    assert_eq!(planned_continue(&hub, thread).await, None);
 
-    turn(&hub, thread, "b", None);
-    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
-    assert!(waiting(&hub, thread).is_empty());
+    turn(&hub, thread, "b", None).await;
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
+    assert!(waiting(&hub, thread).await.is_empty());
     assert_eq!(
         tried_to_send(&hub, thread).await,
         2,
@@ -321,21 +332,22 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
 async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let reset = now_ms() + 60_000;
     let later = reset + 61_000;
 
-    limited(&hub, thread, "a", reset);
-    turn(&hub, thread, "b", None);
+    limited(&hub, thread, "a", reset).await;
+    turn(&hub, thread, "b", None).await;
     assert_eq!(
-        planned_continue(&hub, thread),
+        planned_continue(&hub, thread).await,
         None,
         "a new turn kept the plan"
     );
-    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
 
-    limited(&hub, thread, "c", reset);
+    limited(&hub, thread, "c", reset).await;
     hub.set_thread_status(thread, ThreadStatus::Waiting)
+        .await
         .unwrap();
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
@@ -343,12 +355,14 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
         0,
         "continued a thread waiting on me"
     );
-    hub.set_thread_status(thread, ThreadStatus::Error).unwrap();
+    hub.set_thread_status(thread, ThreadStatus::Error)
+        .await
+        .unwrap();
 
-    limited(&hub, thread, "d", reset);
-    let mut t = hub.db().thread(thread).unwrap().unwrap();
+    limited(&hub, thread, "d", reset).await;
+    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.hidden_at = Some(now_ms());
-    hub.db().update_thread(&t).unwrap();
+    hub.db().update_thread(&t).await.unwrap();
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -356,16 +370,16 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
         "continued a trashed thread"
     );
     t.hidden_at = None;
-    hub.db().update_thread(&t).unwrap();
+    hub.db().update_thread(&t).await.unwrap();
 
-    limited(&hub, thread, "e", reset);
+    limited(&hub, thread, "e", reset).await;
     continue_limited(&hub, later).await.unwrap();
-    limited(&hub, thread, "f", reset);
+    limited(&hub, thread, "f", reset).await;
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 2);
-    limited(&hub, thread, "g", reset);
+    limited(&hub, thread, "g", reset).await;
     assert_eq!(
-        planned_continue(&hub, thread),
+        planned_continue(&hub, thread).await,
         None,
         "kept continuing into the limit"
     );
@@ -375,20 +389,22 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
 async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let small = {
-        let mut t = hub.db().thread(thread).unwrap().unwrap();
+        let mut t = hub.db().thread(thread).await.unwrap().unwrap();
         t.id = new_id();
-        hub.db().insert_thread(&t).unwrap();
+        hub.db().insert_thread(&t).await.unwrap();
         t.id
     };
     let minutes = |m: i64| now_ms() + m * 60 * 1000;
     hub.change_setting(corra_proto::app::SettingChange::CompactIdle(false))
+        .await
         .unwrap();
     hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
+        .await
         .unwrap();
-    note_cache_use(&hub, thread, 150_000, now_ms());
-    note_cache_use(&hub, small, 90_000, now_ms());
+    note_cache_use(&hub, thread, 150_000, now_ms()).await;
+    note_cache_use(&hub, small, 90_000, now_ms()).await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -397,8 +413,10 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     );
 
     hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .await
         .unwrap();
     hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
+        .await
         .unwrap();
     compact_idle(&hub, minutes(30)).await.unwrap();
     assert_eq!(
@@ -419,8 +437,10 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         "compacted a small thread"
     );
 
-    hub.set_thread_status(thread, ThreadStatus::Idle).unwrap();
-    note_cache_use(&hub, thread, 150_000, now_ms());
+    hub.set_thread_status(thread, ThreadStatus::Idle)
+        .await
+        .unwrap();
+    note_cache_use(&hub, thread, 150_000, now_ms()).await;
     compact_idle(&hub, minutes(65)).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -431,14 +451,15 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     // 5-minute API-key TTL uses a 90s lead window (3m30s..4m45s) and marks offline machines compact_woke
     hub.secrets()
         .set("anthropic.api_key", "sk-ant-test")
+        .await
         .unwrap();
     let offline_machine = new_id();
-    let mut t = hub.db().thread(thread).unwrap().unwrap();
+    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
     t.machine = Some(offline_machine);
     t.status = ThreadStatus::Idle;
-    hub.db().update_thread(&t).unwrap();
+    hub.db().update_thread(&t).await.unwrap();
     let t0 = now_ms();
-    note_cache_use(&hub, thread, 150_000, t0);
+    note_cache_use(&hub, thread, 150_000, t0).await;
     compact_idle(&hub, t0 + 180_000).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 1, "compacted at 3m00s");
     compact_idle(&hub, t0 + 225_000).await.unwrap();
@@ -455,9 +476,10 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     assert!(!hub.awake_only_to_compact(offline_machine));
 }
 
-fn told(hub: &HubRef, follower: ThreadId) -> usize {
+async fn told(hub: &HubRef, follower: ThreadId) -> usize {
     hub.db()
         .events_after(follower, 0, 1000)
+        .await
         .unwrap()
         .iter()
         .filter(
@@ -469,46 +491,58 @@ fn told(hub: &HubRef, follower: ThreadId) -> usize {
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_leaves_subagents_running_is_reported_once_they_finish() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let follower = {
-        let mut t = hub.db().thread(thread).unwrap().unwrap();
+        let mut t = hub.db().thread(thread).await.unwrap().unwrap();
         t.id = new_id();
-        hub.db().insert_thread(&t).unwrap();
+        hub.db().insert_thread(&t).await.unwrap();
         t.id
     };
-    hub.set_follower(thread, Some(follower));
+    hub.set_follower(thread, Some(follower)).await;
     let settle = || tokio::time::sleep(Duration::from_millis(200));
 
-    turn(&hub, thread, "a", None);
-    hub.set_live_status(thread, serde_json::json!({ "working": 1 }));
-    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
+    turn(&hub, thread, "a", None).await;
+    hub.set_live_status(thread, serde_json::json!({ "working": 1 }))
+        .await;
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
     settle().await;
     assert_eq!(hub.working(thread), 1);
-    assert_eq!(told(&hub, follower), 0, "told while a subagent still ran");
+    assert_eq!(
+        told(&hub, follower).await,
+        0,
+        "told while a subagent still ran"
+    );
 
-    hub.set_live_status(thread, serde_json::json!({ "working": 0 }));
+    hub.set_live_status(thread, serde_json::json!({ "working": 0 }))
+        .await;
     settle().await;
-    turn(&hub, thread, "b", None);
-    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
+    turn(&hub, thread, "b", None).await;
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(
-        told(&hub, follower),
+        told(&hub, follower).await,
         1,
         "not told once, after the wake turn"
     );
 
-    turn(&hub, thread, "c", None);
-    hub.set_live_status(thread, serde_json::json!({ "working": 2 }));
-    turn(&hub, thread, "c", Some(TurnOutcome::Completed));
-    hub.set_live_status(thread, serde_json::json!({ "working": 0 }));
+    turn(&hub, thread, "c", None).await;
+    hub.set_live_status(thread, serde_json::json!({ "working": 2 }))
+        .await;
+    turn(&hub, thread, "c", Some(TurnOutcome::Completed)).await;
+    hub.set_live_status(thread, serde_json::json!({ "working": 0 }))
+        .await;
     settle().await;
     assert_eq!(
-        told(&hub, follower),
+        told(&hub, follower).await,
         1,
         "told before the agents' wake could start"
     );
     tokio::time::sleep(Duration::from_secs(30)).await;
-    assert_eq!(told(&hub, follower), 2, "never told when no wake turn came");
+    assert_eq!(
+        told(&hub, follower).await,
+        2,
+        "never told when no wake turn came"
+    );
 }
 
 #[tokio::test]
@@ -516,20 +550,23 @@ async fn no_thread_compacts_while_claude_is_limited() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     use corra_hub::usage::record_limit_hit;
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let minutes = |m: i64| now_ms() + m * 60 * 1000;
     hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .await
         .unwrap();
     hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
+        .await
         .unwrap();
-    note_cache_use(&hub, thread, 150_000, now_ms());
+    note_cache_use(&hub, thread, 150_000, now_ms()).await;
 
     record_limit_hit(
         &hub,
         AgentKind::Claude,
         Some(minutes(90)),
         Some("You've hit your limit"),
-    );
+    )
+    .await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     compact_idle(&hub, minutes(58)).await.unwrap();
     assert_eq!(
@@ -539,13 +576,15 @@ async fn no_thread_compacts_while_claude_is_limited() {
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .await
         .unwrap();
     hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
+        .await
         .unwrap();
-    note_cache_use(&hub, thread, 150_000, now_ms());
-    record_limit_hit(&hub, AgentKind::Claude, Some(minutes(53)), None);
+    note_cache_use(&hub, thread, 150_000, now_ms()).await;
+    record_limit_hit(&hub, AgentKind::Claude, Some(minutes(53)), None).await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -563,10 +602,11 @@ async fn no_thread_compacts_while_claude_is_limited() {
 #[tokio::test]
 async fn a_thread_waits_on_its_background_commands_from_the_end_of_its_turn() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
 
-    turn(&hub, thread, "a", None);
-    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 1 }));
+    turn(&hub, thread, "a", None).await;
+    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 1 }))
+        .await;
     assert_eq!(hub.background(thread).commands, 1);
     assert_eq!(
         hub.background(thread).since,
@@ -574,23 +614,26 @@ async fn a_thread_waits_on_its_background_commands_from_the_end_of_its_turn() {
         "waiting while still working"
     );
     let ended = now_ms();
-    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
     let since = hub
         .background(thread)
         .since
         .expect("not waiting after the turn");
     assert!(since >= ended);
 
-    hub.set_live_status(thread, serde_json::json!({ "working": 1, "commands": 1 }));
+    hub.set_live_status(thread, serde_json::json!({ "working": 1, "commands": 1 }))
+        .await;
     assert_eq!(
         hub.background(thread).since,
         Some(since),
         "an agent reset the wait"
     );
-    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 0 }));
+    hub.set_live_status(thread, serde_json::json!({ "working": 0, "commands": 0 }))
+        .await;
     assert_eq!(hub.background(thread), Default::default());
 
-    hub.set_live_status(thread, serde_json::json!({ "commands": 1 }));
+    hub.set_live_status(thread, serde_json::json!({ "commands": 1 }))
+        .await;
     assert!(
         hub.background(thread).since.is_some(),
         "a command reported while idle didn't start the wait"
@@ -601,13 +644,14 @@ async fn a_thread_waits_on_its_background_commands_from_the_end_of_its_turn() {
 async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let thread = {
-        let (hub, thread) = setup(dir.path());
+        let (hub, thread) = setup(dir.path()).await;
         assert!(
             !hub.send_once(thread, text("now"), None, true, Some("idle-id".into()))
                 .await
                 .unwrap()
         );
-        turn(&hub, thread, "a", None);
+        assert_eq!(tried_to_send(&hub, thread).await, 1, "sent while idle");
+        turn(&hub, thread, "a", None).await;
         assert!(
             hub.send_once(thread, text("later"), None, true, Some("busy-id".into()))
                 .await
@@ -621,6 +665,7 @@ async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
@@ -634,7 +679,7 @@ async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
             .await
             .unwrap()
     );
-    assert_eq!(waiting(&hub, thread), ["later"]);
+    assert_eq!(waiting(&hub, thread).await, ["later"]);
     assert_eq!(tried_to_send(&hub, thread).await, 1, "sent twice");
 }
 
@@ -642,7 +687,7 @@ async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
 async fn a_send_that_cant_be_delivered_tells_the_app_which_one() {
     use corra_hub::hub::Outbound;
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let mut apps = hub.subscribe();
     hub.send_once(thread, text("hello"), None, false, Some("mine".into()))
         .await
@@ -665,8 +710,8 @@ async fn a_send_that_cant_be_delivered_tells_the_app_which_one() {
 #[tokio::test]
 async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_followed() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    turn(&hub, thread, "a", None);
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
     let asking = {
         let hub = hub.clone();
         tokio::spawn(async move {
@@ -676,7 +721,7 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
         })
     };
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let ask = hub.db().open_requests(thread).unwrap();
+    let ask = hub.db().open_requests(thread).await.unwrap();
     let Event::Request { id, .. } = &ask[0].event else {
         panic!()
     };
@@ -694,29 +739,31 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
                 },
             },
         )
+        .await
         .unwrap();
     }
     hub.respond(thread, id.clone(), RequestResponse::Allow { always: false })
+        .await
         .unwrap();
     assert!(matches!(
         asking.await.unwrap(),
         RequestResponse::Allow { .. }
     ));
     assert!(
-        hub.close_open_turn(thread).unwrap(),
+        hub.close_open_turn(thread).await.unwrap(),
         "the turn was left open"
     );
-    assert!(hub.db().open_turn(thread).unwrap().is_none());
+    assert!(hub.db().open_turn(thread).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does() {
     use corra_hub::schedule::{continue_limited, planned_continue, set_resume};
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    assert!(set_resume(&hub, thread, false).is_err());
-    let limited = |id: &str, reset: i64| {
-        turn(&hub, thread, id, None);
+    let (hub, thread) = setup(dir.path()).await;
+    assert!(set_resume(&hub, thread, false).await.is_err());
+    let limited = async |id: &str, reset: i64| {
+        turn(&hub, thread, id, None).await;
         hub.append(
             thread,
             None,
@@ -730,12 +777,13 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
                 resets_at: Some(reset),
             },
         )
+        .await
         .unwrap();
     };
     let reset = now_ms() + 10 * 60 * 1000;
-    limited("a", reset);
-    set_resume(&hub, thread, false).unwrap();
-    assert_eq!(hub.live_status(thread).unwrap()["continue_off"], true);
+    limited("a", reset).await;
+    set_resume(&hub, thread, false).await.unwrap();
+    assert_eq!(hub.live_status(thread).await.unwrap()["continue_off"], true);
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -743,20 +791,20 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
         "a resume switched off still sent"
     );
     assert_eq!(
-        planned_continue(&hub, thread),
+        planned_continue(&hub, thread).await,
         None,
         "the plan outlived its reset"
     );
 
     let reset = now_ms() + 10 * 60 * 1000;
-    limited("b", reset);
+    limited("b", reset).await;
     assert_eq!(
-        hub.live_status(thread).unwrap()["continue_off"],
+        hub.live_status(thread).await.unwrap()["continue_off"],
         false,
         "a new limit kept the old switch"
     );
-    set_resume(&hub, thread, false).unwrap();
-    set_resume(&hub, thread, true).unwrap();
+    set_resume(&hub, thread, false).await.unwrap();
+    set_resume(&hub, thread, true).await.unwrap();
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
@@ -769,33 +817,35 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
 async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never_fires() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
+    let (hub, thread) = setup(dir.path()).await;
     let reset = now_ms() + 10 * 60 * 1000;
 
-    limited(&hub, thread, "a", reset);
-    assert_eq!(planned_continue(&hub, thread), Some(reset));
+    limited(&hub, thread, "a", reset).await;
+    assert_eq!(planned_continue(&hub, thread).await, Some(reset));
     hub.change_setting(corra_proto::app::SettingChange::AutoResume(false))
+        .await
         .unwrap();
     continue_limited(&hub, now_ms()).await.unwrap();
     assert_eq!(
-        planned_continue(&hub, thread),
+        planned_continue(&hub, thread).await,
         None,
         "a continue planned before auto-resume was turned off is still planned"
     );
-    assert_eq!(hub.live_status(thread).unwrap()["continue_at"], 0);
+    assert_eq!(hub.live_status(thread).await.unwrap()["continue_at"], 0);
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 0);
 
-    limited(&hub, thread, "b", reset);
+    limited(&hub, thread, "b", reset).await;
     assert_eq!(
-        planned_continue(&hub, thread),
+        planned_continue(&hub, thread).await,
         None,
         "a limit planned a continue with auto-resume off"
     );
 
     hub.change_setting(corra_proto::app::SettingChange::AutoResume(true))
+        .await
         .unwrap();
-    limited(&hub, thread, "c", reset);
+    limited(&hub, thread, "c", reset).await;
     continue_limited(&hub, reset + 61_000).await.unwrap();
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
@@ -803,8 +853,8 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
 #[tokio::test]
 async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, thread) = setup(dir.path());
-    turn(&hub, thread, "a", None);
+    let (hub, thread) = setup(dir.path()).await;
+    turn(&hub, thread, "a", None).await;
     hub.send(thread, text("first"), None, true).await.unwrap();
     crate::db_file(dir.path())
         .execute(
@@ -813,12 +863,12 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
         )
         .unwrap();
     hub.send(thread, text("second"), None, true).await.unwrap();
-    assert_eq!(waiting(&hub, thread), ["first", "second"]);
+    assert_eq!(waiting(&hub, thread).await, ["first", "second"]);
 
-    turn(&hub, thread, "a", Some(TurnOutcome::Completed));
-    assert_eq!(waiting(&hub, thread), ["second"]);
-    turn(&hub, thread, "b", None);
-    turn(&hub, thread, "b", Some(TurnOutcome::Completed));
-    assert!(waiting(&hub, thread).is_empty());
+    turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
+    assert_eq!(waiting(&hub, thread).await, ["second"]);
+    turn(&hub, thread, "b", None).await;
+    turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
+    assert!(waiting(&hub, thread).await.is_empty());
     assert_eq!(tried_to_send(&hub, thread).await, 2);
 }

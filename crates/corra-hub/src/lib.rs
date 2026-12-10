@@ -55,15 +55,16 @@ pub struct Built {
     pub state: AppState,
 }
 
-pub fn build(opts: Options) -> Result<Built> {
+pub async fn build(opts: Options) -> Result<Built> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     std::fs::create_dir_all(&opts.data)?;
     let checkpoints = match opts.storage {
         Some(_) => db::Checkpoints::Litestream,
         None => db::Checkpoints::Sqlite,
     };
-    let db = db::Db::open(&opts.data.join("corra.db"), checkpoints)?;
-    let secrets = secrets::Secrets::open(db.clone(), &opts.data)?;
+    let path = opts.data.join("corra.db");
+    let db = tokio::task::spawn_blocking(move || db::Db::open(&path, checkpoints)).await??;
+    let secrets = secrets::Secrets::open(db.clone(), &opts.data).await?;
     let hub = Hub::new(
         db,
         Providers::new(opts.public_url.clone()),
@@ -71,12 +72,12 @@ pub fn build(opts: Options) -> Result<Built> {
         opts.data.clone(),
     );
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
-    auth::load_access_key(&hub, &auth, &opts.data)?;
-    if let Err(e) = hub.restore_requests() {
+    auth::load_access_key(&hub, &auth, &opts.data).await?;
+    if let Err(e) = hub.restore_requests().await {
         tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }
-    hub.restore_held_finishes();
-    lifecycle::spawn(hub.clone());
+    hub.restore_held_finishes().await;
+    lifecycle::spawn(hub.clone()).await;
     update::spawn(hub.clone());
     let state = AppState {
         hub,

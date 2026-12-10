@@ -1,0 +1,194 @@
+use super::*;
+
+async fn usage(db: &Db, range: app::UsageRange) -> app::UsageReport {
+    db.usage_report(range, None, now_ms()).await.unwrap()
+}
+
+async fn usage_fixture(db: &Db, path: &Path, now: i64) -> (ThreadId, ThreadId, ThreadId) {
+    let hour = 3_600_000;
+    let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
+    let conn = Connection::open(path).unwrap();
+    conn.execute(
+        "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
+        [project.to_string()],
+    )
+    .unwrap();
+    for (id, agent, created) in [
+        (a, "claude", 1000),
+        (b, "claude", 2000),
+        (c, "antigravity", 3000),
+    ] {
+        conn.execute(
+            "INSERT INTO threads(id, project, title, agent, cwd, status, created_at, updated_at) VALUES (?1, ?2, 't', ?3, '~/projects/corra', 'idle', ?4, ?4)",
+            params![id.to_string(), project.to_string(), agent, created],
+        )
+        .unwrap();
+    }
+    let session = r#"{"kind":"session","session_id":"s1","model":"claude-opus-5-5","cwd":"/root/projects/corra","tools":["Bash"],"slash_commands":["compact"],"models":[{"id":"default","name":"Default (recommended)","resolved_model":"claude-opus-5-5"},{"id":"haiku","name":"Haiku","resolved_model":"claude-haiku-5-5"}],"efforts":[],"modes":[]}"#;
+    let u1_start = r#"{"kind":"turn_started","turn":"01a20d55-6406-737e-b6b0-3ad93db5e7a3","input":[{"type":"text","text":"Fix the failing test"}],"settings":{"permission_mode":"bypassPermissions"}}"#;
+    let u1_end = r#"{"kind":"turn_completed","turn":"01a20d55-6406-737e-b6b0-3ad93db5e7a3","outcome":"completed","usage":{"input_tokens":10,"output_tokens":2000,"cache_read_tokens":50000,"cache_write_tokens":8000,"cost_usd":0.5,"duration_ms":60000}}"#;
+    let rows: Vec<(ThreadId, i64, i64, &str, String)> = vec![
+        (a, 1, now - 3 * hour, "session", session.into()),
+        (a, 2, now - 2 * hour - 60_000, "turn_started", u1_start.into()),
+        (a, 3, now - 2 * hour, "turn_completed", u1_end.into()),
+        (a, 4, now - 72 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390575-1","input":[{"type":"text","text":"/compact"}],"settings":{"model":"haiku"}}"#.into()),
+        (a, 5, now - 72 * hour, "item_started", r#"{"kind":"item_started","turn":"t1795520390575-1","item":{"id":"compact-1","type":"compaction","trigger":"manual"}}"#.into()),
+        (a, 6, now - 72 * hour, "item_completed", r#"{"kind":"item_completed","turn":"t1795520390575-1","item":{"id":"compact-1","type":"compaction","trigger":"manual","pre_tokens":19896,"post_tokens":3054,"duration_ms":4215}}"#.into()),
+        (a, 7, now - 72 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390575-1","outcome":"completed","usage":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":0.00121272,"duration_ms":4233}}"#.into()),
+        (b, 1, now - 3 * hour, "session", session.into()),
+        (b, 2, now - 2 * hour - 60_000, "turn_started", u1_start.into()),
+        (b, 3, now - 2 * hour, "turn_completed", u1_end.into()),
+        (b, 4, now - hour, "turn_started", r#"{"kind":"turn_started","turn":"01a20d5a-fa46-7024-87e4-dadff2834753","input":[{"type":"text","text":"Try another way"}],"settings":{}}"#.into()),
+        (b, 5, now - hour, "turn_completed", r#"{"kind":"turn_completed","turn":"01a20d5a-fa46-7024-87e4-dadff2834753","outcome":"interrupted","usage":{"input_tokens":2,"output_tokens":6,"cache_read_tokens":15974,"cache_write_tokens":4759,"cost_usd":0.25,"duration_ms":1022}}"#.into()),
+        (c, 1, now - 40 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"01a20d5b-0000-7000-8000-000000000001","input":[{"type":"text","text":"Plan the release"}],"settings":{"model":"gemini-4-neon"}}"#.into()),
+        (c, 2, now - 40 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"01a20d5b-0000-7000-8000-000000000001","outcome":"completed","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_tokens":0,"cache_write_tokens":0}}"#.into()),
+        (c, 3, now - 39 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390999-0","input":[],"settings":{},"cause":"Continued on its own."}"#.into()),
+        (c, 4, now - 39 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390999-0","outcome":"completed"}"#.into()),
+    ];
+    drop(conn);
+    for (thread, seq, ts, _, data) in rows {
+        let event: Event = serde_json::from_str(&data).unwrap();
+        let stored = db
+            .append_event(thread, None, ts, &event)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.seq, seq);
+    }
+    (a, b, c)
+}
+
+async fn two_model_turn(db: &Db, b: ThreadId, now: i64) {
+    db.append_event(
+        b,
+        None,
+        now,
+        &Event::TurnStarted {
+            turn: "01a20d5c-1111-7000-8000-000000000002".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    )
+    .await
+    .unwrap();
+    db.append_event(
+        b,
+        None,
+        now,
+        &Event::TurnCompleted {
+            turn: "01a20d5c-1111-7000-8000-000000000002".into(),
+            outcome: TurnOutcome::Completed,
+            usage: Some(Usage {
+                input_tokens: 5,
+                output_tokens: 10,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: Some(0.0101),
+                duration_ms: Some(1000),
+                reasoning_tokens: None,
+                models: vec![
+                    ModelUsage {
+                        model: "claude-opus-5-5".into(),
+                        input_tokens: 5,
+                        output_tokens: 10,
+                        cost_usd: Some(0.01),
+                        ..Default::default()
+                    },
+                    ModelUsage {
+                        model: "claude-haiku-5-5".into(),
+                        input_tokens: 100,
+                        output_tokens: 1,
+                        cost_usd: Some(0.0001),
+                        ..Default::default()
+                    },
+                ],
+            }),
+            error: None,
+            anchor: None,
+            resets_at: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn usage_adds_up_each_turn_by_model_thread_and_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let now = now_ms();
+    let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
+    let (a, b, c) = usage_fixture(&db, &path, now).await;
+
+    let all = usage(&db, app::UsageRange::All).await;
+    assert_eq!(all.totals.turns, 4);
+    assert_eq!(all.totals.compactions, 1);
+    assert_eq!(all.totals.duration_ms, 60000 + 4233 + 1022);
+    assert_eq!(all.totals.output_tokens, 2000 + 6 + 100000);
+    assert!(
+        (all.totals.cost_usd - 5.25121272).abs() < 1e-9,
+        "{}",
+        all.totals.cost_usd
+    );
+    assert!((all.totals.estimated_usd - 4.5).abs() < 1e-9);
+    let models: Vec<(&str, u64)> = all
+        .models
+        .iter()
+        .map(|m| (m.key.as_str(), m.totals.turns))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            ("gemini-4-neon", 1),
+            ("claude-opus-5-5", 2),
+            ("claude-haiku-5-5", 1)
+        ]
+    );
+    let threads: Vec<(ThreadId, u64)> = all
+        .threads
+        .iter()
+        .map(|t| (t.thread, t.totals.turns))
+        .collect();
+    assert_eq!(threads, [(c, 1), (a, 2), (b, 1)]);
+    let day = usage(&db, app::UsageRange::Day).await;
+    assert_eq!(day.totals.turns, 2);
+    assert!((day.totals.cost_usd - 0.75).abs() < 1e-9);
+
+    two_model_turn(&db, b, now).await;
+    let after = usage(&db, app::UsageRange::All).await;
+    assert_eq!(after.totals.turns, 5);
+    assert_eq!(after.totals.input_tokens, all.totals.input_tokens + 105);
+    assert!(
+        (after.totals.cost_usd - 5.26131272).abs() < 1e-9,
+        "{}",
+        after.totals.cost_usd
+    );
+    drop(db);
+    let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
+    assert_eq!(usage(&db, app::UsageRange::All).await.totals, after.totals);
+}
+
+#[tokio::test]
+async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
+    for (mode, checkpointed) in [
+        (Checkpoints::Sqlite, true),
+        (Checkpoints::Litestream, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corra.db");
+        let db = Db::open(&path, mode).unwrap();
+        for i in 0..8 {
+            let file = NewSkillFile {
+                path: format!("f{i}"),
+                executable: false,
+                data: vec![i as u8; 1 << 20],
+            };
+            db.set_skill(&format!("s{i}"), vec![file], u64::MAX)
+                .await
+                .unwrap();
+        }
+        let main = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(main > 4 << 20, checkpointed, "{mode:?}: {main} bytes");
+    }
+}

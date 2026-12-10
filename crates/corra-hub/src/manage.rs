@@ -65,8 +65,8 @@ fn size_line(providers: &[ProviderInfo]) -> String {
     out
 }
 
-pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
-    let providers = hub.providers().info(hub);
+pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
+    let providers = hub.providers().info(hub).await;
     let makers: Vec<&str> = providers
         .iter()
         .filter(|p| p.creates_machines)
@@ -297,10 +297,15 @@ pub fn is_manage(action: &str) -> bool {
     MANAGE_ACTIONS.contains(&action)
 }
 
-pub fn find_thread_scoped(hub: &HubRef, key: &str, project: Option<ProjectId>) -> Result<Thread> {
+pub async fn find_thread_scoped(
+    hub: &HubRef,
+    key: &str,
+    project: Option<ProjectId>,
+) -> Result<Thread> {
     let threads: Vec<Thread> = hub
         .db()
-        .threads()?
+        .threads()
+        .await?
         .into_iter()
         .filter(|t| project.is_none_or(|p| t.project == p))
         .collect();
@@ -329,19 +334,20 @@ fn shared_agents(hub: &HubRef) -> Value {
     })
 }
 
-fn find_thread(hub: &HubRef, key: &str) -> Result<Thread> {
-    find_thread_scoped(hub, key, None)
+async fn find_thread(hub: &HubRef, key: &str) -> Result<Thread> {
+    find_thread_scoped(hub, key, None).await
 }
 
-fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
+async fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
     hub.db()
-        .project_by_name(name.trim())?
+        .project_by_name(name.trim())
+        .await?
         .ok_or_else(|| anyhow!("no project is named {name}"))
 }
 
-fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
+async fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
     let name = name.trim();
-    let all = hub.db().machines()?;
+    let all = hub.db().machines().await?;
     all.iter()
         .find(|m| m.id.to_string() == name)
         .or_else(|| {
@@ -439,20 +445,21 @@ fn digest(events: &[StoredEvent], last: usize) -> Value {
     json!(turns.into_iter().skip(skip).collect::<Vec<_>>())
 }
 
-pub fn read_thread(
+pub async fn read_thread(
     hub: &HubRef,
     key: &str,
     last: usize,
     project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project)?;
+    let t = find_thread_scoped(hub, key, project).await?;
     let last = last.max(1);
     let from = hub
         .db()
-        .last_turns_started(t.id, last as i64)?
+        .last_turns_started(t.id, last as i64)
+        .await?
         .last()
         .map_or(0, |e| e.seq - 1);
-    let events = hub.db().events_after(t.id, from, 1_000_000)?;
+    let events = hub.db().events_after(t.id, from, 1_000_000).await?;
     Ok(json!({
         "id": t.id,
         "title": t.title,
@@ -465,25 +472,25 @@ pub fn read_thread(
     }))
 }
 
-pub fn follow_thread(
+pub async fn follow_thread(
     hub: &HubRef,
     caller: &Thread,
     key: &str,
     follow: bool,
     project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project)?;
+    let t = find_thread_scoped(hub, key, project).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
     if follow {
-        if !hub.db().follow(t.id, caller.id)? {
+        if !hub.db().follow(t.id, caller.id).await? {
             bail!("that thread follows this one, so the two would wake each other without end");
         }
         Ok(json!({ "following": t.title, "status": t.status }))
     } else {
-        if hub.follower(t.id) == Some(caller.id) {
-            hub.set_follower(t.id, None);
+        if hub.follower(t.id).await == Some(caller.id) {
+            hub.set_follower(t.id, None).await;
         }
         Ok(json!({ "stopped_following": t.title }))
     }
@@ -496,15 +503,15 @@ pub async fn settle_thread(
     settled: bool,
     project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project)?;
+    let t = find_thread_scoped(hub, key, project).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
     if t.hidden_at.is_some() {
         bail!("that thread is in the trash");
     }
-    if settled && hub.follower(t.id) == Some(caller.id) {
-        hub.set_follower(t.id, None);
+    if settled && hub.follower(t.id).await == Some(caller.id) {
+        hub.set_follower(t.id, None).await;
     }
     hub.change_thread(
         t.id,
@@ -512,7 +519,8 @@ pub async fn settle_thread(
             settled: Some(settled),
             ..Default::default()
         },
-    )?;
+    )
+    .await?;
     Ok(json!({ "thread": t.id, "title": t.title, "settled": settled }))
 }
 
@@ -524,7 +532,7 @@ pub async fn send_thread(
     queue: bool,
     project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project)?;
+    let t = find_thread_scoped(hub, key, project).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -539,13 +547,13 @@ pub async fn stop_thread(
     key: &str,
     project: Option<ProjectId>,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, project)?;
-    let quiet = hub.follower(t.id) == Some(caller.id)
+    let t = find_thread_scoped(hub, key, project).await?;
+    let quiet = hub.follower(t.id).await == Some(caller.id)
         && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
     if quiet {
         hub.mark_quiet_stop(t.id, true);
     }
-    let unsent = match hub.interrupt(t.id) {
+    let unsent = match hub.interrupt(t.id).await {
         Ok(unsent) => unsent,
         Err(e) => {
             hub.mark_quiet_stop(t.id, false);
@@ -565,93 +573,22 @@ pub async fn stop_thread(
 
 pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> Result<Value> {
     match action {
-        "threads.list" => {
-            let projects = hub.db().projects()?;
-            let machines = hub.db().machines()?;
-            let want_project = match input["project"].as_str() {
-                Some(n) => Some(find_project(hub, n)?.id),
-                None => None,
-            };
-            let want_status = input["status"].as_str();
-            let list: Vec<Value> = hub
-                .db()
-                .threads()?
-                .into_iter()
-                .filter(|t| t.hidden_at.is_none())
-                .filter(|t| want_project.is_none_or(|p| t.project == p))
-                .filter(|t| want_status.is_none_or(|s| t.status.as_str() == s))
-                .take(200)
-                .map(|t| {
-                    json!({
-                        "id": t.id,
-                        "title": t.title,
-                        "agent": t.agent,
-                        "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()),
-                        "machine": t.machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()),
-                        "status": t.status,
-                        "model": t.settings.model,
-                        "effort": t.settings.effort,
-                        "permission_mode": t.settings.permission_mode,
-                        "this_thread": t.id == caller.id,
-                        "following": hub.follower(t.id) == Some(caller.id),
-                    })
-                })
-                .collect();
-            Ok(json!(list))
-        }
+        "threads.list" => list_threads(hub, caller, &input).await,
         "threads.read" => {
             let last = input["last"].as_u64().unwrap_or(3) as usize;
-            read_thread(hub, &text(&input, "thread")?, last, None)
+            read_thread(hub, &text(&input, "thread")?, last, None).await
         }
-        "threads.start" => {
-            let target_agent = agent_named(input["agent"].as_str(), caller.agent)?;
-            let p = find_project(hub, &text(&input, "project")?)?;
-            let machine = match input["on"].as_str() {
-                Some(n) => Some(find_machine(hub, n)?.id),
-                None => None,
-            };
-            let base = crate::tools::child_settings(caller, target_agent);
-            let settings = AgentSettings {
-                model: input["model"].as_str().map(String::from).or(base.model),
-                effort: input["effort"].as_str().map(String::from).or(base.effort),
-                ..base
-            };
-            let follow = input["follow"].as_bool().unwrap_or(true);
-            let fresh = input["fresh"].as_bool().unwrap_or(false);
-            let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
-            let t = hub
-                .create_thread_full(
-                    p.id,
-                    target_agent,
-                    if fresh { None } else { machine },
-                    crate::hub::Cwd::Project,
-                    settings,
-                    vec![InputPart::Text {
-                        text: text(&input, "prompt")?,
-                    }],
-                    fresh,
-                    max_hours,
-                )
-                .await?;
-            hub.mark_started_by(t.id, caller.id);
-            if follow {
-                hub.set_follower(t.id, Some(caller.id));
-            }
-            Ok(json!({
-                "thread": t.id,
-                "title": t.title,
-                "agent": target_agent,
-                "following": follow,
-                "fresh": fresh,
-            }))
+        "threads.start" => start_thread(hub, caller, &input).await,
+        "threads.follow" => {
+            follow_thread(
+                hub,
+                caller,
+                &text(&input, "thread")?,
+                input["follow"].as_bool().unwrap_or(true),
+                None,
+            )
+            .await
         }
-        "threads.follow" => follow_thread(
-            hub,
-            caller,
-            &text(&input, "thread")?,
-            input["follow"].as_bool().unwrap_or(true),
-            None,
-        ),
         "threads.send" => {
             send_thread(
                 hub,
@@ -674,162 +611,275 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             )
             .await
         }
-        "threads.move" => {
-            let t = find_thread(hub, &text(&input, "thread")?)?;
-            let machine = match input["to"].as_str() {
-                Some(n) => Some(find_machine(hub, n)?.id),
-                None => None,
-            };
-            let moved = hub.move_thread(t.id, machine).await?;
-            let name = moved
-                .machine
-                .and_then(|m| hub.db().machine(m).ok().flatten())
-                .map(|m| m.name);
-            Ok(
-                json!({ "moved": moved.title, "to": name.unwrap_or_else(|| "the project's machine, made at its next message".into()) }),
-            )
-        }
-        "projects.list" => {
-            let machines = hub.db().machines()?;
-            Ok(json!(hub
-                .projects()?
-                .into_iter()
-                .map(|p| json!({
-                    "name": p.name,
-                    "runs_on": if !hub.providers().get(&p.provider).is_some_and(|x| x.creates_machines()) {
-                        p.default_machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()).unwrap_or_else(|| p.provider.clone())
-                    } else {
-                        p.provider.clone()
-                    },
-                    "kind": p.kind,
-                    "size": p.size,
-                    "folder": p.path,
-                    "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
-                    "rules": p.rules,
-                    "tools": p.tools,
-                    "packages": p.packages,
-                    "script": p.script,
-                    "env": env_of(hub, &p),
-                    "allow_main": p.allow_main,
-                    "manager": p.trusted,
-                }))
-                .collect::<Vec<_>>()))
-        }
-        "projects.create" => {
-            let p = hub.create_project(crate::hub::NewProject {
-                name: text(&input, "name")?,
-                provider: Some(
-                    input["provider"]
-                        .as_str()
-                        .map(String::from)
-                        .unwrap_or_else(|| hub.default_provider()),
-                ),
-                ..Default::default()
-            })?;
-            let v = update_project(hub, p, &input)?;
-            Ok(v)
-        }
+        "threads.move" => move_thread(hub, &input).await,
+        "projects.list" => list_projects(hub).await,
+        "projects.create" => create_project(hub, &input).await,
         "projects.update" => {
-            let p = find_project(hub, &text(&input, "project")?)?;
-            update_project(hub, p, &input)
+            let p = find_project(hub, &text(&input, "project")?).await?;
+            update_project(hub, p, &input).await
         }
-        "projects.setup" => {
-            let p = find_project(hub, &text(&input, "project")?)?;
-            let log = if input["run"].as_bool().unwrap_or(false) {
-                Some(hub.rerun_setup(p.id).await?)
-            } else {
-                hub.project_setup_log(p.id)
-            };
-            Ok(match log {
-                Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),
-                None => json!({ "log": null, "note": "its setup hasn't run yet" }),
-            })
-        }
+        "projects.setup" => project_setup(hub, &input).await,
         "agents.get" => Ok(shared_agents(hub)),
-        "agents.update" => {
-            let now = hub.settings().agents;
-            let mut changes = vec![];
-            if let Some(r) = input["rules"].as_str() {
-                changes.push(SettingChange::AgentRules(r.into()));
-            }
-            if input["git_name"].is_string() || input["git_email"].is_string() {
-                changes.push(SettingChange::GitIdentity {
-                    name: input["git_name"].as_str().unwrap_or(&now.git_name).into(),
-                    email: input["git_email"].as_str().unwrap_or(&now.git_email).into(),
-                });
-            }
-            for (key, change) in [
-                ("memory", SettingChange::AgentMemory as fn(bool) -> SettingChange),
-                ("attribution", SettingChange::AiAttribution),
-                ("telemetry", SettingChange::AgentTelemetry),
-            ] {
-                if let Some(on) = input[key].as_bool() {
-                    changes.push(change(on));
-                }
-            }
-            for c in changes {
-                hub.change_setting(c)?;
-            }
-            Ok(shared_agents(hub))
-        }
-        "agents.set_skill" => {
-            use base64::Engine;
-            let files = input["files"]
-                .as_array()
-                .ok_or_else(|| anyhow!("files is required"))?
-                .iter()
-                .map(|f| {
-                    Ok(corra_proto::app::SkillFile {
-                        path: text(f, "path")?,
-                        data: base64::engine::general_purpose::STANDARD.encode(text(f, "text")?),
-                        executable: f["executable"].as_bool().unwrap_or(false),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let name = text(&input, "name")?;
-            hub.set_skill(&name, files)?;
-            Ok(json!({ "saved": name.trim() }))
-        }
-        "agents.remove_skill" => {
-            let name = text(&input, "name")?;
-            if !hub.settings().agents.skills.iter().any(|s| s.name == name.trim()) {
-                bail!("no skill is named {name}");
-            }
-            hub.delete_skill(&name)?;
-            Ok(json!({ "removed": name.trim() }))
-        }
-        "machines.list" => Ok(json!(hub
-            .db()
-            .machines()?
-            .into_iter()
-            .map(|m| json!({
-                "name": m.name,
-                "provider": m.provider,
-                "status": m.status,
-                "size": m.size,
-                "project": m.project.and_then(|p| hub.db().project(p).ok().flatten()).map(|p| p.name),
-            }))
-            .collect::<Vec<_>>())),
+        "agents.update" => update_agents(hub, &input).await,
+        "agents.set_skill" => set_skill(hub, &input).await,
+        "agents.remove_skill" => remove_skill(hub, &input).await,
+        "machines.list" => list_machines(hub).await,
         "machines.destroy" => {
-            let m = find_machine(hub, &text(&input, "machine")?)?;
+            let m = find_machine(hub, &text(&input, "machine")?).await?;
             crate::lifecycle::delete_machine(hub, m.id).await?;
             Ok(json!({ "destroyed": m.name }))
         }
-        "credentials.list" => Ok(json!(hub.credential_names()?)),
+        "credentials.list" => Ok(json!(hub.credential_names().await?)),
         "credentials.set" => {
-            hub.set_credential(&text(&input, "name")?, &text(&input, "value")?)?;
+            hub.set_credential(&text(&input, "name")?, &text(&input, "value")?)
+                .await?;
             Ok(json!({ "saved": input["name"] }))
         }
         "credentials.remove" => {
-            hub.delete_credential(&text(&input, "name")?)?;
+            hub.delete_credential(&text(&input, "name")?).await?;
             Ok(json!({ "removed": input["name"] }))
         }
         _ => bail!("unknown tool {action}"),
     }
 }
 
-fn env_of(hub: &HubRef, p: &Project) -> Value {
-    let saved = hub.env_secrets().unwrap_or_default();
+async fn create_project(hub: &HubRef, input: &Value) -> Result<Value> {
+    let provider = match input["provider"].as_str() {
+        Some(p) => p.to_string(),
+        None => hub.default_provider().await,
+    };
+    let p = hub
+        .create_project(crate::hub::NewProject {
+            name: text(input, "name")?,
+            provider: Some(provider),
+            ..Default::default()
+        })
+        .await?;
+    let v = update_project(hub, p, input).await?;
+    Ok(v)
+}
+
+async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
+    let p = find_project(hub, &text(input, "project")?).await?;
+    let log = if input["run"].as_bool().unwrap_or(false) {
+        Some(hub.rerun_setup(p.id).await?)
+    } else {
+        hub.project_setup_log(p.id).await
+    };
+    Ok(match log {
+        Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),
+        None => json!({ "log": null, "note": "its setup hasn't run yet" }),
+    })
+}
+
+async fn list_machines(hub: &HubRef) -> Result<Value> {
+    let projects = hub.projects().await?;
+    Ok(json!(hub
+            .db()
+            .machines()
+            .await?
+            .into_iter()
+            .map(|m| json!({
+                "name": m.name,
+                "provider": m.provider,
+                "status": m.status,
+                "size": m.size,
+                "project": m.project.and_then(|p| projects.iter().find(|x| x.id == p)).map(|p| p.name.clone()),
+            }))
+            .collect::<Vec<_>>()))
+}
+
+async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
+    let projects = hub.db().projects().await?;
+    let machines = hub.db().machines().await?;
+    let want_project = match input["project"].as_str() {
+        Some(n) => Some(find_project(hub, n).await?.id),
+        None => None,
+    };
+    let want_status = input["status"].as_str();
+    let shown: Vec<Thread> = hub
+        .db()
+        .threads()
+        .await?
+        .into_iter()
+        .filter(|t| t.hidden_at.is_none())
+        .filter(|t| want_project.is_none_or(|p| t.project == p))
+        .filter(|t| want_status.is_none_or(|s| t.status.as_str() == s))
+        .take(200)
+        .collect();
+    let mut list: Vec<Value> = Vec::with_capacity(shown.len());
+    for t in shown {
+        let following = hub.follower(t.id).await == Some(caller.id);
+        list.push(json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "agent": t.agent,
+                    "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()),
+                    "machine": t.machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()),
+                    "status": t.status,
+                    "model": t.settings.model,
+                    "effort": t.settings.effort,
+                    "permission_mode": t.settings.permission_mode,
+                    "this_thread": t.id == caller.id,
+                    "following": following,
+                }));
+    }
+    Ok(json!(list))
+}
+
+async fn start_thread(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
+    let target_agent = agent_named(input["agent"].as_str(), caller.agent)?;
+    let p = find_project(hub, &text(input, "project")?).await?;
+    let machine = match input["on"].as_str() {
+        Some(n) => Some(find_machine(hub, n).await?.id),
+        None => None,
+    };
+    let base = crate::tools::child_settings(caller, target_agent);
+    let settings = AgentSettings {
+        model: input["model"].as_str().map(String::from).or(base.model),
+        effort: input["effort"].as_str().map(String::from).or(base.effort),
+        ..base
+    };
+    let follow = input["follow"].as_bool().unwrap_or(true);
+    let fresh = input["fresh"].as_bool().unwrap_or(false);
+    let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
+    let t = hub
+        .create_thread_full(
+            p.id,
+            target_agent,
+            if fresh { None } else { machine },
+            crate::hub::Cwd::Project,
+            settings,
+            vec![InputPart::Text {
+                text: text(input, "prompt")?,
+            }],
+            fresh,
+            max_hours,
+        )
+        .await?;
+    hub.mark_started_by(t.id, caller.id).await;
+    if follow {
+        hub.set_follower(t.id, Some(caller.id)).await;
+    }
+    Ok(json!({
+        "thread": t.id,
+        "title": t.title,
+        "agent": target_agent,
+        "following": follow,
+        "fresh": fresh,
+    }))
+}
+
+async fn move_thread(hub: &HubRef, input: &Value) -> Result<Value> {
+    let t = find_thread(hub, &text(input, "thread")?).await?;
+    let machine = match input["to"].as_str() {
+        Some(n) => Some(find_machine(hub, n).await?.id),
+        None => None,
+    };
+    let moved = hub.move_thread(t.id, machine).await?;
+    let name = match moved.machine {
+        Some(m) => hub.db().machine(m).await.ok().flatten().map(|m| m.name),
+        None => None,
+    };
+    Ok(
+        json!({ "moved": moved.title, "to": name.unwrap_or_else(|| "the project's machine, made at its next message".into()) }),
+    )
+}
+
+async fn list_projects(hub: &HubRef) -> Result<Value> {
+    let machines = hub.db().machines().await?;
+    let mut list = Vec::new();
+    for p in hub.projects().await? {
+        let env = env_of(hub, &p).await;
+        list.push(json!({
+                "name": p.name,
+                "runs_on": if !hub.providers().get(&p.provider).is_some_and(|x| x.creates_machines()) {
+                    p.default_machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()).unwrap_or_else(|| p.provider.clone())
+                } else {
+                    p.provider.clone()
+                },
+                "kind": p.kind,
+                "size": p.size,
+                "folder": p.path,
+                "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
+                "rules": p.rules,
+                "tools": p.tools,
+                "packages": p.packages,
+                "script": p.script,
+                "env": env,
+                "allow_main": p.allow_main,
+                "manager": p.trusted,
+            }));
+    }
+    Ok(json!(list))
+}
+
+async fn update_agents(hub: &HubRef, input: &Value) -> Result<Value> {
+    let now = hub.settings().agents;
+    let mut changes = vec![];
+    if let Some(r) = input["rules"].as_str() {
+        changes.push(SettingChange::AgentRules(r.into()));
+    }
+    if input["git_name"].is_string() || input["git_email"].is_string() {
+        changes.push(SettingChange::GitIdentity {
+            name: input["git_name"].as_str().unwrap_or(&now.git_name).into(),
+            email: input["git_email"].as_str().unwrap_or(&now.git_email).into(),
+        });
+    }
+    for (key, change) in [
+        (
+            "memory",
+            SettingChange::AgentMemory as fn(bool) -> SettingChange,
+        ),
+        ("attribution", SettingChange::AiAttribution),
+        ("telemetry", SettingChange::AgentTelemetry),
+    ] {
+        if let Some(on) = input[key].as_bool() {
+            changes.push(change(on));
+        }
+    }
+    for c in changes {
+        hub.change_setting(c).await?;
+    }
+    Ok(shared_agents(hub))
+}
+
+async fn set_skill(hub: &HubRef, input: &Value) -> Result<Value> {
+    use base64::Engine;
+    let files = input["files"]
+        .as_array()
+        .ok_or_else(|| anyhow!("files is required"))?
+        .iter()
+        .map(|f| {
+            Ok(corra_proto::app::SkillFile {
+                path: text(f, "path")?,
+                data: base64::engine::general_purpose::STANDARD.encode(text(f, "text")?),
+                executable: f["executable"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let name = text(input, "name")?;
+    hub.set_skill(&name, files).await?;
+    Ok(json!({ "saved": name.trim() }))
+}
+
+async fn remove_skill(hub: &HubRef, input: &Value) -> Result<Value> {
+    let name = text(input, "name")?;
+    if !hub
+        .settings()
+        .agents
+        .skills
+        .iter()
+        .any(|s| s.name == name.trim())
+    {
+        bail!("no skill is named {name}");
+    }
+    hub.delete_skill(&name).await?;
+    Ok(json!({ "removed": name.trim() }))
+}
+
+async fn env_of(hub: &HubRef, p: &Project) -> Value {
+    let saved = hub.env_secrets().await.unwrap_or_default();
     json!(
         p.env
             .iter()
@@ -841,7 +891,7 @@ fn env_of(hub: &HubRef, p: &Project) -> Value {
     )
 }
 
-fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
+async fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
     let opt = |k: &str| input[k].as_str().map(String::from);
     let list = |k: &str| {
         input[k].as_array().map(|a| {
@@ -850,23 +900,26 @@ fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
                 .collect::<Vec<_>>()
         })
     };
-    let p = hub.change_project(
-        p.id,
-        crate::hub::ProjectChange {
-            repos: repos_from(&input["repos"]),
-            provider: opt("provider"),
-            kind: opt("kind"),
-            size: opt("size"),
-            rules: opt("rules"),
-            tools: list("tools"),
-            packages: list("packages"),
-            script: opt("script"),
-            env: list("env"),
-            env_by_name: true,
-            allow_main: input["allow_main"].as_bool(),
-            ..Default::default()
-        },
-    )?;
+    let p = hub
+        .change_project(
+            p.id,
+            crate::hub::ProjectChange {
+                repos: repos_from(&input["repos"]),
+                provider: opt("provider"),
+                kind: opt("kind"),
+                size: opt("size"),
+                rules: opt("rules"),
+                tools: list("tools"),
+                packages: list("packages"),
+                script: opt("script"),
+                env: list("env"),
+                env_by_name: true,
+                allow_main: input["allow_main"].as_bool(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let env = env_of(hub, &p).await;
     Ok(json!({
         "name": p.name,
         "provider": p.provider,
@@ -877,7 +930,7 @@ fn update_project(hub: &HubRef, p: Project, input: &Value) -> Result<Value> {
         "tools": p.tools,
         "packages": p.packages,
         "script": p.script,
-        "env": env_of(hub, &p),
+        "env": env,
         "allow_main": p.allow_main,
     }))
 }

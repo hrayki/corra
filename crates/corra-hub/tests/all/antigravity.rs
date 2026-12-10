@@ -2,24 +2,26 @@ use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::*;
 use serde_json::json;
 
-fn hub(dir: &std::path::Path) -> HubRef {
+async fn hub(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
 }
 
-fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
+async fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
     let p = hub
         .create_project(NewProject {
             name: format!("p-{}", agent.as_str()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -42,16 +44,16 @@ fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     t
 }
 
 #[tokio::test]
 async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path());
-    let claude = thread(&hub, AgentKind::Claude);
-    let agy = thread(&hub, AgentKind::Antigravity);
+    let hub = hub(dir.path()).await;
+    let claude = thread(&hub, AgentKind::Claude).await;
+    let agy = thread(&hub, AgentKind::Antigravity).await;
 
     corra_hub::manage::run(
         &hub,
@@ -70,7 +72,7 @@ async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key
     .await
     .unwrap();
     assert_eq!(followed["following"], claude.title.as_str());
-    assert_eq!(hub.follower(claude.id), Some(agy.id));
+    assert_eq!(hub.follower(claude.id).await, Some(agy.id));
 
     let started = corra_hub::manage::run(
         &hub,
@@ -87,15 +89,15 @@ async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key
 #[tokio::test]
 async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_model() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path());
-    let mut agy = thread(&hub, AgentKind::Antigravity);
+    let hub = hub(dir.path()).await;
+    let mut agy = thread(&hub, AgentKind::Antigravity).await;
     agy.settings = AgentSettings {
         model: Some("gemini-4-neon".into()),
         effort: Some("high".into()),
         permission_mode: Some("bypassPermissions".into()),
     };
-    hub.db().update_thread(&agy).unwrap();
-    let claude = thread(&hub, AgentKind::Claude);
+    hub.db().update_thread(&agy).await.unwrap();
+    let claude = thread(&hub, AgentKind::Claude).await;
 
     let res = corra_hub::manage::run(
         &hub,
@@ -108,7 +110,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     assert_eq!(res["agent"], "claude");
     assert_eq!(res["following"], true);
     let spawned_id: ThreadId = res["thread"].as_str().unwrap().parse().unwrap();
-    let spawned = hub.db().thread(spawned_id).unwrap().unwrap();
+    let spawned = hub.db().thread(spawned_id).await.unwrap().unwrap();
     assert_eq!(spawned.agent, AgentKind::Claude);
     assert_eq!(spawned.started_by, Some(agy.id));
     assert_eq!(spawned.settings.model.as_deref(), Some("opus"));
@@ -117,7 +119,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         spawned.settings.permission_mode.as_deref(),
         Some("bypassPermissions")
     );
-    assert_eq!(hub.follower(spawned_id), Some(agy.id));
+    assert_eq!(hub.follower(spawned_id).await, Some(agy.id));
 
     let res2 = corra_hub::manage::run(
         &hub,
@@ -128,7 +130,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     .await
     .unwrap();
     let spawned2_id: ThreadId = res2["thread"].as_str().unwrap().parse().unwrap();
-    let spawned2 = hub.db().thread(spawned2_id).unwrap().unwrap();
+    let spawned2 = hub.db().thread(spawned2_id).await.unwrap().unwrap();
     assert_eq!(spawned2.settings.model, None);
 
     let ok = corra_hub::manage::run(
@@ -146,19 +148,20 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
 #[tokio::test]
 async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path());
+    let hub = hub(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "defaults".into(),
             ..Default::default()
         })
+        .await
         .unwrap();
     p.settings = AgentSettings {
         model: Some("opus".into()),
         effort: Some("high".into()),
         permission_mode: None,
     };
-    hub.db().update_project(&p).unwrap();
+    hub.db().update_project(&p).await.unwrap();
     let say = || vec![InputPart::Text { text: "hi".into() }];
     let claude = hub
         .create_thread(
@@ -189,18 +192,20 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
 #[tokio::test]
 async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path());
+    let hub = hub(dir.path()).await;
     let p = hub
         .create_project(NewProject {
             name: "picks".into(),
             ..Default::default()
         })
+        .await
         .unwrap();
     let q = hub
         .create_project(NewProject {
             name: "elsewhere".into(),
             ..Default::default()
         })
+        .await
         .unwrap();
     let say = || vec![InputPart::Text { text: "hi".into() }];
     let first = hub
@@ -217,7 +222,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
         first.settings.model, None,
         "with no pick a thread starts on the agent's default"
     );
-    assert!(hub.picks().is_empty());
+    assert!(hub.picks().await.is_empty());
 
     hub.set_pick(
         AgentKind::Claude,
@@ -227,6 +232,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
             permission_mode: None,
         },
     )
+    .await
     .unwrap();
     hub.set_pick(
         AgentKind::Claude,
@@ -236,6 +242,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
             permission_mode: Some("bypassPermissions".into()),
         },
     )
+    .await
     .unwrap();
     let next = hub
         .create_thread(
@@ -270,7 +277,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
     );
 
     assert_eq!(
-        hub.picks(),
+        hub.picks().await,
         [AgentPick {
             agent: AgentKind::Claude,
             settings: AgentSettings {

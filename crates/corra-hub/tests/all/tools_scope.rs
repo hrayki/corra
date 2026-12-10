@@ -5,14 +5,14 @@ use corra_hub::secrets::Secrets;
 use corra_proto::*;
 use serde_json::json;
 
-fn test_hub() -> (tempfile::TempDir, HubRef) {
+async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(
         &dir.path().join("corra.db"),
         corra_hub::db::Checkpoints::Sqlite,
     )
     .unwrap();
-    let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
+    let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();
     let hub = Hub::new(
         db,
         Providers::new("http://127.0.0.1".into()),
@@ -22,7 +22,7 @@ fn test_hub() -> (tempfile::TempDir, HubRef) {
     (dir, hub)
 }
 
-fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str) -> Thread {
+async fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str) -> Thread {
     let now = now_ms();
     let t = Thread {
         id: new_id(),
@@ -45,13 +45,13 @@ fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &str)
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     t
 }
 
 #[tokio::test]
 async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_or_manager() {
-    let (_dir, hub) = test_hub();
+    let (_dir, hub) = test_hub().await;
     let alpha = hub
         .create_project(NewProject {
             name: "alpha".into(),
@@ -59,6 +59,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             trusted: false,
             ..Default::default()
         })
+        .await
         .unwrap();
     let beta = hub
         .create_project(NewProject {
@@ -67,6 +68,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             trusted: false,
             ..Default::default()
         })
+        .await
         .unwrap();
     let m_alpha = hub
         .db()
@@ -80,6 +82,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             token_hash: "h1".into(),
             provider_ref: None,
         })
+        .await
         .unwrap();
     let m_beta = hub
         .db()
@@ -93,9 +96,10 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             token_hash: "h2".into(),
             provider_ref: None,
         })
+        .await
         .unwrap();
 
-    let defs = corra_hub::tools::defs_for(&hub, &alpha);
+    let defs = corra_hub::tools::defs_for(&hub, &alpha).await;
     let actions: Vec<&str> = defs.iter().map(|d| d.action.as_str()).collect();
     for expected in [
         "threads.list",
@@ -117,9 +121,9 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
         assert!(!actions.contains(&forbidden), "unexpected {forbidden}");
     }
 
-    let caller = add_thread(&hub, alpha.id, m_alpha.id, "alpha caller");
-    let peer = add_thread(&hub, alpha.id, m_alpha.id, "alpha peer");
-    let foreign = add_thread(&hub, beta.id, m_beta.id, "beta secret");
+    let caller = add_thread(&hub, alpha.id, m_alpha.id, "alpha caller").await;
+    let peer = add_thread(&hub, alpha.id, m_alpha.id, "alpha peer").await;
+    let foreign = add_thread(&hub, beta.id, m_beta.id, "beta secret").await;
 
     hub.append(
         peer.id,
@@ -134,6 +138,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             cause: None,
         },
     )
+    .await
     .unwrap();
     hub.append(
         foreign.id,
@@ -148,6 +153,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             cause: None,
         },
     )
+    .await
     .unwrap();
 
     let list = corra_hub::tools::call(&hub, m_alpha.id, caller.id, "t1", "threads.list", json!({}))
@@ -186,7 +192,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
     .await
     .unwrap();
     assert_eq!(followed["following"], "alpha peer");
-    assert_eq!(hub.follower(peer.id), Some(caller.id));
+    assert_eq!(hub.follower(peer.id).await, Some(caller.id));
 
     for (action, payload) in [
         ("threads.read", json!({ "thread": foreign.id.to_string() })),
@@ -257,7 +263,7 @@ fn runner_update_pending_reflects_connected_build_mismatch() {
 
 #[tokio::test]
 async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_threads() {
-    let (_dir, hub) = test_hub();
+    let (_dir, hub) = test_hub().await;
     let laptop = hub
         .db()
         .insert_machine(NewMachine {
@@ -270,29 +276,32 @@ async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_th
             token_hash: "laptop-hash".into(),
             provider_ref: None,
         })
+        .await
         .unwrap();
-    let on_laptop = |name: &str, trusted: bool| {
+    let on_laptop = async |name: &str, trusted: bool| {
         hub.create_project(NewProject {
             name: name.into(),
             machine: Some(laptop.id),
             trusted,
             ..Default::default()
         })
+        .await
         .unwrap()
     };
-    let manager = on_laptop("manager", true);
-    let app = on_laptop("app", false);
-    let lead = add_thread(&hub, manager.id, laptop.id, "lead");
-    let worker = add_thread(&hub, app.id, laptop.id, "worker");
+    let manager = on_laptop("manager", true).await;
+    let app = on_laptop("app", false).await;
+    let lead = add_thread(&hub, manager.id, laptop.id, "lead").await;
+    let worker = add_thread(&hub, app.id, laptop.id, "worker").await;
 
-    let has = |p: &Project| {
+    let has = async |p: &Project| {
         corra_hub::tools::defs_for(&hub, p)
+            .await
             .iter()
             .any(|d| d.action == "projects.list")
     };
-    assert!(has(&manager));
+    assert!(has(&manager).await);
     assert!(
-        !has(&app),
+        !has(&app).await,
         "a thread of another project on the same computer got manager tools"
     );
     let call = |thread: ThreadId| {

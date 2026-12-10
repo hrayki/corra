@@ -26,7 +26,7 @@ pub struct NewSkillFile {
 
 #[derive(Clone)]
 pub struct Db {
-    conn: Arc<Mutex<Connection>>,
+    pool: Arc<Pool>,
     settings: Arc<RwLock<HubSettings>>,
 }
 
@@ -195,114 +195,198 @@ pub enum Checkpoints {
     Litestream,
 }
 
+const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const IDLE_READERS: usize = 4;
+
+struct Pool {
+    path: std::path::PathBuf,
+    checkpoints: Checkpoints,
+    writer: Mutex<Connection>,
+    readers: Mutex<Vec<Connection>>,
+}
+
+fn connect(path: &Path, checkpoints: Checkpoints) -> Result<Connection> {
+    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    conn.busy_timeout(WAIT)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    if checkpoints == Checkpoints::Litestream {
+        conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+    }
+    Ok(conn)
+}
+
+impl Pool {
+    fn new(path: &Path, checkpoints: Checkpoints, writer: Connection) -> Self {
+        Pool {
+            path: path.to_path_buf(),
+            checkpoints,
+            writer: Mutex::new(writer),
+            readers: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn read<T, E: Into<anyhow::Error>>(
+        &self,
+        f: impl FnOnce(&Connection) -> std::result::Result<T, E>,
+    ) -> Result<T> {
+        let idle = self.readers.lock().unwrap().pop();
+        let conn = match idle {
+            Some(c) => c,
+            None => {
+                let c = connect(&self.path, self.checkpoints)?;
+                c.pragma_update(None, "query_only", true)?;
+                c
+            }
+        };
+        let out = f(&conn).map_err(Into::into);
+        let mut idle = self.readers.lock().unwrap();
+        if idle.len() < IDLE_READERS {
+            idle.push(conn);
+        }
+        out
+    }
+
+    fn write<T, E: Into<anyhow::Error>>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Transaction) -> std::result::Result<T, E>,
+        committed: impl FnOnce(&T),
+    ) -> Result<T> {
+        let mut conn = self.writer.lock().unwrap();
+        let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&mut tx).map_err(Into::into)?;
+        tx.commit()?;
+        committed(&out);
+        Ok(out)
+    }
+}
+
 impl Db {
     pub fn open(path: &Path, checkpoints: Checkpoints) -> Result<Self> {
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut conn = connect(path, checkpoints)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        if checkpoints == Checkpoints::Litestream {
-            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
-        }
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         crate::schema::migrate(&mut conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let settings = read_settings(&conn)?;
         Ok(Db {
-            conn: Arc::new(Mutex::new(conn)),
+            pool: Arc::new(Pool::new(path, checkpoints, conn)),
             settings: Arc::new(RwLock::new(settings)),
         })
     }
 
-    pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        let conn = self.conn.lock().unwrap();
-        Ok(f(&conn)?)
+    pub(crate) async fn read<T, E>(
+        &self,
+        f: impl FnOnce(&Connection) -> std::result::Result<T, E> + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error>,
+    {
+        let pool = self.pool.clone();
+        tokio::task::spawn_blocking(move || pool.read(f)).await?
     }
 
-    pub(crate) fn write<T>(
+    pub(crate) async fn write<T, E>(
         &self,
-        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
-    ) -> Result<T> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let out = f(&tx)?;
-        tx.commit()?;
-        Ok(out)
+        f: impl FnOnce(&mut rusqlite::Transaction) -> std::result::Result<T, E> + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error>,
+    {
+        self.write_then(f, |_| {}).await
+    }
+
+    async fn write_then<T, E>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Transaction) -> std::result::Result<T, E> + Send + 'static,
+        committed: impl FnOnce(&T) + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error>,
+    {
+        let pool = self.pool.clone();
+        tokio::task::spawn_blocking(move || pool.write(f, committed)).await?
     }
 
     pub fn settings(&self) -> HubSettings {
         self.settings.read().unwrap().clone()
     }
 
-    pub fn change_setting(&self, change: SettingChange) -> Result<HubSettings> {
-        let conn = self.conn.lock().unwrap();
+    pub async fn change_setting(&self, change: SettingChange) -> Result<HubSettings> {
+        let settings = self.settings.clone();
+        let cache = self.settings.clone();
+        self.write_then(move |tx| {
+            let mut next = settings.read().unwrap().clone();
+            next.change(change).map_err(anyhow::Error::msg)?;
+            tx.execute(
+                "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15 WHERE id = 1",
+                params![
+                    next.retention_days,
+                    next.auto_settle_days,
+                    next.auto_resume,
+                    next.compact_idle,
+                    next.compact_over as i64,
+                    crate::schema::compact_window_column(next.auto_compact_window),
+                    next.notify.needs,
+                    next.notify.done,
+                    next.notify.failed,
+                    next.agents.rules,
+                    next.agents.git_name,
+                    next.agents.git_email,
+                    next.agents.memory,
+                    next.agents.attribution,
+                    next.agents.telemetry
+                ],
+            )?;
+            anyhow::Ok(next)
+        }, move |next| *cache.write().unwrap() = next.clone())
+        .await
+    }
+
+    pub async fn set_skill(
+        &self,
+        name: &str,
+        files: Vec<NewSkillFile>,
+        limit: u64,
+    ) -> Result<HubSettings> {
+        let name = name.to_string();
+        let settings = self.settings.clone();
+        let skills = self.write_then(move |tx| {
+            tx.execute("DELETE FROM skill_files WHERE skill = ?1", [&name])?;
+            for f in &files {
+                tx.execute(
+                    "INSERT INTO skill_files (skill, path, executable, sha256, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![name, f.path, f.executable, sha256_hex(&f.data), f.data],
+                )?;
+            }
+            let total: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(length(data)), 0) FROM skill_files",
+                [],
+                |r| r.get(0),
+            )?;
+            if total as u64 > limit {
+                anyhow::bail!(
+                    "the shared skills hold at most {} MB together, and this one would make {:.1} MB",
+                    limit >> 20,
+                    total as f64 / f64::from(1 << 20)
+                );
+            }
+            Ok(skill_list(tx)?)
+        }, move |skills| settings.write().unwrap().agents.skills = skills.clone())
+        .await?;
         let mut next = self.settings();
-        next.change(change).map_err(anyhow::Error::msg)?;
-        conn.execute(
-            "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15 WHERE id = 1",
-            params![
-                next.retention_days,
-                next.auto_settle_days,
-                next.auto_resume,
-                next.compact_idle,
-                next.compact_over as i64,
-                crate::schema::compact_window_column(next.auto_compact_window),
-                next.notify.needs,
-                next.notify.done,
-                next.notify.failed,
-                next.agents.rules,
-                next.agents.git_name,
-                next.agents.git_email,
-                next.agents.memory,
-                next.agents.attribution,
-                next.agents.telemetry
-            ],
-        )?;
-        *self.settings.write().unwrap() = next.clone();
+        next.agents.skills = skills;
         Ok(next)
     }
 
-    pub fn set_skill(&self, name: &str, files: &[NewSkillFile], limit: u64) -> Result<HubSettings> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM skill_files WHERE skill = ?1", [name])?;
-        for f in files {
-            tx.execute(
-                "INSERT INTO skill_files (skill, path, executable, sha256, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    name,
-                    f.path,
-                    f.executable,
-                    sha256_hex(&f.data),
-                    f.data
-                ],
-            )?;
-        }
-        let total: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(length(data)), 0) FROM skill_files",
-            [],
-            |r| r.get(0),
-        )?;
-        if total as u64 > limit {
-            anyhow::bail!(
-                "the shared skills hold at most {} MB together, and this one would make {:.1} MB",
-                limit >> 20,
-                total as f64 / f64::from(1 << 20)
-            );
-        }
-        let skills = skill_list(&tx)?;
-        tx.commit()?;
-        let mut settings = self.settings.write().unwrap();
-        settings.agents.skills = skills;
-        Ok(settings.clone())
+    pub async fn delete_skill(&self, name: &str) -> Result<HubSettings> {
+        self.set_skill(name, Vec::new(), u64::MAX).await
     }
 
-    pub fn delete_skill(&self, name: &str) -> Result<HubSettings> {
-        self.set_skill(name, &[], u64::MAX)
-    }
-
-    pub fn skill_files(&self) -> Result<Vec<StoredSkillFile>> {
-        self.with(|c| {
+    pub async fn skill_files(&self) -> Result<Vec<StoredSkillFile>> {
+        self.read(move |c| {
             c.prepare("SELECT skill, path, executable, sha256, length(data) FROM skill_files ORDER BY skill, path")?
                 .query_map([], |r| {
                     Ok(StoredSkillFile {
@@ -314,11 +398,12 @@ impl Db {
                     })
                 })?
                 .collect()
-        })
+        }).await
     }
 
-    pub fn skill_file_data(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
-        self.with(|c| {
+    pub async fn skill_file_data(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        let sha256 = sha256.to_string();
+        self.read(move |c| {
             c.query_row(
                 "SELECT data FROM skill_files WHERE sha256 = ?1 LIMIT 1",
                 [sha256],
@@ -326,20 +411,22 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn size_bytes(&self) -> Result<i64> {
-        self.with(|c| {
+    pub async fn size_bytes(&self) -> Result<i64> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
                 [],
                 |r| r.get(0),
             )
         })
+        .await
     }
 
-    pub fn file_sizes(&self, thread: ThreadId) -> Result<Vec<(String, u64)>> {
-        self.with(|c| {
+    pub async fn file_sizes(&self, thread: ThreadId) -> Result<Vec<(String, u64)>> {
+        self.read(move |c| {
             let mut st = c.prepare(
                 "SELECT path, SUM(length(data)) FROM thread_files WHERE thread = ?1 GROUP BY path ORDER BY path",
             )?;
@@ -347,11 +434,12 @@ impl Db {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
             })?
             .collect()
-        })
+        }).await
     }
 
-    pub fn file_read(&self, thread: ThreadId, path: &str) -> Result<Option<Vec<u8>>> {
-        self.with(|c| {
+    pub async fn file_read(&self, thread: ThreadId, path: &str) -> Result<Option<Vec<u8>>> {
+        let path = path.to_string();
+        self.read(move |c| -> rusqlite::Result<_> {
             let mut st = c.prepare(
                 "SELECT data FROM thread_files WHERE thread = ?1 AND path = ?2 ORDER BY part",
             )?;
@@ -360,80 +448,87 @@ impl Db {
                 .collect::<rusqlite::Result<_>>()?;
             Ok((!parts.is_empty()).then(|| parts.concat()))
         })
+        .await
     }
 
-    pub fn file_replace(&self, thread: ThreadId, path: &str, data: &[u8]) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "DELETE FROM thread_files WHERE thread = ?1 AND path = ?2",
-            params![thread.to_string(), path],
-        )?;
-        tx.execute(
-            "INSERT INTO thread_files(thread, path, part, data) VALUES (?1, ?2, 0, ?3)",
-            params![thread.to_string(), path, data],
-        )?;
-        tx.commit()?;
-        Ok(())
+    pub async fn file_replace(&self, thread: ThreadId, path: &str, data: Vec<u8>) -> Result<()> {
+        let path = path.to_string();
+        self.write(move |tx| {
+            tx.execute(
+                "DELETE FROM thread_files WHERE thread = ?1 AND path = ?2",
+                params![thread.to_string(), path],
+            )?;
+            tx.execute(
+                "INSERT INTO thread_files(thread, path, part, data) VALUES (?1, ?2, 0, ?3)",
+                params![thread.to_string(), path, data],
+            )
+            .map(|_| ())
+        })
+        .await
     }
 
-    pub fn file_append(
+    pub async fn file_append(
         &self,
         thread: ThreadId,
         path: &str,
         offset: u64,
-        data: &[u8],
+        data: Vec<u8>,
     ) -> Result<std::result::Result<u64, u64>> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (size, last): (i64, i64) = tx.query_row(
-            "SELECT COALESCE(SUM(length(data)), 0), COALESCE(MAX(part), -1) FROM thread_files WHERE thread = ?1 AND path = ?2",
-            params![thread.to_string(), path],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if size as u64 != offset {
-            return Ok(Err(size as u64));
-        }
-        tx.execute(
-            "INSERT INTO thread_files(thread, path, part, data) VALUES (?1, ?2, ?3, ?4)",
-            params![thread.to_string(), path, last + 1, data],
-        )?;
-        tx.commit()?;
-        Ok(Ok(offset + data.len() as u64))
+        let path = path.to_string();
+        self.write(move |tx| -> rusqlite::Result<_> {
+            let (size, last): (i64, i64) = tx.query_row(
+                "SELECT COALESCE(SUM(length(data)), 0), COALESCE(MAX(part), -1) FROM thread_files WHERE thread = ?1 AND path = ?2",
+                params![thread.to_string(), path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if size as u64 != offset {
+                return Ok(Err(size as u64));
+            }
+            tx.execute(
+                "INSERT INTO thread_files(thread, path, part, data) VALUES (?1, ?2, ?3, ?4)",
+                params![thread.to_string(), path, last + 1, data],
+            )?;
+            rusqlite::Result::Ok(Ok(offset + data.len() as u64))
+        })
+        .await
     }
 
-    pub fn first_send(&self, id: &str, now: i64) -> Result<bool> {
-        self.with(|c| {
+    pub async fn first_send(&self, id: &str, now: i64) -> Result<bool> {
+        let id = id.to_string();
+        self.write(move |c| -> rusqlite::Result<_> {
             let added = c.execute(
                 "INSERT OR IGNORE INTO client_sends (id, at) VALUES (?1, ?2)",
                 params![id, now],
             )?;
             Ok(added == 1)
         })
+        .await
     }
 
-    pub fn forget_stale_records(&self, now: i64) -> Result<()> {
+    pub async fn forget_stale_records(&self, now: i64) -> Result<()> {
         const DAY: i64 = 86_400_000;
-        self.with(|c| {
+        self.write(move |c| -> rusqlite::Result<_> {
             c.execute("DELETE FROM client_sends WHERE at < ?1", [now - DAY])?;
             c.execute("DELETE FROM push_grants WHERE at < ?1", [now - DAY])?;
             c.execute("DELETE FROM default_branches WHERE at < ?1", [now - DAY])?;
             c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
             Ok(())
         })
+        .await
     }
 
-    pub fn projects(&self) -> Result<Vec<Project>> {
-        self.with(|c| {
+    pub async fn projects(&self) -> Result<Vec<Project>> {
+        self.read(move |c| {
             let mut st = c.prepare(&format!(
                 "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name"
             ))?;
             st.query_map([], row_project)?.collect()
         })
+        .await
     }
 
-    pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
-        self.with(|c| {
+    pub async fn project(&self, id: ProjectId) -> Result<Option<Project>> {
+        self.read(move |c| {
             c.query_row(
                 &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
                 [id.to_string()],
@@ -441,10 +536,12 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn insert_project(&self, p: &Project) -> Result<()> {
-        self.with(|c| {
+    pub async fn insert_project(&self, p: &Project) -> Result<()> {
+        let p = p.clone();
+        self.write(move |c| {
             c.execute(
                 &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"),
                 params![
@@ -469,11 +566,12 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn update_project(&self, p: &Project) -> Result<()> {
-        self.with(|c| {
+    pub async fn update_project(&self, p: &Project) -> Result<()> {
+        let p = p.clone();
+        self.write(move |c| {
             c.execute(
                 "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16 WHERE id = ?1",
                 params![
@@ -496,11 +594,12 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
-        self.with(|c| {
+    pub async fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
+        let name = name.to_string();
+        self.read(move |c| {
             c.query_row(
                 &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE name = ?1"),
                 [name],
@@ -508,10 +607,11 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn project_of_computer(&self, machine: MachineId) -> Result<Option<Project>> {
-        self.with(|c| {
+    pub async fn project_of_computer(&self, machine: MachineId) -> Result<Option<Project>> {
+        self.read(move |c| {
             c.query_row(
                 &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE computer = ?1"),
                 [machine.to_string()],
@@ -519,37 +619,39 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn delete_project(&self, id: ProjectId) -> Result<()> {
-        self.with(|c| {
+    pub async fn delete_project(&self, id: ProjectId) -> Result<()> {
+        self.write(move |c| {
             c.execute("DELETE FROM projects WHERE id = ?1", [id.to_string()])
                 .map(|_| ())
         })
+        .await
     }
 
-    pub fn machines(&self) -> Result<Vec<Machine>> {
-        self.with(|c| {
+    pub async fn machines(&self) -> Result<Vec<Machine>> {
+        self.read(move |c| {
             let mut st = c.prepare(
                 "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
             )?;
             st.query_map([], row_machine)?.collect()
-        })
+        }).await
     }
 
-    pub fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
-        self.with(|c| {
+    pub async fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_claude, apply_setup FROM machines WHERE id = ?1",
                 [id.to_string()],
                 row_machine,
             )
             .optional()
-        })
+        }).await
     }
 
-    pub fn machine_provider_ref(&self, id: MachineId) -> Result<Option<String>> {
-        self.with(|c| {
+    pub async fn machine_provider_ref(&self, id: MachineId) -> Result<Option<String>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT provider_ref FROM machines WHERE id = ?1",
                 [id.to_string()],
@@ -558,12 +660,13 @@ impl Db {
             .optional()
             .map(|o| o.flatten())
         })
+        .await
     }
 
-    pub fn insert_machine(&self, m: NewMachine) -> Result<Machine> {
+    pub async fn insert_machine(&self, m: NewMachine) -> Result<Machine> {
         let id = new_id();
         let now = now_ms();
-        self.with(|c| {
+        self.write(move |c| {
             c.execute(
                 "INSERT INTO machines(id, name, provider, status, project, size, token_hash, provider_ref, created_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -580,12 +683,13 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })?;
-        Ok(self.machine(id)?.expect("just inserted"))
+        }).await?;
+        Ok(self.machine(id).await?.expect("just inserted"))
     }
 
-    pub fn machine_by_token(&self, token_hash: &str) -> Result<Option<MachineAuth>> {
-        self.with(|c| {
+    pub async fn machine_by_token(&self, token_hash: &str) -> Result<Option<MachineAuth>> {
+        let token_hash = token_hash.to_string();
+        self.read(move |c| {
             c.query_row(
                 "SELECT id, status FROM machines WHERE token_hash = ?1",
                 [token_hash],
@@ -598,10 +702,11 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn machine_auth(&self, id: MachineId) -> Result<Option<(MachineStatus, String)>> {
-        self.with(|c| {
+    pub async fn machine_auth(&self, id: MachineId) -> Result<Option<(MachineStatus, String)>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT status, token_hash FROM machines WHERE id = ?1",
                 [id.to_string()],
@@ -614,9 +719,10 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn move_machine(&self, id: MachineId, to: MachineStatus) -> Result<bool> {
+    pub async fn move_machine(&self, id: MachineId, to: MachineStatus) -> Result<bool> {
         let from = machine_states_before(to)
             .iter()
             .map(|s| format!("'{}'", s.as_str()))
@@ -627,7 +733,7 @@ impl Db {
         } else {
             ""
         };
-        self.with(|c| {
+        self.write(move |c| {
             c.execute(
                 &format!(
                     "UPDATE machines SET status = ?2, last_seen = ?3{starting} WHERE id = ?1 AND status IN ({from})"
@@ -635,51 +741,60 @@ impl Db {
                 params![id.to_string(), to.as_str(), now_ms()],
             )
             .map(|n| n == 1)
-        })
+        }).await
     }
 
-    pub fn set_machine_info(&self, id: MachineId, info: &MachineInfo) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_info(&self, id: MachineId, info: &MachineInfo) -> Result<()> {
+        let info = info.clone();
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET info = ?2 WHERE id = ?1",
-                params![id.to_string(), json(info)],
+                params![id.to_string(), json(&info)],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
+        let kind = kind.to_string();
+        let size = size.to_string();
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET kind = ?2, size = ?3 WHERE id = ?1",
                 params![id.to_string(), kind, size],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn set_machine_name(&self, id: MachineId, name: &str) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_name(&self, id: MachineId, name: &str) -> Result<()> {
+        let name = name.to_string();
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET name = ?2 WHERE id = ?1",
                 params![id.to_string(), name],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn set_machine_token(&self, id: MachineId, token_hash: &str) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_token(&self, id: MachineId, token_hash: &str) -> Result<()> {
+        let token_hash = token_hash.to_string();
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET token_hash = ?2 WHERE id = ?1",
                 params![id.to_string(), token_hash],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn machine_sleep_ref(&self, id: MachineId) -> Result<Option<String>> {
-        self.with(|c| {
+    pub async fn machine_sleep_ref(&self, id: MachineId) -> Result<Option<String>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT sleep_ref FROM machines WHERE id = ?1",
                 [id.to_string()],
@@ -688,50 +803,57 @@ impl Db {
             .optional()
             .map(Option::flatten)
         })
+        .await
     }
 
-    pub fn set_machine_sleep_ref(&self, id: MachineId, r: Option<&str>) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_sleep_ref(&self, id: MachineId, r: Option<&str>) -> Result<()> {
+        let r = r.map(str::to_string);
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET sleep_ref = ?2 WHERE id = ?1",
                 params![id.to_string(), r],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn set_machine_provider_ref(&self, id: MachineId, r: &str) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_provider_ref(&self, id: MachineId, r: &str) -> Result<()> {
+        let r = r.to_string();
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET provider_ref = ?2 WHERE id = ?1",
                 params![id.to_string(), r],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn set_machine_starting(&self, id: MachineId, at: i64) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_starting(&self, id: MachineId, at: i64) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET starting_since = ?2 WHERE id = ?1",
                 params![id.to_string(), at],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn set_machine_awake(&self, id: MachineId, at: Option<i64>) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_machine_awake(&self, id: MachineId, at: Option<i64>) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET awake_since = ?2 WHERE id = ?1",
                 params![id.to_string(), at],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn machine_since(&self, id: MachineId) -> Result<MachineSince> {
-        self.with(|c| {
+    pub async fn machine_since(&self, id: MachineId) -> Result<MachineSince> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT starting_since, awake_since FROM machines WHERE id = ?1",
                 [id.to_string()],
@@ -745,51 +867,55 @@ impl Db {
             .optional()
             .map(Option::unwrap_or_default)
         })
+        .await
     }
 
-    pub fn set_machine_fresh(
+    pub async fn set_machine_fresh(
         &self,
         id: MachineId,
         thread: ThreadId,
         expires_at: i64,
     ) -> Result<()> {
-        self.with(|c| {
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET fresh_for = ?2, expires_at = ?3 WHERE id = ?1",
                 params![id.to_string(), thread.to_string(), expires_at],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn machine_fresh_for(&self, id: MachineId) -> Result<Option<(ThreadId, i64)>> {
-        self.with(|c| {
+    pub async fn machine_fresh_for(&self, id: MachineId) -> Result<Option<(ThreadId, i64)>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT fresh_for, expires_at FROM machines WHERE id = ?1 AND fresh_for IS NOT NULL",
                 [id.to_string()],
                 |r| Ok((uuid(r.get(0)?), r.get(1)?)),
             )
             .optional()
-        })
+        }).await
     }
 
-    pub fn set_machine_prefs(
+    pub async fn set_machine_prefs(
         &self,
         id: MachineId,
         use_hub_claude: bool,
         apply_setup: bool,
     ) -> Result<()> {
-        self.with(|c| {
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET use_hub_claude = ?2, apply_setup = ?3 WHERE id = ?1",
                 params![id.to_string(), use_hub_claude, apply_setup],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn retire_machine(&self, id: MachineId, token_hash: &str) -> Result<()> {
-        self.with(|c| {
+    pub async fn retire_machine(&self, id: MachineId, token_hash: &str) -> Result<()> {
+        let token_hash = token_hash.to_string();
+        self.write(move |c| {
             c.execute(
                 "UPDATE machines SET status = ?2, last_seen = ?3, token_hash = ?4, provider_ref = NULL, sleep_ref = NULL, awake_since = NULL, starting_since = NULL, fresh_for = NULL, expires_at = NULL WHERE id = ?1",
                 params![
@@ -800,18 +926,19 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn threads(&self) -> Result<Vec<Thread>> {
-        self.with(|c| {
+    pub async fn threads(&self) -> Result<Vec<Thread>> {
+        self.read(move |c| {
             let mut st = c.prepare(&format!("{THREAD_SELECT} ORDER BY updated_at DESC"))?;
             st.query_map([], row_thread)?.collect()
         })
+        .await
     }
 
-    pub fn thread(&self, id: ThreadId) -> Result<Option<Thread>> {
-        self.with(|c| {
+    pub async fn thread(&self, id: ThreadId) -> Result<Option<Thread>> {
+        self.read(move |c| {
             c.query_row(
                 &format!("{THREAD_SELECT} WHERE id = ?1"),
                 [id.to_string()],
@@ -819,24 +946,28 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn threads_on_machine(&self, machine: MachineId) -> Result<Vec<Thread>> {
-        self.with(|c| {
+    pub async fn threads_on_machine(&self, machine: MachineId) -> Result<Vec<Thread>> {
+        self.read(move |c| {
             let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE machine = ?1"))?;
             st.query_map([machine.to_string()], row_thread)?.collect()
         })
+        .await
     }
 
-    pub fn threads_in_project(&self, project: ProjectId) -> Result<Vec<Thread>> {
-        self.with(|c| {
+    pub async fn threads_in_project(&self, project: ProjectId) -> Result<Vec<Thread>> {
+        self.read(move |c| {
             let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE project = ?1"))?;
             st.query_map([project.to_string()], row_thread)?.collect()
         })
+        .await
     }
 
-    pub fn insert_thread(&self, t: &Thread) -> Result<()> {
-        self.with(|c| {
+    pub async fn insert_thread(&self, t: &Thread) -> Result<()> {
+        let t = t.clone();
+        self.write(move |c| {
             c.execute(
                 "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
@@ -856,21 +987,22 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn set_started_by(&self, thread: ThreadId, parent: ThreadId) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_started_by(&self, thread: ThreadId, parent: ThreadId) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE threads SET started_by = ?2 WHERE id = ?1",
                 params![thread.to_string(), parent.to_string()],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn follower(&self, thread: ThreadId) -> Result<Option<ThreadId>> {
-        self.with(|c| {
+    pub async fn follower(&self, thread: ThreadId) -> Result<Option<ThreadId>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT follower FROM threads WHERE id = ?1",
                 [thread.to_string()],
@@ -879,20 +1011,22 @@ impl Db {
             .optional()
             .map(|o| opt_uuid(o.flatten()))
         })
+        .await
     }
 
-    pub fn set_follower(&self, thread: ThreadId, follower: Option<ThreadId>) -> Result<()> {
-        self.with(|c| {
+    pub async fn set_follower(&self, thread: ThreadId, follower: Option<ThreadId>) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE threads SET follower = ?2 WHERE id = ?1",
                 params![thread.to_string(), follower.map(|f| f.to_string())],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn follow(&self, thread: ThreadId, follower: ThreadId) -> Result<bool> {
-        self.with(|c| {
+    pub async fn follow(&self, thread: ThreadId, follower: ThreadId) -> Result<bool> {
+        self.write(move |c| -> rusqlite::Result<_> {
             let looped: bool = c.query_row(
                 "WITH RECURSIVE up(id, n) AS (
                    SELECT ?2, 0
@@ -913,10 +1047,11 @@ impl Db {
             )?;
             Ok(true)
         })
+        .await
     }
 
-    pub fn open_swarm(&self, coordinator: ThreadId) -> Result<Option<String>> {
-        self.with(|c| {
+    pub async fn open_swarm(&self, coordinator: ThreadId) -> Result<Option<String>> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT id FROM swarms WHERE coordinator = ?1 AND finished_at IS NULL",
                 [coordinator.to_string()],
@@ -924,10 +1059,17 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn open_or_start_swarm(&self, coordinator: ThreadId, id: &str, now: i64) -> Result<String> {
-        self.with(|c| {
+    pub async fn open_or_start_swarm(
+        &self,
+        coordinator: ThreadId,
+        id: &str,
+        now: i64,
+    ) -> Result<String> {
+        let id = id.to_string();
+        self.write(move |c| {
             c.execute(
                 "INSERT OR IGNORE INTO swarms(id, coordinator, created_at) VALUES (?1, ?2, ?3)",
                 params![id, coordinator.to_string(), now],
@@ -938,20 +1080,24 @@ impl Db {
                 |r| r.get(0),
             )
         })
+        .await
     }
 
-    pub fn finish_swarm(&self, id: &str, now: i64) -> Result<()> {
-        self.with(|c| {
+    pub async fn finish_swarm(&self, id: &str, now: i64) -> Result<()> {
+        let id = id.to_string();
+        self.write(move |c| {
             c.execute(
                 "UPDATE swarms SET finished_at = ?2 WHERE id = ?1 AND finished_at IS NULL",
                 params![id, now],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn insert_worker(&self, w: &Worker, now: i64) -> Result<()> {
-        self.with(|c| {
+    pub async fn insert_worker(&self, w: &Worker, now: i64) -> Result<()> {
+        let w = w.clone();
+        self.write(move |c| {
             c.execute(
                 "INSERT INTO swarm_workers(thread, swarm, role, workspace, branch, worktree, batch, wake, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
@@ -967,11 +1113,11 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn worker(&self, thread: ThreadId) -> Result<Option<Worker>> {
-        self.with(|c| {
+    pub async fn worker(&self, thread: ThreadId) -> Result<Option<Worker>> {
+        self.read(move |c| {
             c.query_row(
                 &format!("{WORKER_SELECT} WHERE w.thread = ?1"),
                 [thread.to_string()],
@@ -979,51 +1125,59 @@ impl Db {
             )
             .optional()
         })
+        .await
     }
 
-    pub fn workers(&self, swarm: &str) -> Result<Vec<Worker>> {
-        self.with(|c| {
+    pub async fn workers(&self, swarm: &str) -> Result<Vec<Worker>> {
+        let swarm = swarm.to_string();
+        self.read(move |c| {
             let mut st = c.prepare(&format!(
                 "{WORKER_SELECT} WHERE w.swarm = ?1 ORDER BY w.rowid"
             ))?;
             st.query_map([swarm], row_worker)?.collect()
         })
+        .await
     }
 
-    pub fn workers_of(&self, coordinator: ThreadId) -> Result<Vec<Worker>> {
-        self.with(|c| {
+    pub async fn workers_of(&self, coordinator: ThreadId) -> Result<Vec<Worker>> {
+        self.read(move |c| {
             let mut st = c.prepare(&format!(
                 "{WORKER_SELECT} WHERE s.coordinator = ?1 ORDER BY w.rowid"
             ))?;
             st.query_map([coordinator.to_string()], row_worker)?
                 .collect()
         })
+        .await
     }
 
-    pub fn set_worker_place(
+    pub async fn set_worker_place(
         &self,
         thread: ThreadId,
         branch: Option<&str>,
         worktree: Option<&str>,
     ) -> Result<()> {
-        self.with(|c| {
+        let branch = branch.map(str::to_string);
+        let worktree = worktree.map(str::to_string);
+        self.write(move |c| {
             c.execute(
                 "UPDATE swarm_workers SET branch = ?2, worktree = ?3 WHERE thread = ?1",
                 params![thread.to_string(), branch, worktree],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn swarm_step(
+    pub async fn swarm_step(
         &self,
         thread: ThreadId,
-        decide: impl FnOnce(&[Member]) -> Option<Step>,
+        decide: impl FnOnce(&[Member]) -> Option<Step> + Send + 'static,
         error: Option<&str>,
         summary: Option<&str>,
     ) -> Result<Option<Stepped>> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let error = error.map(str::to_string);
+        let summary = summary.map(str::to_string);
+        self.write(move |tx| -> rusqlite::Result<_> {
         let found: Option<(String, String, Option<String>)> = tx
             .query_row(
                 "SELECT w.batch, s.coordinator, w.outcome FROM swarm_workers w JOIN swarms s ON s.id = w.swarm WHERE w.thread = ?1 AND s.finished_at IS NULL",
@@ -1076,24 +1230,37 @@ impl Db {
             st.query_map([&batch], row_worker)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        tx.commit()?;
-        Ok(Some(Stepped {
+        rusqlite::Result::Ok(Some(Stepped {
             step,
             coordinator: uuid(coordinator),
             batch: workers,
         }))
+        })
+        .await
     }
 
-    pub fn update_thread(&self, t: &Thread) -> Result<()> {
-        self.with(|c| write_thread(c, t))
+    pub async fn update_thread(&self, t: &Thread) -> Result<()> {
+        let t = t.clone();
+        self.write(move |c| write_thread(c, &t)).await
     }
 
-    pub fn modify_thread(
+    pub async fn modify_thread(
         &self,
         id: ThreadId,
-        change: impl FnOnce(&mut Thread) -> bool,
+        change: impl FnOnce(&mut Thread) -> bool + Send + 'static,
     ) -> Result<Option<Thread>> {
-        self.with(|c| {
+        Ok(self
+            .change_thread(id, move |t| change(t).then_some(()))
+            .await?
+            .map(|(t, ())| t))
+    }
+
+    pub async fn change_thread<T: Send + 'static>(
+        &self,
+        id: ThreadId,
+        change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
+    ) -> Result<Option<(Thread, T)>> {
+        self.write(move |c| -> rusqlite::Result<_> {
             let Some(mut t) = c
                 .query_row(
                     &format!("{THREAD_SELECT} WHERE id = ?1"),
@@ -1104,16 +1271,17 @@ impl Db {
             else {
                 return Ok(None);
             };
-            if !change(&mut t) {
+            let Some(out) = change(&mut t) else {
                 return Ok(None);
-            }
+            };
             write_thread(c, &t)?;
-            Ok(Some(t))
+            Ok(Some((t, out)))
         })
+        .await
     }
 
-    pub fn runner_seq(&self, thread: ThreadId) -> Result<i64> {
-        self.with(|c| {
+    pub async fn runner_seq(&self, thread: ThreadId) -> Result<i64> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT runner_seq FROM threads WHERE id = ?1",
                 [thread.to_string()],
@@ -1122,27 +1290,29 @@ impl Db {
             .optional()
             .map(|o| o.unwrap_or(0))
         })
+        .await
     }
 
-    pub fn reset_runner_seq(&self, thread: ThreadId) -> Result<()> {
-        self.with(|c| {
+    pub async fn reset_runner_seq(&self, thread: ThreadId) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE threads SET runner_seq = 0 WHERE id = ?1",
                 [thread.to_string()],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn append_event(
+    pub async fn append_event(
         &self,
         thread: ThreadId,
         runner_seq: Option<i64>,
         ts: i64,
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
-        let mut conn = self.conn.lock().unwrap();
-        let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let event = event.clone();
+        self.write(move |tx| {
         let (last_seq, last_runner): (i64, i64) = match tx
             .query_row(
                 "SELECT last_seq, runner_seq FROM threads WHERE id = ?1",
@@ -1160,30 +1330,28 @@ impl Db {
             return Ok(None);
         }
         let seq = last_seq + 1;
-        let kind = serde_json::to_value(event)?
+        let kind = serde_json::to_value(&event)?
             .get("kind")
             .and_then(|k| k.as_str())
             .unwrap_or("")
             .to_string();
         tx.execute(
             "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![thread.to_string(), seq, ts, kind, json(event)],
+            params![thread.to_string(), seq, ts, kind, json(&event)],
         )?;
         tx.execute(
             "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
             params![thread.to_string(), seq, runner_seq, now_ms()],
         )?;
-        record_usage(&mut tx, thread, seq, ts, event);
-        tx.commit()?;
-        Ok(Some(StoredEvent {
-            seq,
-            ts,
-            event: event.clone(),
-        }))
+        record_usage(tx, thread, seq, ts, &event);
+        anyhow::Ok(Some(StoredEvent { seq, ts, event }))
+        })
+        .await
     }
 
-    pub fn upsert_imported_thread(&self, t: &Thread) -> Result<()> {
-        self.with(|c| {
+    pub async fn upsert_imported_thread(&self, t: &Thread) -> Result<()> {
+        let t = t.clone();
+        self.write(move |c| {
             c.execute(
                 "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, ?13, ?14)
@@ -1208,16 +1376,15 @@ impl Db {
                 ],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn insert_imported_events(
+    pub async fn insert_imported_events(
         &self,
         thread: ThreadId,
-        events: &[StoredEvent],
+        events: Vec<StoredEvent>,
     ) -> Result<Vec<StoredEvent>> {
-        let mut conn = self.conn.lock().unwrap();
-        let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.write(move |tx| {
         let last: i64 = tx
             .query_row(
                 "SELECT last_seq FROM threads WHERE id = ?1",
@@ -1241,7 +1408,7 @@ impl Db {
                 "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
             )?;
-            record_usage(&mut tx, thread, e.seq, e.ts, &e.event);
+            record_usage(tx, thread, e.seq, e.ts, &e.event);
             max = e.seq;
             fresh.push(e.clone());
         }
@@ -1251,12 +1418,13 @@ impl Db {
                 params![thread.to_string(), max],
             )?;
         }
-        tx.commit()?;
-        Ok(fresh)
+        anyhow::Ok(fresh)
+        })
+        .await
     }
 
-    pub fn delete_events_after(&self, thread: ThreadId, seq: i64) -> Result<()> {
-        self.with(|c| {
+    pub async fn delete_events_after(&self, thread: ThreadId, seq: i64) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "DELETE FROM events WHERE thread = ?1 AND seq > ?2",
                 params![thread.to_string(), seq],
@@ -1266,41 +1434,42 @@ impl Db {
                 params![thread.to_string(), seq],
             )
             .map(|_| ())
-        })
+        }).await
     }
 
-    pub fn note_reply(&self, thread: ThreadId, seq: i64) -> Result<()> {
-        self.with(|c| {
+    pub async fn note_reply(&self, thread: ThreadId, seq: i64) -> Result<()> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE threads SET last_reply_seq = MAX(last_reply_seq, ?2) WHERE id = ?1",
                 params![thread.to_string(), seq],
             )
             .map(|_| ())
         })
+        .await
     }
 
-    pub fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<bool> {
-        self.with(|c| {
+    pub async fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<bool> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE threads SET seen_seq = MIN(?2, last_seq) WHERE id = ?1 AND seen_seq < MIN(?2, last_seq)",
                 params![thread.to_string(), seq],
             )
             .map(|n| n > 0)
-        })
+        }).await
     }
 
-    pub fn mark_unread(&self, thread: ThreadId) -> Result<bool> {
-        self.with(|c| {
+    pub async fn mark_unread(&self, thread: ThreadId) -> Result<bool> {
+        self.write(move |c| {
             c.execute(
                 "UPDATE threads SET seen_seq = last_reply_seq - 1 WHERE id = ?1 AND last_reply_seq > 0 AND seen_seq >= last_reply_seq",
                 [thread.to_string()],
             )
             .map(|n| n > 0)
-        })
+        }).await
     }
 
-    pub fn copy_events(&self, from: ThreadId, to: ThreadId, up_to: i64) -> Result<i64> {
-        self.with(|c| {
+    pub async fn copy_events(&self, from: ThreadId, to: ThreadId, up_to: i64) -> Result<i64> {
+        self.write(move |c| -> rusqlite::Result<_> {
             c.execute(
                 "INSERT INTO events(thread, seq, ts, kind, data) SELECT ?2, seq, ts, kind, data FROM events WHERE thread = ?1 AND seq <= ?3",
                 params![from.to_string(), to.to_string(), up_to],
@@ -1308,28 +1477,32 @@ impl Db {
             let n: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1", [to.to_string()], |r| r.get(0))?;
             c.execute("UPDATE threads SET last_seq = ?2 WHERE id = ?1", params![to.to_string(), n])?;
             Ok(n)
-        })
+        }).await
     }
 
-    pub fn delete_thread(&self, thread: ThreadId) -> Result<()> {
-        self.with(|c| {
+    pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {
+        self.write(move |c| {
             c.execute("DELETE FROM threads WHERE id = ?1", [thread.to_string()])
                 .map(|_| ())
         })
+        .await
     }
 
-    pub fn events_tail(&self, thread: ThreadId, limit: i64) -> Result<Vec<StoredEvent>> {
-        let last: i64 = self.with(|c| {
-            c.query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1",
-                [thread.to_string()],
-                |r| r.get(0),
-            )
-        })?;
+    pub async fn events_tail(&self, thread: ThreadId, limit: i64) -> Result<Vec<StoredEvent>> {
+        let last: i64 = self
+            .read(move |c| {
+                c.query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1",
+                    [thread.to_string()],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
         self.events_after(thread, (last - limit).max(0), limit)
+            .await
     }
 
-    pub fn events_after(
+    pub async fn events_after(
         &self,
         thread: ThreadId,
         after: i64,
@@ -1337,58 +1510,71 @@ impl Db {
     ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
-            params![thread.to_string(), after, limit],
+            (thread.to_string(), after, limit),
         )
+        .await
     }
 
-    pub fn turn_marks(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
+    pub async fn turn_marks(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'turn_completed') ORDER BY seq",
-            params![thread.to_string()],
-        )
+            (thread.to_string(),),
+        ).await
     }
 
-    pub fn turn_starts_before(&self, thread: ThreadId, before: i64, n: i64) -> Result<Vec<i64>> {
-        self.with(|c| {
+    pub async fn turn_starts_before(
+        &self,
+        thread: ThreadId,
+        before: i64,
+        n: i64,
+    ) -> Result<Vec<i64>> {
+        self.read(move |c| {
             let mut st = c.prepare(
                 "SELECT seq FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
             )?;
             st.query_map(params![thread.to_string(), before, n], |r| r.get(0))?
                 .collect()
-        })
+        }).await
     }
 
-    pub fn turns_between(&self, thread: ThreadId, from: i64, before: i64) -> Result<i64> {
-        self.with(|c| {
+    pub async fn turns_between(&self, thread: ThreadId, from: i64, before: i64) -> Result<i64> {
+        self.read(move |c| {
             c.query_row(
                 "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq >= ?2 AND seq < ?3",
                 params![thread.to_string(), from, before],
                 |r| r.get(0),
             )
-        })
+        }).await
     }
 
-    pub fn turn_start(&self, thread: ThreadId, turn: &str, at_most: i64) -> Result<Option<i64>> {
-        self.with(|c| {
+    pub async fn turn_start(
+        &self,
+        thread: ThreadId,
+        turn: &str,
+        at_most: i64,
+    ) -> Result<Option<i64>> {
+        let turn = turn.to_string();
+        self.read(move |c| {
             c.query_row(
                 "SELECT seq FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq <= ?2 AND json_extract(data, '$.turn') = ?3 ORDER BY seq DESC LIMIT 1",
                 params![thread.to_string(), at_most, turn],
                 |r| r.get(0),
             )
             .optional()
-        })
+        }).await
     }
 
-    pub fn event_at(&self, thread: ThreadId, seq: i64) -> Result<Option<StoredEvent>> {
+    pub async fn event_at(&self, thread: ThreadId, seq: i64) -> Result<Option<StoredEvent>> {
         Ok(self
             .stored_events(
                 "SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq = ?2",
-                params![thread.to_string(), seq],
-            )?
+                (thread.to_string(), seq),
+            )
+            .await?
             .pop())
     }
 
-    pub fn messages_between(
+    pub async fn messages_between(
         &self,
         thread: ThreadId,
         after: i64,
@@ -1396,18 +1582,23 @@ impl Db {
     ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'item_completed') AND seq > ?2 AND seq <= ?3 AND (kind = 'turn_started' OR (json_extract(data, '$.item.type') IN ('user_message', 'agent_message') AND json_extract(data, '$.item.parent') IS NULL)) ORDER BY seq",
-            params![thread.to_string(), after, upto],
-        )
+            (thread.to_string(), after, upto),
+        ).await
     }
 
-    pub fn events_between(&self, thread: ThreadId, from: i64, to: i64) -> Result<Vec<StoredEvent>> {
+    pub async fn events_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
-            params![thread.to_string(), from, to],
-        )
+            (thread.to_string(), from, to),
+        ).await
     }
 
-    pub fn last_of_kind_before(
+    pub async fn last_of_kind_before(
         &self,
         thread: ThreadId,
         kind: &str,
@@ -1416,69 +1607,74 @@ impl Db {
         Ok(self
             .stored_events(
                 "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1",
-                params![thread.to_string(), kind, before],
-            )?
+                (thread.to_string(), kind.to_string(), before),
+            ).await?
             .pop())
     }
 
-    pub fn last_turns_started(&self, thread: ThreadId, n: i64) -> Result<Vec<StoredEvent>> {
+    pub async fn last_turns_started(&self, thread: ThreadId, n: i64) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' ORDER BY seq DESC LIMIT ?2",
-            params![thread.to_string(), n],
-        )
+            (thread.to_string(), n),
+        ).await
     }
 
-    pub fn open_requests(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
+    pub async fn open_requests(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') NOT IN (SELECT json_extract(data, '$.id') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') IS NOT NULL) ORDER BY seq",
-            params![thread.to_string()],
-        )
+            (thread.to_string(),),
+        ).await
     }
 
-    pub fn request_resolution(
+    pub async fn request_resolution(
         &self,
         thread: ThreadId,
         id: &str,
     ) -> Result<Option<RequestResponse>> {
         let found = self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') = ?2 ORDER BY seq LIMIT 1",
-            params![thread.to_string(), id],
-        )?;
+            (thread.to_string(), id.to_string()),
+        ).await?;
         Ok(found.into_iter().find_map(|e| match e.event {
             Event::RequestResolved { response, .. } => Some(response),
             _ => None,
         }))
     }
 
-    pub fn open_turn(&self, thread: ThreadId) -> Result<Option<String>> {
-        let Some(Event::TurnStarted { turn, .. }) =
-            self.last_turns_started(thread, 1)?.pop().map(|e| e.event)
+    pub async fn open_turn(&self, thread: ThreadId) -> Result<Option<String>> {
+        let Some(Event::TurnStarted { turn, .. }) = self
+            .last_turns_started(thread, 1)
+            .await?
+            .pop()
+            .map(|e| e.event)
         else {
             return Ok(None);
         };
         let ended = self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > (SELECT MAX(seq) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started') ORDER BY seq",
-            params![thread.to_string()],
-        )?;
+            (thread.to_string(),),
+        ).await?;
         Ok((!ended
             .iter()
             .any(|e| matches!(&e.event, Event::TurnCompleted { turn: t, .. } if *t == turn)))
         .then_some(turn))
     }
 
-    pub fn usage_report(
+    pub async fn usage_report(
         &self,
         range: app::UsageRange,
         thread: Option<ThreadId>,
         now: i64,
     ) -> Result<app::UsageReport> {
-        self.with(|c| crate::usage_stats::report(c, range, thread, now))
+        self.read(move |c| crate::usage_stats::report(c, range, thread, now))
+            .await
     }
 
-    pub fn last_outcome(&self, thread: ThreadId) -> Result<Option<TurnOutcome>> {
+    pub async fn last_outcome(&self, thread: ThreadId) -> Result<Option<TurnOutcome>> {
         Ok(
             match self
-                .last_of_kind_before(thread, "turn_completed", i64::MAX)?
+                .last_of_kind_before(thread, "turn_completed", i64::MAX)
+                .await?
                 .map(|e| e.event)
             {
                 Some(Event::TurnCompleted { outcome, .. }) => Some(outcome),
@@ -1487,8 +1683,12 @@ impl Db {
         )
     }
 
-    fn stored_events(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<StoredEvent>> {
-        self.with(|c| {
+    async fn stored_events(
+        &self,
+        sql: &'static str,
+        p: impl rusqlite::Params + Send + 'static,
+    ) -> Result<Vec<StoredEvent>> {
+        self.read(move |c| {
             let mut st = c.prepare(sql)?;
             st.query_map(p, |r| {
                 let data: String = r.get(2)?;
@@ -1506,6 +1706,7 @@ impl Db {
             })
             .collect()
         })
+        .await
     }
 }
 
@@ -1636,184 +1837,4 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn usage(db: &Db, range: app::UsageRange) -> app::UsageReport {
-        db.usage_report(range, None, now_ms()).unwrap()
-    }
-
-    #[test]
-    fn usage_adds_up_each_turn_by_model_thread_and_range() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("corra.db");
-        let now = now_ms();
-        let hour = 3_600_000;
-        let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
-        let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
-        {
-            let conn = db.conn.lock().unwrap();
-            conn.execute(
-                "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
-                [project.to_string()],
-            )
-            .unwrap();
-            for (id, agent, created) in [
-                (a, "claude", 1000),
-                (b, "claude", 2000),
-                (c, "antigravity", 3000),
-            ] {
-                conn.execute(
-                    "INSERT INTO threads(id, project, title, agent, cwd, status, created_at, updated_at) VALUES (?1, ?2, 't', ?3, '~/projects/corra', 'idle', ?4, ?4)",
-                    params![id.to_string(), project.to_string(), agent, created],
-                )
-                .unwrap();
-            }
-            let session = r#"{"kind":"session","session_id":"s1","model":"claude-opus-5-5","cwd":"/root/projects/corra","tools":["Bash"],"slash_commands":["compact"],"models":[{"id":"default","name":"Default (recommended)","resolved_model":"claude-opus-5-5"},{"id":"haiku","name":"Haiku","resolved_model":"claude-haiku-5-5"}],"efforts":[],"modes":[]}"#;
-            let u1_start = r#"{"kind":"turn_started","turn":"01a20d55-6406-737e-b6b0-3ad93db5e7a3","input":[{"type":"text","text":"Fix the failing test"}],"settings":{"permission_mode":"bypassPermissions"}}"#;
-            let u1_end = r#"{"kind":"turn_completed","turn":"01a20d55-6406-737e-b6b0-3ad93db5e7a3","outcome":"completed","usage":{"input_tokens":10,"output_tokens":2000,"cache_read_tokens":50000,"cache_write_tokens":8000,"cost_usd":0.5,"duration_ms":60000}}"#;
-            let rows: Vec<(ThreadId, i64, i64, &str, String)> = vec![
-                (a, 1, now - 3 * hour, "session", session.into()),
-                (a, 2, now - 2 * hour - 60_000, "turn_started", u1_start.into()),
-                (a, 3, now - 2 * hour, "turn_completed", u1_end.into()),
-                (a, 4, now - 72 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390575-1","input":[{"type":"text","text":"/compact"}],"settings":{"model":"haiku"}}"#.into()),
-                (a, 5, now - 72 * hour, "item_started", r#"{"kind":"item_started","turn":"t1795520390575-1","item":{"id":"compact-1","type":"compaction","trigger":"manual"}}"#.into()),
-                (a, 6, now - 72 * hour, "item_completed", r#"{"kind":"item_completed","turn":"t1795520390575-1","item":{"id":"compact-1","type":"compaction","trigger":"manual","pre_tokens":19896,"post_tokens":3054,"duration_ms":4215}}"#.into()),
-                (a, 7, now - 72 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390575-1","outcome":"completed","usage":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd":0.00121272,"duration_ms":4233}}"#.into()),
-                (b, 1, now - 3 * hour, "session", session.into()),
-                (b, 2, now - 2 * hour - 60_000, "turn_started", u1_start.into()),
-                (b, 3, now - 2 * hour, "turn_completed", u1_end.into()),
-                (b, 4, now - hour, "turn_started", r#"{"kind":"turn_started","turn":"01a20d5a-fa46-7024-87e4-dadff2834753","input":[{"type":"text","text":"Try another way"}],"settings":{}}"#.into()),
-                (b, 5, now - hour, "turn_completed", r#"{"kind":"turn_completed","turn":"01a20d5a-fa46-7024-87e4-dadff2834753","outcome":"interrupted","usage":{"input_tokens":2,"output_tokens":6,"cache_read_tokens":15974,"cache_write_tokens":4759,"cost_usd":0.25,"duration_ms":1022}}"#.into()),
-                (c, 1, now - 40 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"01a20d5b-0000-7000-8000-000000000001","input":[{"type":"text","text":"Plan the release"}],"settings":{"model":"gemini-4-neon"}}"#.into()),
-                (c, 2, now - 40 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"01a20d5b-0000-7000-8000-000000000001","outcome":"completed","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_tokens":0,"cache_write_tokens":0}}"#.into()),
-                (c, 3, now - 39 * 24 * hour, "turn_started", r#"{"kind":"turn_started","turn":"t1795520390999-0","input":[],"settings":{},"cause":"Continued on its own."}"#.into()),
-                (c, 4, now - 39 * 24 * hour, "turn_completed", r#"{"kind":"turn_completed","turn":"t1795520390999-0","outcome":"completed"}"#.into()),
-            ];
-            drop(conn);
-            for (thread, seq, ts, _, data) in rows {
-                let event: Event = serde_json::from_str(&data).unwrap();
-                let stored = db.append_event(thread, None, ts, &event).unwrap().unwrap();
-                assert_eq!(stored.seq, seq);
-            }
-        }
-
-        let all = usage(&db, app::UsageRange::All);
-        assert_eq!(all.totals.turns, 4);
-        assert_eq!(all.totals.compactions, 1);
-        assert_eq!(all.totals.duration_ms, 60000 + 4233 + 1022);
-        assert_eq!(all.totals.output_tokens, 2000 + 6 + 100000);
-        assert!(
-            (all.totals.cost_usd - 5.25121272).abs() < 1e-9,
-            "{}",
-            all.totals.cost_usd
-        );
-        assert!((all.totals.estimated_usd - 4.5).abs() < 1e-9);
-        let models: Vec<(&str, u64)> = all
-            .models
-            .iter()
-            .map(|m| (m.key.as_str(), m.totals.turns))
-            .collect();
-        assert_eq!(
-            models,
-            [
-                ("gemini-4-neon", 1),
-                ("claude-opus-5-5", 2),
-                ("claude-haiku-5-5", 1)
-            ]
-        );
-        let threads: Vec<(ThreadId, u64)> = all
-            .threads
-            .iter()
-            .map(|t| (t.thread, t.totals.turns))
-            .collect();
-        assert_eq!(threads, [(c, 1), (a, 2), (b, 1)]);
-        let day = usage(&db, app::UsageRange::Day);
-        assert_eq!(day.totals.turns, 2);
-        assert!((day.totals.cost_usd - 0.75).abs() < 1e-9);
-
-        db.append_event(
-            b,
-            None,
-            now,
-            &Event::TurnStarted {
-                turn: "01a20d5c-1111-7000-8000-000000000002".into(),
-                input: vec![],
-                settings: AgentSettings::default(),
-                cause: None,
-            },
-        )
-        .unwrap();
-        db.append_event(
-            b,
-            None,
-            now,
-            &Event::TurnCompleted {
-                turn: "01a20d5c-1111-7000-8000-000000000002".into(),
-                outcome: TurnOutcome::Completed,
-                usage: Some(Usage {
-                    input_tokens: 5,
-                    output_tokens: 10,
-                    cache_read_tokens: 0,
-                    cache_write_tokens: 0,
-                    cost_usd: Some(0.0101),
-                    duration_ms: Some(1000),
-                    reasoning_tokens: None,
-                    models: vec![
-                        ModelUsage {
-                            model: "claude-opus-5-5".into(),
-                            input_tokens: 5,
-                            output_tokens: 10,
-                            cost_usd: Some(0.01),
-                            ..Default::default()
-                        },
-                        ModelUsage {
-                            model: "claude-haiku-5-5".into(),
-                            input_tokens: 100,
-                            output_tokens: 1,
-                            cost_usd: Some(0.0001),
-                            ..Default::default()
-                        },
-                    ],
-                }),
-                error: None,
-                anchor: None,
-                resets_at: None,
-            },
-        )
-        .unwrap();
-        let after = usage(&db, app::UsageRange::All);
-        assert_eq!(after.totals.turns, 5);
-        assert_eq!(after.totals.input_tokens, all.totals.input_tokens + 105);
-        assert!(
-            (after.totals.cost_usd - 5.26131272).abs() < 1e-9,
-            "{}",
-            after.totals.cost_usd
-        );
-        drop(db);
-        let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
-        assert_eq!(usage(&db, app::UsageRange::All).totals, after.totals);
-    }
-
-    #[test]
-    fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
-        for (mode, checkpointed) in [
-            (Checkpoints::Sqlite, true),
-            (Checkpoints::Litestream, false),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("corra.db");
-            let db = Db::open(&path, mode).unwrap();
-            for i in 0..8 {
-                let file = NewSkillFile {
-                    path: format!("f{i}"),
-                    executable: false,
-                    data: vec![i as u8; 1 << 20],
-                };
-                db.set_skill(&format!("s{i}"), &[file], u64::MAX).unwrap();
-            }
-            let main = std::fs::metadata(&path).unwrap().len();
-            assert_eq!(main > 4 << 20, checkpointed, "{mode:?}: {main} bytes");
-        }
-    }
-}
+mod tests;

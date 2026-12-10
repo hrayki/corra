@@ -33,10 +33,11 @@ impl UsageTracker {
     }
 }
 
-fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
+async fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
     let mut threads: Vec<_> = hub
         .db()
         .threads()
+        .await
         .ok()?
         .into_iter()
         .filter(|t| {
@@ -53,17 +54,18 @@ fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
     threads.first().and_then(|t| t.machine)
 }
 
-pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
+pub async fn check_antigravity(hub: &HubRef, during_turns: bool) {
     let api_key = hub
         .secrets()
         .get("gemini.api_key")
+        .await
         .ok()
         .flatten()
         .is_some_and(|k| !k.trim().is_empty());
     if api_key {
         return;
     }
-    let Some(machine) = antigravity_machine(hub, during_turns) else {
+    let Some(machine) = antigravity_machine(hub, during_turns).await else {
         return;
     };
     let gap = if during_turns {
@@ -85,17 +87,17 @@ pub fn check_antigravity(hub: &HubRef, during_turns: bool) {
             .and_then(|v| serde_json::from_value::<AgentUsage>(v).map_err(anyhow::Error::from))
         {
             Ok(u) => {
-                ingest_usage(&hub, u);
+                ingest_usage(&hub, u).await;
             }
             Err(e) => tracing::debug!("checking Antigravity's usage failed: {e:#}"),
         }
     });
 }
 
-fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
+async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     let raw: String = hub
         .db()
-        .with(|c| {
+        .read(move |c| {
             c.query_row(
                 "SELECT reading FROM usage_readings WHERE agent = ?1",
                 [agent.as_str()],
@@ -103,6 +105,7 @@ fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
             )
             .optional()
         })
+        .await
         .ok()
         .flatten()?;
     let mut u = serde_json::from_str::<AgentUsage>(&raw).ok()?;
@@ -111,19 +114,23 @@ fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
     Some(u)
 }
 
-fn save_stored(hub: &Hub, usage: &AgentUsage) {
+async fn save_stored(hub: &Hub, usage: &AgentUsage) {
+    let agent = usage.agent;
     if let Ok(s) = serde_json::to_string(usage) {
-        let _ = hub.db().with(|c| {
+        let saved = hub.db().write(move |c| {
             c.execute(
                 "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
-                [usage.agent.as_str(), &s],
+                [agent.as_str(), &s],
             )
-        });
+        }).await;
+        if let Err(e) = saved {
+            tracing::warn!("couldn't save the usage reading: {e:#}");
+        }
     }
 }
 
-pub fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
-    let mut u = load_stored(hub, agent)?;
+pub async fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
+    let mut u = load_stored(hub, agent).await?;
     prune_expired(&mut u.windows, now);
     u.refreshable = false;
     u.error = None;
@@ -133,22 +140,26 @@ pub fn load(hub: &Hub, agent: AgentKind, now: i64) -> Option<AgentUsage> {
     Some(u)
 }
 
-pub fn blocked(hub: &Hub, agent: AgentKind, now: i64) -> bool {
-    load(hub, agent, now).is_some_and(|u| u.windows.iter().any(|w| w.blocked))
+pub async fn blocked(hub: &Hub, agent: AgentKind, now: i64) -> bool {
+    load(hub, agent, now)
+        .await
+        .is_some_and(|u| u.windows.iter().any(|w| w.blocked))
 }
 
-pub fn all_messages(hub: &Hub) -> Vec<HubToApp> {
+pub async fn all_messages(hub: &Hub) -> Vec<HubToApp> {
     let now = now_ms();
-    AgentKind::ALL
-        .into_iter()
-        .filter_map(|a| load(hub, a, now))
-        .map(|usage| HubToApp::Usage { usage })
-        .collect()
+    let mut out = Vec::new();
+    for a in AgentKind::ALL {
+        if let Some(usage) = load(hub, a, now).await {
+            out.push(HubToApp::Usage { usage });
+        }
+    }
+    out
 }
 
-pub fn publish_current(hub: &Hub, agent: AgentKind) {
+pub async fn publish_current(hub: &Hub, agent: AgentKind) {
     let now = now_ms();
-    let usage = load(hub, agent, now).unwrap_or(AgentUsage {
+    let usage = load(hub, agent, now).await.unwrap_or(AgentUsage {
         agent,
         updated_at: 0,
         windows: vec![],
@@ -158,10 +169,10 @@ pub fn publish_current(hub: &Hub, agent: AgentKind) {
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
 
-pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
+pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let now = now_ms();
     let agent = incoming.agent;
-    let mut current = load_stored(hub, agent).unwrap_or(AgentUsage {
+    let mut current = load_stored(hub, agent).await.unwrap_or(AgentUsage {
         agent,
         updated_at: now,
         windows: vec![],
@@ -177,14 +188,14 @@ pub fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     };
     current.error = None;
     current.refreshable = false;
-    save_stored(hub, &current);
+    save_stored(hub, &current).await;
     hub.publish(Outbound::All(HubToApp::Usage {
         usage: current.clone(),
     }));
     current
 }
 
-pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
+pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
     let incoming = match agent {
         AgentKind::Claude => parse_claude_rate_limit_event(raw),
         AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => {
@@ -195,7 +206,7 @@ pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<Age
         return None;
     }
     let now = now_ms();
-    let mut current = load_stored(hub, agent).unwrap_or(AgentUsage {
+    let mut current = load_stored(hub, agent).await.unwrap_or(AgentUsage {
         agent,
         updated_at: now,
         windows: vec![],
@@ -206,17 +217,22 @@ pub fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<Age
     current.updated_at = now;
     current.error = None;
     current.refreshable = false;
-    save_stored(hub, &current);
+    save_stored(hub, &current).await;
     hub.publish(Outbound::All(HubToApp::Usage {
         usage: current.clone(),
     }));
     Some(current)
 }
 
-pub fn record_limit_hit(hub: &Hub, agent: AgentKind, resets_at: Option<i64>, error: Option<&str>) {
+pub async fn record_limit_hit(
+    hub: &Hub,
+    agent: AgentKind,
+    resets_at: Option<i64>,
+    error: Option<&str>,
+) {
     let now = now_ms();
     let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
-    let mut current = load_stored(hub, agent).unwrap_or(AgentUsage {
+    let mut current = load_stored(hub, agent).await.unwrap_or(AgentUsage {
         agent,
         updated_at: now,
         windows: vec![],
@@ -257,12 +273,12 @@ pub fn record_limit_hit(hub: &Hub, agent: AgentKind, resets_at: Option<i64>, err
     current.updated_at = now;
     current.error = None;
     current.refreshable = false;
-    save_stored(hub, &current);
+    save_stored(hub, &current).await;
     hub.publish(Outbound::All(HubToApp::Usage { usage: current }));
 }
 
-pub fn note_turn_completed(hub: &Hub, agent: AgentKind) {
-    let Some(mut current) = load_stored(hub, agent) else {
+pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
+    let Some(mut current) = load_stored(hub, agent).await else {
         return;
     };
     let before = current.windows.len();
@@ -275,7 +291,7 @@ pub fn note_turn_completed(hub: &Hub, agent: AgentKind) {
     current.updated_at = now_ms();
     current.error = None;
     current.refreshable = false;
-    save_stored(hub, &current);
+    save_stored(hub, &current).await;
     hub.publish(Outbound::All(HubToApp::Usage { usage: current }));
 }
 
@@ -303,21 +319,26 @@ pub async fn refresh_for(
     agent: Option<AgentKind>,
 ) -> anyhow::Result<Vec<AgentUsage>> {
     if agent.is_none_or(|a| a == AgentKind::Antigravity) {
-        check_antigravity(hub, false);
+        check_antigravity(hub, false).await;
     }
     let now = now_ms();
     match agent {
         Some(a) => Ok(vec![refresh(hub, a, true).await?]),
-        None => Ok(AgentKind::ALL
-            .into_iter()
-            .filter_map(|a| load(hub, a, now))
-            .collect()),
+        None => {
+            let mut out = Vec::new();
+            for a in AgentKind::ALL {
+                if let Some(u) = load(hub, a, now).await {
+                    out.push(u);
+                }
+            }
+            Ok(out)
+        }
     }
 }
 
 pub async fn refresh(hub: &HubRef, agent: AgentKind, _manual: bool) -> anyhow::Result<AgentUsage> {
     let now = now_ms();
-    Ok(load(hub, agent, now).unwrap_or(AgentUsage {
+    Ok(load(hub, agent, now).await.unwrap_or(AgentUsage {
         agent,
         updated_at: 0,
         windows: vec![],

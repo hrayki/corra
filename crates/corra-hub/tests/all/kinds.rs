@@ -83,17 +83,18 @@ impl Provider for Fake {
     }
 }
 
-fn setup(dir: &std::path::Path) -> (HubRef, Arc<Fake>) {
-    setup_with(dir, Fake::default())
+async fn setup(dir: &std::path::Path) -> (HubRef, Arc<Fake>) {
+    setup_with(dir, Fake::default()).await
 }
 
-fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
+async fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
@@ -107,7 +108,7 @@ fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
 #[tokio::test]
 async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path());
+    let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -115,6 +116,7 @@ async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
             size: Some("8x64".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(p.kind.as_deref(), Some("big"));
     assert_eq!(p.size, "8x64");
@@ -144,7 +146,7 @@ async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
 #[tokio::test]
 async fn a_machine_asleep_as_another_kind_is_not_woken() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, fake) = setup(dir.path());
+    let (hub, fake) = setup(dir.path()).await;
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -152,6 +154,7 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
             kind: Some("small".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     for kind in [None, Some("big")] {
         let m = hub
@@ -166,8 +169,12 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
                 status: MachineStatus::Asleep,
                 kind: kind.map(String::from),
             })
+            .await
             .unwrap();
-        hub.db().set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+        hub.db()
+            .set_machine_sleep_ref(m.id, Some("snap"))
+            .await
+            .unwrap();
     }
     let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["create small"]);
@@ -183,13 +190,14 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
 #[tokio::test]
 async fn modal_refuses_a_size_it_does_not_offer() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path());
+    let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(p.size, "4x8");
     for bad in ["6x12", "4x128", "64x8", "0x8", "lots", "4"] {
@@ -213,6 +221,7 @@ async fn modal_refuses_a_size_it_does_not_offer() {
             size: Some("3x3".into()),
             ..Default::default()
         })
+        .await
         .is_err()
     );
 }
@@ -220,18 +229,19 @@ async fn modal_refuses_a_size_it_does_not_offer() {
 #[tokio::test]
 async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path());
+    let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "old".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     p.kind = None;
     p.size = "4x8".into();
-    hub.db().update_project(&p).unwrap();
-    let p = hub.db().project(p.id).unwrap().unwrap();
+    hub.db().update_project(&p).await.unwrap();
+    let p = hub.db().project(p.id).await.unwrap().unwrap();
     let kind = hub.providers().kind_name(&p.provider, p.kind.as_deref());
     assert_eq!(kind, "vm");
     let req = CreateRequest {
@@ -271,7 +281,8 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             shares: true,
             ..Default::default()
         },
-    );
+    )
+    .await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -279,6 +290,7 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             kind: Some("big".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let m = hub
         .db()
@@ -292,25 +304,29 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             status: MachineStatus::Asleep,
             kind: Some("big".into()),
         })
+        .await
         .unwrap();
-    hub.db().set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("snap"))
+        .await
+        .unwrap();
     p.default_machine = Some(m.id);
-    hub.db().update_project(&p).unwrap();
+    hub.db().update_project(&p).await.unwrap();
 
     hub.place_project(&mut p, None, Some("small".into()), Some("2x4".into()))
         .unwrap();
-    hub.db().update_project(&p).unwrap();
+    hub.db().update_project(&p).await.unwrap();
     assert_eq!(p.default_machine, Some(m.id));
-    corra_hub::lifecycle::retire_moved(&hub, p.id);
+    corra_hub::lifecycle::retire_moved(&hub, p.id).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(
-        hub.db().machine(m.id).unwrap().unwrap().status,
+        hub.db().machine(m.id).await.unwrap().unwrap().status,
         MachineStatus::Asleep
     );
 
     let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["wake snap small 2x4"]);
-    let after = hub.db().machine(m.id).unwrap().unwrap();
+    let after = hub.db().machine(m.id).await.unwrap().unwrap();
     assert_eq!(
         (after.kind.as_deref(), after.size.as_str()),
         (Some("small"), "2x4")

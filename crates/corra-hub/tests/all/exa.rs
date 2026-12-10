@@ -189,6 +189,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     hub.set_exa_url(format!("http://{addr}/mcp"));
@@ -205,6 +206,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let project = hub
         .create_project(NewProject {
@@ -213,6 +215,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -235,7 +238,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
@@ -246,6 +249,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 0);
     assert!(
         !corra_hub::tools::info(&hub)
+            .await
             .into_iter()
             .find(|t| t.name == "exa")
             .unwrap()
@@ -266,9 +270,11 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
 
     hub.secrets()
         .set(corra_hub::exa::SECRET_NAME, "exa-secret-1")
+        .await
         .unwrap();
     assert!(
         corra_hub::tools::info(&hub)
+            .await
             .into_iter()
             .find(|t| t.name == "exa")
             .unwrap()
@@ -358,11 +364,14 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
 
     hub.secrets()
         .set(corra_hub::exa::SECRET_NAME, "exa-secret-2")
+        .await
         .unwrap();
     let _refetched = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 2);
 
-    hub.delete_credential(corra_hub::exa::SECRET_NAME).unwrap();
+    hub.delete_credential(corra_hub::exa::SECRET_NAME)
+        .await
+        .unwrap();
     let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
         !defs_after_delete

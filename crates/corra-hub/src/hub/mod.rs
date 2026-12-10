@@ -71,6 +71,7 @@ pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
+    connecting: tokio::sync::Mutex<()>,
     apps: broadcast::Sender<Arc<Outbound>>,
     providers: Providers,
     secrets: crate::secrets::Secrets,
@@ -197,6 +198,7 @@ impl Hub {
         Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
+            connecting: tokio::sync::Mutex::new(()),
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
@@ -253,8 +255,8 @@ impl Hub {
         self.removed.send_modify(|n| *n += 1);
     }
 
-    pub fn is_removed(&self, machine: MachineId) -> bool {
-        match self.db.machine(machine) {
+    pub async fn is_removed(&self, machine: MachineId) -> bool {
+        match self.db.machine(machine).await {
             Ok(Some(m)) => matches!(
                 m.status,
                 MachineStatus::Destroyed | MachineStatus::Destroying
@@ -267,11 +269,11 @@ impl Hub {
         }
     }
 
-    pub fn auth_machine_token(&self, token: &str) -> Result<Option<MachineAuth>> {
+    pub async fn auth_machine_token(&self, token: &str) -> Result<Option<MachineAuth>> {
         if token.is_empty() {
             return Ok(None);
         }
-        let Some(auth) = self.db.machine_by_token(&hash_token(token))? else {
+        let Some(auth) = self.db.machine_by_token(&hash_token(token)).await? else {
             return Ok(None);
         };
         if matches!(
@@ -283,17 +285,17 @@ impl Hub {
         Ok(Some(auth))
     }
 
-    pub fn auth_machine_bearer(&self, headers: &HeaderMap) -> Option<MachineId> {
+    pub async fn auth_machine_bearer(&self, headers: &HeaderMap) -> Option<MachineId> {
         let token = headers
             .get("authorization")?
             .to_str()
             .ok()?
             .strip_prefix("Bearer ")?;
-        self.auth_machine_token(token).ok()?.map(|a| a.id)
+        self.auth_machine_token(token).await.ok()?.map(|a| a.id)
     }
 
-    pub fn git_token(&self, machine: MachineId) -> Option<String> {
-        let (status, token_hash) = self.db.machine_auth(machine).ok()??;
+    pub async fn git_token(&self, machine: MachineId) -> Option<String> {
+        let (status, token_hash) = self.db.machine_auth(machine).await.ok()??;
         if matches!(status, MachineStatus::Destroyed | MachineStatus::Destroying) {
             return None;
         }
@@ -304,7 +306,7 @@ impl Hub {
         Some(format!("cg_{machine}_{sig}"))
     }
 
-    pub fn verify_git_token(&self, token: &str) -> Result<Option<MachineAuth>> {
+    pub async fn verify_git_token(&self, token: &str) -> Result<Option<MachineAuth>> {
         let Some(rest) = token.strip_prefix("cg_") else {
             return Ok(None);
         };
@@ -314,7 +316,7 @@ impl Hub {
         let Ok(id) = id_str.parse::<MachineId>() else {
             return Ok(None);
         };
-        let Some((status, token_hash)) = self.db.machine_auth(id)? else {
+        let Some((status, token_hash)) = self.db.machine_auth(id).await? else {
             return Ok(None);
         };
         if matches!(status, MachineStatus::Destroyed | MachineStatus::Destroying) {
@@ -361,8 +363,8 @@ impl Hub {
         m.apply_setup = prefs.apply_setup;
     }
 
-    pub fn ephemeral_info(&self, machine: MachineId) -> Option<EphemeralMachine> {
-        match self.db.machine_fresh_for(machine) {
+    pub async fn ephemeral_info(&self, machine: MachineId) -> Option<EphemeralMachine> {
+        match self.db.machine_fresh_for(machine).await {
             Ok(fresh) => fresh.map(|(thread, expires_at)| EphemeralMachine { thread, expires_at }),
             Err(e) => {
                 tracing::warn!(%machine, "couldn't read whether a machine is temporary: {e:#}");
@@ -371,13 +373,14 @@ impl Hub {
         }
     }
 
-    pub fn is_ephemeral(&self, machine: MachineId) -> bool {
-        self.ephemeral_info(machine).is_some()
+    pub async fn is_ephemeral(&self, machine: MachineId) -> bool {
+        self.ephemeral_info(machine).await.is_some()
     }
 
-    pub fn set_ephemeral(&self, machine: MachineId, info: &EphemeralMachine) -> Result<()> {
+    pub async fn set_ephemeral(&self, machine: MachineId, info: &EphemeralMachine) -> Result<()> {
         self.db
             .set_machine_fresh(machine, info.thread, info.expires_at)
+            .await
     }
 
     pub fn ephemeral_caps() -> (usize, usize) {
@@ -407,8 +410,8 @@ impl Hub {
         }
     }
 
-    pub fn machine_prefs(&self, id: MachineId) -> MachinePrefs {
-        match self.db.machine(id) {
+    pub async fn machine_prefs(&self, id: MachineId) -> MachinePrefs {
+        match self.db.machine(id).await {
             Ok(Some(m)) => Self::prefs_of(&m),
             Ok(None) => MachinePrefs::default(),
             Err(e) => {
@@ -418,9 +421,10 @@ impl Hub {
         }
     }
 
-    pub fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
+    pub async fn set_machine_prefs(&self, id: MachineId, prefs: MachinePrefs) -> Result<()> {
         self.db
             .set_machine_prefs(id, prefs.use_hub_claude, prefs.apply_setup)
+            .await
     }
 
     pub fn data(&self) -> &std::path::Path {
@@ -474,7 +478,7 @@ impl Hub {
         self.pr_cache.keep(key, pr);
     }
 
-    pub fn change_machine(
+    pub async fn change_machine(
         self: &Arc<Self>,
         machine: MachineId,
         name: Option<&str>,
@@ -483,17 +487,18 @@ impl Hub {
     ) -> Result<()> {
         let m = self
             .db
-            .machine(machine)?
+            .machine(machine)
+            .await?
             .ok_or_else(|| anyhow::anyhow!("no such machine"))?;
         if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            self.db.set_machine_name(machine, n)?;
+            self.db.set_machine_name(machine, n).await?;
         }
         let paired = self
             .providers
             .get(&m.provider)
             .is_some_and(|p| !p.creates_machines());
         if (use_hub_claude.is_some() || apply_setup.is_some()) && paired {
-            let mut prefs = self.machine_prefs(machine);
+            let mut prefs = self.machine_prefs(machine).await;
             let shared_changed = apply_setup.is_some_and(|v| v != prefs.apply_setup);
             if let Some(v) = use_hub_claude {
                 prefs.use_hub_claude = v;
@@ -501,13 +506,13 @@ impl Hub {
             if let Some(v) = apply_setup {
                 prefs.apply_setup = v;
             }
-            self.set_machine_prefs(machine, prefs)?;
+            self.set_machine_prefs(machine, prefs).await?;
             if shared_changed {
                 self.forget_prepared(machine);
-                self.reapply_skills(Some(machine));
+                self.reapply_skills(Some(machine)).await;
             }
         }
-        self.publish_machine(machine);
+        self.publish_machine(machine).await;
         Ok(())
     }
 
@@ -546,7 +551,7 @@ impl Hub {
         (code, 600)
     }
 
-    pub fn consume_machine_pairing_code(
+    pub async fn consume_machine_pairing_code(
         &self,
         code: &str,
         name_override: Option<String>,
@@ -572,19 +577,22 @@ impl Hub {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "computer".into());
         let token = new_token("cm");
-        let mut m = self.db.insert_machine(crate::db::NewMachine {
-            name: pick_name,
-            provider: "existing".into(),
-            kind: None,
-            project: None,
-            size: String::new(),
-            token_hash: hash_token(&token),
-            provider_ref: None,
-            status: MachineStatus::Offline,
-        })?;
-        self.computer_project(m.id)?;
+        let mut m = self
+            .db
+            .insert_machine(crate::db::NewMachine {
+                name: pick_name,
+                provider: "existing".into(),
+                kind: None,
+                project: None,
+                size: String::new(),
+                token_hash: hash_token(&token),
+                provider_ref: None,
+                status: MachineStatus::Offline,
+            })
+            .await?;
+        self.computer_project(m.id).await?;
         self.decorate_machine(&mut m);
-        self.publish_machine(m.id);
+        self.publish_machine(m.id).await;
         Ok(Some((m, token)))
     }
 
@@ -607,8 +615,8 @@ impl Hub {
         }
     }
 
-    pub(crate) fn busy_machine(&self, machine: MachineId) -> bool {
-        let threads = match self.db.threads_on_machine(machine) {
+    pub(crate) async fn busy_machine(&self, machine: MachineId) -> bool {
+        let threads = match self.db.threads_on_machine(machine).await {
             Ok(threads) => threads,
             Err(e) => {
                 tracing::warn!(%machine, "couldn't read the machine's threads, so it counts as busy: {e:#}");
@@ -629,32 +637,35 @@ impl Hub {
             })
     }
 
-    pub fn publish_machine(&self, id: MachineId) {
-        if let Ok(Some(mut m)) = self.db.machine(id) {
+    pub async fn publish_machine(&self, id: MachineId) {
+        if let Ok(Some(mut m)) = self.db.machine(id).await {
             self.decorate_machine(&mut m);
             self.publish(Outbound::All(HubToApp::Machine { machine: m }));
         }
     }
 
-    pub fn projects(&self) -> Result<Vec<Project>> {
-        self.db.projects()
+    pub async fn projects(&self) -> Result<Vec<Project>> {
+        self.db.projects().await
     }
 
     pub fn publish_project(&self, p: &Project) {
         self.publish(Outbound::All(HubToApp::Project { project: p.clone() }));
     }
 
-    pub fn picks(&self) -> Vec<AgentPick> {
-        let picks = self.db.with(|c| {
-            c.prepare("SELECT agent, settings FROM agent_picks ORDER BY agent")?
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
-                    ))
-                })?
-                .readable("the agents' last picks")
-        });
+    pub async fn picks(&self) -> Vec<AgentPick> {
+        let picks = self
+            .db
+            .read(move |c| {
+                c.prepare("SELECT agent, settings FROM agent_picks ORDER BY agent")?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                        ))
+                    })?
+                    .readable("the agents' last picks")
+            })
+            .await;
         let picks = picks.unwrap_or_else(|e| {
             tracing::warn!("couldn't read the agents' last picks: {e:#}");
             vec![]
@@ -673,20 +684,24 @@ impl Hub {
             .collect()
     }
 
-    pub fn pick(&self, agent: AgentKind) -> Option<AgentPick> {
-        self.picks().into_iter().find(|p| p.agent == agent)
+    pub async fn pick(&self, agent: AgentKind) -> Option<AgentPick> {
+        self.picks().await.into_iter().find(|p| p.agent == agent)
     }
 
-    pub fn set_pick(&self, agent: AgentKind, s: &AgentSettings) -> Result<Vec<AgentPick>> {
-        let mut settings = self.pick(agent).map(|p| p.settings).unwrap_or_default();
+    pub async fn set_pick(&self, agent: AgentKind, s: &AgentSettings) -> Result<Vec<AgentPick>> {
+        let mut settings = self
+            .pick(agent)
+            .await
+            .map(|p| p.settings)
+            .unwrap_or_default();
         settings.merge(s);
-        self.db.with(|c| {
+        self.db.write(move |c| {
             c.execute(
                 "INSERT INTO agent_picks (agent, settings) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET settings = excluded.settings",
                 rusqlite::params![agent.as_str(), crate::db::json(&settings)],
             )
-        })?;
-        let picks = self.picks();
+        }).await?;
+        let picks = self.picks().await;
         self.publish(Outbound::All(HubToApp::Picks {
             picks: picks.clone(),
         }));
@@ -697,11 +712,11 @@ impl Hub {
         self.db.settings()
     }
 
-    pub fn change_setting(
+    pub async fn change_setting(
         &self,
         change: corra_proto::app::SettingChange,
     ) -> Result<corra_proto::app::HubSettings> {
-        let settings = self.db.change_setting(change)?;
+        let settings = self.db.change_setting(change).await?;
         self.publish_settings(&settings);
         Ok(settings)
     }
@@ -724,36 +739,36 @@ impl Hub {
         }
     }
 
-    pub fn trusted_env(&self) -> Vec<(String, String)> {
-        TRUSTED_ENV
-            .iter()
-            .filter_map(|(secret, var)| {
-                let v = if *secret == crate::github_auth::PAT {
-                    crate::github_auth::current(self)?
-                } else {
-                    self.secrets.get(secret).ok().flatten()?
-                };
-                let v = v.trim().to_string();
-                (!v.is_empty()).then(|| (var.to_string(), v))
-            })
-            .collect()
+    pub async fn trusted_env(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (secret, var) in TRUSTED_ENV {
+            let v = if *secret == crate::github_auth::PAT {
+                crate::github_auth::current(self).await
+            } else {
+                self.secrets.get(secret).await.ok().flatten()
+            };
+            if let Some(v) = v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+                out.push((var.to_string(), v));
+            }
+        }
+        out
     }
 
-    pub fn snapshot(&self) -> Result<HubToApp> {
-        let mut machines = self.db.machines()?;
+    pub async fn snapshot(&self) -> Result<HubToApp> {
+        let mut machines = self.db.machines().await?;
         for m in &mut machines {
             self.decorate_machine(m);
         }
         Ok(HubToApp::Snapshot {
-            projects: self.projects()?,
+            projects: self.projects().await?,
             machines,
-            threads: self.db.threads()?,
+            threads: self.db.threads().await?,
             build: crate::web::build(),
             settings: Some(self.settings()),
             local: None,
-            providers: self.providers.info(self),
-            tools: crate::tools::info(self),
-            picks: self.picks(),
+            providers: self.providers.info(self).await,
+            tools: crate::tools::info(self).await,
+            picks: self.picks().await,
             harnesses: HarnessInfo::all(),
         })
     }
@@ -791,9 +806,9 @@ impl Hub {
         self.sleeping.lock().unwrap().insert(machine)
     }
 
-    pub(crate) fn end_sleep(&self, machine: MachineId) {
+    pub(crate) async fn end_sleep(&self, machine: MachineId) {
         self.sleeping.lock().unwrap().remove(&machine);
-        self.publish_machine(machine);
+        self.publish_machine(machine).await;
         self.slept.notify_waiters();
     }
 
@@ -879,14 +894,11 @@ impl Hub {
         }
     }
 
-    pub fn usage_messages(&self) -> Vec<HubToApp> {
-        crate::usage::all_messages(self)
-    }
-
-    pub fn set_live_status(&self, thread: ThreadId, status: Value) {
+    pub async fn set_live_status(&self, thread: ThreadId, status: Value) {
         let count = |k: &str| status[k].as_u64().map(|n| n as u32);
         if count("working").is_some() || count("commands").is_some() {
-            self.set_background(thread, count("working"), count("commands"));
+            self.set_background(thread, count("working"), count("commands"))
+                .await;
         }
         if let Some(n) = status["context"]["used_tokens"].as_u64().filter(|n| *n > 0) {
             self.context_seen
@@ -895,14 +907,14 @@ impl Hub {
                 .insert(thread, (n, now_ms()));
         }
         if !status["rate_limit"].is_null()
-            && let Ok(Some(t)) = self.db.thread(thread)
+            && let Ok(Some(t)) = self.db.thread(thread).await
         {
             tracing::info!(
                 agent = %t.agent.as_str(),
                 "usage reported: {}",
                 status["rate_limit"]
             );
-            crate::usage::ingest_rate_limit(self, t.agent, &status["rate_limit"]);
+            crate::usage::ingest_rate_limit(self, t.agent, &status["rate_limit"]).await;
         }
         let merged = {
             let mut all = self.live_status.lock().unwrap();
@@ -925,9 +937,9 @@ impl Hub {
         ));
     }
 
-    pub fn live_status(&self, thread: ThreadId) -> Option<Value> {
+    pub async fn live_status(&self, thread: ThreadId) -> Option<Value> {
         let mut status = self.live_status.lock().unwrap().get(&thread).cloned();
-        if let Some(at) = crate::schedule::planned_continue(self, thread) {
+        if let Some(at) = crate::schedule::planned_continue(self, thread).await {
             let s = status.get_or_insert_default();
             s.insert(
                 "continue_at".into(),
@@ -935,10 +947,10 @@ impl Hub {
             );
             s.insert(
                 "continue_off".into(),
-                crate::schedule::resume_off(self, thread).into(),
+                crate::schedule::resume_off(self, thread).await.into(),
             );
         }
-        if let Ok(rems) = crate::reminders::list(self, thread)
+        if let Ok(rems) = crate::reminders::list(self, thread).await
             && !rems.is_empty()
             && let Ok(val) = serde_json::to_value(rems)
         {
@@ -950,11 +962,11 @@ impl Hub {
     }
 
     #[cfg(test)]
-    pub(crate) fn agent_env(&self, agent: AgentKind) -> Result<Vec<(String, String)>> {
-        self.agent_env_with_keys(agent, true)
+    pub(crate) async fn agent_env(&self, agent: AgentKind) -> Result<Vec<(String, String)>> {
+        self.agent_env_with_keys(agent, true).await
     }
 
-    fn agent_env_with_keys(
+    async fn agent_env_with_keys(
         &self,
         agent: AgentKind,
         include_keys: bool,
@@ -965,7 +977,8 @@ impl Hub {
                 for (secret, var) in *choices {
                     let value = self
                         .secrets
-                        .get(secret)?
+                        .get(secret)
+                        .await?
                         .map(|s| s.split_whitespace().collect::<String>())
                         .filter(|s| !s.is_empty());
                     if let Some(v) = value {
@@ -989,38 +1002,46 @@ impl Hub {
         Ok(env)
     }
 
-    pub(crate) fn agent_env_for_machine(
+    pub(crate) async fn agent_env_for_machine(
         &self,
         agent: AgentKind,
         machine: MachineId,
     ) -> Result<Vec<(String, String)>> {
-        self.agent_env_with_keys(agent, self.machine_prefs(machine).use_hub_claude)
+        self.agent_env_with_keys(agent, self.machine_prefs(machine).await.use_hub_claude)
+            .await
     }
 
-    pub fn note_sent(&self, thread: ThreadId) {
+    pub async fn note_sent(&self, thread: ThreadId) {
         let at = now_ms();
-        if let Err(e) = self.db.with(|c| {
-            c.execute(
-                "UPDATE threads SET sent_at = ?2 WHERE id = ?1",
-                rusqlite::params![thread.to_string(), at],
-            )
-        }) {
+        if let Err(e) = self
+            .db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE threads SET sent_at = ?2 WHERE id = ?1",
+                    rusqlite::params![thread.to_string(), at],
+                )
+            })
+            .await
+        {
             tracing::warn!(%thread, "couldn't record when a message was last sent: {e:#}");
         }
         self.publish(Outbound::All(HubToApp::Sent { thread, at }));
     }
 
-    pub fn sent_messages(&self) -> Vec<HubToApp> {
-        let sent = self.db.with(|c| {
-            c.prepare("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
-                .query_map([], |r| {
-                    Ok(HubToApp::Sent {
-                        thread: crate::db::uuid(r.get(0)?),
-                        at: r.get(1)?,
-                    })
-                })?
-                .collect()
-        });
+    pub async fn sent_messages(&self) -> Vec<HubToApp> {
+        let sent = self
+            .db
+            .read(move |c| {
+                c.prepare("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
+                    .query_map([], |r| {
+                        Ok(HubToApp::Sent {
+                            thread: crate::db::uuid(r.get(0)?),
+                            at: r.get(1)?,
+                        })
+                    })?
+                    .collect()
+            })
+            .await;
         sent.unwrap_or_else(|e| {
             tracing::warn!("couldn't read when messages were last sent: {e:#}");
             vec![]

@@ -17,7 +17,7 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    pub fn open(db: Db, data: &Path) -> Result<Self> {
+    pub async fn open(db: Db, data: &Path) -> Result<Self> {
         let key = match std::env::var("CORRA_MASTER_KEY") {
             Ok(k) => STANDARD
                 .decode(k.trim())
@@ -54,7 +54,7 @@ impl Secrets {
             key: key_arr,
             db,
         };
-        s.check_key()?;
+        s.check_key().await?;
         Ok(s)
     }
 
@@ -66,17 +66,17 @@ impl Secrets {
         out.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn check_key(&self) -> Result<()> {
+    async fn check_key(&self) -> Result<()> {
         const CHECK: &str = "key-check";
-        match self.get(CHECK) {
+        match self.get(CHECK).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
-                if let Some(first) = self.names()?.into_iter().next() {
-                    self.get(&first).map_err(|_| {
+                if let Some(first) = self.names().await?.into_iter().next() {
+                    self.get(&first).await.map_err(|_| {
                         anyhow!("the master key doesn't open the saved credentials: CORRA_MASTER_KEY and master.key differ, or the key changed")
                     })?;
                 }
-                self.set(CHECK, "corra")
+                self.set(CHECK, "corra").await
             }
             Err(_) => bail!(
                 "the master key doesn't open the saved credentials: CORRA_MASTER_KEY and master.key differ, or the key changed"
@@ -84,7 +84,7 @@ impl Secrets {
         }
     }
 
-    pub fn set(&self, name: &str, value: &str) -> Result<()> {
+    pub async fn set(&self, name: &str, value: &str) -> Result<()> {
         use rand::RngExt;
         let mut nonce = [0u8; 24];
         rand::rng().fill(&mut nonce);
@@ -93,22 +93,29 @@ impl Secrets {
             .encrypt(&XNonce::from(nonce), value.as_bytes())
             .map_err(|_| anyhow!("encryption failed"))?;
         let sealed = format!("{}.{}", STANDARD.encode(nonce), STANDARD.encode(ct));
-        self.db.with(|c| {
-            c.execute(
-                "INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed",
-                [name, &sealed],
-            )
-            .map(|_| ())
-        })
+        let name = name.to_string();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed",
+                    [name, sealed],
+                )
+                .map(|_| ())
+            })
+            .await
     }
 
-    pub fn get(&self, name: &str) -> Result<Option<String>> {
-        let sealed: Option<String> = self.db.with(|c| {
-            c.query_row("SELECT sealed FROM secrets WHERE name = ?1", [name], |r| {
-                r.get(0)
+    pub async fn get(&self, name: &str) -> Result<Option<String>> {
+        let key = name.to_string();
+        let sealed: Option<String> = self
+            .db
+            .read(move |c| {
+                c.query_row("SELECT sealed FROM secrets WHERE name = ?1", [key], |r| {
+                    r.get(0)
+                })
+                .optional()
             })
-            .optional()
-        })?;
+            .await?;
         let Some(v) = sealed else {
             return Ok(None);
         };
@@ -124,18 +131,23 @@ impl Secrets {
         Ok(Some(String::from_utf8(pt)?))
     }
 
-    pub fn delete(&self, name: &str) -> Result<()> {
-        self.db.with(|c| {
-            c.execute("DELETE FROM secrets WHERE name = ?1", [name])
-                .map(|_| ())
-        })
+    pub async fn delete(&self, name: &str) -> Result<()> {
+        let name = name.to_string();
+        self.db
+            .write(move |c| {
+                c.execute("DELETE FROM secrets WHERE name = ?1", [name])
+                    .map(|_| ())
+            })
+            .await
     }
 
-    pub fn names(&self) -> Result<Vec<String>> {
-        self.db.with(|c| {
-            c.prepare("SELECT name FROM secrets WHERE name != 'key-check' ORDER BY name")?
-                .query_map([], |r| r.get(0))?
-                .collect()
-        })
+    pub async fn names(&self) -> Result<Vec<String>> {
+        self.db
+            .read(move |c| {
+                c.prepare("SELECT name FROM secrets WHERE name != 'key-check' ORDER BY name")?
+                    .query_map([], |r| r.get(0))?
+                    .collect()
+            })
+            .await
     }
 }

@@ -10,6 +10,7 @@ async fn serve(dir: &std::path::Path) -> (String, String) {
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap();
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

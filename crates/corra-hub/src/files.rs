@@ -13,28 +13,28 @@ use serde_json::json;
 
 use crate::auth::{AppState, request_authorized};
 
-fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::MachineId> {
-    s.hub.auth_machine_bearer(headers)
+async fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::MachineId> {
+    s.hub.auth_machine_bearer(headers).await
 }
 
-fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
-    let Some(m) = machine_of(s, headers) else {
+async fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
+    let Some(m) = machine_of(s, headers).await else {
         return false;
     };
-    matches!(s.hub.db().thread(thread), Ok(Some(t)) if t.machine == Some(m))
+    matches!(s.hub.db().thread(thread).await, Ok(Some(t)) if t.machine == Some(m))
 }
 
-fn may_read(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
-    let Some(m) = machine_of(s, headers) else {
+async fn may_read(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
+    let Some(m) = machine_of(s, headers).await else {
         return false;
     };
-    let Ok(Some(t)) = s.hub.db().thread(thread) else {
+    let Ok(Some(t)) = s.hub.db().thread(thread).await else {
         return false;
     };
     if t.machine == Some(m) {
         return true;
     }
-    matches!(s.hub.db().machine(m), Ok(Some(mm)) if mm.project == Some(t.project))
+    matches!(s.hub.db().machine(m).await, Ok(Some(mm)) if mm.project == Some(t.project))
 }
 
 fn safe_rel(p: &str) -> Option<PathBuf> {
@@ -55,10 +55,10 @@ pub async fn list(
     headers: HeaderMap,
     UrlPath(thread): UrlPath<ThreadId>,
 ) -> Response {
-    if !may_read(&s, &headers, thread) {
+    if !may_read(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(files) = s.hub.db().file_sizes(thread) else {
+    let Ok(files) = s.hub.db().file_sizes(thread).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     Json(json!(
@@ -75,13 +75,13 @@ pub async fn skill_file(
     headers: HeaderMap,
     UrlPath(sha256): UrlPath<String>,
 ) -> Response {
-    let Some(machine) = machine_of(&s, &headers) else {
+    let Some(machine) = machine_of(&s, &headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !s.hub.machine_prefs(machine).apply_setup {
+    if !s.hub.machine_prefs(machine).await.apply_setup {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match s.hub.db().skill_file_data(&sha256) {
+    match s.hub.db().skill_file_data(&sha256).await {
         Ok(Some(data)) => {
             ([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response()
         }
@@ -109,7 +109,7 @@ pub async fn put(
     Query(q): Query<FileQuery>,
     body: Bytes,
 ) -> Response {
-    if !allowed(&s, &headers, thread) {
+    if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(rel) = safe_rel(&q.path) else {
@@ -117,12 +117,17 @@ pub async fn put(
     };
     let rel = rel.to_string_lossy().to_string();
     if q.replace {
-        return match s.hub.db().file_replace(thread, &rel, &body) {
+        return match s.hub.db().file_replace(thread, &rel, body.to_vec()).await {
             Ok(()) => Json(json!({ "size": body.len() })).into_response(),
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
     }
-    match s.hub.db().file_append(thread, &rel, q.offset, &body) {
+    match s
+        .hub
+        .db()
+        .file_append(thread, &rel, q.offset, body.to_vec())
+        .await
+    {
         Ok(Ok(size)) => Json(json!({ "size": size })).into_response(),
         Ok(Err(size)) => (StatusCode::CONFLICT, Json(json!({ "size": size }))).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -135,13 +140,13 @@ pub async fn get(
     UrlPath(thread): UrlPath<ThreadId>,
     Query(q): Query<FileQuery>,
 ) -> Response {
-    if !may_read(&s, &headers, thread) {
+    if !may_read(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(rel) = safe_rel(&q.path) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match s.hub.db().file_read(thread, &rel.to_string_lossy()) {
+    match s.hub.db().file_read(thread, &rel.to_string_lossy()).await {
         Ok(Some(b)) => b.into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -175,7 +180,7 @@ pub fn runner_build() -> Option<String> {
 }
 
 pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if machine_of(&s, &headers).is_none() {
+    if machine_of(&s, &headers).await.is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(p) = runner_path() else {
@@ -196,7 +201,7 @@ pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Res
 }
 
 async fn runner_sibling(s: AppState, headers: HeaderMap, name: &str) -> Response {
-    if machine_of(&s, &headers).is_none() {
+    if machine_of(&s, &headers).await.is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(path) = runner_path().and_then(|p| p.parent().map(|d| d.join(name))) else {
@@ -252,24 +257,29 @@ pub async fn media(
     UrlPath(thread): UrlPath<ThreadId>,
     Query(q): Query<MediaQuery>,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(mime) = image_mime(&q.path) else {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     };
-    let Ok(Some(t)) = s.hub.db().thread(thread) else {
+    let Ok(Some(t)) = s.hub.db().thread(thread).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let machine = t.machine.or_else(|| {
-        s.hub
+    let machine = match t.machine {
+        Some(m) => Some(m),
+        None => s
+            .hub
             .db()
             .machines()
-            .ok()?
-            .into_iter()
-            .find(|m| m.project == Some(t.project) && s.hub.runner_connected(m.id))
-            .map(|m| m.id)
-    });
+            .await
+            .ok()
+            .and_then(|ms| {
+                ms.into_iter()
+                    .find(|m| m.project == Some(t.project) && s.hub.runner_connected(m.id))
+            })
+            .map(|m| m.id),
+    };
     let Some(machine) = machine else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };

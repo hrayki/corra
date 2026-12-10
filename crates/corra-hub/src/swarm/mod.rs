@@ -139,7 +139,7 @@ fn hubs_own_turn(hub: &Hub, thread: ThreadId, event: &Event) -> bool {
     }
 }
 
-pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
+pub async fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
     let Some(change) = change_of(event) else {
         return;
     };
@@ -151,6 +151,7 @@ pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
             error.clone(),
             hub.db()
                 .events_tail(thread, 200)
+                .await
                 .ok()
                 .and_then(|tail| crate::follow::last_message(&tail, turn)),
         ),
@@ -163,11 +164,12 @@ pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
         error.as_deref(),
         summary.as_deref(),
         true,
-    );
+    )
+    .await;
 }
 
-pub fn on_failure(hub: &Hub, thread: ThreadId, what: &str) {
-    apply(hub, thread, Change::Started, None, None, false);
+pub async fn on_failure(hub: &Hub, thread: ThreadId, what: &str) {
+    apply(hub, thread, Change::Started, None, None, false).await;
     apply(
         hub,
         thread,
@@ -175,10 +177,11 @@ pub fn on_failure(hub: &Hub, thread: ThreadId, what: &str) {
         Some(what),
         None,
         true,
-    );
+    )
+    .await;
 }
 
-fn apply(
+async fn apply(
     hub: &Hub,
     thread: ThreadId,
     change: Change,
@@ -186,12 +189,15 @@ fn apply(
     summary: Option<&str>,
     tell: bool,
 ) {
-    let stepped = hub.db().swarm_step(
-        thread,
-        |batch| wake::step(batch, thread, change),
-        error,
-        summary,
-    );
+    let stepped = hub
+        .db()
+        .swarm_step(
+            thread,
+            move |batch| wake::step(batch, thread, change),
+            error,
+            summary,
+        )
+        .await;
     let s = match stepped {
         Ok(Some(s)) => s,
         Ok(None) => return,
@@ -204,7 +210,7 @@ fn apply(
         && let Some(w) = s.step.wake
         && let Some(text) = message(w, thread, &s.batch)
     {
-        hub.say_to(thread, s.coordinator, text);
+        hub.say_to(thread, s.coordinator, text).await;
     }
 }
 
@@ -234,9 +240,9 @@ pub async fn run(
 ) -> Result<Value> {
     match action {
         "swarm.spawn" => spawn(hub, coordinator, project, args::spawn(input)?).await,
-        "swarm.status" => status(hub, coordinator),
+        "swarm.status" => status(hub, coordinator).await,
         "swarm.send" => {
-            let w = find(hub, coordinator, &args::required(input, "worker")?)?;
+            let w = find(hub, coordinator, &args::required(input, "worker")?).await?;
             let message = args::required(input, "message")?;
             hub.send(
                 w.thread,
@@ -248,19 +254,19 @@ pub async fn run(
             Ok(json!({ "sent_to": w.info.role, "thread": w.thread }))
         }
         "swarm.read" => {
-            let w = find(hub, coordinator, &args::required(input, "worker")?)?;
+            let w = find(hub, coordinator, &args::required(input, "worker")?).await?;
             let last = input["last"].as_u64().unwrap_or(2).clamp(1, 20) as usize;
             read(hub, project, &w, last).await
         }
         "swarm.stop" => {
-            let swarm = open(hub, coordinator)?;
+            let swarm = open(hub, coordinator).await?;
             let targets = match args::optional(input, "worker")? {
-                Some(key) => vec![find(hub, coordinator, &key)?],
-                None => hub.db().workers(&swarm)?,
+                Some(key) => vec![find(hub, coordinator, &key).await?],
+                None => hub.db().workers(&swarm).await?,
             };
             let mut stopped = vec![];
             for w in targets {
-                if stop(hub, &w)? {
+                if stop(hub, &w).await? {
                     stopped.push(w.info.role);
                 }
             }
@@ -271,22 +277,25 @@ pub async fn run(
     }
 }
 
-fn open(hub: &HubRef, coordinator: &Thread) -> Result<String> {
+async fn open(hub: &HubRef, coordinator: &Thread) -> Result<String> {
     hub.db()
-        .open_swarm(coordinator.id)?
+        .open_swarm(coordinator.id)
+        .await?
         .ok_or_else(|| anyhow!("this thread has no open swarm; start one with swarm.spawn"))
 }
 
-fn find(hub: &HubRef, coordinator: &Thread, key: &str) -> Result<Worker> {
-    let workers = hub.db().workers(&open(hub, coordinator)?)?;
+async fn find(hub: &HubRef, coordinator: &Thread, key: &str) -> Result<Worker> {
+    let workers = hub.db().workers(&open(hub, coordinator).await?).await?;
     let key = key.trim();
     if let Some(w) = workers.iter().find(|w| w.info.role == key) {
         return Ok(w.clone());
     }
-    let threads: Vec<Thread> = workers
-        .iter()
-        .filter_map(|w| hub.db().thread(w.thread).ok().flatten())
-        .collect();
+    let mut threads: Vec<Thread> = Vec::with_capacity(workers.len());
+    for w in &workers {
+        if let Ok(Some(t)) = hub.db().thread(w.thread).await {
+            threads.push(t);
+        }
+    }
     let t = crate::follow::pick(&threads, key).map_err(|e| {
         let roles: Vec<&str> = workers.iter().map(|w| w.info.role.as_str()).collect();
         anyhow!("{e}; this swarm's workers are {}", roles.join(", "))
@@ -305,28 +314,30 @@ fn running(t: &Thread) -> bool {
     )
 }
 
-fn stop(hub: &HubRef, w: &Worker) -> Result<bool> {
-    let Some(t) = hub.db().thread(w.thread)? else {
+async fn stop(hub: &HubRef, w: &Worker) -> Result<bool> {
+    let Some(t) = hub.db().thread(w.thread).await? else {
         return Ok(false);
     };
     if !running(&t) {
         return Ok(false);
     }
     let id = w.thread;
-    hub.db().swarm_step(
-        id,
-        |batch| wake::step(batch, id, Change::Finished(Outcome::Stopped)),
-        None,
-        None,
-    )?;
+    hub.db()
+        .swarm_step(
+            id,
+            move |batch| wake::step(batch, id, Change::Finished(Outcome::Stopped)),
+            None,
+            None,
+        )
+        .await?;
     if t.machine.is_some_and(|m| hub.runner_connected(m)) {
-        hub.interrupt(id)?;
+        hub.interrupt(id).await?;
     }
     Ok(true)
 }
 
-fn worker_json(hub: &HubRef, w: &Worker) -> Value {
-    let t = hub.db().thread(w.thread).ok().flatten();
+async fn worker_json(hub: &HubRef, w: &Worker) -> Value {
+    let t = hub.db().thread(w.thread).await.ok().flatten();
     json!({
         "thread": w.thread,
         "role": w.info.role,
@@ -343,14 +354,12 @@ fn worker_json(hub: &HubRef, w: &Worker) -> Value {
     })
 }
 
-fn status(hub: &HubRef, coordinator: &Thread) -> Result<Value> {
-    let swarm = open(hub, coordinator)?;
-    let workers: Vec<Value> = hub
-        .db()
-        .workers(&swarm)?
-        .iter()
-        .map(|w| worker_json(hub, w))
-        .collect();
+async fn status(hub: &HubRef, coordinator: &Thread) -> Result<Value> {
+    let swarm = open(hub, coordinator).await?;
+    let mut workers: Vec<Value> = Vec::new();
+    for w in hub.db().workers(&swarm).await? {
+        workers.push(worker_json(hub, &w).await);
+    }
     Ok(json!({ "swarm": swarm, "workers": workers }))
 }
 
@@ -376,13 +385,14 @@ async fn spawn(
     project: &Project,
     req: args::Spawn,
 ) -> Result<Value> {
-    if hub.db().worker(coordinator.id)?.is_some() {
+    if hub.db().worker(coordinator.id).await?.is_some() {
         bail!("a swarm worker can't start a swarm of its own; tell your coordinator what you need");
     }
     let swarm = hub
         .db()
-        .open_or_start_swarm(coordinator.id, &short_id(), now_ms())?;
-    let taken = hub.db().workers(&swarm)?;
+        .open_or_start_swarm(coordinator.id, &short_id(), now_ms())
+        .await?;
+    let taken = hub.db().workers(&swarm).await?;
     if let Some(w) = req
         .workers
         .iter()
@@ -400,7 +410,7 @@ async fn spawn(
         let role = spec.role.clone();
         match spawn_one(hub, coordinator, project, &swarm, &batch, req.wake, spec).await {
             Ok((w, t, input)) => {
-                out.push(worker_json(hub, &w));
+                out.push(worker_json(hub, &w).await);
                 ready.push((t, input));
             }
             Err(e) => out.push(json!({ "role": role, "error": format!("{e:#}") })),
@@ -453,16 +463,18 @@ async fn spawn_one(
     let input = vec![InputPart::Text {
         text: spec.prompt.clone(),
     }];
-    let added = hub.add_thread(
-        project.id,
-        agent,
-        machine,
-        cwd,
-        worker_settings(coordinator, agent, spec.model, spec.effort),
-        &input,
-        spec.workspace == Workspace::Fresh,
-        None,
-    );
+    let added = hub
+        .add_thread(
+            project.id,
+            agent,
+            machine,
+            cwd,
+            worker_settings(coordinator, agent, spec.model, spec.effort),
+            &input,
+            spec.workspace == Workspace::Fresh,
+            None,
+        )
+        .await;
     let t = match added {
         Ok(t) => t,
         Err(e) => {
@@ -500,20 +512,21 @@ async fn spawn_one(
         error: None,
         summary: None,
     };
-    hub.db().insert_worker(&w, now_ms())?;
-    hub.mark_started_by(t.id, coordinator.id);
+    hub.db().insert_worker(&w, now_ms()).await?;
+    hub.mark_started_by(t.id, coordinator.id).await;
     Ok((w, t, input))
 }
 
 async fn read(hub: &HubRef, project: &Project, w: &Worker, last: usize) -> Result<Value> {
-    let mut v = crate::manage::read_thread(hub, &w.thread.to_string(), last, Some(project.id))?;
+    let mut v =
+        crate::manage::read_thread(hub, &w.thread.to_string(), last, Some(project.id)).await?;
     v["role"] = json!(w.info.role);
     v["workspace"] = json!(w.info.workspace);
     v["branch"] = json!(w.info.branch);
     v["worktree"] = json!(w.info.worktree);
     v["outcome"] = json!(w.outcome.map(|o| o.as_str()));
     v["error"] = json!(w.error);
-    let t = hub.db().thread(w.thread)?;
+    let t = hub.db().thread(w.thread).await?;
     let place = match (w.info.workspace, &w.info.worktree) {
         (Workspace::Inherit, _) => Err("it shares your working tree".to_string()),
         (Workspace::Worktree, None) => Err(format!(
@@ -545,15 +558,12 @@ async fn read(hub: &HubRef, project: &Project, w: &Worker, last: usize) -> Resul
 }
 
 pub async fn delete_workers(hub: &HubRef, coordinator: &Thread) -> Result<()> {
-    let workers: Vec<(Worker, Thread)> = hub
-        .db()
-        .workers_of(coordinator.id)?
-        .into_iter()
-        .filter_map(|w| {
-            let t = hub.db().thread(w.thread).ok()??;
-            Some((w, t))
-        })
-        .collect();
+    let mut workers: Vec<(Worker, Thread)> = Vec::new();
+    for w in hub.db().workers_of(coordinator.id).await? {
+        if let Ok(Some(t)) = hub.db().thread(w.thread).await {
+            workers.push((w, t));
+        }
+    }
     let removals = workers.iter().map(|(w, t)| async move {
         hub.stop_live(t);
         let (Some(dest), Some(branch)) = (&w.info.worktree, &w.info.branch) else {
@@ -591,11 +601,11 @@ pub async fn delete_workers(hub: &HubRef, coordinator: &Thread) -> Result<()> {
 }
 
 async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<Value> {
-    let swarm = open(hub, coordinator)?;
-    let workers = hub.db().workers(&swarm)?;
+    let swarm = open(hub, coordinator).await?;
+    let workers = hub.db().workers(&swarm).await?;
     let mut stopped = vec![];
     for w in &workers {
-        if stop(hub, w)? {
+        if stop(hub, w).await? {
             stopped.push(w.info.role.clone());
         }
     }
@@ -608,7 +618,8 @@ async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<V
             };
             let machine = hub
                 .db()
-                .thread(w.thread)?
+                .thread(w.thread)
+                .await?
                 .and_then(|t| t.machine)
                 .or(coordinator.machine)
                 .ok_or_else(|| anyhow!("{} has no machine", w.info.role))?;
@@ -629,8 +640,8 @@ async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<V
             match r {
                 Ok(r) if r["kept"].as_array().is_none_or(|k| k.is_empty()) => {
                     let branch = (!f.delete_branches).then_some(branch.as_str());
-                    hub.db().set_worker_place(w.thread, branch, None)?;
-                    if let Some(t) = hub.db().thread(w.thread)? {
+                    hub.db().set_worker_place(w.thread, branch, None).await?;
+                    if let Some(t) = hub.db().thread(w.thread).await? {
                         hub.publish_thread(&t);
                     }
                     removed.push(json!({ "role": w.info.role, "branch": branch }));
@@ -653,7 +664,7 @@ async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<V
             "next": "Commit or discard the work in the kept worktrees, or call swarm.finish again with force to throw it away.",
         }));
     }
-    hub.db().finish_swarm(&swarm, now_ms())?;
+    hub.db().finish_swarm(&swarm, now_ms()).await?;
     for w in &workers {
         hub.change_thread(
             w.thread,
@@ -661,7 +672,8 @@ async fn finish(hub: &HubRef, coordinator: &Thread, f: args::Finish) -> Result<V
                 settled: Some(true),
                 ..Default::default()
             },
-        )?;
+        )
+        .await?;
     }
     Ok(json!({
         "finished": true,

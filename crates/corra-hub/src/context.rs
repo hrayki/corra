@@ -52,10 +52,10 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
 }
 
 impl Hub {
-    pub fn given_env(&self, p: &Project) -> Vec<(String, String)> {
-        let mut env = self.project_env(p);
+    pub async fn given_env(&self, p: &Project) -> Vec<(String, String)> {
+        let mut env = self.project_env(p).await;
         if p.trusted {
-            env.extend(self.trusted_env());
+            env.extend(self.trusted_env().await);
         }
         env
     }

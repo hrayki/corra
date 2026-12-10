@@ -240,11 +240,11 @@ pub fn someone_looking(hub: &Hub) -> bool {
     hub.someone_looking(LOOKING_FOR)
 }
 
-pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
+pub async fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
     if !matches!(event, Event::Request { .. } | Event::TurnCompleted { .. }) {
         return;
     }
-    let Ok(Some(t)) = hub.db().thread(thread) else {
+    let Ok(Some(t)) = hub.db().thread(thread).await else {
         return;
     };
     let last = match event {
@@ -255,15 +255,16 @@ pub fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
         } => hub
             .db()
             .events_tail(thread, 200)
+            .await
             .ok()
             .and_then(|tail| crate::follow::last_message(&tail, turn)),
         _ => None,
     };
     let facts = Facts {
         last_message: last.as_deref(),
-        queued: !hub.queued(thread).is_empty(),
+        queued: !hub.queued(thread).await.is_empty(),
         quiet: crate::schedule::is_quiet_turn(hub, thread),
-        followed: hub.follower(thread).is_some_and(|f| f != thread)
+        followed: hub.follower(thread).await.is_some_and(|f| f != thread)
             || t.worker.as_ref().is_some_and(|w| !w.finished),
     };
     let Some(n) = notice(&t, event, &facts) else {
@@ -295,7 +296,7 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
     let only = session.map(String::from);
     let desktops = open_desktops(&hub);
     rt.spawn(async move {
-        for sub in subscriptions(&hub) {
+        for sub in subscriptions(&hub).await {
             if only.as_ref().is_some_and(|o| *o != sub.session) {
                 continue;
             }
@@ -309,20 +310,21 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
     });
 }
 
-fn vapid_key(hub: &Hub) -> Result<SecretKey> {
-    if let Some(saved) = hub.secrets().get(VAPID)? {
+async fn vapid_key(hub: &Hub) -> Result<SecretKey> {
+    if let Some(saved) = hub.secrets().get(VAPID).await? {
         return SecretKey::from_slice(&crate::webpush::unb64(&saved)?)
             .context("the saved push key is broken");
     }
     let key = crate::webpush::new_key();
     hub.secrets()
-        .set(VAPID, &crate::webpush::b64(&key.to_bytes()))?;
+        .set(VAPID, &crate::webpush::b64(&key.to_bytes()))
+        .await?;
     Ok(key)
 }
 
-pub fn public_key(hub: &Hub) -> Result<String> {
+pub async fn public_key(hub: &Hub) -> Result<String> {
     Ok(crate::webpush::b64(&crate::webpush::public_bytes(
-        &vapid_key(hub)?,
+        &vapid_key(hub).await?,
     )))
 }
 
@@ -334,7 +336,7 @@ pub struct Subscription {
     device: Device,
 }
 
-pub fn subscribe(
+pub async fn subscribe(
     hub: &Hub,
     session: &str,
     device: &Device,
@@ -349,7 +351,14 @@ pub fn subscribe(
     if crate::webpush::unb64(p256dh)?.len() != 65 || crate::webpush::unb64(auth)?.len() != 16 {
         bail!("the browser's push keys have the wrong length");
     }
-    let saved = hub.db().with(|c| {
+    let (session, endpoint, p256dh, auth, device) = (
+        session.to_owned(),
+        endpoint.to_owned(),
+        p256dh.to_owned(),
+        auth.to_owned(),
+        device.to_owned(),
+    );
+    let saved = hub.db().write(move |c| {
         c.execute(
             "INSERT INTO push_subscriptions (session, endpoint, p256dh, auth, client, os, form, at) SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1 ON CONFLICT(session) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth, client = excluded.client, os = excluded.os, form = excluded.form, at = excluded.at",
             params![
@@ -363,38 +372,44 @@ pub fn subscribe(
                 now_ms()
             ],
         )
-    })?;
+    }).await?;
     if saved == 0 {
         bail!("notifications need a signed-in session");
     }
     Ok(())
 }
 
-pub fn unsubscribe(hub: &Hub, session: &str) -> Result<()> {
-    hub.db().with(|c| {
-        c.execute(
-            "DELETE FROM push_subscriptions WHERE session = ?1",
-            [session],
-        )
-        .map(|_| ())
-    })
+pub async fn unsubscribe(hub: &Hub, session: &str) -> Result<()> {
+    let session = session.to_owned();
+    hub.db()
+        .write(move |c| {
+            c.execute(
+                "DELETE FROM push_subscriptions WHERE session = ?1",
+                [session],
+            )
+            .map(|_| ())
+        })
+        .await
 }
 
-pub fn subscribed(hub: &Hub, session: &str) -> bool {
-    subscribed_sessions(hub.db()).is_ok_and(|s| s.contains(session))
+pub async fn subscribed(hub: &Hub, session: &str) -> bool {
+    subscribed_sessions(hub.db())
+        .await
+        .is_ok_and(|s| s.contains(session))
 }
 
-pub fn subscribed_sessions(db: &crate::db::Db) -> Result<HashSet<String>> {
-    db.with(|c| {
+pub async fn subscribed_sessions(db: &crate::db::Db) -> Result<HashSet<String>> {
+    db.read(move |c| {
         c.prepare("SELECT session FROM push_subscriptions")?
             .query_map([], |r| r.get(0))?
             .collect()
     })
+    .await
 }
 
-fn subscriptions(hub: &Hub) -> Vec<Subscription> {
+async fn subscriptions(hub: &Hub) -> Vec<Subscription> {
     hub.db()
-        .with(|c| {
+        .read(move |c| {
             c.prepare(
                 "SELECT session, endpoint, p256dh, auth, client, os, form FROM push_subscriptions",
             )?
@@ -413,6 +428,7 @@ fn subscriptions(hub: &Hub) -> Vec<Subscription> {
             })?
             .readable("the push subscriptions")
         })
+        .await
         .unwrap_or_else(|e| {
             tracing::warn!("couldn't read the push subscriptions: {e:#}");
             vec![]
@@ -429,7 +445,7 @@ async fn send(
     let endpoint = sub.endpoint.as_str();
     let ua = crate::webpush::unb64(&sub.p256dh)?;
     let auth = crate::webpush::unb64(&sub.auth)?;
-    let key = vapid_key(hub)?;
+    let key = vapid_key(hub).await?;
     let body = crate::webpush::encrypt(
         &ua,
         &auth,
@@ -455,7 +471,7 @@ async fn send(
     let status = res.status();
     if status.as_u16() == 404 || status.as_u16() == 410 {
         tracing::info!("a browser's push subscription has ended; dropping it");
-        let _ = unsubscribe(hub, &sub.session);
+        let _ = unsubscribe(hub, &sub.session).await;
         return Ok(());
     }
     if !status.is_success() {

@@ -24,7 +24,7 @@ pub async fn runner_ws(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let Some(machine) = hub.auth_machine_bearer(&headers) else {
+    let Some(machine) = hub.auth_machine_bearer(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if hub.runner_attached(machine) {
@@ -79,7 +79,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
         return Err(anyhow!("expected hello"));
     };
     let hello: RunnerMsg = serde_json::from_str(&text)?;
-    if let Err(e) = hub.runner_hello(machine, conn_id, &tx, hello) {
+    if let Err(e) = hub.runner_hello(machine, conn_id, &tx, hello).await {
         writer.abort();
         return Err(e);
     }
@@ -93,7 +93,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
             let msg = tokio::select! {
                 _ = shutdown.changed() => break,
                 _ = removed.changed() => {
-                    if hub.is_removed(machine) {
+                    if hub.is_removed(machine).await {
                         break;
                     }
                     continue;
@@ -116,13 +116,13 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                     continue;
                 }
             };
-            crate::calls::from_runner(&hub, machine, &tx, msg)?;
+            crate::calls::from_runner(&hub, machine, &tx, msg).await?;
         }
         Ok(())
     }
     .await;
 
-    hub.runner_gone(machine, conn_id);
+    hub.runner_gone(machine, conn_id).await;
     writer.abort();
     tracing::info!(%machine, "runner disconnected");
     result
@@ -153,7 +153,8 @@ pub async fn app_ws(
         .find(|p| p.starts_with("cs_"))
         .map(String::from);
     let token = header_token.as_deref().or(q.token.as_deref());
-    let Some(session) = crate::auth::request_session(&hub, &auth, &jar, &headers, token) else {
+    let Some(session) = crate::auth::request_session(&hub, &auth, &jar, &headers, token).await
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let device = crate::notify::Device::new(
@@ -280,23 +281,23 @@ async fn app_loop(
             return Ok(());
         }
         if client.session != "dev" {
-            if !crate::auth::session_exists(&hub, &client.session) {
+            if !crate::auth::session_exists(&hub, &client.session).await {
                 signed_out = true;
                 return Ok(());
             }
-            crate::auth::touch_session(&hub, &client.session);
+            crate::auth::touch_session(&hub, &client.session).await;
         }
-        send_json(&tx, &hub.snapshot()?);
-        for status in hub.project_status_messages() {
+        send_json(&tx, &hub.snapshot().await?);
+        for status in hub.project_status_messages().await {
             send_json(&tx, &status);
         }
-        for usage in hub.usage_messages() {
+        for usage in crate::usage::all_messages(&hub).await {
             send_json(&tx, &usage);
         }
         for working in hub.working_messages() {
             send_json(&tx, &working);
         }
-        for sent in hub.sent_messages() {
+        for sent in hub.sent_messages().await {
             send_json(&tx, &sent);
         }
         if let Some(update) = crate::update::told() {
@@ -370,15 +371,23 @@ async fn app_loop(
     forwarder.abort();
     if signed_out {
         let _ = close_tx.send(());
-        if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+        let closing = async {
+            if (&mut writer).await.is_ok() {
+                while let Some(Ok(m)) = stream.next().await {
+                    if matches!(m, Message::Close(_)) {
+                        break;
+                    }
+                }
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(2), closing)
             .await
             .is_err()
         {
-            writer.abort();
+            tracing::debug!("a signed-out app didn't finish closing");
         }
-    } else {
-        writer.abort();
     }
+    writer.abort();
     for t in subs.lock().unwrap().drain() {
         hub.watch(t, false);
     }
@@ -407,8 +416,8 @@ async fn handle_app_call(
         }
         AppCall::PushKey => reply(
             PushKey {
-                key: crate::notify::public_key(hub)?,
-                on: crate::notify::subscribed(hub, &client.session),
+                key: crate::notify::public_key(hub).await?,
+                on: crate::notify::subscribed(hub, &client.session).await,
             },
             |r| r.push_key,
         )?,
@@ -424,11 +433,12 @@ async fn handle_app_call(
                 &endpoint,
                 &p256dh,
                 &auth,
-            )?;
+            )
+            .await?;
             reply((), |r| r.push_subscribe)?
         }
         AppCall::PushUnsubscribe => {
-            crate::notify::unsubscribe(hub, &client.session)?;
+            crate::notify::unsubscribe(hub, &client.session).await?;
             reply((), |r| r.push_unsubscribe)?
         }
         AppCall::PushTest => {
@@ -436,7 +446,7 @@ async fn handle_app_call(
             reply((), |r| r.push_test)?
         }
         AppCall::Sessions => reply(
-            crate::auth::list_sessions(hub, Some(&client.session))?,
+            crate::auth::list_sessions(hub, Some(&client.session)).await?,
             |r| r.sessions,
         )?,
         AppCall::Subscribe {
@@ -449,17 +459,24 @@ async fn handle_app_call(
             }
             let hub_bg = hub.clone();
             let tx_bg = tx.clone();
-            let after = tokio::task::spawn_blocking(move || -> Result<i64> {
+            let after = async move {
                 let mut after = after_seq;
-                let last = hub_bg.db().thread(thread)?.map(|t| t.last_seq).unwrap_or(0);
+                let last = hub_bg
+                    .db()
+                    .thread(thread)
+                    .await?
+                    .map(|t| t.last_seq)
+                    .unwrap_or(0);
                 if after > last {
                     send_json(&tx_bg, &HubToApp::Reset { thread });
                     after = 0;
                 }
                 if let Some(turns) = tail.filter(|n| *n > 0) {
-                    let (from, earlier) = hub_bg.tail_start(thread, turns as i64)?;
+                    let (from, earlier) = hub_bg.tail_start(thread, turns as i64).await?;
                     if after == 0 || (earlier && after < from - 1) {
-                        let mut h = hub_bg.history_before(thread, i64::MAX, turns as i64)?;
+                        let mut h = hub_bg
+                            .history_before(thread, i64::MAX, turns as i64)
+                            .await?;
                         crate::hub::threads::slim_events(&mut h.events);
                         after = h.events.last().map(|e| e.seq).unwrap_or(after);
                         send_json(
@@ -475,7 +492,7 @@ async fn handle_app_call(
                 }
                 if after < last {
                     loop {
-                        let mut events = hub_bg.db().events_after(thread, after, 500)?;
+                        let mut events = hub_bg.db().events_after(thread, after, 500).await?;
                         let n = events.len();
                         if let Some(last_ev) = events.last() {
                             after = last_ev.seq;
@@ -489,17 +506,17 @@ async fn handle_app_call(
                         }
                     }
                 }
-                Ok(after)
-            })
-            .await??;
-            if let Some(status) = hub.live_status(thread) {
+                anyhow::Ok(after)
+            }
+            .await?;
+            if let Some(status) = hub.live_status(thread).await {
                 send_json(tx, &HubToApp::Status { thread, status });
             }
             send_json(
                 tx,
                 &HubToApp::Queue {
                     thread,
-                    items: hub.queued(thread),
+                    items: hub.queued(thread).await,
                 },
             );
             reply(Subscribed { last_seq: after }, |r| r.subscribe)?
@@ -515,7 +532,7 @@ async fn handle_app_call(
             let v = crate::calls::exec_call(hub, call).await?;
             if let Some(id) = v["id"].as_str().and_then(|s| s.parse::<ThreadId>().ok()) {
                 if asked {
-                    hub.note_sent(id);
+                    hub.note_sent(id).await;
                 }
                 if subs.lock().unwrap().insert(id) {
                     hub.watch(id, true);
@@ -530,7 +547,7 @@ async fn handle_app_call(
             };
             let v = crate::calls::exec_call(hub, other).await?;
             if let Some(thread) = sent {
-                hub.note_sent(thread);
+                hub.note_sent(thread).await;
             }
             v
         }

@@ -15,7 +15,7 @@ struct Setup {
     _dir: tempfile::TempDir,
 }
 
-fn setup() -> Setup {
+async fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().to_path_buf(),
@@ -23,6 +23,7 @@ fn setup() -> Setup {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     let m = hub
@@ -37,9 +38,10 @@ fn setup() -> Setup {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.attach_runner(m.id, tx, Default::default());
+    hub.attach_runner(m.id, tx, Default::default()).await;
     let p = hub
         .create_project(NewProject {
             name: "app".into(),
@@ -47,6 +49,7 @@ fn setup() -> Setup {
             machine: Some(m.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     hub.mark_prepared(m.id, p.id);
     let coordinator = Thread {
@@ -67,14 +70,14 @@ fn setup() -> Setup {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&coordinator).unwrap();
+    hub.db().insert_thread(&coordinator).await.unwrap();
     Setup {
         hub,
         machine: m.id,
@@ -111,7 +114,13 @@ async fn next_for(
     }
 }
 
-fn finish_turn(hub: &HubRef, thread: ThreadId, turn: &str, reply: &str, outcome: TurnOutcome) {
+async fn finish_turn(
+    hub: &HubRef,
+    thread: ThreadId,
+    turn: &str,
+    reply: &str,
+    outcome: TurnOutcome,
+) {
     hub.append(
         thread,
         None,
@@ -123,6 +132,7 @@ fn finish_turn(hub: &HubRef, thread: ThreadId, turn: &str, reply: &str, outcome:
             cause: None,
         },
     )
+    .await
     .unwrap();
     hub.append(
         thread,
@@ -137,6 +147,7 @@ fn finish_turn(hub: &HubRef, thread: ThreadId, turn: &str, reply: &str, outcome:
             },
         },
     )
+    .await
     .unwrap();
     hub.append(
         thread,
@@ -151,7 +162,19 @@ fn finish_turn(hub: &HubRef, thread: ThreadId, turn: &str, reply: &str, outcome:
             resets_at: None,
         },
     )
+    .await
     .unwrap();
+}
+
+async fn worker_of(s: &Setup, thread: ThreadId) -> SwarmWorker {
+    s.hub
+        .db()
+        .thread(thread)
+        .await
+        .unwrap()
+        .unwrap()
+        .worker
+        .unwrap()
 }
 
 fn thread_of(v: &Value, role: &str) -> ThreadId {
@@ -168,7 +191,7 @@ fn thread_of(v: &Value, role: &str) -> ThreadId {
 
 #[tokio::test]
 async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
-    let mut s = setup();
+    let mut s = setup().await;
     let out = tool(
         &s,
         "swarm.spawn",
@@ -183,7 +206,7 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
     let review = thread_of(&out, "review");
     let docs = thread_of(&out, "docs");
 
-    let r = s.hub.db().thread(review).unwrap().unwrap();
+    let r = s.hub.db().thread(review).await.unwrap().unwrap();
     assert_eq!(r.started_by, Some(s.coordinator.id));
     assert_eq!(r.cwd, "~/projects/app");
     assert_eq!(r.settings.model.as_deref(), Some("opus"));
@@ -192,7 +215,7 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
         (w.role.as_str(), w.workspace, w.finished),
         ("review", Workspace::Inherit, false)
     );
-    let d = s.hub.db().thread(docs).unwrap().unwrap();
+    let d = s.hub.db().thread(docs).await.unwrap().unwrap();
     assert_eq!(d.agent, AgentKind::Antigravity);
     assert_eq!(d.settings.model, None);
     assert_eq!(d.settings.effort.as_deref(), Some("low"));
@@ -209,7 +232,8 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
         "t1",
         "The parser looks right.",
         TurnOutcome::Completed,
-    );
+    )
+    .await;
     assert_eq!(
         next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(300)).await,
         None
@@ -220,7 +244,8 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
         "t1",
         "Two docs pages are stale.",
         TurnOutcome::Completed,
-    );
+    )
+    .await;
     let woke = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -259,7 +284,8 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
         "t2",
         "Fixed both pages.",
         TurnOutcome::Completed,
-    );
+    )
+    .await;
     let again = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -273,10 +299,10 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
 
     let done = tool(&s, "swarm.finish", json!({})).await.unwrap();
     assert_eq!(done["finished"], true);
-    let d = s.hub.db().thread(docs).unwrap().unwrap();
+    let d = s.hub.db().thread(docs).await.unwrap().unwrap();
     assert!(d.settled_at.is_some());
     assert!(d.worker.unwrap().finished);
-    finish_turn(&s.hub, review, "t2", "late", TurnOutcome::Completed);
+    finish_turn(&s.hub, review, "t2", "late", TurnOutcome::Completed).await;
     assert_eq!(
         next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(300)).await,
         None
@@ -292,7 +318,7 @@ async fn a_batch_wakes_the_coordinator_once_with_every_workers_reply() {
 
 #[tokio::test]
 async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
-    let mut s = setup();
+    let mut s = setup().await;
     let out = tool(
         &s,
         "swarm.spawn",
@@ -309,7 +335,7 @@ async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
         thread_of(&out, "b"),
         thread_of(&out, "c"),
     );
-    finish_turn(&s.hub, b, "t1", "", TurnOutcome::Failed);
+    finish_turn(&s.hub, b, "t1", "", TurnOutcome::Failed).await;
     let early = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -319,12 +345,13 @@ async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
     );
     assert!(early.contains("still working"), "{early}");
     s.hub
-        .tell_follower_text(a, "couldn't start: the machine is offline");
+        .tell_follower_text(a, "couldn't start: the machine is offline")
+        .await;
     let second = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
     assert!(second.contains("couldn't start"), "{second}");
-    finish_turn(&s.hub, c, "t1", "done", TurnOutcome::Completed);
+    finish_turn(&s.hub, c, "t1", "done", TurnOutcome::Completed).await;
     let all = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -347,7 +374,8 @@ async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
         "t1",
         "d done",
         TurnOutcome::Completed,
-    );
+    )
+    .await;
     let first = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -361,7 +389,8 @@ async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
         "t1",
         "e done",
         TurnOutcome::Completed,
-    );
+    )
+    .await;
     let second = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -382,7 +411,7 @@ async fn a_failing_worker_wakes_a_batch_early_and_each_wakes_per_worker() {
 
 #[tokio::test]
 async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_work() {
-    let mut s = setup();
+    let mut s = setup().await;
     let hub = s.hub.clone();
     let machine = s.machine;
     let (seen_tx, mut seen) = mpsc::unbounded_channel::<RunnerRequest>();
@@ -432,7 +461,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
     assert_eq!(cwd, "~/projects/app");
     assert_eq!(dest, format!("~/.corra/worktrees/{swarm}/api"));
     assert_eq!(branch, format!("swarm/{swarm}/api"));
-    let t = s.hub.db().thread(api).unwrap().unwrap();
+    let t = s.hub.db().thread(api).await.unwrap().unwrap();
     assert_eq!(t.cwd, dest);
     assert_eq!(
         t.worker.as_ref().unwrap().branch.as_deref(),
@@ -449,17 +478,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
     let first = tool(&s, "swarm.finish", json!({})).await.unwrap();
     assert_eq!(first["finished"], false);
     assert_eq!(first["kept"][0]["role"], "api");
-    assert!(
-        s.hub
-            .db()
-            .thread(api)
-            .unwrap()
-            .unwrap()
-            .worker
-            .unwrap()
-            .worktree
-            .is_some()
-    );
+    assert!(worker_of(&s, api).await.worktree.is_some());
     let Some(RunnerRequest::WorktreeRemove {
         delete_branch,
         force,
@@ -479,7 +498,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
         panic!("no removal was asked for")
     };
     assert!(force);
-    let w = s.hub.db().thread(api).unwrap().unwrap().worker.unwrap();
+    let w = worker_of(&s, api).await;
     assert_eq!(w.worktree, None);
     assert_eq!(w.branch.as_deref(), Some(branch.as_str()));
     assert!(w.finished);
@@ -487,7 +506,7 @@ async fn worktree_workers_get_their_own_folder_and_finish_waits_for_uncommitted_
 
 #[tokio::test]
 async fn a_worker_cant_start_a_swarm_of_its_own() {
-    let s = setup();
+    let s = setup().await;
     let out = tool(
         &s,
         "swarm.spawn",
@@ -511,7 +530,7 @@ async fn a_worker_cant_start_a_swarm_of_its_own() {
 
 #[tokio::test]
 async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
-    let mut s = setup();
+    let mut s = setup().await;
     let out = tool(
         &s,
         "swarm.spawn",
@@ -524,8 +543,8 @@ async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
     .unwrap();
     let a = thread_of(&out, "a");
     let b = thread_of(&out, "b");
-    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
-    finish_turn(&s.hub, b, "t1", "B is done.", TurnOutcome::Completed);
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
+    finish_turn(&s.hub, b, "t1", "B is done.", TurnOutcome::Completed).await;
     let woke = next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(3))
         .await
         .unwrap();
@@ -546,6 +565,7 @@ async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
                 cause: None,
             },
         )
+        .await
         .unwrap();
     s.hub
         .append(
@@ -563,6 +583,7 @@ async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
                 },
             },
         )
+        .await
         .unwrap();
     s.hub
         .append(
@@ -578,6 +599,7 @@ async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
                 resets_at: None,
             },
         )
+        .await
         .unwrap();
     assert_eq!(
         next_for(&mut s.rx, s.coordinator.id, Duration::from_millis(400)).await,
@@ -596,7 +618,7 @@ async fn the_hubs_compaction_of_an_idle_worker_doesnt_wake_the_coordinator() {
 
 #[tokio::test]
 async fn a_worker_that_ends_while_its_batch_is_still_spawning_wakes_the_coordinator_once() {
-    let mut s = setup();
+    let mut s = setup().await;
     let hub = s.hub.clone();
     let machine = s.machine;
     let coordinator = s.coordinator.id;
@@ -626,7 +648,8 @@ async fn a_worker_that_ends_while_its_batch_is_still_spawning_wakes_the_coordina
                         "t1",
                         "Done fast.",
                         TurnOutcome::Completed,
-                    );
+                    )
+                    .await;
                 }
                 _ => {}
             }
@@ -653,7 +676,7 @@ async fn a_worker_that_ends_while_its_batch_is_still_spawning_wakes_the_coordina
 
 #[tokio::test]
 async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
-    let mut s = setup();
+    let mut s = setup().await;
     let hub = s.hub.clone();
     let machine = s.machine;
     let (seen_tx, mut seen) = mpsc::unbounded_channel::<HubMsg>();
@@ -696,7 +719,7 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
             _ => panic!("the workers never started"),
         }
     }
-    finish_turn(&s.hub, docs, "t1", "Docs are fine.", TurnOutcome::Completed);
+    finish_turn(&s.hub, docs, "t1", "Docs are fine.", TurnOutcome::Completed).await;
     s.hub
         .append(
             api,
@@ -709,11 +732,12 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
                 cause: None,
             },
         )
+        .await
         .unwrap();
 
-    let mut lead = s.hub.db().thread(s.coordinator.id).unwrap().unwrap();
+    let mut lead = s.hub.db().thread(s.coordinator.id).await.unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
-    s.hub.db().update_thread(&lead).unwrap();
+    s.hub.db().update_thread(&lead).await.unwrap();
     let mut apps = s.hub.subscribe();
     corra_hub::calls::exec_call(
         &s.hub,
@@ -759,12 +783,12 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
     );
     for t in [api, docs, s.coordinator.id] {
         assert!(
-            s.hub.db().thread(t).unwrap().is_none(),
+            s.hub.db().thread(t).await.unwrap().is_none(),
             "{t} is still there"
         );
     }
-    assert!(s.hub.db().worker(api).unwrap().is_none());
-    assert!(s.hub.db().threads().unwrap().is_empty());
+    assert!(s.hub.db().worker(api).await.unwrap().is_none());
+    assert!(s.hub.db().threads().await.unwrap().is_empty());
     let mut gone = std::collections::HashSet::new();
     while let Ok(m) = apps.try_recv() {
         if let corra_hub::hub::Outbound::All(corra_proto::app::HubToApp::ThreadRemoved { thread }) =
@@ -782,7 +806,7 @@ async fn deleting_a_coordinator_stops_its_workers_and_deletes_their_threads() {
 
 #[tokio::test]
 async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
-    let mut s = setup();
+    let mut s = setup().await;
     let hub = s.hub.clone();
     let machine = s.machine;
     let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
@@ -806,9 +830,9 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     .unwrap();
     let api = thread_of(&out, "api");
     s.hub.detach_runner(s.machine);
-    let mut lead = s.hub.db().thread(s.coordinator.id).unwrap().unwrap();
+    let mut lead = s.hub.db().thread(s.coordinator.id).await.unwrap().unwrap();
     lead.hidden_at = Some(now_ms());
-    s.hub.db().update_thread(&lead).unwrap();
+    s.hub.db().update_thread(&lead).await.unwrap();
     tokio::time::timeout(
         Duration::from_secs(2),
         s.hub.delete_thread(s.coordinator.id),
@@ -816,13 +840,13 @@ async fn a_coordinator_on_an_offline_machine_still_deletes_with_its_workers() {
     .await
     .expect("deleting waited on the offline machine")
     .unwrap();
-    assert!(s.hub.db().thread(api).unwrap().is_none());
-    assert!(s.hub.db().thread(s.coordinator.id).unwrap().is_none());
+    assert!(s.hub.db().thread(api).await.unwrap().is_none());
+    assert!(s.hub.db().thread(s.coordinator.id).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_machines() {
-    let mut s = setup();
+    let mut s = setup().await;
     let hub = s.hub.clone();
     let machine = s.machine;
     let (seen_tx, mut seen) = mpsc::unbounded_channel::<HubMsg>();
@@ -858,6 +882,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
         "Check on the workers",
         now_ms(),
     )
+    .await
     .unwrap();
     let fresh = s
         .hub
@@ -872,6 +897,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap()
         .id;
     let solo = Thread {
@@ -881,7 +907,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
         status: ThreadStatus::Idle,
         ..s.coordinator.clone()
     };
-    s.hub.db().insert_thread(&solo).unwrap();
+    s.hub.db().insert_thread(&solo).await.unwrap();
     s.hub
         .set_ephemeral(
             fresh,
@@ -890,6 +916,7 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
                 expires_at: now_ms() + 60 * 60 * 1000,
             },
         )
+        .await
         .unwrap();
 
     corra_hub::calls::exec_call(
@@ -917,38 +944,42 @@ async fn deleting_a_project_removes_its_swarm_worktrees_reminders_and_fresh_mach
         "the worker's worktree was left behind"
     );
     assert!(
-        corra_hub::reminders::all(&s.hub).unwrap().is_empty(),
+        corra_hub::reminders::all(&s.hub).await.unwrap().is_empty(),
         "the coordinator's reminder outlived its project"
     );
     assert!(
-        !s.hub.is_ephemeral(fresh),
+        !s.hub.is_ephemeral(fresh).await,
         "the fresh machine is still held"
     );
     assert_eq!(
-        s.hub.db().machine(fresh).unwrap().unwrap().status,
+        s.hub.db().machine(fresh).await.unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
     for t in [api, solo.id, s.coordinator.id] {
         assert!(
-            s.hub.db().thread(t).unwrap().is_none(),
+            s.hub.db().thread(t).await.unwrap().is_none(),
             "{t} is still there"
         );
     }
 }
 
-fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::UnboundedReceiver<HubMsg>) {
+async fn reopen(
+    dir: &std::path::Path,
+    machine: MachineId,
+) -> (HubRef, mpsc::UnboundedReceiver<HubMsg>) {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
     let (tx, rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, Default::default());
-    for p in hub.db().projects().unwrap() {
+    hub.attach_runner(machine, tx, Default::default()).await;
+    for p in hub.db().projects().await.unwrap() {
         hub.mark_prepared(machine, p.id);
     }
     (hub, rx)
@@ -956,7 +987,7 @@ fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::Unbounded
 
 #[tokio::test(start_paused = true)]
 async fn a_finish_held_for_subagents_wakes_the_batch_after_a_hub_restart() {
-    let mut s = setup();
+    let mut s = setup().await;
     let out = tool(
         &s,
         "swarm.spawn",
@@ -965,8 +996,8 @@ async fn a_finish_held_for_subagents_wakes_the_batch_after_a_hub_restart() {
     .await
     .unwrap();
     let a = thread_of(&out, "a");
-    s.hub.set_live_status(a, json!({ "working": 1 }));
-    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    s.hub.set_live_status(a, json!({ "working": 1 })).await;
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
     assert_eq!(
         next_for(&mut s.rx, s.coordinator.id, Duration::from_secs(30)).await,
         None,
@@ -974,7 +1005,7 @@ async fn a_finish_held_for_subagents_wakes_the_batch_after_a_hub_restart() {
     );
     s.hub.begin_shutdown();
 
-    let (hub, mut rx) = reopen(s._dir.path(), s.machine);
+    let (hub, mut rx) = reopen(s._dir.path(), s.machine).await;
     let woke = next_for(&mut rx, s.coordinator.id, Duration::from_secs(300))
         .await
         .expect("the held finish was lost in the restart");
@@ -1005,7 +1036,7 @@ async fn a_finish_held_for_subagents_wakes_the_batch_after_a_hub_restart() {
 
 #[tokio::test(start_paused = true)]
 async fn a_finish_held_across_a_restart_waits_for_subagents_the_runner_still_reports() {
-    let s = setup();
+    let s = setup().await;
     let out = tool(
         &s,
         "swarm.spawn",
@@ -1014,24 +1045,25 @@ async fn a_finish_held_across_a_restart_waits_for_subagents_the_runner_still_rep
     .await
     .unwrap();
     let a = thread_of(&out, "a");
-    s.hub.set_live_status(a, json!({ "working": 1 }));
-    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    s.hub.set_live_status(a, json!({ "working": 1 })).await;
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
     s.hub.begin_shutdown();
 
-    let (hub, mut rx) = reopen(s._dir.path(), s.machine);
+    let (hub, mut rx) = reopen(s._dir.path(), s.machine).await;
     hub.restore_background(&[corra_proto::runner::RunningThread {
         thread: a,
         last_seq: 0,
         status: ThreadStatus::Idle,
         agents: Some(1),
         commands: None,
-    }]);
+    }])
+    .await;
     assert_eq!(
         next_for(&mut rx, s.coordinator.id, Duration::from_secs(300)).await,
         None,
         "woke while the runner said a subagent still ran"
     );
-    hub.set_live_status(a, json!({ "working": 0 }));
+    hub.set_live_status(a, json!({ "working": 0 })).await;
     let woke = next_for(&mut rx, s.coordinator.id, Duration::from_secs(60))
         .await
         .expect("never woke once the subagent finished");
@@ -1040,7 +1072,7 @@ async fn a_finish_held_across_a_restart_waits_for_subagents_the_runner_still_rep
 
 #[tokio::test]
 async fn only_the_coordinator_tells_the_user_a_swarm_has_finished() {
-    let s = setup();
+    let s = setup().await;
     let mut apps = s.hub.subscribe();
     let out = tool(
         &s,
@@ -1050,14 +1082,15 @@ async fn only_the_coordinator_tells_the_user_a_swarm_has_finished() {
     .await
     .unwrap();
     let a = thread_of(&out, "a");
-    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed);
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
     finish_turn(
         &s.hub,
         s.coordinator.id,
         "t1",
         "All done.",
         TurnOutcome::Completed,
-    );
+    )
+    .await;
     let mut done = vec![];
     while let Ok(m) = apps.try_recv() {
         if let corra_hub::hub::Outbound::Notice(corra_proto::app::HubToApp::Notify { notice }) = &*m

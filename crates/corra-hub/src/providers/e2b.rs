@@ -62,8 +62,8 @@ impl E2b {
         }
     }
 
-    fn domain(&self, hub: &Hub) -> Result<String> {
-        match optional_secret(hub, "e2b.domain")? {
+    async fn domain(&self, hub: &Hub) -> Result<String> {
+        match optional_secret(hub, "e2b.domain").await? {
             Some(d) => domain_of(&d).map_err(|e| anyhow!("e2b.domain: {e}")),
             None => Ok(DOMAIN.into()),
         }
@@ -79,10 +79,10 @@ impl E2b {
     ) -> Result<super::http::Reply> {
         let api = match &self.api {
             Some(a) => a.clone(),
-            None => format!("{}://api.{}", self.scheme, self.domain(hub)?),
+            None => format!("{}://api.{}", self.scheme, self.domain(hub).await?),
         };
         let url = format!("{api}{path}");
-        let key = secret(hub, "e2b.api_key")?;
+        let key = secret(hub, "e2b.api_key").await?;
         self.http
             .send(hub.http(), |c| {
                 with_body(
@@ -126,13 +126,13 @@ impl E2b {
         }
     }
 
-    fn envd_url(&self, hub: &Hub, sandbox: &Value, id: &str) -> Result<String> {
+    async fn envd_url(&self, hub: &Hub, sandbox: &Value, id: &str) -> Result<String> {
         if let Some(u) = &self.envd {
             return Ok(u.clone());
         }
         let domain = match sandbox["domain"].as_str().filter(|d| !d.is_empty()) {
             Some(d) => d.to_string(),
-            None => self.domain(hub)?,
+            None => self.domain(hub).await?,
         };
         Ok(format!("{}://{}", self.scheme, envd_host(&domain, id)))
     }
@@ -146,7 +146,7 @@ impl E2b {
             .client(hub.http())
             .post(format!(
                 "{}/process.Process/Start",
-                self.envd_url(hub, sandbox, id)?
+                self.envd_url(hub, sandbox, id).await?
             ))
             .header("Content-Type", "application/connect+json")
             .header("Connect-Protocol-Version", "1")
@@ -392,8 +392,10 @@ impl Provider for E2b {
     }
 
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
-        let template = optional_secret(hub, "e2b.template")?.unwrap_or(DEFAULT_TEMPLATE.into());
-        let tag = hub_tag(hub);
+        let template = optional_secret(hub, "e2b.template")
+            .await?
+            .unwrap_or(DEFAULT_TEMPLATE.into());
+        let tag = hub_tag(hub).await;
         let sandbox = self
             .post_for_longest(hub, "/v2/sandboxes", |timeout| {
                 create_request(&template, &req, &tag, timeout)
@@ -464,7 +466,7 @@ impl Provider for E2b {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let metadata = format!("corra-hub={}", hub_tag(hub));
+        let metadata = format!("corra-hub={}", hub_tag(hub).await);
         every_page(|next| {
             let metadata = metadata.clone();
             Box::pin(async move {

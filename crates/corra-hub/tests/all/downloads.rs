@@ -14,6 +14,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
         dev_no_auth: false,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     let app = corra_hub::finish(built.router);
@@ -38,6 +39,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let p = hub
         .create_project(NewProject {
@@ -46,6 +48,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -68,10 +71,10 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine.id, tx, Default::default());
+    hub.attach_runner(machine.id, tx, Default::default()).await;
 
     let prepared = corra_hub::calls::exec_call(
         &hub,
@@ -89,7 +92,9 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     let unauth = client.get(&dl_url).send().await.unwrap();
     assert_eq!(unauth.status(), 401);
 
-    let session_tok = corra_hub::auth::create_device_session(hub.db(), "test").unwrap();
+    let session_tok = corra_hub::auth::create_device_session(hub.db(), "test")
+        .await
+        .unwrap();
 
     let payload: Vec<u8> = (0..(6 << 20)).map(|i| (i % 251) as u8).collect();
     let payload_send = payload.clone();
@@ -152,6 +157,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
         dev_no_auth: true,
         storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
 
@@ -167,6 +173,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let p = hub
         .create_project(NewProject {
@@ -175,6 +182,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -190,17 +198,17 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
         worker: None,
     };
-    hub.db().insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine.id, tx, Default::default());
+    hub.attach_runner(machine.id, tx, Default::default()).await;
 
     let hub_bg = hub.clone();
     let runner_task = tokio::spawn(async move {
@@ -239,7 +247,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
     assert_eq!(out["size"], 4096);
     runner_task.await.unwrap();
 
-    let events = hub.db().events_after(thread.id, 0, 50).unwrap();
+    let events = hub.db().events_after(thread.id, 0, 50).await.unwrap();
     assert!(events.iter().any(|e| matches!(
         &e.event,
         Event::ItemCompleted {

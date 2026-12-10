@@ -347,10 +347,10 @@ fn all_defs() -> Vec<ToolDef> {
     ]
 }
 
-pub fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
+pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     let mut defs: Vec<ToolDef> = all_defs();
     if project.trusted {
-        let manage = crate::manage::defs(hub);
+        let manage = crate::manage::defs(hub).await;
         defs.retain(|d| !manage.iter().any(|m| m.action == d.action));
         defs.extend(manage);
     }
@@ -358,7 +358,7 @@ pub fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
 }
 
 pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
-    let mut defs = defs_for(hub, project);
+    let mut defs = defs_for(hub, project).await;
     defs.extend(hub.exa_tools().await);
     defs
 }
@@ -389,11 +389,13 @@ pub async fn call_routed(
 ) -> Result<Value> {
     let t = hub
         .db()
-        .thread(thread)?
+        .thread(thread)
+        .await?
         .ok_or_else(|| anyhow!("no such thread"))?;
     let p = hub
         .db()
-        .project(t.project)?
+        .project(t.project)
+        .await?
         .ok_or_else(|| anyhow!("no such project"))?;
     if crate::manage::is_manage(action) && p.trusted {
         return crate::manage::run(hub, &t, action, input).await;
@@ -453,11 +455,13 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
             allowed(rx.await.map_err(|_| dropped())?)?;
             let t = hub
                 .db()
-                .thread(a.thread)?
+                .thread(a.thread)
+                .await?
                 .ok_or_else(|| anyhow!("no such thread"))?;
             let p = hub
                 .db()
-                .project(t.project)?
+                .project(t.project)
+                .await?
                 .ok_or_else(|| anyhow!("no such project"))?;
             run(hub, &t, &p, &a.action, a.input).await
         }
@@ -535,7 +539,7 @@ async fn share_download(
     let dir = info["dir"].as_bool().unwrap_or(false);
     let size = info["size"].as_u64();
     let turn_id = if turn.is_empty() {
-        hub.db().open_turn(t.id)?.unwrap_or_default()
+        hub.db().open_turn(t.id).await?.unwrap_or_default()
     } else {
         turn.to_string()
     };
@@ -557,7 +561,8 @@ async fn share_download(
                 },
             },
         },
-    )?;
+    )
+    .await?;
     Ok(json!({
         "shared": true,
         "path": path,
@@ -599,32 +604,35 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
     match action {
         "threads.list" => {
             let want_status = input["status"].as_str();
-            let list: Vec<Value> = hub
+            let shown: Vec<Thread> = hub
                 .db()
-                .threads()?
+                .threads()
+                .await?
                 .into_iter()
                 .filter(|x| x.project == p.id && x.hidden_at.is_none())
                 .filter(|x| want_status.is_none_or(|s| x.status.as_str() == s))
-                .map(|x| {
-                    json!({
-                        "id": x.id,
-                        "title": x.title,
-                        "agent": x.agent,
-                        "status": x.status,
-                        "model": x.settings.model,
-                        "effort": x.settings.effort,
-                        "permission_mode": x.settings.permission_mode,
-                        "updated_at": x.updated_at,
-                        "this_thread": x.id == t.id,
-                        "following": hub.follower(x.id) == Some(t.id),
-                    })
-                })
                 .collect();
+            let mut list: Vec<Value> = Vec::with_capacity(shown.len());
+            for x in shown {
+                let following = hub.follower(x.id).await == Some(t.id);
+                list.push(json!({
+                    "id": x.id,
+                    "title": x.title,
+                    "agent": x.agent,
+                    "status": x.status,
+                    "model": x.settings.model,
+                    "effort": x.settings.effort,
+                    "permission_mode": x.settings.permission_mode,
+                    "updated_at": x.updated_at,
+                    "this_thread": x.id == t.id,
+                    "following": following,
+                }));
+            }
             Ok(json!(list))
         }
         "threads.read" => {
             let last = input["last"].as_u64().unwrap_or(3) as usize;
-            crate::manage::read_thread(hub, &req_str("thread")?, last, Some(p.id))
+            crate::manage::read_thread(hub, &req_str("thread")?, last, Some(p.id)).await
         }
         "threads.start" => {
             let target_agent = crate::manage::agent_named(input["agent"].as_str(), t.agent)?;
@@ -650,9 +658,9 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
                     max_hours,
                 )
                 .await?;
-            hub.mark_started_by(n.id, t.id);
+            hub.mark_started_by(n.id, t.id).await;
             if follow {
-                hub.set_follower(n.id, Some(t.id));
+                hub.set_follower(n.id, Some(t.id)).await;
             }
             Ok(json!({
                 "thread": n.id,
@@ -674,13 +682,16 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             .await
         }
         "threads.stop" => crate::manage::stop_thread(hub, t, &req_str("thread")?, Some(p.id)).await,
-        "threads.follow" => crate::manage::follow_thread(
-            hub,
-            t,
-            &req_str("thread")?,
-            input["follow"].as_bool().unwrap_or(true),
-            Some(p.id),
-        ),
+        "threads.follow" => {
+            crate::manage::follow_thread(
+                hub,
+                t,
+                &req_str("thread")?,
+                input["follow"].as_bool().unwrap_or(true),
+                Some(p.id),
+            )
+            .await
+        }
         "threads.settle" => {
             crate::manage::settle_thread(
                 hub,
@@ -691,11 +702,13 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             )
             .await
         }
-        "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input),
-        "reminders.list" => Ok(serde_json::to_value(crate::reminders::list(hub, t.id)?)?),
+        "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input).await,
+        "reminders.list" => Ok(serde_json::to_value(
+            crate::reminders::list(hub, t.id).await?,
+        )?),
         "reminders.cancel" => {
             let id = req_str("id")?;
-            let cancelled = crate::reminders::cancel(hub, t.id, &id)?;
+            let cancelled = crate::reminders::cancel(hub, t.id, &id).await?;
             if !cancelled {
                 bail!("no pending reminder {id}");
             }
@@ -720,14 +733,20 @@ pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {
     }
 }
 
-pub fn info(hub: &Hub) -> Vec<ToolInfo> {
-    let has = |k: &str| {
-        if k == crate::github_auth::PAT {
-            crate::github_auth::current(hub).is_some()
-        } else {
-            hub.secrets().get(k).ok().flatten().is_some()
-        }
-    };
+pub async fn info(hub: &Hub) -> Vec<ToolInfo> {
+    let mut saved: std::collections::HashSet<String> = hub
+        .secrets()
+        .names()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    if crate::github_auth::current(hub).await.is_some() {
+        saved.insert(crate::github_auth::PAT.to_string());
+    } else {
+        saved.remove(crate::github_auth::PAT);
+    }
+    let has = |k: &str| saved.contains(k);
     let tool = |name: &str, label: &str, about: &str, needs: &[&str], host: Option<&str>| {
         let missing: Vec<&str> = needs.iter().copied().filter(|k| !has(k)).collect();
         ToolInfo {

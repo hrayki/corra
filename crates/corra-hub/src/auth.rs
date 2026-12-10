@@ -90,7 +90,7 @@ fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
-pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Result<()> {
+pub async fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Result<()> {
     let from_env = std::env::var("CORRA_ACCESS_KEY")
         .ok()
         .map(|k| k.trim().to_string())
@@ -129,18 +129,23 @@ pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Res
     let hash = hash_token(&key);
     let known: Option<String> = hub
         .db()
-        .with(|c| c.query_row("SELECT access_key FROM hub", [], |r| r.get(0)))?;
+        .read(move |c| c.query_row("SELECT access_key FROM hub", [], |r| r.get(0)))
+        .await?;
     if known.as_deref() != Some(hash.as_str()) {
-        hub.db().write(|c| {
-            c.execute("DELETE FROM sessions", [])?;
-            c.execute("UPDATE hub SET access_key = ?1", [&hash])
-        })?;
+        let saved = hash.clone();
+        hub.db()
+            .write(move |c| {
+                c.execute("DELETE FROM sessions", [])?;
+                c.execute("UPDATE hub SET access_key = ?1", [&saved])
+            })
+            .await?;
         tracing::info!("the access key is new, so every earlier sign-in was signed out");
     }
     *auth.key_hash.lock().unwrap() = Some(hash);
     Ok(())
 }
 
+#[derive(Clone)]
 struct Session {
     id: String,
     kind: String,
@@ -169,10 +174,10 @@ fn row_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     })
 }
 
-pub fn session_valid(hub: &HubRef, token: &str) -> bool {
+pub async fn session_valid(hub: &HubRef, token: &str) -> bool {
     let id = hash_token(token);
     hub.db()
-        .with(|c| {
+        .read(move |c| {
             c.query_row(
                 "SELECT expires_at > ?2 FROM sessions WHERE id = ?1",
                 params![id, now_ms()],
@@ -180,20 +185,21 @@ pub fn session_valid(hub: &HubRef, token: &str) -> bool {
             )
             .optional()
         })
+        .await
         .ok()
         .flatten()
         .unwrap_or(false)
 }
 
-pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Vec<SignedIn>> {
+pub async fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Vec<SignedIn>> {
     let now = now_ms();
-    let sessions: Vec<Session> = hub.db().write(|c| {
+    let sessions: Vec<Session> = hub.db().write(move |c| {
         c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
         c.prepare("SELECT id, kind, method, name, browser, os, form, created_at, used_at, expires_at FROM sessions")?
             .query_map([], row_session)?
             .readable("the sign-ins")
-    })?;
-    let pushed = crate::notify::subscribed_sessions(hub.db())?;
+    }).await?;
+    let pushed = crate::notify::subscribed_sessions(hub.db()).await?;
     let mut out: Vec<SignedIn> = sessions
         .iter()
         .map(|s| {
@@ -215,40 +221,52 @@ pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Vec<SignedIn
     Ok(out)
 }
 
-pub fn session_exists(hub: &HubRef, id: &str) -> bool {
+pub async fn session_exists(hub: &HubRef, id: &str) -> bool {
+    let id = id.to_owned();
     hub.db()
-        .with(|c| {
+        .read(move |c| {
             c.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
                 .optional()
         })
+        .await
         .is_ok_and(|found| found.is_some())
 }
 
-pub fn touch_session(hub: &HubRef, id: &str) {
-    let _ = hub.db().with(|c| {
-        c.execute(
-            "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
-            params![id, now_ms()],
-        )
-    });
+pub async fn touch_session(hub: &HubRef, id: &str) {
+    let id = id.to_owned();
+    let _ = hub
+        .db()
+        .write(move |c| {
+            c.execute(
+                "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
+                params![id, now_ms()],
+            )
+        })
+        .await;
 }
 
-fn end_session(hub: &HubRef, id: &str) -> Result<()> {
+async fn end_session(hub: &HubRef, id: &str) -> Result<()> {
+    let id = id.to_owned();
     hub.db()
-        .with(|c| c.execute("DELETE FROM sessions WHERE id = ?1", [id]))?;
-    hub.publish(Outbound::SignedOut(id.to_string()));
+        .write({
+            let id = id.clone();
+            move |c| c.execute("DELETE FROM sessions WHERE id = ?1", [id])
+        })
+        .await?;
+    hub.publish(Outbound::SignedOut(id));
     Ok(())
 }
 
-pub fn revoke_session(hub: &HubRef, id: &str) -> Result<()> {
+pub async fn revoke_session(hub: &HubRef, id: &str) -> Result<()> {
     if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         anyhow::bail!("no such session");
     }
-    end_session(hub, id)
+    end_session(hub, id).await
 }
 
-fn insert_session(db: &crate::db::Db, s: &Session) -> Result<()> {
-    db.with(|c| {
+async fn insert_session(db: &crate::db::Db, s: &Session) -> Result<()> {
+    let s = s.to_owned();
+    db.write(move |c| {
         c.execute(
             "INSERT INTO sessions (id, kind, method, name, browser, os, form, created_at, used_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
@@ -257,10 +275,10 @@ fn insert_session(db: &crate::db::Db, s: &Session) -> Result<()> {
             ],
         )
         .map(|_| ())
-    })
+    }).await
 }
 
-pub fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
+pub async fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
     let token = new_token("cs");
     insert_session(
         db,
@@ -276,11 +294,12 @@ pub fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
             used_at: None,
             expires_at: now_ms() + SESSION_DAYS * 86_400_000,
         },
-    )?;
+    )
+    .await?;
     Ok(token)
 }
 
-fn create_session(
+async fn create_session(
     hub: &HubRef,
     kind: &str,
     method: &str,
@@ -309,7 +328,8 @@ fn create_session(
             used_at: None,
             expires_at: now_ms() + SESSION_DAYS * 86_400_000,
         },
-    )?;
+    )
+    .await?;
     Ok(token)
 }
 
@@ -359,17 +379,19 @@ fn session_cookie(auth: &Auth, token: String) -> Cookie<'static> {
         .build()
 }
 
-pub fn request_authorized(
+pub async fn request_authorized(
     hub: &HubRef,
     auth: &Auth,
     jar: &CookieJar,
     headers: &HeaderMap,
     query_token: Option<&str>,
 ) -> bool {
-    request_session(hub, auth, jar, headers, query_token).is_some()
+    request_session(hub, auth, jar, headers, query_token)
+        .await
+        .is_some()
 }
 
-pub fn request_session(
+pub async fn request_session(
     hub: &HubRef,
     auth: &Auth,
     jar: &CookieJar,
@@ -380,11 +402,16 @@ pub fn request_session(
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    let found = [jar.get(COOKIE).map(|c| c.value()), bearer, query_token]
+    let mut found = None;
+    for t in [jar.get(COOKIE).map(|c| c.value()), bearer, query_token]
         .into_iter()
         .flatten()
-        .find(|t| session_valid(hub, t))
-        .map(hash_token);
+    {
+        if session_valid(hub, t).await {
+            found = Some(hash_token(t));
+            break;
+        }
+    }
     match found {
         Some(s) => Some(s),
         None if auth.dev_no_auth => Some("dev".into()),
@@ -401,7 +428,7 @@ pub struct AppState {
 
 pub async fn state(State(s): State<AppState>, jar: CookieJar, headers: HeaderMap) -> Response {
     Json(json!({
-        "signed_in": request_authorized(&s.hub, &s.auth, &jar, &headers, None),
+        "signed_in": request_authorized(&s.hub, &s.auth, &jar, &headers, None).await,
     }))
     .into_response()
 }
@@ -432,12 +459,12 @@ pub async fn key_login(
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
     if let Some(name) = body.device {
         let name: String = name.chars().take(60).collect();
-        return match create_session(&s.hub, "device", "key", &name, ua) {
+        return match create_session(&s.hub, "device", "key", &name, ua).await {
             Ok(t) => Json(json!({ "token": t })).into_response(),
             Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
     }
-    match create_session(&s.hub, "browser", "key", "", ua) {
+    match create_session(&s.hub, "browser", "key", "", ua).await {
         Ok(t) => (
             jar.add(session_cookie(&s.auth, t)),
             Json(json!({ "ok": true })),
@@ -457,8 +484,8 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar, headers: HeaderMa
         .flatten()
     {
         let id = hash_token(token);
-        if session_exists(&s.hub, &id) {
-            let _ = end_session(&s.hub, &id);
+        if session_exists(&s.hub, &id).await {
+            let _ = end_session(&s.hub, &id).await;
         }
     }
     (
@@ -469,7 +496,7 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar, headers: HeaderMa
 }
 
 pub async fn pair_start(State(s): State<AppState>, jar: CookieJar, headers: HeaderMap) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return err(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
     use rand::RngExt;
@@ -512,7 +539,7 @@ pub async fn pair_finish(
         );
     }
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
-    match create_session(&s.hub, "device", "pair", "", ua) {
+    match create_session(&s.hub, "device", "pair", "", ua).await {
         Ok(t) => Json(json!({ "token": t })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
@@ -530,7 +557,7 @@ pub async fn pair_machine_start(
     headers: HeaderMap,
     body: Option<Json<MachinePairStart>>,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return err(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
     let name = body.and_then(|Json(b)| b.name);
@@ -560,7 +587,11 @@ pub async fn pair_machine_finish(
     if s.auth.locked_out(&client) {
         return too_many();
     }
-    match s.hub.consume_machine_pairing_code(&body.code, body.name) {
+    match s
+        .hub
+        .consume_machine_pairing_code(&body.code, body.name)
+        .await
+    {
         Ok(Some((m, token))) => Json(json!({
             "machine_id": m.id,
             "name": m.name,
