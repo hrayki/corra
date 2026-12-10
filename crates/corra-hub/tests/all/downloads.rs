@@ -12,6 +12,7 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();
@@ -159,6 +160,7 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();

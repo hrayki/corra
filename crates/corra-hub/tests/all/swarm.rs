@@ -21,6 +21,7 @@ fn setup() -> Setup {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();
@@ -953,6 +954,7 @@ fn reopen(dir: &std::path::Path, machine: MachineId) -> (HubRef, mpsc::Unbounded
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state

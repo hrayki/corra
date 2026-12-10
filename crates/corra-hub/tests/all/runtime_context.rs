@@ -5,7 +5,11 @@ use corra_hub::secrets::Secrets;
 
 fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("corra.db")).unwrap();
+    let db = Db::open(
+        &dir.path().join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+    )
+    .unwrap();
     let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
     let hub = Hub::new(
         db,

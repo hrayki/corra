@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use corra_hub::db::{Db, NewMachine};
+use corra_hub::db::{Checkpoints, Db, NewMachine};
 use corra_hub::hub::{hash_token, new_token};
 use corra_hub::{auth, secrets};
 use corra_proto::MachineStatus;
@@ -101,7 +101,12 @@ async fn run() -> Result<()> {
     {
         return serve(cli.data, listen, public_url, dev_no_auth).await;
     }
-    let db = Db::open(&cli.data.join("corra.db"))?;
+    let checkpoints = if corra_hub::storage::from_env()?.is_some() {
+        Checkpoints::Litestream
+    } else {
+        Checkpoints::Sqlite
+    };
+    let db = Db::open(&cli.data.join("corra.db"), checkpoints)?;
     match cli.cmd {
         Cmd::Serve { .. } => unreachable!(),
         Cmd::Machine {
@@ -239,6 +244,11 @@ async fn serve(
         data: data.clone(),
         public_url,
         dev_no_auth,
+        checkpoints: if storage.is_some() {
+            Checkpoints::Litestream
+        } else {
+            Checkpoints::Sqlite
+        },
     })?;
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind(listen).await?;

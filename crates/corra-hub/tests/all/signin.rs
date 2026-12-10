@@ -8,6 +8,7 @@ async fn serve(dir: &std::path::Path) -> (String, String) {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let app = corra_hub::finish(built.router);

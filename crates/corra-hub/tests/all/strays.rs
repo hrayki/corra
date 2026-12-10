@@ -12,6 +12,7 @@ fn setup(dir: &std::path::Path) -> (HubRef, ThreadId, MachineId) {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state

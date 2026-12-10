@@ -52,6 +52,7 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap();
     let hub = built.state.hub.clone();

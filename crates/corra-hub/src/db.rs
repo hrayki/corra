@@ -266,12 +266,21 @@ pub struct MachineAuth {
     pub status: MachineStatus,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checkpoints {
+    Sqlite,
+    Litestream,
+}
+
 impl Db {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, checkpoints: Checkpoints) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        if checkpoints == Checkpoints::Litestream {
+            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        }
         migrate(&conn)?;
         Ok(Db {
             conn: Arc::new(Mutex::new(conn)),
@@ -1596,7 +1605,7 @@ mod tests {
             }
         }
 
-        let db = Db::open(&path).unwrap();
+        let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
         let all = usage(&db, app::UsageRange::All);
         assert_eq!(all.totals.turns, 4);
@@ -1694,7 +1703,7 @@ mod tests {
             after.totals.cost_usd
         );
         drop(db);
-        let db = Db::open(&path).unwrap();
+        let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
         db.with(crate::usage_stats::backfill).unwrap();
         assert_eq!(usage(&db, app::UsageRange::All).totals, after.totals);
     }
@@ -1704,13 +1713,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corra.db");
         assert_eq!(schema_of(&path).unwrap(), None);
-        drop(Db::open(&path).unwrap());
+        drop(Db::open(&path, Checkpoints::Sqlite).unwrap());
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
         Connection::open(&path)
             .unwrap()
             .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
-        let err = Db::open(&path).err().unwrap();
+        let err = Db::open(&path, Checkpoints::Sqlite).err().unwrap();
         assert!(is_newer_database(&err), "{err:#}");
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION + 1));
     }

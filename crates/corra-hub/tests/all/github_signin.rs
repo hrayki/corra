@@ -173,7 +173,11 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("corra.db")).unwrap();
+    let db = Db::open(
+        &dir.path().join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+    )
+    .unwrap();
     let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
     let hub = Hub::new(
         db,

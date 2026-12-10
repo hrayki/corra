@@ -72,6 +72,7 @@ async fn a_long_thread_opens_on_its_last_turns_and_pages_back_to_its_first() {
         data: dir.path().into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state
@@ -114,6 +115,7 @@ async fn a_short_thread_is_sent_whole() {
         data: dir.path().into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })
     .unwrap()
     .state

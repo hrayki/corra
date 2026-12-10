@@ -26,7 +26,7 @@ fn fixture() -> tempfile::TempDir {
 }
 
 fn migrate(dir: &Path) -> HubRef {
-    let db = Db::open(&dir.join("corra.db")).unwrap();
+    let db = Db::open(&dir.join("corra.db"), corra_hub::db::Checkpoints::Sqlite).unwrap();
     let secrets = Secrets::open(db.clone(), dir).unwrap();
     Hub::new(
         db,
@@ -436,6 +436,7 @@ fn open(dir: &std::path::Path) -> anyhow::Result<corra_hub::hub::HubRef> {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        checkpoints: corra_hub::db::Checkpoints::Sqlite,
     })?
     .state
     .hub)

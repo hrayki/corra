@@ -45,6 +45,7 @@ pub struct Options {
     pub data: PathBuf,
     pub public_url: String,
     pub dev_no_auth: bool,
+    pub checkpoints: db::Checkpoints,
 }
 
 pub struct Built {
@@ -55,7 +56,7 @@ pub struct Built {
 pub fn build(opts: Options) -> Result<Built> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     std::fs::create_dir_all(&opts.data)?;
-    let db = db::Db::open(&opts.data.join("corra.db"))?;
+    let db = db::Db::open(&opts.data.join("corra.db"), opts.checkpoints)?;
     let secrets = secrets::Secrets::open(db.clone(), &opts.data)?;
     let hub = Hub::new(
         db,
