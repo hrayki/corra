@@ -453,7 +453,7 @@ impl Hub {
             .collect();
         let mut tools = vec!["github.*", "threads.*", "secret.request"];
         if p.trusted {
-            tools.extend(["projects.*", "machines.*", "credentials.*"]);
+            tools.extend(["projects.*", "machines.*", "env.*", "agents.*"]);
         }
         Ok(ProjectRuntime {
             stage: self.project_stage(project),

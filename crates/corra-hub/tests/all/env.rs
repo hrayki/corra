@@ -120,3 +120,136 @@ async fn a_secret_needs_a_label_a_value_and_a_usable_name() {
     hub.save_env(None, "Same", "A", Some("v")).await.unwrap();
     assert!(hub.save_env(None, "same", "B", Some("v")).await.is_err());
 }
+
+async fn thread_in(hub: &HubRef, p: &Project) -> (MachineId, ThreadId) {
+    let m = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: format!("{}-m", p.name),
+            provider: "modal".into(),
+            kind: Some("vm".into()),
+            status: MachineStatus::Connected,
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: format!("{}-hash", p.name),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    let now = now_ms();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m.id),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now,
+        updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        worker: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    (m.id, t.id)
+}
+
+#[tokio::test]
+async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let ops = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("modal".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let web = project(&hub, "web", &[]).await;
+    let (m, t) = thread_in(&hub, &ops).await;
+    let tool = |action: &'static str, input: serde_json::Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, m, t, "turn", action, input).await }
+    };
+
+    for (label, value) in [("Railway — corra", "one"), ("Railway — arza", "two")] {
+        tool(
+            "env.set",
+            serde_json::json!({ "label": label, "var": "RAILWAY_TOKEN", "value": value }),
+        )
+        .await
+        .unwrap();
+    }
+    tool(
+        "env.attach",
+        serde_json::json!({ "env": "Railway — corra", "project": "web" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        env_of(&hub, &web).await,
+        [("RAILWAY_TOKEN".to_string(), "one".to_string())]
+    );
+    tool(
+        "env.attach",
+        serde_json::json!({ "env": "Railway — arza", "project": "web" }),
+    )
+    .await
+    .unwrap();
+    tool(
+        "env.set",
+        serde_json::json!({ "env": "Railway — arza", "label": "Railway — arza", "var": "RAILWAY_TOKEN" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        env_of(&hub, &web).await,
+        [("RAILWAY_TOKEN".to_string(), "two".to_string())]
+    );
+
+    let listed = tool("env.list", serde_json::json!({})).await.unwrap();
+    assert_eq!(
+        listed,
+        serde_json::json!([
+            { "label": "Railway — arza", "var": "RAILWAY_TOKEN", "projects": ["web"] },
+            { "label": "Railway — corra", "var": "RAILWAY_TOKEN", "projects": [] },
+        ])
+    );
+
+    tool(
+        "env.attach",
+        serde_json::json!({ "env": "Railway — arza", "project": "web", "attached": false }),
+    )
+    .await
+    .unwrap();
+    assert!(env_of(&hub, &web).await.is_empty());
+    tool(
+        "env.remove",
+        serde_json::json!({ "env": "Railway — corra" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hub.env_secrets().await.unwrap().len(), 1);
+    assert!(
+        tool("credentials.list", serde_json::json!({}))
+            .await
+            .is_err()
+    );
+
+    let (wm, wt) = thread_in(&hub, &web).await;
+    assert!(
+        corra_hub::tools::call(&hub, wm, wt, "turn", "env.list", serde_json::json!({}))
+            .await
+            .is_err()
+    );
+}

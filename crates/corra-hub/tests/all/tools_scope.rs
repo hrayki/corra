@@ -117,7 +117,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
         "projects.list",
         "projects.create",
         "machines.list",
-        "credentials.list",
+        "env.list",
     ] {
         assert!(!actions.contains(&forbidden), "unexpected {forbidden}");
     }
@@ -207,7 +207,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
             json!({ "thread": foreign.id.to_string(), "follow": true }),
         ),
         ("projects.list", json!({})),
-        ("credentials.list", json!({})),
+        ("env.list", json!({})),
     ] {
         assert!(
             corra_hub::tools::call(&hub, m_alpha.id, caller.id, "t1", action, payload)

@@ -76,6 +76,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let kind = json!({ "type": "string", "description": kinds_line(&providers) });
     let size = json!({ "type": "string", "description": size_line(&providers) });
     let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
+    let env_ref = json!({ "type": "string", "description": "A saved env var, by its label, or by its variable name when only one sets it." });
     let project_settings = |mut props: Value| {
         let more = json!({
             "size": size,
@@ -248,22 +249,37 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
             &["machine"],
         ),
         tool(
-            "credentials.list",
-            "List the names of the credentials the hub holds. Values can't be read.",
+            "env.list",
+            "List the env vars saved in Settings: each one's label, the variable it sets and the projects it's attached to. Values can't be read.",
             json!({}),
             &[],
         ),
         tool(
-            "credentials.set",
-            "Store a credential in the hub, replacing any with that name.",
-            json!({ "name": { "type": "string", "description": "Like modal.token_id." }, "value": { "type": "string" } }),
-            &["name", "value"],
+            "env.set",
+            "Save a new env var, or change a saved one's label, variable or value. A changed value reaches each project's sessions that start after it.",
+            json!({
+                "env": env_ref,
+                "label": { "type": "string", "description": "What the user sees it as in Settings, like Railway — corra." },
+                "var": { "type": "string", "description": "The variable it sets, like RAILWAY_TOKEN." },
+                "value": { "type": "string", "description": "Its value. Required for a new one; leave out to keep a saved one's." }
+            }),
+            &["label", "var"],
         ),
         tool(
-            "credentials.remove",
-            "Remove a credential from the hub.",
-            json!({ "name": { "type": "string" } }),
-            &["name"],
+            "env.attach",
+            "Attach a saved env var to a project, or detach it. Attaching one replaces any attached env var that sets the same variable.",
+            json!({
+                "env": env_ref,
+                "project": { "type": "string", "description": "The project's name." },
+                "attached": { "type": "boolean", "description": "False to detach it. Defaults to true." }
+            }),
+            &["env", "project"],
+        ),
+        tool(
+            "env.remove",
+            "Remove a saved env var from the hub and from every project it's attached to.",
+            json!({ "env": env_ref }),
+            &["env"],
         ),
     ];
     all
@@ -288,9 +304,10 @@ const MANAGE_ACTIONS: &[&str] = &[
     "agents.remove_skill",
     "machines.list",
     "machines.destroy",
-    "credentials.list",
-    "credentials.set",
-    "credentials.remove",
+    "env.list",
+    "env.set",
+    "env.attach",
+    "env.remove",
 ];
 
 pub fn is_manage(action: &str) -> bool {
@@ -627,15 +644,13 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             crate::lifecycle::delete_machine(hub, m.id).await?;
             Ok(json!({ "destroyed": m.name }))
         }
-        "credentials.list" => Ok(json!(hub.credential_names().await?)),
-        "credentials.set" => {
-            hub.set_credential(&text(&input, "name")?, &text(&input, "value")?)
-                .await?;
-            Ok(json!({ "saved": input["name"] }))
-        }
-        "credentials.remove" => {
-            hub.delete_credential(&text(&input, "name")?).await?;
-            Ok(json!({ "removed": input["name"] }))
+        "env.list" => list_env(hub).await,
+        "env.set" => set_env(hub, &input).await,
+        "env.attach" => attach_env(hub, &input).await,
+        "env.remove" => {
+            let e = find_env(hub, &text(&input, "env")?).await?;
+            hub.delete_env(&e.key).await?;
+            Ok(json!({ "removed": e.label }))
         }
         _ => bail!("unknown tool {action}"),
     }
@@ -874,6 +889,80 @@ async fn remove_skill(hub: &HubRef, input: &Value) -> Result<Value> {
     }
     hub.delete_skill(&name).await?;
     Ok(json!({ "removed": name.trim() }))
+}
+
+async fn find_env(hub: &HubRef, name: &str) -> Result<EnvSecret> {
+    let key = hub
+        .resolve_env(&[name.to_string()], true)
+        .await?
+        .pop()
+        .ok_or_else(|| anyhow!("env is required"))?;
+    hub.env_secrets()
+        .await?
+        .into_iter()
+        .find(|e| e.key == key)
+        .ok_or_else(|| anyhow!("no saved env var is labeled {name} or sets it"))
+}
+
+async fn list_env(hub: &HubRef) -> Result<Value> {
+    let projects = hub.projects().await?;
+    Ok(json!(
+        hub.env_secrets()
+            .await?
+            .into_iter()
+            .map(|e| {
+                let used: Vec<&str> = projects
+                    .iter()
+                    .filter(|p| p.env.contains(&e.key))
+                    .map(|p| p.name.as_str())
+                    .collect();
+                json!({ "label": e.label, "var": e.var, "projects": used })
+            })
+            .collect::<Vec<_>>()
+    ))
+}
+
+async fn set_env(hub: &HubRef, input: &Value) -> Result<Value> {
+    let key = match input["env"].as_str() {
+        Some(name) => Some(find_env(hub, name).await?.key),
+        None => None,
+    };
+    let e = hub
+        .save_env(
+            key.as_deref(),
+            &text(input, "label")?,
+            &text(input, "var")?,
+            input["value"].as_str(),
+        )
+        .await?;
+    Ok(json!({ "saved": e.label, "var": e.var }))
+}
+
+async fn attach_env(hub: &HubRef, input: &Value) -> Result<Value> {
+    let e = find_env(hub, &text(input, "env")?).await?;
+    let p = find_project(hub, &text(input, "project")?).await?;
+    let attached = input["attached"].as_bool().unwrap_or(true);
+    let saved = hub.env_secrets().await?;
+    let var_of = |k: &str| saved.iter().find(|s| s.key == k).map(|s| s.var.clone());
+    let mut env: Vec<String> = p
+        .env
+        .iter()
+        .filter(|k| **k != e.key && (!attached || var_of(k).as_deref() != Some(&e.var)))
+        .cloned()
+        .collect();
+    if attached {
+        env.push(e.key.clone());
+    }
+    let p = hub
+        .change_project(
+            p.id,
+            crate::hub::ProjectChange {
+                env: Some(env),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(json!({ "project": p.name, "env": env_of(hub, &p).await }))
 }
 
 async fn env_of(hub: &HubRef, p: &Project) -> Value {
