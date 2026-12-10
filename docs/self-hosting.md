@@ -2,10 +2,10 @@
 
 ## Running the hub
 
-The hub is one container, built from the `Dockerfile`. The image holds a small launcher and Litestream. The launcher is
-bare bones: its job is to fetch the hub and update it when you press Update in Settings › Hub or the sidebar. A
-version that doesn't come up is rolled back on its own, and Settings says why. The launcher itself, if changed (rare),
-still needs a redeploy.
+The hub is one container, built from the `Dockerfile`. The image holds only a small launcher. The launcher is bare
+bones: its job is to fetch the hub, with the Litestream that comes with it, and update it when you press Update in
+Settings › Hub or the sidebar. A version that doesn't come up is rolled back on its own, and Settings says why. The
+launcher itself, if changed (rare), still needs a redeploy.
 
 It needs:
 
@@ -21,8 +21,9 @@ Set:
 - `CORRA_MASTER_KEY`: from `openssl rand -base64 32`. It encrypts the keys the hub keeps and isn't in its backups. Never
   change it.
 - `CORRA_STORAGE_ENDPOINT`, `CORRA_STORAGE_BUCKET`, `CORRA_STORAGE_ACCESS_KEY` and `CORRA_STORAGE_SECRET_KEY`: the
-  bucket that holds the hub's data, so it needs no volume. `CORRA_STORAGE_REGION` (default `auto`) and
-  `CORRA_STORAGE_PREFIX` (default `corra`) are optional.
+  bucket that holds the hub's data (its database, event images and session files), so it needs no volume. Runners read
+  and write session files in it directly through short-lived links, so your machines must be able to reach its endpoint.
+  `CORRA_STORAGE_REGION` (default `auto`) and `CORRA_STORAGE_PREFIX` (default `corra`) are optional.
 
 And if you need them:
 

@@ -202,7 +202,24 @@ frames, and connections only to its own address.
 
 With a bucket set, the hub runs under Litestream: an empty disk is restored from the bucket and every change streams
 back to it, so the hub needs no volume. Only Litestream checkpoints the database's WAL then (the hub sets
-`wal_autocheckpoint` to 0, as Litestream advises), so the two never race over it. Session files live in the database too.
+`wal_autocheckpoint` to 0, as Litestream advises), so the two never race over it. Litestream comes with each release,
+pinned by version and sha256 in `scripts/release`; the launcher fetches it with the hub, and the hub runs the one beside
+it.
+
+The database runs on blocking threads, never on the async ones: one connection writes, waiting up to a minute for
+SQLite's lock rather than failing, and a pool of read-only connections reads beside it. `/healthz`, the app's pings and
+the lease renewal never touch it.
+
+Large bytes live in a blob store instead: immutable objects named by their sha256, under `<prefix>/blobs/` in the
+bucket when there is one, otherwise in `blobs/` in the data folder. Images in events are stored there as they arrive,
+and the event keeps a reference that the app loads from `/blob/<sha256>`, cached as immutable. A thread's session files,
+each agent's own transcript and state that let the thread resume on any machine, are a manifest in the database (path,
+size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub
+lacks, and a restore fetches only the chunks the machine lacks; with a bucket, both go straight to it through links the
+hub signs for 15 minutes. A blob nothing uses is deleted after seven days, so a bad write never removes the last good
+copy. Threads from before the blob store move into it in the background after the hub starts, or when first touched,
+each chunk checked in the store before its old rows go; the hub then runs VACUUM once more than half the database file
+is free.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
@@ -212,7 +229,7 @@ releases the lease.
 ## Updates
 
 Each push to main that passes CI publishes a release named for its commit time and short hash, like
-`2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper,
+`2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper, Litestream,
 `corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. Releases sign
 `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and desktop updater verify
 both the SHA-256 checksum and the signature against the built-in public key before switching. Desktop refuses a release
