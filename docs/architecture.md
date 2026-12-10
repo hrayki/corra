@@ -114,6 +114,12 @@ a paired computer the user's global one, win where they name the same tool. The 
 changes or on Re-run setup, so it has to be safe to run twice. The project page shows the last setup's log, and threads
 show when it failed.
 
+Before projects held their own setup, a setup kit from a GitHub repo wrote rules, skill links and Claude Code settings
+into the home folder. The first time a runner connects, it removes what that kit left, once (`cleanup.rs`, versioned in
+`~/.corra/cleaned`): on a machine corra made, the kit's `~/.claude/CLAUDE.md`, `~/.gemini/AGENTS.md`, skill links, the
+keys it merged into `~/.claude/settings.json`, the `AGENTS.md` and `CLAUDE.md` it wrote into project folders and
+`~/.corra/kit`; on a paired computer, only its skill links into `~/.corra/kit` and that folder.
+
 ## Shared agent settings
 
 Settings → Agents holds what every agent gets: shared rules, skills (folders with a `SKILL.md`), a git identity, and

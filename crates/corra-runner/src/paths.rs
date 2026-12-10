@@ -63,7 +63,11 @@ pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
 }
 
 pub fn corra_dir() -> PathBuf {
-    home().join(".corra")
+    corra_dir_in(&home())
+}
+
+pub fn corra_dir_in(home: &std::path::Path) -> PathBuf {
+    home.join(".corra")
 }
 
 pub fn shared_folder() -> PathBuf {
