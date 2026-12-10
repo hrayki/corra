@@ -532,6 +532,7 @@ impl Hub {
             return Err(e);
         }
         self.publish_thread(&t);
+        self.github_recheck().await;
         Ok(t)
     }
 
@@ -906,6 +907,7 @@ impl Hub {
                 .await?;
         }
         let machine = self.ensure_machine(&mut t).await?;
+        self.github_recheck().await;
         self.current_runner(machine, t.project).await?;
         self.touch_machine(machine);
         if let Some(log) = self.take_setup_failed(t.project).await? {
@@ -928,9 +930,6 @@ impl Hub {
             env.extend(given);
             env
         };
-        if p.trusted {
-            self.hand_github_once(machine).await;
-        }
         let notes = self.launch_notes(thread).await?;
         let spec = StartSpec {
             thread,
@@ -1012,6 +1011,17 @@ impl Hub {
         Ok(m)
     }
 
+    pub async fn machines_for_work(&self, t: &Thread, p: &Project) -> Result<Vec<MachineId>> {
+        if let Some(m) = t.machine
+            && (self.runner_connected(m) || self.is_ephemeral(m).await)
+        {
+            return Ok(vec![m]);
+        }
+        let mut machines: Vec<MachineId> = t.machine.into_iter().collect();
+        machines.extend(self.project_machine(p).await?);
+        Ok(machines)
+    }
+
     pub(crate) async fn prepare_paired(
         &self,
         project: ProjectId,
@@ -1059,6 +1069,9 @@ impl Hub {
             crate::reminders::clear_thread(self, thread).await;
         }
         self.publish_thread(&t);
+        if c.settled.is_some() || c.hidden.is_some() {
+            self.github_recheck().await;
+        }
         if c.settled == Some(true) || c.hidden == Some(true) {
             let hub = self.clone();
             tokio::spawn(async move {
@@ -1238,6 +1251,9 @@ impl Hub {
                 n += 1;
             }
         }
+        if n > 0 {
+            self.github_recheck().await;
+        }
         Ok(n)
     }
 
@@ -1246,6 +1262,7 @@ impl Hub {
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);
         self.publish(Outbound::All(HubToApp::ThreadRemoved { thread }));
+        self.github_recheck().await;
         Ok(())
     }
 
@@ -1329,6 +1346,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("no such thread"))?
             .0;
         self.publish_thread(&t);
+        self.github_recheck().await;
         if from_cwd != t.cwd {
             self.set_moved_from(thread, &from_cwd).await?;
         }

@@ -252,32 +252,48 @@ pub fn is_manage(action: &str) -> bool {
     MANAGE_ACTIONS.contains(&action)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
+#[derive(Debug, Clone, Copy)]
+pub enum Reach<'a> {
     Read,
-    Control,
+    Control(&'a Thread),
 }
 
 pub async fn find_thread_scoped(
     hub: &HubRef,
     key: &str,
     from: &Project,
-    reach: Reach,
+    reach: Reach<'_>,
 ) -> Result<Thread> {
     let threads = hub.db().threads().await?;
     let t = crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))?;
-    let manager = hub
+    let Reach::Control(caller) = reach else {
+        return Ok(t);
+    };
+    if from.trusted {
+        return Ok(t);
+    }
+    let p = hub
         .db()
         .project(t.project)
         .await?
-        .is_some_and(|p| p.trusted);
-    if reach == Reach::Control && !from.trusted && manager {
+        .ok_or_else(|| anyhow!("no such project"))?;
+    if p.trusted {
         bail!(
             "{} is a manager project's thread, which only manager threads can control",
             t.title
         );
+    }
+    for m in hub.machines_for_work(&t, &p).await? {
+        if Some(m) != caller.machine
+            && let Some(why) = hub.guarded_machine(m).await?
+        {
+            bail!(
+                "{} runs where only manager threads can control it from another machine: {why}",
+                t.title
+            );
+        }
     }
     Ok(t)
 }
@@ -438,7 +454,7 @@ async fn follow_thread(
     key: &str,
     follow: bool,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -460,7 +476,7 @@ async fn settle_thread(
     key: &str,
     settled: bool,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -489,7 +505,7 @@ async fn send_thread(
     message: String,
     queue: bool,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -499,7 +515,7 @@ async fn send_thread(
 }
 
 async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control).await?;
+    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
     let quiet = hub.follower(t.id).await == Some(caller.id)
         && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
     if quiet {
@@ -555,9 +571,15 @@ pub async fn run_thread_tool(
     }
 }
 
-pub async fn run(hub: &HubRef, from: &Project, action: &str, input: Value) -> Result<Value> {
+pub async fn run(
+    hub: &HubRef,
+    caller: &Thread,
+    from: &Project,
+    action: &str,
+    input: Value,
+) -> Result<Value> {
     match action {
-        "threads.move" => move_thread(hub, from, &input).await,
+        "threads.move" => move_thread(hub, caller, from, &input).await,
         "projects.list" => list_projects(hub).await,
         "projects.create" => create_project(hub, &input).await,
         "projects.update" => {
@@ -693,18 +715,16 @@ async fn start_thread(
         None if p.id == caller.project => caller.machine,
         None => None,
     };
+    let fresh = input["fresh"].as_bool().unwrap_or(false);
     let lands_on = match machine {
+        _ if fresh => None,
         Some(m) => Some(m),
         None => hub.project_machine(&p).await?,
     };
-    if let Some(m) = lands_on
-        && !from.trusted
-        && Some(m) != caller.machine
-        && hub.machine_projects(m).await?.iter().any(|x| x.trusted)
+    if let Some(m) = lands_on.filter(|m| !from.trusted && Some(*m) != caller.machine)
+        && let Some(why) = hub.guarded_machine(m).await?
     {
-        bail!(
-            "that machine runs a manager project, so only manager threads can start threads on it"
-        );
+        bail!("{why}, so only manager threads can start threads there from another machine");
     }
     let base = crate::tools::child_settings(caller, target_agent);
     let settings = AgentSettings {
@@ -713,7 +733,6 @@ async fn start_thread(
         ..base
     };
     let follow = input["follow"].as_bool().unwrap_or(true);
-    let fresh = input["fresh"].as_bool().unwrap_or(false);
     let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
     let t = hub
         .create_thread_full(
@@ -742,8 +761,13 @@ async fn start_thread(
     }))
 }
 
-async fn move_thread(hub: &HubRef, from: &Project, input: &Value) -> Result<Value> {
-    let t = find_thread_scoped(hub, &text(input, "thread")?, from, Reach::Control).await?;
+async fn move_thread(
+    hub: &HubRef,
+    caller: &Thread,
+    from: &Project,
+    input: &Value,
+) -> Result<Value> {
+    let t = find_thread_scoped(hub, &text(input, "thread")?, from, Reach::Control(caller)).await?;
     let machine = match input["to"].as_str() {
         Some(n) => Some(find_machine(hub, n).await?.id),
         None => None,

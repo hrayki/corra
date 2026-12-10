@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest, RunningThread};
+use corra_proto::runner::{GhSignIn, HubMsg, RunnerMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
@@ -12,7 +12,7 @@ use super::commands::Send;
 use super::machine::machine_info_with_cache;
 use super::{Inbox, OutTx, Runner, tell};
 use crate::agents::SessionCmd;
-use crate::{agents, files, git};
+use crate::{agents, files};
 use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
 
 type Ws =
@@ -194,7 +194,9 @@ impl Runner {
         match serde_json::from_str::<HubMsg>(&text) {
             Ok(msg @ HubMsg::Welcome { .. }) => {
                 if let HubMsg::Welcome { github, .. } = &msg {
-                    sign_in_gh(github.as_ref());
+                    apply_gh(github.clone().unwrap_or(GhSignIn::Withheld {
+                        why: crate::gh::NOT_GIVEN.into(),
+                    }));
                 }
                 self.on_welcome(msg, out);
                 Frame::Welcomed
@@ -405,7 +407,7 @@ impl Runner {
                 );
             }
             HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
-            HubMsg::Github { account } => sign_in_gh(account.as_ref()),
+            HubMsg::Github { sign_in } => apply_gh(sign_in),
         }
     }
 
@@ -419,13 +421,13 @@ impl Runner {
                 project,
                 github_sign_in,
             } => {
-                let mut extra_env = git::session_env_pairs(
+                let extra_env = agents::session_vars(
                     &self.hub_url,
                     self.git_proxy_url(),
                     None,
+                    project,
                     github_sign_in,
                 );
-                extra_env.extend(crate::mise::session_env(project));
                 let r = self.terms.open(
                     term.clone(),
                     &files::expand(&cwd),
@@ -538,8 +540,8 @@ impl Runner {
     }
 }
 
-fn sign_in_gh(account: Option<&corra_proto::runner::GithubAccount>) {
-    if let Err(e) = crate::gh::sign_in(account) {
+fn apply_gh(sign_in: GhSignIn) {
+    if let Err(e) = crate::gh::apply(&sign_in) {
         tracing::warn!("couldn't write the hub's GitHub sign-in for gh: {e:#}");
     }
 }

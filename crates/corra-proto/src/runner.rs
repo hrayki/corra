@@ -163,7 +163,7 @@ pub enum HubMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         api: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        github: Option<GithubAccount>,
+        github: Option<GhSignIn>,
     },
     Ack {
         thread: ThreadId,
@@ -235,9 +235,15 @@ pub enum HubMsg {
         request: String,
     },
     Github {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        account: Option<GithubAccount>,
+        sign_in: GhSignIn,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum GhSignIn {
+    Given(GithubAccount),
+    Withheld { why: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

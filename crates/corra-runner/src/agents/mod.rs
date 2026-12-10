@@ -94,14 +94,40 @@ pub fn skill_folders() -> Vec<PathBuf> {
     out
 }
 
-pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
-    for (k, v) in crate::mise::session_env(ctx.spec.project) {
-        cmd.env(k, v);
+pub fn session_vars(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+    project: Option<ProjectId>,
+    github_sign_in: bool,
+) -> Vec<(String, String)> {
+    let mut env = crate::mise::session_env(project);
+    env.extend(crate::git::session_env_pairs(
+        hub_url,
+        git_proxy,
+        thread,
+        github_sign_in,
+    ));
+    if github_sign_in {
+        let path = env
+            .iter()
+            .rfind(|(k, _)| k == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"));
+        if let Some(path) = crate::gh::with_wrapper(path) {
+            env.retain(|(k, _)| k != "PATH");
+            env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+        }
     }
-    for (k, v) in crate::git::session_env_pairs(
+    env
+}
+
+pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
+    for (k, v) in session_vars(
         &ctx.hub_url,
         ctx.git_proxy.as_deref(),
         Some(ctx.spec.thread),
+        ctx.spec.project,
         ctx.spec.github_sign_in,
     ) {
         cmd.env(k, v);

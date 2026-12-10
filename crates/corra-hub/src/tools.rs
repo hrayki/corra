@@ -60,8 +60,8 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
         ("in any project", "any other")
     } else {
         (
-            "in any project but a manager one",
-            "any other but a manager one",
+            "in any project but a manager one, unless it runs on a paired computer or a manager machine other than this one",
+            "any other but a manager one; it can't land on a paired computer or a manager machine other than this one",
         )
     };
     vec![
@@ -415,7 +415,7 @@ pub async fn call_routed(
         .await?
         .ok_or_else(|| anyhow!("no such project"))?;
     if crate::manage::is_manage(action) && p.trusted {
-        return crate::manage::run(hub, &p, action, input).await;
+        return crate::manage::run(hub, &t, &p, action, input).await;
     }
     if action.starts_with("threads.") {
         return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;

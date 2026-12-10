@@ -13,7 +13,7 @@ pub const DEFAULT_CLIENT_ID: &str = "Ov23lijJlo3xM7rgmIzV";
 pub const SCOPE: &str = "repo workflow read:org gist delete_repo write:packages admin:org";
 const REFRESH_AHEAD_MS: i64 = 5 * 60 * 1000;
 const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings → Keys";
-const SIGNED_OUT: &str =
+pub(crate) const SIGNED_OUT: &str =
     "the hub isn't signed in to GitHub; sign in with GitHub in Settings → Keys";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,7 +163,7 @@ async fn save(hub: &Hub, t: &Tokens) -> Result<()> {
     hub.secrets()
         .set(crate::keys::GITHUB_SIGN_IN, &serde_json::to_string(t)?)
         .await?;
-    hub.github_changed().await;
+    hub.github_recheck().await;
     Ok(())
 }
 
@@ -418,7 +418,7 @@ pub async fn sign_out(hub: &Hub) -> Result<()> {
         *signed_in += 1;
         hub.secrets().delete(crate::keys::GITHUB_SIGN_IN).await?;
     }
-    hub.github_changed().await;
+    hub.github_recheck().await;
     cancel(hub).await;
     Ok(())
 }

@@ -161,10 +161,8 @@ impl Hub {
         if self.machine_setup(&p).await != self.machine_setup(&before).await {
             self.reapply_setup(p.id).await;
         }
-        if p.trusted != before.trusted
-            && let Err(e) = self.managers_changed().await
-        {
-            tracing::warn!(project = %p.name, "couldn't hand out or take back the hub's GitHub sign-in: {e:#}");
+        if p.trusted != before.trusted {
+            self.github_recheck().await;
         }
         Ok(p)
     }
@@ -610,6 +608,7 @@ impl Hub {
         self.project_stages.lock().unwrap().remove(&project);
         self.db.delete_project(project).await?;
         self.publish(Outbound::All(HubToApp::ProjectRemoved { project }));
+        self.github_recheck().await;
         Ok(())
     }
 }
@@ -624,6 +623,31 @@ impl Hub {
             .into_iter()
             .filter(|p| p.default_machine == Some(machine) || own == Some(p.id))
             .collect())
+    }
+
+    pub async fn guarded_machine(&self, machine: MachineId) -> Result<Option<String>> {
+        let Some(m) = self.db.machine(machine).await? else {
+            return Ok(None);
+        };
+        let what = if self
+            .providers
+            .get(&m.provider)
+            .is_none_or(|p| !p.creates_machines())
+        {
+            "a paired computer"
+        } else if self.holds_github(machine).await? {
+            "a machine holding the hub's GitHub sign-in"
+        } else if self
+            .machine_projects(machine)
+            .await?
+            .iter()
+            .any(|p| p.trusted)
+        {
+            "a manager project's machine"
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(format!("{} is {what}", m.name)))
     }
 
     pub async fn project_machine(&self, p: &Project) -> Result<Option<MachineId>> {

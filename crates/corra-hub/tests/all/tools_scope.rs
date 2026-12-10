@@ -187,6 +187,107 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
     );
 }
 
+#[tokio::test]
+async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_holding_the_github_sign_in()
+ {
+    let (_dir, hub) = test_hub().await;
+    let (alpha, m_alpha) = cloud_project(&hub, "alpha", false).await;
+    let (beta, m_beta) = cloud_project(&hub, "beta", false).await;
+    let (ops, _) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, alpha.id, m_alpha, "alpha caller").await;
+    add_thread(&hub, ops.id, m_beta, "ops lead").await;
+    let parked = add_thread(&hub, beta.id, m_beta, "beta parked").await;
+    hub.change_thread(
+        parked.id,
+        corra_hub::hub::ThreadChange {
+            settled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(hub.holds_github(m_beta).await.unwrap());
+
+    let laptop = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            status: MachineStatus::Connected,
+            project: None,
+            size: String::new(),
+            token_hash: "laptop-hash".into(),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    let home = hub.computer_project(laptop.id).await.unwrap();
+    let local = add_thread(&hub, home.id, laptop.id, "on the laptop").await;
+
+    let call = |from: &Thread, action: &'static str, input: serde_json::Value| {
+        let (hub, thread, machine) = (hub.clone(), from.id, from.machine.unwrap());
+        async move { corra_hub::tools::call(&hub, machine, thread, "t1", action, input).await }
+    };
+    let (parked_id, local_id) = (parked.id.to_string(), local.id.to_string());
+    for (action, payload, why) in [
+        (
+            "threads.send",
+            json!({ "thread": parked_id, "message": "hi" }),
+            "holding the hub's GitHub sign-in",
+        ),
+        (
+            "threads.settle",
+            json!({ "thread": parked_id, "settled": false }),
+            "holding the hub's GitHub sign-in",
+        ),
+        (
+            "threads.send",
+            json!({ "thread": local_id, "message": "hi" }),
+            "paired computer",
+        ),
+        (
+            "threads.start",
+            json!({ "project": home.name, "prompt": "hi" }),
+            "paired computer",
+        ),
+        (
+            "threads.start",
+            json!({ "on": "laptop", "prompt": "hi" }),
+            "paired computer",
+        ),
+    ] {
+        let refused = call(&caller, action, payload.clone()).await;
+        let err = refused
+            .as_ref()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(err.contains(why), "{action} {payload}: {refused:?}");
+    }
+    let parked = hub.db().thread(parked.id).await.unwrap().unwrap();
+    assert!(parked.settled_at.is_some());
+    assert!(
+        hub.db()
+            .threads()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.project != home.id || t.id == local.id)
+    );
+
+    let mine = call(&local, "threads.start", json!({ "prompt": "help" }))
+        .await
+        .unwrap();
+    let child: ThreadId = mine["thread"].as_str().unwrap().parse().unwrap();
+    let child = hub.db().thread(child).await.unwrap().unwrap();
+    assert_eq!(
+        child.machine,
+        Some(laptop.id),
+        "its own computer is in reach"
+    );
+}
+
 #[test]
 fn runner_update_pending_reflects_connected_build_mismatch() {
     let base = Machine {

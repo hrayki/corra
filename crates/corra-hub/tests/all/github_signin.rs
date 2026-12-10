@@ -13,7 +13,7 @@ use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_proto::app::{AppCall, HubToApp};
-use corra_proto::runner::{GithubAccount, HubMsg, RunnerRequest};
+use corra_proto::runner::{GhSignIn, HubMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -796,15 +796,15 @@ async fn until_prompt(
     hub: &HubRef,
     t: &Thread,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>,
-) -> (Vec<Option<GithubAccount>>, StartSpec) {
+) -> (Vec<String>, StartSpec) {
     let mut github = vec![];
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("the prompt arrives")
             .unwrap();
-        if let HubMsg::Github { account } = msg {
-            github.push(account);
+        if let HubMsg::Github { sign_in } = msg {
+            github.push(held(sign_in));
         } else if let HubMsg::Prompt { spec, .. } = msg {
             return (github, *spec);
         } else if let HubMsg::Request { id, body } = msg {
@@ -818,18 +818,28 @@ async fn until_prompt(
     }
 }
 
-fn github_sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>) -> Vec<Option<String>> {
+fn held(sign_in: GhSignIn) -> String {
+    match sign_in {
+        GhSignIn::Given(a) => format!("{} {}", a.login, a.token),
+        GhSignIn::Withheld { why } if why.contains("also runs threads") => "shared".into(),
+        GhSignIn::Withheld { why } if why.contains("no open manager thread") => "none".into(),
+        GhSignIn::Withheld { why } if why.contains("isn't signed in") => "signed out".into(),
+        GhSignIn::Withheld { why } => why,
+    }
+}
+
+fn github_sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>) -> Vec<String> {
     let mut seen = vec![];
     while let Ok(m) = rx.try_recv() {
-        if let HubMsg::Github { account } = m {
-            seen.push(account.map(|a| a.token));
+        if let HubMsg::Github { sign_in } = m {
+            seen.push(held(sign_in));
         }
     }
     seen
 }
 
 #[tokio::test]
-async fn a_manager_machine_gets_every_new_github_sign_in_and_no_other_machine_gets_one() {
+async fn a_machine_holds_the_github_sign_in_only_while_its_open_threads_are_all_managers() {
     let (_dir, hub, fake) = rig().await;
     store(&hub, &fake, 60_000, 86_400_000).await;
     let ops = hub
@@ -849,40 +859,57 @@ async fn a_manager_machine_gets_every_new_github_sign_in_and_no_other_machine_ge
         })
         .await
         .unwrap();
-    let manager = idle_thread(&hub, ops.id, "ops-m").await;
-    let normal = idle_thread(&hub, web.id, "web-m").await;
-    let mut on_manager = runner(&hub, &manager).await;
-    let mut on_normal = runner(&hub, &normal).await;
-    let say = |t: &Thread| {
+    let manager = idle_thread(&hub, ops.id, "shared").await;
+    let neighbour = thread_on_machine(web.id, manager.machine.unwrap());
+    hub.db().insert_thread(&neighbour).await.unwrap();
+    let elsewhere = idle_thread(&hub, web.id, "web-m").await;
+    let mut shared = runner(&hub, &manager).await;
+    let mut other = runner(&hub, &elsewhere).await;
+    let settle = |t: &Thread, settled: bool| {
         let (hub, id) = (hub.clone(), t.id);
         async move {
-            hub.send(id, vec![InputPart::Text { text: "hi".into() }], None, false)
-                .await
-                .unwrap();
+            hub.change_thread(
+                id,
+                corra_hub::hub::ThreadChange {
+                    settled: Some(settled),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         }
     };
 
-    say(&manager).await;
-    let (github, spec) = until_prompt(&hub, &manager, &mut on_manager).await;
+    hub.send(
+        manager.id,
+        vec![InputPart::Text { text: "hi".into() }],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let (github, spec) = until_prompt(&hub, &manager, &mut shared).await;
     assert!(spec.github_sign_in);
-    assert_eq!(
-        github,
-        [Some(GithubAccount {
-            login: "octocat".into(),
-            token: "ghu_1".into()
-        })]
-    );
-    say(&normal).await;
-    let (github, spec) = until_prompt(&hub, &normal, &mut on_normal).await;
-    assert!(!spec.github_sign_in && github.is_empty());
-    assert!(!spec.agent_env.iter().any(|(k, _)| k == "GH_TOKEN"));
+    assert!(github.is_empty(), "a normal thread is open on the machine");
+    assert!(!hub.holds_github(manager.machine.unwrap()).await.unwrap());
 
+    settle(&neighbour, true).await;
+    assert_eq!(github_sent(&mut shared), ["octocat ghu_1"]);
     assert_eq!(github_auth::token(&hub).await.unwrap(), "ghu_2");
-    assert_eq!(github_sent(&mut on_manager), [Some("ghu_2".to_string())]);
+    assert_eq!(github_sent(&mut shared), ["octocat ghu_2"]);
+
+    settle(&neighbour, false).await;
+    assert_eq!(github_sent(&mut shared), ["shared"]);
+    settle(&neighbour, true).await;
+    assert_eq!(github_sent(&mut shared), ["octocat ghu_2"]);
+    settle(&manager, true).await;
+    assert_eq!(github_sent(&mut shared), ["none"]);
+    settle(&manager, false).await;
+    assert_eq!(github_sent(&mut shared), ["octocat ghu_2"]);
     corra_hub::calls::exec_call(&hub, AppCall::GithubSignOut)
         .await
         .unwrap();
-    assert_eq!(github_sent(&mut on_manager), [None]);
+    assert_eq!(github_sent(&mut shared), ["signed out"]);
 
     hub.change_project(
         ops.id,
@@ -893,6 +920,9 @@ async fn a_manager_machine_gets_every_new_github_sign_in_and_no_other_machine_ge
     )
     .await
     .unwrap();
-    assert_eq!(github_sent(&mut on_manager), [None]);
-    assert!(github_sent(&mut on_normal).is_empty());
+    assert_eq!(github_sent(&mut shared), ["none"]);
+    assert!(
+        github_sent(&mut other).iter().all(|h| h == "none"),
+        "a machine with no manager thread never gets the sign-in"
+    );
 }

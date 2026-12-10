@@ -38,6 +38,7 @@ impl Drop for EnvGuard {
 
 mod all {
     mod deliveries;
+    mod gh;
     mod local_daemon;
     mod local_store;
     #[cfg(target_os = "linux")]

@@ -562,8 +562,9 @@ export function ProjectPage(props: { id: string }) {
                 <Show when={confirming() === 'manager'}>
                   <div class="mt-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-[12.5px]">
                     <p class="text-ink">
-                      Give this project's agents push access to every repo without asking, gh signed in as the hub's GitHub account, and
-                      control over projects, machines, env vars, every agent's settings and every thread?
+                      Give this project's agents push access to every repo without asking, gh signed in as the hub's GitHub account on
+                      machines running only manager threads, and control over projects, machines, env vars, every agent's settings and every
+                      thread?
                     </p>
                     <div class="mt-2 flex gap-2">
                       <Btn

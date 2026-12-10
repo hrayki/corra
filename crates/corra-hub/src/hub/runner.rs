@@ -6,7 +6,8 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply};
 use corra_proto::runner::{
-    GithubAccount, HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread, WaitingCall,
+    GhSignIn, GithubAccount, HubMsg, LocalSession, RunnerMsg, RunnerRequest, RunningThread,
+    WaitingCall,
 };
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
@@ -789,9 +790,7 @@ impl Hub {
         let (t, m) = self.machine_for_thread(thread).await?;
         self.used_beyond_compacting(m);
         let manager = self.db.project(t.project).await?.is_some_and(|p| p.trusted);
-        if manager {
-            self.hand_github_once(m).await;
-        }
+        self.github_recheck().await;
         let term = format!("t{}", new_id().simple());
         self.terms.lock().unwrap().insert(term.clone(), (thread, m));
         let opened = self
@@ -894,7 +893,7 @@ pub struct RunnerConn {
     conn_id: u64,
     ready: bool,
     api: u32,
-    github: bool,
+    github: Option<GhSignIn>,
 }
 
 impl RunnerConn {
@@ -943,6 +942,9 @@ impl Hub {
     ) -> u64 {
         let _connecting = self.connecting.lock().await;
         let conn_id = self.next_id();
+        let _handing = self.github_out.lock().await;
+        let standing = self.github_standing_or_none().await.get(&machine).copied();
+        let github = self.github_for(standing).await;
         self.runners.lock().unwrap().insert(
             machine,
             RunnerConn {
@@ -952,7 +954,7 @@ impl Hub {
                 conn_id,
                 ready: true,
                 api: RUNNER_API,
-                github: false,
+                github: Some(github),
             },
         );
         self.runner_up.notify_waiters();
@@ -1025,7 +1027,7 @@ impl Hub {
                 conn_id,
                 ready: false,
                 api: RELEASED_RUNNER_API,
-                github: false,
+                github: None,
             },
         );
         true
@@ -1115,9 +1117,9 @@ impl Hub {
         self.end_turns_left_behind(machine, &live).await?;
         self.restore_background(&threads).await;
         self.resume_calls(machine, waiting, tx).await?;
-        let github = self.runs_manager_threads(machine).await;
         let handing = self.github_out.lock().await;
-        let account = self.github_account(github).await;
+        let standing = self.github_standing_or_none().await.get(&machine).copied();
+        let github = self.github_for(standing).await;
         tx.send(HubMsg::Welcome {
             machine,
             acks,
@@ -1125,7 +1127,7 @@ impl Hub {
             git_token: self.git_token(machine).await,
             managed: self.makes_machine(machine).await,
             api: Some(RUNNER_API),
-            github: account,
+            github: Some(github.clone()),
         })
         .map_err(|_| anyhow!("the runner went away before it was welcomed"))?;
         if let Some(c) = self
@@ -1138,7 +1140,7 @@ impl Hub {
             c.live = live;
             c.ready = true;
             c.api = api;
-            c.github = github;
+            c.github = Some(github);
         }
         drop(handing);
         self.runner_up.notify_waiters();
@@ -1510,11 +1512,21 @@ mod tests {
 const NUDGE_EVERY: Duration = Duration::from_secs(15);
 const RECONNECT_WAIT: Duration = Duration::from_secs(120);
 
+const GITHUB_SHARED: &str = "gh has no GitHub sign-in here: this machine also runs threads of projects that aren't managers, and corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads. Settle those threads or move them to another machine.";
+const GITHUB_NO_MANAGER: &str = "gh has no GitHub sign-in here: corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads, and no open manager thread runs on this machine.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Holds,
+    Shares,
+    Lacks,
+}
+
 #[derive(Default)]
 pub(super) struct Unsaved(std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>);
 
 impl Hub {
-    async fn github_machines(&self) -> Result<HashSet<MachineId>> {
+    async fn github_standing(&self) -> Result<HashMap<MachineId, Standing>> {
         let managers: HashSet<ProjectId> = self
             .db
             .projects()
@@ -1523,94 +1535,91 @@ impl Hub {
             .filter(|p| p.trusted)
             .map(|p| p.id)
             .collect();
-        Ok(self
-            .db
-            .threads()
-            .await?
+        let mut seen: HashMap<MachineId, (bool, bool)> = HashMap::new();
+        for t in self.db.threads().await? {
+            let Some(m) = t
+                .machine
+                .filter(|_| t.settled_at.is_none() && t.hidden_at.is_none())
+            else {
+                continue;
+            };
+            let (manager, other) = seen.entry(m).or_default();
+            if managers.contains(&t.project) {
+                *manager = true;
+            } else {
+                *other = true;
+            }
+        }
+        Ok(seen
             .into_iter()
-            .filter(|t| managers.contains(&t.project))
-            .filter_map(|t| t.machine)
+            .map(|(m, seen)| {
+                let standing = match seen {
+                    (true, false) => Standing::Holds,
+                    (true, true) => Standing::Shares,
+                    (false, _) => Standing::Lacks,
+                };
+                (m, standing)
+            })
             .collect())
     }
 
-    async fn runs_manager_threads(&self, machine: MachineId) -> bool {
-        match self.github_machines().await {
-            Ok(g) => g.contains(&machine),
-            Err(e) => {
-                tracing::warn!(%machine, "couldn't tell whether the machine runs a manager thread: {e:#}");
-                false
-            }
-        }
+    pub async fn holds_github(&self, machine: MachineId) -> Result<bool> {
+        Ok(self.github_standing().await?.get(&machine) == Some(&Standing::Holds))
     }
 
-    async fn github_account(&self, on: bool) -> Option<GithubAccount> {
-        if !on {
-            return None;
-        }
-        crate::github_auth::current(self)
-            .await
-            .map(|t| GithubAccount {
-                login: t.login,
-                token: t.access_token,
-            })
+    async fn github_for(&self, standing: Option<Standing>) -> GhSignIn {
+        let why = match standing {
+            Some(Standing::Holds) => match crate::github_auth::current(self).await {
+                Some(t) => {
+                    return GhSignIn::Given(GithubAccount {
+                        login: t.login,
+                        token: t.access_token,
+                    });
+                }
+                None => crate::github_auth::SIGNED_OUT,
+            },
+            Some(Standing::Shares) => GITHUB_SHARED,
+            Some(Standing::Lacks) | None => GITHUB_NO_MANAGER,
+        };
+        GhSignIn::Withheld { why: why.into() }
     }
 
-    pub(crate) async fn hand_github(&self, machine: MachineId, on: bool) {
+    async fn github_standing_or_none(&self) -> HashMap<MachineId, Standing> {
+        self.github_standing().await.unwrap_or_else(|e| {
+            tracing::warn!(
+                "couldn't tell which machines hold the hub's GitHub sign-in, so none does: {e:#}"
+            );
+            HashMap::new()
+        })
+    }
+
+    pub(crate) async fn github_recheck(&self) {
         let _one = self.github_out.lock().await;
-        let account = self.github_account(on).await;
-        if let Some(c) = self
-            .runners
-            .lock()
-            .unwrap()
-            .get_mut(&machine)
-            .filter(|c| c.api == RUNNER_API)
-            && c.send(HubMsg::Github { account }).is_ok()
-        {
-            c.github = on;
-        }
-    }
-
-    pub(crate) async fn hand_github_once(&self, machine: MachineId) {
-        let held = self
-            .runners
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .is_some_and(|c| c.github);
-        if !held {
-            self.hand_github(machine, true).await;
-        }
-    }
-
-    pub(crate) async fn github_changed(&self) {
-        let _one = self.github_out.lock().await;
-        let account = self.github_account(true).await;
-        for c in self.runners.lock().unwrap().values().filter(|c| c.github) {
-            if c.send(HubMsg::Github {
-                account: account.clone(),
-            })
-            .is_err()
-            {
-                tracing::debug!("a runner left before it got the hub's new GitHub sign-in");
-            }
-        }
-    }
-
-    pub(crate) async fn managers_changed(&self) -> Result<()> {
-        let github = self.github_machines().await?;
-        let changed: Vec<(MachineId, bool)> = self
+        let standing = self.github_standing_or_none().await;
+        let machines: Vec<MachineId> = self
             .runners
             .lock()
             .unwrap()
             .iter()
-            .map(|(m, c)| (*m, github.contains(m), c.github))
-            .filter(|(_, on, held)| on != held)
-            .map(|(m, on, _)| (m, on))
+            .filter(|(_, c)| c.ready && c.api == RUNNER_API)
+            .map(|(m, _)| *m)
             .collect();
-        for (m, on) in changed {
-            self.hand_github(m, on).await;
+        for m in machines {
+            let sign_in = self.github_for(standing.get(&m).copied()).await;
+            if let Some(c) = self.runners.lock().unwrap().get_mut(&m)
+                && c.github.as_ref() != Some(&sign_in)
+            {
+                if c.send(HubMsg::Github {
+                    sign_in: sign_in.clone(),
+                })
+                .is_ok()
+                {
+                    c.github = Some(sign_in);
+                } else {
+                    tracing::debug!(machine = %m, "a runner left before it got the hub's GitHub sign-in");
+                }
+            }
         }
-        Ok(())
     }
 
     pub(crate) fn runner_behind(&self, machine: MachineId) -> bool {

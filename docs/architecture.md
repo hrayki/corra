@@ -183,8 +183,15 @@ A manager project is trusted with everything but the hub's keys: its threads get
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
 hub's GitHub account, and its machine every repo with no push guard and merging without asking. It gets no agent, cloud
 or Exa key: its `env.*` tools save, attach and remove env vars but never read a value, and the env vars attached to it
-are all it holds. Threads of other projects on the same computer get neither the tools nor `gh`'s sign-in. Only the app
-can turn it on.
+are all it holds. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it on.
+
+The boundary is the machine: every agent on a machine runs as the same Unix user, so any thread there can read what
+another can. A machine holds the hub's GitHub sign-in only while every open thread on it (not settled, not in the trash)
+is a manager thread, so a manager thread on a machine that also runs another project's open thread gets none. Paired
+computers run as the user, with the user's own logins. So a thread of a project that isn't a manager can't start,
+message, stop, follow, settle or reopen a manager project's thread, or a thread that runs on a paired computer or on a
+manager machine (one that belongs to a manager project or holds the sign-in), and can't start a thread that lands on
+one, unless that machine is its own. It can still list and read every thread.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder, any
 extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
@@ -202,12 +209,15 @@ new pair in one write. When GitHub refuses a refresh or the refresh token runs o
 does the same while the access token has run out and refreshes keep failing. A refresh that finishes after Disconnect
 doesn't sign the hub back in.
 
-A machine that runs a manager project's thread gets the hub's GitHub sign-in for `gh`: with the runner's welcome when it
-connects, before the first message or terminal of such a thread otherwise, again each time the sign-in changes, and taken
-back once the machine runs none. The runner writes it to `~/.corra/gh/hosts.yml`, never to the user's own `gh` config,
-and the manager threads' agents and terminals get `GH_CONFIG_DIR` pointing there and `gh auth git-credential` as git's
-credential helper for github.com, so a long session always uses the current token. A manager project's setup installs
-`gh` with mise unless its tools already name it.
+The hub works out which machines hold its GitHub sign-in again on every change that can alter it: a thread created,
+started on a machine, moved, settled, reopened, put in the trash or deleted, a project deleted, the manager switch, a
+machine retired, and the sign-in itself. A connected runner gets the result at once, before any work that changed it,
+and an offline one with its next welcome; only machines that hold the sign-in get a refreshed token. The runner writes
+the sign-in to `~/.corra/gh/hosts.yml`, never to the user's own `gh` config, or, when the machine doesn't hold it,
+deletes that file and writes why to `~/.corra/gh/withheld`. Manager threads' agents and terminals get `GH_CONFIG_DIR`
+pointing there, `gh auth git-credential` as git's credential helper for github.com, so a long session always uses the
+current token, and `~/.corra/gh/bin` first on `PATH`, where a small `gh` prints that reason and fails while the machine
+doesn't hold the sign-in. A manager project's setup installs `gh` with mise unless its tools already name it.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address.
@@ -337,9 +347,8 @@ circle. A turn that ends with subagents still running is reported once they fini
 caller stops following it.
 
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
-settle threads in any project but a manager one. Only a manager project's threads control a manager project's threads,
-start threads in it, or start a thread on a machine that runs one other than their own. A new thread in the caller's
-project starts on the caller's machine, and one in another project on that project's machine.
+settle threads in other projects, within the limits on manager projects and machines above. A new thread in the
+caller's project starts on the caller's machine, and one in another project on that project's machine.
 
 A thread can coordinate a swarm with the `swarm.*` tools: it starts workers, each with a role, a prompt and any agent,
 model and effort, and they nest under it in the sidebar. By default a worker gets a git worktree of each repo in the
