@@ -1,6 +1,6 @@
 import { For, Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
-import { state } from '../lib/store'
+import { state } from '../lib/state'
 import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'

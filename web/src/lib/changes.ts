@@ -1,5 +1,5 @@
 import { createStore } from 'solid-js/store'
-import { call } from './store'
+import { call } from './transport'
 import { errorText } from './action'
 import type { BranchPr } from '../proto/BranchPr'
 import type { RepoChanges } from '../proto/RepoChanges'

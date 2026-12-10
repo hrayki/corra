@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
-import { call, harnessOf, state } from '../lib/store'
+import { call } from '../lib/transport'
+import { harnessOf, state } from '../lib/state'
 import { duration, tokens } from '../lib/format'
 import { RANGES, allTokens, cacheHit, costNote, modelName, money } from '../lib/usageStats'
 import type { AgentKind } from '../proto/AgentKind'

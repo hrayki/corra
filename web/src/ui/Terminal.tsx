@@ -1,6 +1,7 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { init, Terminal, FitAddon } from 'ghostty-web'
-import { b64bytes, call, listenTerm } from '../lib/store'
+import { b64bytes, listenTerm } from '../lib/connect'
+import { call } from '../lib/transport'
 import { mode } from '../lib/theme'
 import { prefs } from '../lib/prefs'
 import { machineAway } from '../lib/machines'

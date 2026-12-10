@@ -1,4 +1,5 @@
-import { call, state } from './store'
+import { call } from './transport'
+import { state } from './state'
 import { paired } from './catalog'
 import { agoText } from './format'
 import type { Machine } from '../proto/Machine'

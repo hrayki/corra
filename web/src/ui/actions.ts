@@ -1,4 +1,5 @@
-import { call, state } from '../lib/store'
+import { call } from '../lib/transport'
+import { state } from '../lib/state'
 import type { Thread } from '../proto/Thread'
 import { markUnread, unread } from '../lib/seen'
 import type { MenuItem } from './menus'

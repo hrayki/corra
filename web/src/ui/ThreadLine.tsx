@@ -1,5 +1,5 @@
 import { Show } from 'solid-js'
-import { liveStatus, state } from '../lib/store'
+import { liveStatus, state } from '../lib/state'
 import { shownStatus, statusTone, statusWord } from '../lib/status'
 import { unread } from '../lib/seen'
 import { ago } from '../lib/format'

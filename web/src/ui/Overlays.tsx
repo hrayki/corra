@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import X from 'lucide-solid/icons/x'
-import { call } from '../lib/store'
+import { call } from '../lib/transport'
 import { dismissToast, pushToast, toasts } from '../lib/toast'
 import { closeRename, renaming } from '../lib/dialogs'
 import { Btn, inputClass } from './controls'

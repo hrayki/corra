@@ -1,7 +1,7 @@
 import { createEffect, createSignal } from 'solid-js'
 import { route } from './nav'
 import { desktop, type DesktopUpdateState } from './bridge'
-import { localConnected, state } from './store'
+import { localConnected, state } from './state'
 import { working } from './status'
 
 const [desktopUpdate, setDesktopUpdate] = createSignal<DesktopUpdateState | null>(null)

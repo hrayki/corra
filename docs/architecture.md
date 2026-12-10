@@ -52,6 +52,18 @@ socket; a message from either reaches a session by one path, `commands.rs`. Ever
 store (`runner/log.rs`). The hub gets each event from it until it acks it, and Desktop reads its threads from it; a
 runner Desktop doesn't use keeps only the events the hub hasn't acked, in `events.db` beside `local.db`.
 
+## Inside the app
+
+`web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the hub and Desktop's
+local runner send lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
+`model.ts`, and a thread's events go through `feed.ts`, which subscribes to the threads on screen and builds each one's
+timeline with `timeline.ts`. `transport.ts` sends each call to the hub or to the local runner (`pickTransport` in
+`dual.ts`), and `connect.ts` opens both and follows the hub's sign-in. Which screen shows at start (loading, hub setup,
+sign-in, can't reach the hub, or the app) follows from that state alone, `screenOf` in `screen.ts`. A thread's status
+words and tones are in `status.ts`, a machine's in `machines.ts`, links in `route.ts`, stored preferences in `prefs.ts`,
+and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
+approval card and the composer.
+
 ## Machines
 
 A project has one machine, with its repos in `~/projects/<project>/<repo>`. Each provider describes itself in code: its

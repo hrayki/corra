@@ -1,4 +1,4 @@
-export * from '../../src/lib/store'
+export * from '../../src/lib/transport'
 
 const calls: unknown[] = []
 ;(window as unknown as { calls: unknown[] }).calls = calls

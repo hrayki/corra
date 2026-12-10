@@ -1,5 +1,6 @@
 import { Show } from 'solid-js'
-import { call, state } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { state } from '../../lib/state'
 import { providerOf } from '../../lib/catalog'
 import { projectOf, threadMachine } from '../../lib/machines'
 import type { MachineStatus } from '../../proto/MachineStatus'

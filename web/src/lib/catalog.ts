@@ -1,4 +1,5 @@
-import { refreshCatalogState, state } from './store'
+import { refreshCatalogState } from './hub'
+import { state } from './state'
 import type { KindInfo } from '../proto/KindInfo'
 
 export const providers = () => state.providers

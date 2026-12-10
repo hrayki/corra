@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-j
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Lock from 'lucide-solid/icons/lock'
 import Search from 'lucide-solid/icons/search'
-import { call } from '../lib/store'
+import { call } from '../lib/transport'
 import { ago } from '../lib/format'
 import { errorText } from '../lib/action'
 import type { GithubRepo } from '../proto/GithubRepo'

@@ -1,5 +1,6 @@
 import { Show, createMemo, createSignal } from 'solid-js'
-import { call, state, threadHarness } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { state, threadHarness } from '../../lib/state'
 import { agentInfo, findCall, isAgentStep, kidsOf } from '../../lib/agents'
 import type { Entry, ItemView, TurnView } from '../../lib/timeline'
 import { TurnBlock } from '../Timeline'

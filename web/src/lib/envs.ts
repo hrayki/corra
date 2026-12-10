@@ -1,5 +1,6 @@
 import { createResource, createRoot } from 'solid-js'
-import { call, state } from './store'
+import { call } from './transport'
+import { state } from './state'
 import type { EnvSecret } from '../proto/EnvSecret'
 import type { Project } from '../proto/Project'
 

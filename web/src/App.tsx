@@ -14,18 +14,8 @@ import { NewProject } from './ui/NewProject'
 import { ImportSession } from './ui/ImportSession'
 import { ProjectPage } from './ui/ProjectPage'
 import { hubOrigin } from './lib/auth'
-import {
-  boot,
-  canLeaveHubSetup,
-  closeHubSetup,
-  enterOfflineMode,
-  hubConfigured,
-  hubDown,
-  localConnected,
-  localUnsynced,
-  openHubSetup,
-  state,
-} from './lib/store'
+import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
+import { canLeaveHubSetup, hubConfigured, hubDown, localConnected, localUnsynced, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
@@ -49,13 +39,13 @@ export default function App() {
   })
   return (
     <Switch>
-      <Match when={state.boot === 'loading'}>
+      <Match when={screen() === 'loading'}>
         <div class="h-full" />
       </Match>
-      <Match when={state.boot === 'setup'}>
+      <Match when={screen() === 'setup'}>
         <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
       </Match>
-      <Match when={state.boot === 'unreachable'}>
+      <Match when={screen() === 'unreachable'}>
         <div class="flex h-full items-center justify-center bg-bg p-6 text-center text-ink">
           <div class="w-full max-w-sm">
             <img src="/favicon.svg" alt="" class="mx-auto mb-4 size-8" />
@@ -79,10 +69,10 @@ export default function App() {
           </div>
         </div>
       </Match>
-      <Match when={state.boot === 'signin'}>
+      <Match when={screen() === 'signin'}>
         <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
       </Match>
-      <Match when={state.boot === 'ready'}>
+      <Match when={screen() === 'ready'}>
         <Main />
       </Match>
     </Switch>

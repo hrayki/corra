@@ -1,7 +1,9 @@
 import { createEffect, createRoot } from 'solid-js'
 import { desktop } from './bridge'
 import { prefs } from './prefs'
-import { call, listenNotices, state } from './store'
+import { call } from './transport'
+import { listenNotices } from './connect'
+import { state } from './state'
 import { href, parse } from './route'
 import { go } from './nav'
 

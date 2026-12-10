@@ -8,7 +8,7 @@ import type { Browser, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 const requests = path.join(web, 'src', 'ui', 'Requests.tsx')
-const recordingStore = path.join(web, 'tests', 'requests', 'store.ts')
+const recordingTransport = path.join(web, 'tests', 'requests', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
 let base: string
@@ -23,7 +23,7 @@ before(async () => {
       {
         name: 'record-calls',
         enforce: 'pre',
-        resolveId: (source, importer) => (source === '../lib/store' && importer === requests ? recordingStore : null),
+        resolveId: (source, importer) => (source === '../lib/transport' && importer === requests ? recordingTransport : null),
       },
     ],
   })

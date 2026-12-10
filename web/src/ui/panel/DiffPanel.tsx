@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import { call, state } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { state } from '../../lib/state'
 import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
 import { changesOf, refreshChanges, totals } from '../../lib/changes'

@@ -1,5 +1,6 @@
 import { Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
-import { call, state } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
 import { Btn, InlineConfirm, inputClass } from '../controls'
 import { Row } from '../kit'

@@ -1,6 +1,6 @@
 import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { state } from '../lib/store'
+import { state } from '../lib/state'
 import { tokens } from '../lib/format'
 import { allTokens, modelName, money } from '../lib/usageStats'
 import { Breakdown, UsageFigures, usageReport } from './UsageStats'
