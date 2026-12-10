@@ -463,7 +463,7 @@ function DesktopApp() {
         >
           <Switch>
             <Match when={row().kind === 'stopped'}>
-              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.startLocal())}>
+              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
                 {runnerBusy() ? 'Starting…' : 'Start'}
               </Btn>
             </Match>

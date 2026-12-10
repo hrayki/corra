@@ -5,7 +5,7 @@ import {
   nativeImage,
   type MenuItemConstructorOptions,
 } from "electron";
-import type { HubProfile, TrayStats } from "../shared/types.ts";
+import type { HubProfile, TrayStats } from "../shared/bridge.ts";
 
 export type TrayCallbacks = {
   onShow: () => void;
@@ -131,6 +131,10 @@ export class DesktopTray {
     this.hubs = hubs;
     this.activeHubId = activeHubId;
     this.refresh();
+  }
+
+  present(): boolean {
+    return !!this.tray && !this.tray.isDestroyed();
   }
 
   destroy(): void {

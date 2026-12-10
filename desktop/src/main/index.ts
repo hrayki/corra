@@ -1,26 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Menu, Notification, app, ipcMain, safeStorage } from "electron";
-import type {
-  DesktopNotifyPayload,
-  PairRequest,
-  TrayStats,
-} from "../shared/types.ts";
-import { ConfigStore, SecretBox } from "./config.ts";
-import {
-  LocalSocketClient,
-  defaultLocalSocketPath,
-  socketReachable,
-} from "./localSocket.ts";
+import { Menu, Notification, app } from "electron";
+import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
+import { enableAutoscroll, launchArgv, parseCliTrigger } from "./cli.ts";
+import { ConfigStore } from "./config.ts";
+import { handle, send } from "./ipc.ts";
+import { LocalSocketClient, socketReachable } from "./localSocket.ts";
 import { NotificationCenter } from "./notifications.ts";
 import {
-  controlRunnerService,
-  defaultLocalDbPath,
-  pairThisComputer,
-  queryRunnerService,
-  readRunnerLogs,
-  startLocalRunner,
-} from "./service.ts";
+  pairRunner,
+  restartRunner,
+  runnerPaths,
+  runnerStatus,
+  startRunner,
+} from "./runner.ts";
 import { DesktopTray } from "./tray.ts";
 import {
   DesktopUpdater,
@@ -28,22 +21,18 @@ import {
   readInstalledVersion,
   relaunchOptions,
 } from "./updater.ts";
-import { applyChromiumFlags, parseCliTrigger } from "./wayland.ts";
 import { WindowManager, registerCorraAppScheme } from "./windows.ts";
 
-applyChromiumFlags(app.commandLine);
-if (process.platform === "linux") {
-  app.setDesktopName("corra-desktop.desktop");
-}
+enableAutoscroll(app.commandLine);
+app.setDesktopName("corra-desktop.desktop");
 registerCorraAppScheme();
 
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = app.requestSingleInstanceLock({ argv: process.argv });
 if (!gotLock) {
   app.quit();
 }
 
 const config = new ConfigStore();
-const secrets = new SecretBox(undefined, safeStorage);
 const notifications = new NotificationCenter((payload, onClick) => {
   if (!Notification.isSupported()) return false;
   const n = new Notification({
@@ -55,27 +44,13 @@ const notifications = new NotificationCenter((payload, onClick) => {
   n.show();
   return true;
 });
-notifications.setEnabled(config.get().notifications);
 
 let lastWaitingThread: string | null = null;
-const localSocket = new LocalSocketClient(
-  config.activeHub()?.localSocket || defaultLocalSocketPath(),
-);
+let localSocket: LocalSocketClient | null = null;
+const localConnected = () => !!localSocket?.connected;
 const preloadPath = path.join(__dirname, "..", "preload", "index.cjs");
-const windows = new WindowManager(config, preloadPath);
 const installDir = defaultInstallDir();
 const currentVersion = readInstalledVersion(installDir);
-const updater = new DesktopUpdater({
-  currentVersion,
-  installDir,
-  onRelaunch: () => {
-    windows.markQuitting();
-    const opts = relaunchOptions(installDir, process.argv);
-    app.relaunch(opts.execPath ? opts : undefined);
-    app.exit(0);
-  },
-});
-
 const tray = new DesktopTray({
   onShow: () => windows.showOrFocus(),
   onNewThread: () => windows.navigate("#/new"),
@@ -86,7 +61,9 @@ const tray = new DesktopTray({
     windows.reloadForActiveHub();
   },
   onRestartRunner: () => {
-    void controlRunnerService("restart").catch(() => undefined);
+    void restartRunner()
+      .then(() => localSocket?.retryNow())
+      .catch((e) => console.warn("couldn't restart the runner", e));
   },
   onCheckUpdates: () => {
     void updater.check();
@@ -95,6 +72,17 @@ const tray = new DesktopTray({
   onQuit: () => {
     windows.markQuitting();
     app.quit();
+  },
+});
+const windows = new WindowManager(config, preloadPath, () => tray.present());
+const updater = new DesktopUpdater({
+  currentVersion,
+  installDir,
+  onRelaunch: () => {
+    windows.markQuitting();
+    const opts = relaunchOptions(installDir, process.argv);
+    app.relaunch(opts.execPath ? opts : undefined);
+    app.exit(0);
   },
 });
 
@@ -119,132 +107,122 @@ function handleAction(argv: readonly string[]): void {
   }
 }
 
+function hubsChanged(reload: boolean): void {
+  tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
+  if (reload) setImmediate(() => windows.reloadForActiveHub());
+}
+
 function registerIpc(): void {
-  ipcMain.handle("corra:info", () => ({
+  handle("corra:info", () => ({
     version: currentVersion,
     platform: process.platform,
-    keyringAvailable: secrets.usingKeyring(),
   }));
 
-  ipcMain.handle("corra:hubs:list", () => config.listHubs());
-  ipcMain.handle("corra:hubs:active", () => config.activeHub());
-  ipcMain.handle(
-    "corra:hubs:add",
-    (_e, input: { name: string; url: string }) => {
-      const added = config.addHub(input);
-      tray.updateHubs(config.listHubs(), added.id);
-      setImmediate(() => windows.reloadForActiveHub());
-      return added;
-    },
-  );
-  ipcMain.handle("corra:hubs:switch", (_e, id: string) => {
+  handle("corra:hubs:list", () => config.listHubs());
+  handle("corra:hubs:active", () => config.activeHub());
+  handle("corra:hubs:add", (_e, input) => {
+    const added = config.addHub(input);
+    hubsChanged(true);
+    return added;
+  });
+  handle("corra:hubs:switch", (_e, id) => {
     const switched = config.switchHub(id);
-    tray.updateHubs(config.listHubs(), switched.id);
-    setImmediate(() => windows.reloadForActiveHub());
+    hubsChanged(true);
     return switched;
   });
-  ipcMain.handle("corra:hubs:remove", (_e, id: string) => {
-    const prevActive = config.activeHub()?.id ?? null;
+  handle("corra:hubs:remove", (_e, id) => {
+    const before = config.activeHub()?.id ?? null;
     config.removeHub(id);
-    const nextActive = config.activeHub()?.id ?? null;
-    tray.updateHubs(config.listHubs(), nextActive);
-    if (prevActive !== nextActive) {
-      setImmediate(() => windows.reloadForActiveHub());
-    }
+    hubsChanged(before !== (config.activeHub()?.id ?? null));
     return true;
   });
 
-  ipcMain.handle("corra:local:connected", async (event) => {
-    const snap = await localSocket.snapshot();
-    if (snap && !event.sender.isDestroyed()) {
-      event.sender.send("corra:local:message", snap);
-    }
-    return localSocket.connected;
+  handle("corra:local:connected", async (event) => {
+    const snap = await localSocket?.snapshot();
+    if (snap) send(event.sender, "corra:local:message", snap);
+    return localConnected();
   });
-  ipcMain.handle("corra:local:call", (_e, body: Record<string, unknown>) =>
-    localSocket.call(body ?? {}),
-  );
+  handle("corra:local:call", (_e, body) => {
+    if (!localSocket) throw new Error("corra-runner isn't installed");
+    return localSocket.call(body);
+  });
 
-  ipcMain.handle("corra:runner:status", () =>
-    queryRunnerService(localSocket.connected, localSocket.path),
-  );
-  ipcMain.handle("corra:runner:pair", async (_e, req: PairRequest) => {
-    const res = await pairThisComputer(req, { socketPath: localSocket.path });
-    const active = config.activeHub();
-    config.addHub({
-      name: active?.name ?? new URL(res.hubUrl).host,
-      url: active?.url ?? res.hubUrl,
-      machineId: res.machineId,
-      runnerTokenFile: res.tokenFile,
-    });
-    tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
-    localSocket.retryNow();
+  handle("corra:runner:status", () => runnerStatus(localConnected()));
+  handle("corra:runner:pair", async (_e, req) => {
+    const res = await pairRunner(req);
+    localSocket?.retryNow();
     return res;
   });
-  ipcMain.handle("corra:runner:start", async () => {
-    await controlRunnerService("start");
-    localSocket.retryNow();
+  handle("corra:runner:start", async () => {
+    await startRunner();
+    localSocket?.retryNow();
   });
-  ipcMain.handle("corra:runner:start-local", async () => {
-    await startLocalRunner(localSocket.path);
-    localSocket.retryNow();
+  handle("corra:runner:restart", async () => {
+    await restartRunner();
+    localSocket?.retryNow();
   });
-  ipcMain.handle("corra:runner:stop", () => controlRunnerService("stop"));
-  ipcMain.handle("corra:runner:restart", async () => {
-    await controlRunnerService("restart");
-    localSocket.retryNow();
-  });
-  ipcMain.handle("corra:runner:logs", (_e, lines?: number) =>
-    readRunnerLogs(lines),
-  );
 
-  ipcMain.handle("corra:updates:state", () => updater.state());
-  ipcMain.handle("corra:updates:check", () => updater.check());
-  ipcMain.handle("corra:updates:install", () => updater.install());
+  handle("corra:updates:state", () => updater.state());
+  handle("corra:updates:check", () => updater.check());
+  handle("corra:updates:install", () => updater.install());
 
-  ipcMain.handle("corra:windows:popout", (_e, threadId: string) => {
+  handle("corra:windows:popout", (_e, threadId) => {
     windows.openThreadPopout(threadId);
     return true;
   });
-  ipcMain.handle(
-    "corra:windows:active-thread",
-    (_e, threadId: string | null) => {
-      windows.setActiveThread(threadId);
-      return true;
-    },
+  handle("corra:windows:active-thread", (event, threadId) => {
+    windows.setShownThread(event.sender, threadId);
+    return true;
+  });
+  handle("corra:windows:notify", (_e, payload) =>
+    notifications.notify(payload, {
+      onScreen: windows.threadOnScreen(),
+      onClick: (id) => windows.navigate(`#/t/${encodeURIComponent(id)}`),
+    }),
   );
-  ipcMain.handle(
-    "corra:windows:notify",
-    (_e, payload: DesktopNotifyPayload) => {
-      const focus = windows.currentFocus();
-      return notifications.notify(payload, {
-        ...focus,
-        onClick: (id) => windows.navigate(`#/t/${encodeURIComponent(id)}`),
-      });
-    },
-  );
-  ipcMain.handle("corra:windows:tray-stats", (_e, stats: TrayStats) => {
+  handle("corra:windows:tray-stats", (_e, stats) => {
     lastWaitingThread = stats.waitingThreads[0]?.id ?? null;
-    tray.updateStats({ ...stats, localConnected: localSocket.connected });
+    tray.updateStats({ ...stats, localConnected: localConnected() });
     return true;
   });
 }
 
+async function connectLocal(): Promise<void> {
+  const paths = await runnerPaths().catch((e) => {
+    console.warn("couldn't ask corra-runner where its socket is", e);
+    return null;
+  });
+  if (!paths) return;
+  const socket = new LocalSocketClient(paths.socket);
+  socket.on("message", (msg: HubToApp) =>
+    windows.broadcast("corra:local:message", msg),
+  );
+  socket.on("connected", (up: boolean) =>
+    windows.broadcast("corra:local:connected", up),
+  );
+  localSocket = socket;
+  socket.start();
+  if (fs.existsSync(paths.db) && !(await socketReachable(paths.socket))) {
+    await startRunner().catch((e) =>
+      console.warn("couldn't start the local runner", e),
+    );
+    socket.retryNow();
+  }
+}
+
 if (gotLock) {
   app.setAsDefaultProtocolClient("corra");
-  app.on("second-instance", (_event, argv) => handleAction(argv));
+  app.on("second-instance", (_event, argv, _cwd, data) =>
+    handleAction(launchArgv(data, argv)),
+  );
   app.on("open-url", (event, url) => {
     event.preventDefault();
     handleAction([url]);
   });
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin" && !config.get().closeToTray) {
-      app.quit();
-    }
-  });
+  app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => {
     windows.markQuitting();
-    localSocket.stop();
+    localSocket?.stop();
     tray.destroy();
   });
   app.on("activate", () => {
@@ -252,29 +230,12 @@ if (gotLock) {
   });
 
   void app.whenReady().then(() => {
-    if (process.platform !== "darwin") {
-      Menu.setApplicationMenu(null);
-    }
+    Menu.setApplicationMenu(null);
     registerIpc();
-    localSocket.on("message", (msg: Record<string, unknown>) => {
-      windows.broadcast("corra:local:message", msg);
-    });
-    localSocket.on("connected", (up: boolean) => {
-      windows.broadcast("corra:local:connected", up);
-    });
-    updater.on("state", (st) => {
-      windows.broadcast("corra:updates:state", st);
-    });
-    if (fs.existsSync(defaultLocalDbPath())) {
-      void socketReachable(localSocket.path).then(async (up) => {
-        if (up) return;
-        await startLocalRunner(localSocket.path).catch(() => undefined);
-        localSocket.retryNow();
-      });
-    }
-    localSocket.start();
+    updater.on("state", (st) => windows.broadcast("corra:updates:state", st));
+    void connectLocal();
     tray.init(windows.appIconPath());
-    tray.updateHubs(config.listHubs(), config.activeHub()?.id ?? null);
+    hubsChanged(false);
     const initial = parseCliTrigger(process.argv);
     windows.createMain(initial.kind === "navigate" ? initial.hash : undefined);
     if (currentVersion !== "dev" || process.env.CORRA_CHECK_UPDATES === "1") {

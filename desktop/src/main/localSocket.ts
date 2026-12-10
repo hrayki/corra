@@ -1,14 +1,6 @@
 import net from "node:net";
-import os from "node:os";
-import path from "node:path";
 import { EventEmitter } from "node:events";
-
-export function defaultLocalSocketPath(): string {
-  return (
-    process.env.CORRA_LOCAL_SOCKET?.trim() ||
-    path.join(os.homedir(), ".corra", "local.sock")
-  );
-}
+import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
 
 export function socketReachable(
   socketPath: string,
@@ -44,9 +36,9 @@ export class LocalSocketClient extends EventEmitter {
   private backoffMs = 500;
   private closed = false;
   private _connected = false;
-  private _lastSnapshot: Record<string, unknown> | null = null;
+  private _lastSnapshot: HubToApp | null = null;
 
-  constructor(socketPath: string = defaultLocalSocketPath()) {
+  constructor(socketPath: string) {
     super();
     this.socketPath = socketPath;
   }
@@ -59,7 +51,7 @@ export class LocalSocketClient extends EventEmitter {
     return this._connected;
   }
 
-  get lastSnapshot(): Record<string, unknown> | null {
+  get lastSnapshot(): HubToApp | null {
     return this._lastSnapshot;
   }
 
@@ -68,12 +60,12 @@ export class LocalSocketClient extends EventEmitter {
     this.connect();
   }
 
-  snapshot(timeoutMs = 2000): Promise<Record<string, unknown> | null> {
+  snapshot(timeoutMs = 2000): Promise<HubToApp | null> {
     if (!this._connected) return Promise.resolve(null);
     return new Promise((resolve) => {
       const sock = net.createConnection(this.socketPath);
       let buf = "";
-      const done = (snap: Record<string, unknown> | null) => {
+      const done = (snap: HubToApp | null) => {
         clearTimeout(timer);
         sock.removeAllListeners();
         sock.destroy();
@@ -88,7 +80,7 @@ export class LocalSocketClient extends EventEmitter {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
           try {
-            const parsed = JSON.parse(line) as Record<string, unknown>;
+            const parsed = JSON.parse(line) as HubToApp;
             if (parsed.t === "snapshot") return done(parsed);
           } catch {}
           nl = buf.indexOf("\n");
@@ -216,10 +208,9 @@ export class LocalSocketClient extends EventEmitter {
       return;
     }
     if (typeof parsed.t === "string") {
-      if (parsed.t === "snapshot") {
-        this._lastSnapshot = parsed;
-      }
-      this.emit("message", parsed);
+      const msg = parsed as HubToApp;
+      if (msg.t === "snapshot") this._lastSnapshot = msg;
+      this.emit("message", msg);
     }
   }
 

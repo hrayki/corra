@@ -17,12 +17,15 @@
   PID 1 may not (Modal's doesn't).
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
-- **Desktop** (`desktop`, Electron): loads the bundled `web/dist` locally over `corra-app://local/` and proxies
-  `/auth/*` calls to the active hub from the main process. Its web store merges the hub and local runner snapshots so
-  local computer threads keep working in the same interface when the hub is offline. Pressing Pair this computer in
-  Settings stops the offline runner and starts the hub-connected runner as a user service on the same socket and data,
-  so threads started offline sync to the hub. It also handles multi-hub switching, system tray, Wayland flags, pop-out
-  thread windows and signed self-updates.
+- **Desktop** (`desktop`, Electron, Linux x64): loads the bundled `web/dist` locally over `corra-app://local/` and
+  proxies `/auth/*` calls to the active hub from the main process. Its web store merges the hub and local runner
+  snapshots so local computer threads keep working in the same interface when the hub is offline. The runner owns its
+  paths, flags and service: Desktop asks `corra-runner paths` where the local socket is, and starts, pairs and restarts
+  it with `corra-runner up`, `pair --service` and `service restart`. Pairing stops the offline runner and starts the
+  hub-connected runner as a user service on the same socket and data, so threads started offline sync to the hub.
+  Everything Desktop offers the app is one typed contract, `desktop/src/shared/bridge.ts`, which its main process,
+  preload and the app all check against. It also handles multi-hub switching, the system tray, pop-out thread windows
+  and signed self-updates.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), including the launcher's
   contract with the hub: its socket requests and answers, exit code, health headers and bucket settings.
   `crates/corra-sign` signs releases with hybrid ML-DSA-87 and P-384 keys and holds the one check of a release, its

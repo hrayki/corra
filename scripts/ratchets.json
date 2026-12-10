@@ -216,7 +216,6 @@
   },
   "empty-catch": {
     "desktop/src/main/localSocket.ts": 1,
-    "desktop/src/main/service.ts": 2,
     "desktop/src/main/updater.ts": 1,
     "web/src/lib/conn.ts": 1,
     "web/src/lib/upload.ts": 1
@@ -256,13 +255,12 @@
     "crates/corra-hub/tests/all/uploads.rs": 3
   },
   "landmines/no-cold-start-in-test": {
-    "desktop/tests/desktop.test.ts": 9
+    "desktop/tests/desktop.test.ts": 8
   },
   "landmines/no-fixed-sleep": {
-    "desktop/tests/desktop.test.ts": 3
+    "desktop/tests/desktop.test.ts": 2
   },
   "landmines/no-silent-catch": {
-    "desktop/src/main/index.ts": 1,
     "web/src/lib/desktop.ts": 3,
     "web/src/lib/notify.ts": 2,
     "web/src/lib/seen.ts": 1,
@@ -270,11 +268,7 @@
     "web/src/ui/UsagePopover.tsx": 1
   },
   "landmines/no-test-doubles": {
-    "desktop/tests/desktop.test.ts": 2,
     "web/tests/conn.test.ts": 1
-  },
-  "landmines/no-unsignaled-poll": {
-    "desktop/tests/desktop.test.ts": 1
   },
   "test-elapsed": {
     "crates/corra-hub/tests/all/deliveries.rs": 1,

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { DesktopUpdateState } from "../shared/types.ts";
+import type { UpdateState, UpdateStatus } from "../shared/bridge.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -62,23 +62,12 @@ export function compareUrl(
   return `${base}/releases/tag/${encodeURIComponent(to)}`;
 }
 
-export function assetName(
-  platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
-): string {
-  const osPart = platform === "darwin" ? "darwin" : "linux";
-  const archPart = arch === "arm64" ? "arm64" : "x64";
-  return `corra-desktop-${osPart}-${archPart}.tar.gz`;
-}
+export const ASSET = "corra-desktop-linux-x64.tar.gz";
 
 export function defaultInstallDir(
-  platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   if (env.CORRA_DESKTOP_DIR?.trim()) return env.CORRA_DESKTOP_DIR.trim();
-  if (platform === "darwin") {
-    return path.join(os.homedir(), "Applications", "Corra.app");
-  }
   const dataHome =
     env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), ".local", "share");
   return path.join(dataHome, "corra", "desktop");
@@ -207,14 +196,16 @@ export function verifyReleaseSignature(
   }
 }
 
+const INSTALLING: UpdateStatus[] = ["downloading", "verifying", "restarting"];
+
 export class DesktopUpdater extends EventEmitter {
-  private current: DesktopUpdateState;
+  private current: UpdateState;
+  private checking: Promise<UpdateState> | null = null;
+  private installing: Promise<UpdateState> | null = null;
   private readonly releasesUrl: string;
   private readonly repoUrl: string;
   private readonly installDir: string;
   private readonly pubKeyJson: string;
-  private readonly platform: NodeJS.Platform;
-  private readonly arch: string;
   private readonly fetchImpl: typeof fetch;
   private readonly onRelaunch: () => void;
 
@@ -225,16 +216,12 @@ export class DesktopUpdater extends EventEmitter {
       releasesUrl?: string;
       repoUrl?: string;
       pubKeyJson?: string;
-      platform?: NodeJS.Platform;
-      arch?: string;
       fetchImpl?: typeof fetch;
       onRelaunch?: () => void;
     } = {},
   ) {
     super();
-    this.platform = opts.platform ?? process.platform;
-    this.arch = opts.arch ?? process.arch;
-    this.installDir = opts.installDir ?? defaultInstallDir(this.platform);
+    this.installDir = opts.installDir ?? defaultInstallDir();
     this.releasesUrl = (
       opts.releasesUrl ??
       process.env.CORRA_RELEASES_URL ??
@@ -252,60 +239,91 @@ export class DesktopUpdater extends EventEmitter {
     };
   }
 
-  state(): DesktopUpdateState {
+  state(): UpdateState {
     return { ...this.current };
   }
 
-  private patch(next: Partial<DesktopUpdateState>): DesktopUpdateState {
+  private patch(next: Partial<UpdateState>): UpdateState {
     this.current = { ...this.current, ...next };
     this.emit("state", this.state());
     return this.state();
   }
 
-  async check(): Promise<DesktopUpdateState> {
-    this.patch({ status: "checking", error: undefined });
-    try {
-      const res = await this.fetchImpl(
-        `${this.releasesUrl}/latest/download/VERSION`,
-      );
-      if (!res.ok) {
-        throw new Error(`Release server answered ${res.status}`);
-      }
-      const latest = (await res.text()).trim();
-      if (!validVersion(latest)) {
-        throw new Error(`Unexpected release version: ${latest}`);
-      }
-      if (isNewer(latest, this.current.currentVersion)) {
-        return this.patch({
-          status: "available",
-          availableVersion: latest,
-          changesUrl: compareUrl(
-            this.current.currentVersion,
-            latest,
-            this.repoUrl,
-          ),
-          error: undefined,
-        });
-      }
+  check(): Promise<UpdateState> {
+    if (this.installing || INSTALLING.includes(this.current.status)) {
+      return Promise.resolve(this.state());
+    }
+    this.checking ??= this.findUpdate().finally(() => {
+      this.checking = null;
+    });
+    return this.checking;
+  }
+
+  install(): Promise<UpdateState> {
+    this.installing ??= this.download().finally(() => {
+      this.installing = null;
+    });
+    return this.installing;
+  }
+
+  private async latest(): Promise<string> {
+    const res = await this.fetchImpl(
+      `${this.releasesUrl}/latest/download/VERSION`,
+    );
+    if (!res.ok) {
+      throw new Error(`Release server answered ${res.status}`);
+    }
+    const latest = (await res.text()).trim();
+    if (!validVersion(latest)) {
+      throw new Error(`Unexpected release version: ${latest}`);
+    }
+    return latest;
+  }
+
+  private found(latest: string): UpdateState {
+    if (isNewer(latest, this.current.currentVersion)) {
       return this.patch({
-        status: "up_to_date",
-        availableVersion: undefined,
-        changesUrl: undefined,
+        status: "available",
+        availableVersion: latest,
+        changesUrl: compareUrl(
+          this.current.currentVersion,
+          latest,
+          this.repoUrl,
+        ),
         error: undefined,
       });
+    }
+    return this.patch({
+      status: "up_to_date",
+      availableVersion: undefined,
+      changesUrl: undefined,
+      error: undefined,
+    });
+  }
+
+  private async findUpdate(): Promise<UpdateState> {
+    this.patch({ status: "checking", error: undefined });
+    try {
+      const latest = await this.latest();
+      return this.installing ? this.state() : this.found(latest);
     } catch (e) {
+      if (this.installing) return this.state();
       return this.patch({ status: "error", error: (e as Error).message });
     }
   }
 
-  async install(): Promise<DesktopUpdateState> {
+  private async download(): Promise<UpdateState> {
     let targetVersion = this.current.availableVersion;
     if (!targetVersion) {
-      const checked = await this.check();
-      if (checked.status !== "available" || !checked.availableVersion) {
-        return checked;
+      try {
+        const checked = this.found(await this.latest());
+        if (checked.status !== "available" || !checked.availableVersion) {
+          return checked;
+        }
+        targetVersion = checked.availableVersion;
+      } catch (e) {
+        return this.patch({ status: "error", error: (e as Error).message });
       }
-      targetVersion = checked.availableVersion;
     }
     if (!validVersion(targetVersion)) {
       return this.patch({
@@ -314,7 +332,7 @@ export class DesktopUpdater extends EventEmitter {
       });
     }
 
-    const asset = assetName(this.platform, this.arch);
+    const asset = ASSET;
     const base = `${this.releasesUrl}/download/${encodeURIComponent(targetVersion)}`;
     const parentDir = path.dirname(this.installDir);
     const tmpArchive = path.join(

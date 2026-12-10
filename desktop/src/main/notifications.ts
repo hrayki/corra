@@ -1,26 +1,13 @@
-import type { DesktopNotifyPayload } from "../shared/types.ts";
+import type { NotifyPayload } from "../shared/bridge.ts";
 
 export type ShowNotification = (
-  payload: DesktopNotifyPayload,
+  payload: NotifyPayload,
   onClick: () => void,
 ) => boolean;
 
 const SAME_WITHIN_MS = 10_000;
 
-export function shouldSuppressNotification(opts: {
-  enabled: boolean;
-  windowFocused: boolean;
-  activeThreadId: string | null;
-  payloadThreadId: string;
-}): boolean {
-  if (!opts.enabled) return true;
-  if (opts.windowFocused && opts.activeThreadId === opts.payloadThreadId)
-    return true;
-  return false;
-}
-
 export class NotificationCenter {
-  private enabled = true;
   private recent = new Map<string, number>();
   private show: ShowNotification;
   private now: () => number;
@@ -30,28 +17,11 @@ export class NotificationCenter {
     this.now = now;
   }
 
-  setEnabled(on: boolean): void {
-    this.enabled = on;
-  }
-
   notify(
-    payload: DesktopNotifyPayload,
-    ctx: {
-      windowFocused: boolean;
-      activeThreadId: string | null;
-      onClick: (threadId: string) => void;
-    },
+    payload: NotifyPayload,
+    ctx: { onScreen: string | null; onClick: (threadId: string) => void },
   ): boolean {
-    if (
-      shouldSuppressNotification({
-        enabled: this.enabled,
-        windowFocused: ctx.windowFocused,
-        activeThreadId: ctx.activeThreadId,
-        payloadThreadId: payload.threadId,
-      })
-    ) {
-      return false;
-    }
+    if (ctx.onScreen === payload.threadId) return false;
     const at = this.now();
     for (const [key, shown] of this.recent) {
       if (at - shown >= SAME_WITHIN_MS) this.recent.delete(key);

@@ -5,40 +5,23 @@ export type CommandLineLike = {
   getSwitchValue(name: string): string;
 };
 
-const LIST_SWITCHES = new Set(["enable-features", "enable-blink-features"]);
-
-export function chromiumSwitches(
-  platform: NodeJS.Platform = process.platform,
-): [string, string][] {
-  const out: [string, string][] = [
-    ["enable-blink-features", "MiddleClickAutoscroll"],
-  ];
-  if (platform === "linux") {
-    out.push(
-      ["ozone-platform-hint", "auto"],
-      ["enable-features", "WaylandWindowDecorations,UseOzonePlatform"],
-    );
-  }
-  return out;
+export function enableAutoscroll(commandLine: CommandLineLike): void {
+  const features = commandLine
+    .getSwitchValue("enable-blink-features")
+    .split(",")
+    .filter(Boolean);
+  if (features.includes("MiddleClickAutoscroll")) return;
+  commandLine.appendSwitch(
+    "enable-blink-features",
+    [...features, "MiddleClickAutoscroll"].join(","),
+  );
 }
 
-export function applyChromiumFlags(
-  commandLine: CommandLineLike,
-  platform: NodeJS.Platform = process.platform,
-): void {
-  for (const [key, value] of chromiumSwitches(platform)) {
-    const had = commandLine.getSwitchValue(key);
-    if (!had) {
-      commandLine.appendSwitch(key, value);
-      continue;
-    }
-    if (!LIST_SWITCHES.has(key)) continue;
-    const items = had.split(",").filter(Boolean);
-    for (const item of value.split(",")) {
-      if (!items.includes(item)) items.push(item);
-    }
-    commandLine.appendSwitch(key, items.join(","));
-  }
+export function launchArgv(data: unknown, argv: string[]): readonly string[] {
+  const sent = (data as { argv?: unknown } | null)?.argv;
+  return Array.isArray(sent) && sent.every((a) => typeof a === "string")
+    ? sent
+    : argv;
 }
 
 export function parseCorraUrl(raw: string): CliAction | null {
@@ -84,11 +67,11 @@ export function parseCliTrigger(argv: readonly string[]): CliAction {
   if (argv.includes("--focus-waiting")) return { kind: "focus_waiting" };
   if (argv.includes("--new-thread")) return { kind: "navigate", hash: "#/new" };
   const threadIdx = argv.indexOf("--thread");
-  if (threadIdx >= 0 && argv[threadIdx + 1]) {
-    return {
-      kind: "navigate",
-      hash: `#/t/${encodeURIComponent(argv[threadIdx + 1])}`,
-    };
+  const thread =
+    argv.find((a) => a.startsWith("--thread="))?.slice("--thread=".length) ||
+    (threadIdx >= 0 ? argv[threadIdx + 1] : undefined);
+  if (thread) {
+    return { kind: "navigate", hash: `#/t/${encodeURIComponent(thread)}` };
   }
   return { kind: "focus" };
 }

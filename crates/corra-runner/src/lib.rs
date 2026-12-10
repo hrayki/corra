@@ -8,6 +8,7 @@ pub mod local;
 #[cfg(target_os = "linux")]
 pub mod reaper;
 pub mod secrets;
+pub mod service;
 #[cfg(unix)]
 pub mod sprite;
 pub mod sync;

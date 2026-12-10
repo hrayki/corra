@@ -1,14 +1,14 @@
 import { createEffect, createSignal } from 'solid-js'
 import { route } from './nav'
-import { desktop, type DesktopUpdateState } from './bridge'
+import { desktop, type UpdateState } from './bridge'
 import { localConnected, state } from './state'
 import { working } from './status'
 
-const [desktopUpdate, setDesktopUpdate] = createSignal<DesktopUpdateState | null>(null)
+const [desktopUpdate, setDesktopUpdate] = createSignal<UpdateState | null>(null)
 
 export { desktopUpdate }
 
-export function desktopUpdateReady(u: DesktopUpdateState | null): boolean {
+export function desktopUpdateReady(u: UpdateState | null): boolean {
   return !!u && (u.status === 'available' || u.status === 'downloading' || u.status === 'verifying' || u.status === 'restarting')
 }
 

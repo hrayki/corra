@@ -84,13 +84,13 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     setError('')
     try {
       if (!localConnected()) {
-        await d.runner.startLocal()
+        await d.runner.start()
         const deadline = Date.now() + 6000
         while (!localConnected() && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 150))
         }
         if (!localConnected()) {
-          throw new Error('Local runner started, waiting for ~/.corra/local.sock. Try again in a moment.')
+          throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
         }
       }
       enterOfflineMode()

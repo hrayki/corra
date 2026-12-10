@@ -1,15 +1,24 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
     name = "corra-runner",
     version,
-    about = "Runs corra's agents on a machine"
+    about = "Runs corra's agents on a machine",
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
     #[arg(long, env = "CORRA_HUB")]
     hub: Option<String>,
     #[arg(long, env = "CORRA_TOKEN_FILE")]
@@ -22,9 +31,37 @@ struct Cli {
     local_db: Option<PathBuf>,
 }
 
-#[derive(Parser)]
-#[command(name = "corra-runner pair")]
-struct PairCli {
+#[derive(Subcommand)]
+enum Cmd {
+    #[command(about = "Pair this computer with a hub, and with --service run it as a user service")]
+    Pair(PairArgs),
+    #[command(about = "Show, start, stop or restart this computer's runner service")]
+    Service {
+        #[arg(value_enum)]
+        action: ServiceCmd,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(
+        about = "Start this computer's runner: its service if paired, offline on the local socket if not"
+    )]
+    Up,
+    #[command(
+        about = "Print where this runner keeps its socket, local data, token and service unit, as JSON"
+    )]
+    Paths,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ServiceCmd {
+    Status,
+    Start,
+    Stop,
+    Restart,
+}
+
+#[derive(clap::Args)]
+struct PairArgs {
     #[arg(long, env = "CORRA_HUB")]
     hub: String,
     #[arg(long)]
@@ -35,6 +72,8 @@ struct PairCli {
     token_file: Option<PathBuf>,
     #[arg(long)]
     json: bool,
+    #[arg(long)]
+    service: bool,
 }
 
 fn default_hostname() -> Option<String> {
@@ -50,12 +89,8 @@ fn default_hostname() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn default_token_file() -> PathBuf {
-    corra_runner::files::home().join(".config/corra/token")
-}
-
 #[tokio::main]
-async fn pair(cli: PairCli) -> Result<()> {
+async fn pair(cli: PairArgs) -> Result<()> {
     let hub = cli.hub.trim().trim_end_matches('/').to_string();
     let name = cli.name.or_else(default_hostname);
     let resp = corra_runner::tls::hub_http_client(None)
@@ -76,7 +111,9 @@ async fn pair(cli: PairCli) -> Result<()> {
     let token = body["token"]
         .as_str()
         .ok_or_else(|| anyhow!("missing token in pair response"))?;
-    let token_path = cli.token_file.unwrap_or_else(default_token_file);
+    let token_path = cli
+        .token_file
+        .unwrap_or_else(corra_runner::service::default_token_file);
     if let Some(parent) = token_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -94,14 +131,21 @@ async fn pair(cli: PairCli) -> Result<()> {
     }
     #[cfg(not(unix))]
     std::fs::write(&token_path, token)?;
+    let hub_url = body["hub_url"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .unwrap_or(&hub)
+        .to_string();
+    let service = cli.service && corra_runner::service::serve_hub(&hub_url, &token_path)?;
     if cli.json {
         println!(
             "{}",
             serde_json::json!({
                 "machine_id": body["machine_id"],
                 "name": body["name"],
-                "hub_url": body["hub_url"],
+                "hub_url": hub_url,
                 "token_file": token_path,
+                "service": service,
             })
         );
     } else {
@@ -132,12 +176,21 @@ fn main() -> Result<()> {
             .build()?
             .block_on(corra_runner::agents::mcp::bridge(path));
     }
-    if args.get(1).map(String::as_str) == Some("pair") {
-        let pair_args = std::iter::once(args[0].clone()).chain(args.into_iter().skip(2));
-        let cli = PairCli::parse_from(pair_args);
-        return pair(cli);
-    }
     let cli = Cli::parse();
+    match cli.command {
+        Some(Cmd::Pair(p)) => return pair(p),
+        Some(Cmd::Service { action, json }) => return service(action, json),
+        Some(Cmd::Up) => return corra_runner::service::up(),
+        Some(Cmd::Paths) => {
+            println!(
+                "{}",
+                serde_json::to_string(&corra_runner::service::paths())?
+            );
+            return Ok(());
+        }
+        None => {}
+    }
+    let cli = cli.run;
     #[cfg(target_os = "linux")]
     if std::env::var_os(corra_runner::reaper::CHILD_ENV).is_none() {
         let mut cmd = std::process::Command::new(std::env::current_exe()?);
@@ -148,8 +201,29 @@ fn main() -> Result<()> {
     run(cli)
 }
 
+fn service(action: ServiceCmd, json: bool) -> Result<()> {
+    use corra_runner::service::{Action, control, status};
+    let action = match action {
+        ServiceCmd::Status => {
+            let st = status();
+            if json {
+                println!("{}", serde_json::to_string(&st)?);
+            } else if st.installed {
+                println!("{}", st.detail.unwrap_or_default());
+            } else {
+                println!("not installed");
+            }
+            return Ok(());
+        }
+        ServiceCmd::Start => Action::Start,
+        ServiceCmd::Stop => Action::Stop,
+        ServiceCmd::Restart => Action::Restart,
+    };
+    control(action)
+}
+
 #[tokio::main]
-async fn run(cli: Cli) -> Result<()> {
+async fn run(cli: RunArgs) -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tracing_subscriber::fmt()
         .with_env_filter(

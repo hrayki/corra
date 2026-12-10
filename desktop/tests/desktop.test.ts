@@ -7,10 +7,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { HubToApp } from "../../web/src/proto/HubToApp.ts";
 
 import {
   ConfigStore,
-  SecretBox,
   hubPartition,
   normalizeHubUrl,
 } from "../src/main/config.ts";
@@ -21,17 +21,10 @@ import {
   resolveStartTarget,
   resolveStaticAsset,
 } from "../src/main/protocol.ts";
-import {
-  offlineRunnerPids,
-  pairThisComputer,
-  renderLaunchdPlist,
-  renderSystemdUnit,
-  startLocalRunner,
-  stopOfflineRunners,
-} from "../src/main/service.ts";
+import { pairRunner, runnerPaths } from "../src/main/runner.ts";
 import {
   DesktopUpdater,
-  assetName,
+  ASSET,
   compareUrl,
   isNewer,
   relaunchOptions,
@@ -41,10 +34,11 @@ import {
   verifySha256Sums,
 } from "../src/main/updater.ts";
 import {
-  applyChromiumFlags,
+  enableAutoscroll,
+  launchArgv,
   parseCliTrigger,
   parseCorraUrl,
-} from "../src/main/wayland.ts";
+} from "../src/main/cli.ts";
 import { zoomAfter } from "../src/main/zoom.ts";
 
 function fakeCommandLine(given: Record<string, string> = {}) {
@@ -103,26 +97,16 @@ function makeTestReleaseKeys() {
   return { pubKeyJson, sign };
 }
 
-test("chromium flags add wayland and autoscroll without dropping switches given on the command line, and cli triggers parse", () => {
-  const linux = fakeCommandLine({
-    "enable-blink-features": "CSSSomething",
-    "enable-features": "VaapiVideoDecoder",
-    "ozone-platform-hint": "x11",
-  });
-  applyChromiumFlags(linux, "linux");
+test("autoscroll is added without dropping blink features given on the command line, and cli triggers parse", () => {
+  const given = fakeCommandLine({ "enable-blink-features": "CSSSomething" });
+  enableAutoscroll(given);
   assert.equal(
-    linux.switches.get("enable-blink-features"),
+    given.switches.get("enable-blink-features"),
     "CSSSomething,MiddleClickAutoscroll",
   );
-  assert.equal(
-    linux.switches.get("enable-features"),
-    "VaapiVideoDecoder,WaylandWindowDecorations,UseOzonePlatform",
-  );
-  assert.equal(linux.switches.get("ozone-platform-hint"), "x11");
-
-  const mac = fakeCommandLine();
-  applyChromiumFlags(mac, "darwin");
-  assert.deepEqual(Object.fromEntries(mac.switches), {
+  const bare = fakeCommandLine();
+  enableAutoscroll(bare);
+  assert.deepEqual(Object.fromEntries(bare.switches), {
     "enable-blink-features": "MiddleClickAutoscroll",
   });
 
@@ -140,10 +124,29 @@ test("chromium flags add wayland and autoscroll without dropping switches given 
     kind: "navigate",
     hash: "#/t/abc-123",
   });
+  assert.deepEqual(parseCliTrigger(["corra-desktop", "--thread=abc-123"]), {
+    kind: "navigate",
+    hash: "#/t/abc-123",
+  });
   assert.deepEqual(parseCorraUrl("corra://t/thread-9"), {
     kind: "navigate",
     hash: "#/t/thread-9",
   });
+});
+
+test("a second launch opens the thread it named even when Chromium reorders its arguments", () => {
+  const reordered = [
+    "/opt/corra/corra-desktop",
+    "--thread",
+    "--allow-file-access-from-files",
+    "abc-123",
+  ];
+  const sent = { argv: ["/opt/corra/corra-desktop", "--thread", "abc-123"] };
+  assert.deepEqual(parseCliTrigger(launchArgv(sent, reordered)), {
+    kind: "navigate",
+    hash: "#/t/abc-123",
+  });
+  assert.deepEqual(launchArgv(null, reordered), reordered);
 });
 
 test("a corra://pair link only focuses the window and never pairs", () => {
@@ -171,13 +174,6 @@ test("a config file that can't be read is kept aside, not overwritten", () => {
     assert.equal(fs.readFileSync(`${file}.unreadable`, "utf8"), torn);
     assert.equal(new ConfigStore(dir).listHubs()[0]?.name, "Home");
 
-    const secrets = path.join(dir, "secrets.json");
-    fs.writeFileSync(secrets, "[]");
-    const box = new SecretBox(dir);
-    box.set("hub-token:a", "t1");
-    assert.equal(fs.readFileSync(`${secrets}.unreadable`, "utf8"), "[]");
-    assert.equal(new SecretBox(dir).get("hub-token:a"), "t1");
-
     const other = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
     try {
       fs.mkdirSync(path.join(other, "config.json"));
@@ -196,7 +192,7 @@ test("a config file that can't be read is kept aside, not overwritten", () => {
   }
 });
 
-test("config store manages multiple hubs with isolated partitions and secret box falls back cleanly", () => {
+test("config store manages multiple hubs with isolated partitions", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
   try {
     const store = new ConfigStore(dir);
@@ -242,33 +238,6 @@ test("config store manages multiple hubs with isolated partitions and secret box
     assert.equal(normalizeHubUrl("localhost:7830"), "http://localhost:7830");
     assert.equal(normalizeHubUrl("127.0.0.1:7831/"), "http://127.0.0.1:7831");
     assert.throws(() => normalizeHubUrl("ftp://invalid.test"));
-
-    const encryptedBox = new SecretBox(dir, {
-      isEncryptionAvailable: () => true,
-      encryptString: (s) => Buffer.from(`enc:${s}`, "utf8"),
-      decryptString: (b) => b.toString("utf8").replace(/^enc:/, ""),
-    });
-    assert.equal(encryptedBox.usingKeyring(), true);
-    assert.deepEqual(encryptedBox.set("tok", "super-secret"), {
-      encrypted: true,
-    });
-    assert.equal(encryptedBox.get("tok"), "super-secret");
-    assert.equal(fs.statSync(encryptedBox.filePath).mode & 0o777, 0o600);
-
-    const fallbackBox = new SecretBox(dir, {
-      isEncryptionAvailable: () => false,
-      encryptString: () => {
-        throw new Error("no keyring");
-      },
-      decryptString: () => {
-        throw new Error("no keyring");
-      },
-    });
-    assert.equal(fallbackBox.usingKeyring(), false);
-    assert.deepEqual(fallbackBox.set("plain", "value-123"), {
-      encrypted: false,
-    });
-    assert.equal(fallbackBox.get("plain"), "value-123");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -504,10 +473,11 @@ test("a window loaded later gets the runner's current threads, not the ones from
     for (let i = 0; i < 150 && !client.lastSnapshot; i++) {
       await new Promise((r) => setTimeout(r, 20));
     }
-    assert.deepEqual(client.lastSnapshot?.threads, []);
+    const threadsOf = (m: HubToApp | null) =>
+      m?.t === "snapshot" ? m.threads : undefined;
+    assert.deepEqual(threadsOf(client.lastSnapshot), []);
     threads.push({ id: "t1" });
-    const snap = await client.snapshot();
-    assert.deepEqual(snap?.threads, [{ id: "t1" }]);
+    assert.deepEqual(threadsOf(await client.snapshot()), [{ id: "t1" }]);
   } finally {
     client.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -515,172 +485,64 @@ test("a window loaded later gets the runner's current threads, not the ones from
   }
 });
 
-test("service unit generators and one-click computer pairing write decoupled runner config", async () => {
-  const unit = renderSystemdUnit({
-    runnerBinary: "/usr/local/bin/corra-runner",
-    hubUrl: "https://hub.example.test",
-    tokenFile: "/home/user/.config/corra/token",
-    socketPath: "/home/user/.corra/local.sock",
-  });
-  assert.ok(unit.includes("Restart=always"));
-  assert.ok(unit.includes("KillMode=process"));
-  assert.ok(unit.includes("--local-socket /home/user/.corra/local.sock"));
-
-  const plist = renderLaunchdPlist({
-    runnerBinary: "/usr/local/bin/corra-runner",
-    hubUrl: "https://hub.example.test",
-    tokenFile: "/Users/user/.config/corra/token",
-    socketPath: "/Users/user/.corra/local.sock",
-  });
-  assert.ok(plist.includes("<key>KeepAlive</key>"));
-  assert.ok(plist.includes("<string>--local-socket</string>"));
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-pair-"));
+test("Desktop learns the runner's paths and pairs through corra-runner, passing its errors on", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-runner-"));
+  const saved = process.env.CORRA_RUNNER_BIN;
   try {
-    const tokenFile = path.join(dir, "token");
-    const calls: string[] = [];
-    const fakeFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      calls.push(url);
-      if (url.endsWith("/auth/pair/machine")) {
-        return new Response(
-          JSON.stringify({
-            code: "WXYZ2345",
-            expires_in: 600,
-            hub_url: "https://hub.example.test",
-          }),
-          {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          },
-        );
-      }
-      if (url.endsWith("/pair/machine")) {
-        return new Response(
-          JSON.stringify({
-            machine_id: "00000000-0000-4000-8000-000000000001",
-            name: "devbox",
-            token: "cm_test_secret_token",
-            hub_url: "https://hub.example.test",
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      return new Response("not found", { status: 404 });
-    };
-
-    const res = await pairThisComputer(
-      {
-        hubUrl: "https://hub.example.test",
-        sessionToken: "cs_sess",
-        name: "devbox",
-      },
-      { tokenFile, installService: false, fetchImpl: fakeFetch },
-    );
-    assert.equal(res.machineId, "00000000-0000-4000-8000-000000000001");
-    assert.equal(res.name, "devbox");
-    assert.equal(fs.readFileSync(tokenFile, "utf8"), "cm_test_secret_token");
-    assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
-    assert.deepEqual(calls, [
-      "https://hub.example.test/auth/pair/machine",
-      "https://hub.example.test/pair/machine",
-    ]);
-
-    const fakeBin = path.join(dir, "corra-runner");
-    const marker = path.join(dir, "args.txt");
+    const bin = path.join(dir, "corra-runner");
+    const log = path.join(dir, "args.txt");
     fs.writeFileSync(
-      fakeBin,
-      `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${marker}"\n`,
+      bin,
+      [
+        "#!/usr/bin/env bash",
+        `printf '%s ' "$@" >> "${log}"; echo >> "${log}"`,
+        'case "$1" in',
+        '  paths) echo \'{"socket":"/s/local.sock","db":"/d/local.db","token":"/t","unit":"/u"}\' ;;',
+        '  pair) [[ "$5" == BADCODE ]] && { echo "Error: that code has expired" >&2; exit 1; }',
+        '        echo \'{"machine_id":"m1","name":"devbox","hub_url":"https://hub.example.test","token_file":"/t","service":true}\' ;;',
+        "esac",
+      ].join("\n"),
       { mode: 0o755 },
     );
-    const sockPath = path.join(dir, "run", "local.sock");
-    await startLocalRunner(sockPath, {
-      runnerBinary: fakeBin,
-      platform: "linux",
-      home: dir,
+    process.env.CORRA_RUNNER_BIN = bin;
+    assert.deepEqual(await runnerPaths(), {
+      socket: "/s/local.sock",
+      db: "/d/local.db",
+      token: "/t",
+      unit: "/u",
     });
-    const deadline = Date.now() + 2000;
-    while (!fs.existsSync(marker) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.equal(
-      fs.readFileSync(marker, "utf8").trim(),
-      `--local-socket\n${sockPath}`,
+    assert.deepEqual(
+      await pairRunner({
+        hubUrl: "https://hub.example.test",
+        code: "WXYZ2345",
+        name: "devbox",
+      }),
+      {
+        machineId: "m1",
+        name: "devbox",
+        hubUrl: "https://hub.example.test",
+        service: true,
+      },
     );
     await assert.rejects(
-      () =>
-        startLocalRunner(sockPath, {
-          runnerBinary: path.join(dir, "missing-runner"),
-          platform: "linux",
-          home: dir,
-        }),
-      /corra-runner not found/,
+      () => pairRunner({ hubUrl: "https://hub.example.test", code: "BADCODE" }),
+      /that code has expired/,
+    );
+    assert.deepEqual(
+      fs
+        .readFileSync(log, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => l.trim()),
+      [
+        "paths",
+        "pair --hub https://hub.example.test --code WXYZ2345 --json --name devbox --service",
+        "pair --hub https://hub.example.test --code BADCODE --json --service",
+      ],
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("pairing finds the offline runners on this socket and leaves hub runners alone", () => {
-  const sock = "/home/user/.corra/local.sock";
-  const ps = [
-    "      1 /sbin/init",
-    "  67041 /home/user/.local/bin/corra-runner --local-socket /home/user/.corra/local.sock",
-    "  67042 /home/user/.local/bin/corra-runner --local-socket /home/user/.corra/local.sock",
-    "  70001 /home/user/.local/bin/corra-runner --hub https://hub.example.test --token-file /home/user/.config/corra/token --local-socket /home/user/.corra/local.sock",
-    "  70002 /usr/local/bin/corra-runner --local-socket=/home/user/.corra/local.sock",
-    "  70003 /home/user/.local/bin/corra-runner --local-socket /tmp/other.sock",
-    "  70004 grep corra-runner --local-socket /home/user/.corra/local.sock",
-    "  70005 /home/user/.local/bin/corra-runner --local-socket /home/user/.corra/local.sock.bak",
-    "",
-  ].join("\n");
-  assert.deepEqual(offlineRunnerPids(ps, sock), [67041, 67042, 70002]);
-  assert.deepEqual(
-    offlineRunnerPids(
-      "  4242 /Users/a b/bin/corra-runner --local-socket /Users/a b/.corra/local.sock\n",
-      "/Users/a b/.corra/local.sock",
-    ),
-    [4242],
-  );
-});
-
-test("pairing stops a running offline runner before the hub runner starts", async () => {
-  const child = spawn("sleep", ["30"], { stdio: "ignore" });
-  const exited = new Promise<NodeJS.Signals | null>((resolve) =>
-    child.once("exit", (_code, signal) => resolve(signal)),
-  );
-  const sock = "/tmp/corra-test/local.sock";
-  const stopped = await stopOfflineRunners(sock, {
-    listProcesses: async () =>
-      `  ${child.pid} /opt/corra-runner --local-socket ${sock}\n`,
-  });
-  assert.deepEqual(stopped, [child.pid]);
-  assert.equal(await exited, "SIGTERM");
-});
-
-test("pairing refuses before using the code when corra-runner is missing", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-pair-"));
-  try {
-    const calls: string[] = [];
-    const fakeFetch: typeof fetch = async (input) => {
-      calls.push(String(input));
-      return new Response("{}", { status: 500 });
-    };
-    await assert.rejects(
-      () =>
-        pairThisComputer(
-          {
-            hubUrl: "https://hub.example.test",
-            code: "WXYZ2345",
-            runnerBinary: path.join(dir, "missing-runner"),
-          },
-          { tokenFile: path.join(dir, "token"), fetchImpl: fakeFetch },
-        ),
-      /corra-runner not found/,
-    );
-    assert.deepEqual(calls, []);
-    assert.equal(fs.existsSync(path.join(dir, "token")), false);
-  } finally {
+    if (saved === undefined) delete process.env.CORRA_RUNNER_BIN;
+    else process.env.CORRA_RUNNER_BIN = saved;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -768,11 +630,6 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     compareUrl("2026.12.05-120000-1234567", "2026.12.06-120000-abcdef1"),
     "https://github.com/hrayki/corra/compare/1234567...abcdef1",
   );
-  assert.equal(assetName("linux", "x64"), "corra-desktop-linux-x64.tar.gz");
-  assert.equal(
-    assetName("darwin", "arm64"),
-    "corra-desktop-darwin-arm64.tar.gz",
-  );
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-upd-"));
   const installDir = path.join(dir, "desktop");
@@ -846,8 +703,6 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
       installDir,
       releasesUrl,
       pubKeyJson,
-      platform: "linux",
-      arch: "x64",
       onRelaunch: () => {
         relaunched++;
       },
@@ -965,6 +820,45 @@ function makeReleaseFixture(dir: string) {
   return { installDir, tar, sumsFor };
 }
 
+test("checking for updates while one downloads leaves the download alone", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-upd-"));
+  const asked: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    asked.push(url.slice(url.lastIndexOf("/") + 1));
+    if (url.endsWith("/VERSION")) {
+      return new Response("2026.12.06-120000-2222222\n");
+    }
+    await held;
+    return new Response("gone", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const updater = new DesktopUpdater({
+      currentVersion: "2026.12.05-120000-1111111",
+      installDir: path.join(dir, "desktop"),
+      releasesUrl: "https://releases.example.test",
+      fetchImpl,
+    });
+    const seen: string[] = [];
+    updater.on("state", (st: { status: string }) => seen.push(st.status));
+    assert.equal((await updater.check()).status, "available");
+    const installing = updater.install();
+    assert.equal(updater.state().status, "downloading");
+    assert.equal((await updater.check()).status, "downloading");
+    assert.equal(updater.install(), installing);
+    release();
+    const done = await installing;
+    assert.equal(done.status, "error");
+    assert.match(done.error ?? "", /SHA256SUMS \(404\)/);
+    assert.deepEqual(asked, ["VERSION", "SHA256SUMS"]);
+    assert.deepEqual(seen, ["checking", "available", "downloading", "error"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("desktop updater refuses unsigned releases and a VERSION the signed SHA256SUMS doesn't name", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sig-"));
   const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
@@ -985,8 +879,6 @@ test("desktop updater refuses unsigned releases and a VERSION the signed SHA256S
       installDir,
       releasesUrl: server.url,
       pubKeyJson,
-      platform: "linux",
-      arch: "x64",
       onRelaunch: () => {
         relaunched++;
       },
@@ -1044,7 +936,7 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
   );
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-install-sh-"));
   const { installDir, tar, sumsFor } = makeReleaseFixture(dir);
-  const asset = assetName(process.platform, process.arch);
+  const asset = ASSET;
   const nextVersion = "2026.12.06-120000-2222222";
   const release: FakeRelease = {
     version: nextVersion,
@@ -1110,7 +1002,7 @@ test("install-desktop.sh refuses a VERSION that SHA256SUMS doesn't list and inst
   }
 });
 
-test("zoom keys step, clamp and reset with Ctrl, or Cmd on macOS, and leave other keys alone", () => {
+test("zoom keys step, clamp and reset with Ctrl and leave other keys alone", () => {
   const key = (
     key: string,
     code: string,
@@ -1126,25 +1018,23 @@ test("zoom keys step, clamp and reset with Ctrl, or Cmd on macOS, and leave othe
     meta: !!mods.meta,
     alt: !!mods.alt,
   });
-  assert.equal(zoomAfter(key("=", "Equal"), 0, "linux"), 0.5);
-  assert.equal(zoomAfter(key("+", "Equal"), 0, "linux"), 0.5);
-  assert.equal(zoomAfter(key("+", "NumpadAdd"), 2.5, "linux"), 3);
-  assert.equal(zoomAfter(key("=", "Equal"), 3, "linux"), 3);
-  assert.equal(zoomAfter(key("-", "Minus"), 0, "win32"), -0.5);
-  assert.equal(zoomAfter(key("-", "NumpadSubtract"), -3, "linux"), -3);
-  assert.equal(zoomAfter(key("0", "Digit0"), 2, "linux"), 0);
-  assert.equal(zoomAfter(key("0", "Numpad0"), -1, "linux"), 0);
-  assert.equal(zoomAfter(key("=", "Equal", { meta: true }), 0, "darwin"), 0.5);
-  assert.equal(zoomAfter(key("=", "Equal"), 0, "darwin"), null);
-  assert.equal(zoomAfter(key("=", "Equal", { meta: true }), 0, "linux"), null);
-  assert.equal(zoomAfter(key("-", "Minus", {}), 0, "linux"), null);
+  assert.equal(zoomAfter(key("=", "Equal"), 0), 0.5);
+  assert.equal(zoomAfter(key("+", "Equal"), 0), 0.5);
+  assert.equal(zoomAfter(key("+", "NumpadAdd"), 2.5), 3);
+  assert.equal(zoomAfter(key("=", "Equal"), 3), 3);
+  assert.equal(zoomAfter(key("-", "Minus"), 0), -0.5);
+  assert.equal(zoomAfter(key("-", "NumpadSubtract"), -3), -3);
+  assert.equal(zoomAfter(key("0", "Digit0"), 2), 0);
+  assert.equal(zoomAfter(key("0", "Numpad0"), -1), 0);
+  assert.equal(zoomAfter(key("=", "Equal", { meta: true }), 0), null);
+  assert.equal(zoomAfter(key("-", "Minus", {}), 0), null);
   assert.equal(
-    zoomAfter(key("-", "Minus", { control: true, alt: true }), 0, "linux"),
+    zoomAfter(key("-", "Minus", { control: true, alt: true }), 0),
     null,
   );
   assert.equal(
-    zoomAfter(key("=", "Equal", { control: true }, "keyUp"), 0, "linux"),
+    zoomAfter(key("=", "Equal", { control: true }, "keyUp"), 0),
     null,
   );
-  assert.equal(zoomAfter(key("1", "Digit1"), 0, "linux"), null);
+  assert.equal(zoomAfter(key("1", "Digit1"), 0), null);
 });
