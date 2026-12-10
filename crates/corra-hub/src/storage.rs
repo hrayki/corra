@@ -305,14 +305,16 @@ impl Storage {
             .body(&b"corra"[..])
             .send()
             .await?;
-        if r.status() == reqwest::StatusCode::BAD_REQUEST {
-            return Ok(true);
+        let status = r.status();
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            let body = r.text().await.unwrap_or_default();
+            if body.contains("<Code>BadDigest</Code>") {
+                return Ok(true);
+            }
+            bail!("the storage bucket refused the checksum check for another reason: {body}");
         }
-        if !r.status().is_success() && r.status() != reqwest::StatusCode::NOT_IMPLEMENTED {
-            bail!(
-                "the storage bucket answered {} checking it verifies checksums",
-                r.status()
-            );
+        if !status.is_success() && status != reqwest::StatusCode::NOT_IMPLEMENTED {
+            bail!("the storage bucket answered {status} checking it verifies checksums");
         }
         let gone = self
             .bucket

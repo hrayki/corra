@@ -23,8 +23,9 @@ Set:
 - `CORRA_STORAGE_ENDPOINT`, `CORRA_STORAGE_BUCKET`, `CORRA_STORAGE_ACCESS_KEY` and `CORRA_STORAGE_SECRET_KEY`: the
   bucket that holds the hub's data (its database, event images and session files), so it needs no volume. Runners read
   and write session files in it directly through short-lived links, so your machines must be able to reach its endpoint.
-  The bucket must refuse an upload whose bytes don't match the `x-amz-checksum-sha256` it's sent with, as Cloudflare R2
-  and Amazon S3 do; the hub checks this and keeps no images or session files in a bucket that doesn't.
+  The bucket must refuse an upload whose bytes don't match the `x-amz-checksum-sha256` it's sent with, answering
+  `BadDigest`, and return that checksum when asked, as Cloudflare R2 and Amazon S3 do; the hub checks this and keeps no
+  images or session files in a bucket that doesn't.
   `CORRA_STORAGE_REGION` (default `auto`) and `CORRA_STORAGE_PREFIX` (default `corra`) are optional.
 
 And if you need them:

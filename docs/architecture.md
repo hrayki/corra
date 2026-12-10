@@ -220,7 +220,8 @@ size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. Th
 lacks, and a restore fetches only the chunks the machine lacks; with a bucket, both go straight to it through links the
 hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256
 it is sent with (it checks once by sending one that doesn't), and every upload carries that sha256, so an object always
-holds the bytes its name says. A blob nothing uses is deleted after seven days, so a bad write never removes the last
+holds the bytes its name says; an object the hub didn't write itself counts only once the bucket reports that sha256
+for it. A blob nothing uses is deleted after seven days, so a bad write never removes the last
 good copy; a chunk uploaded through a link but never saved in a manifest is found by listing the store, a page at a
 time, and deleted after the same seven days. Threads from before the blob store move into it in the background after
 the hub starts, paced to 4 MiB/s, and the hub tries again every 10 minutes until every thread has moved. The hub reads

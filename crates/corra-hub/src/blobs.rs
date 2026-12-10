@@ -144,7 +144,7 @@ impl Store {
                 self.ready().await?;
                 let want = checksum_of(sha256)?;
                 Ok(match st.blob_head(&self.http, sha256).await? {
-                    Some((n, sum)) => n == size && sum.is_none_or(|s| s == want),
+                    Some((n, sum)) => n == size && sum.is_some_and(|s| s == want),
                     None => false,
                 })
             }

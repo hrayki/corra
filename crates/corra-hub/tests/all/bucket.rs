@@ -33,7 +33,7 @@ struct Gate {
 
 pub struct FakeBucket {
     objects: Mutex<BTreeMap<String, Object>>,
-    checks: bool,
+    refusal: Option<&'static str>,
     page: usize,
     down: AtomicBool,
     holding: Mutex<HashSet<String>>,
@@ -44,9 +44,13 @@ pub struct FakeBucket {
 
 impl FakeBucket {
     pub fn new(checks: bool) -> Arc<Self> {
+        Self::refusing_with(checks.then_some("BadDigest"))
+    }
+
+    fn refusing_with(refusal: Option<&'static str>) -> Arc<Self> {
         Arc::new(FakeBucket {
             objects: Mutex::default(),
-            checks,
+            refusal,
             page: 3,
             down: AtomicBool::new(false),
             holding: Mutex::default(),
@@ -169,8 +173,14 @@ async fn handle(
             if let Some(sum) = &checksum {
                 let real = base64::engine::general_purpose::STANDARD
                     .encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
-                if b.checks && *sum != real {
-                    return StatusCode::BAD_REQUEST.into_response();
+                if let Some(code) = b.refusal
+                    && *sum != real
+                {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code></Error>"),
+                    )
+                        .into_response();
                 }
             }
             if header("if-none-match") == Some("*") && objects.contains_key(&key) {
@@ -416,16 +426,57 @@ async fn a_resume_sends_its_threads_files_many_at_once_past_the_paced_move() {
 
 #[tokio::test]
 async fn the_hub_keeps_no_blobs_in_a_bucket_that_skips_checksums() {
-    let fake = FakeBucket::new(false);
-    let old = old_thread(&fake, 1, 1).await;
-    let e = old.hub.session_files(old.thread).await.unwrap_err();
-    assert!(format!("{e:#}").contains("sha256"), "{e:#}");
-    assert!(!old.hub.move_old_data().await.unwrap());
-    assert!(old.hub.put_blob(noise(10, 1)).await.is_err());
-    assert_eq!(fake.blobs(), 0);
+    for refusal in [None, Some("InvalidRequest")] {
+        let fake = FakeBucket::refusing_with(refusal);
+        let old = old_thread(&fake, 1, 1).await;
+        let e = old.hub.session_files(old.thread).await.unwrap_err();
+        assert!(format!("{e:#}").contains("storage bucket"), "{e:#}");
+        assert!(!old.hub.move_old_data().await.unwrap());
+        assert!(old.hub.put_blob(noise(10, 1)).await.is_err());
+        assert_eq!(fake.blobs(), 0);
+        assert_eq!(
+            count(&old, "SELECT COUNT(*) FROM thread_files WHERE thread = ?1"),
+            3
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_chunk_is_adopted_only_when_the_bucket_holds_its_sha256() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 0, 0).await;
+    let now = now_ms();
+    let unchecked = noise(100, 1);
+    let sha = sha256_hex(&unchecked);
+    fake.put_raw(&sha, &unchecked, now);
+    assert!(
+        !old.hub
+            .adopt_blob(&sha, unchecked.len() as u64)
+            .await
+            .unwrap()
+    );
     assert_eq!(
-        count(&old, "SELECT COUNT(*) FROM thread_files WHERE thread = ?1"),
-        3
+        old.hub.blob_sizes(vec![sha.clone()]).await.unwrap(),
+        vec![None]
+    );
+
+    let checked = noise(100, 2);
+    let sha = sha256_hex(&checked);
+    fake.put_raw(&sha, &checked, now);
+    fake.objects
+        .lock()
+        .unwrap()
+        .get_mut(&format!("hub/blobs/{}/{sha}", &sha[..2]))
+        .unwrap()
+        .checksum = Some(
+        base64::engine::general_purpose::STANDARD
+            .encode(<sha2::Sha256 as sha2::Digest>::digest(&checked)),
+    );
+    assert!(
+        old.hub
+            .adopt_blob(&sha, checked.len() as u64)
+            .await
+            .unwrap()
     );
 }
 
