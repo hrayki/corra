@@ -213,13 +213,14 @@ pub enum Checkpoints {
 }
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-const IDLE_READERS: usize = 4;
+const READERS: usize = 8;
 const SHRINK_FROM: i64 = 64 << 20;
 
 struct Pool {
     path: std::path::PathBuf,
     checkpoints: Checkpoints,
-    writer: Mutex<Connection>,
+    writer: Arc<tokio::sync::Mutex<Connection>>,
+    reading: Arc<tokio::sync::Semaphore>,
     readers: Mutex<Vec<Connection>>,
 }
 
@@ -233,12 +234,41 @@ fn connect(path: &Path, checkpoints: Checkpoints) -> Result<Connection> {
     Ok(conn)
 }
 
+fn in_transaction<T, E: Into<anyhow::Error>>(
+    conn: &mut Connection,
+    f: impl FnOnce(&mut rusqlite::Transaction) -> std::result::Result<T, E>,
+    committed: impl FnOnce(&T),
+) -> Result<T> {
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let out = f(&mut tx).map_err(Into::into)?;
+    tx.commit()?;
+    committed(&out);
+    Ok(out)
+}
+
+fn shrink(conn: &mut Connection, checkpoints: Checkpoints) -> Result<bool> {
+    let (pages, free, page): (i64, i64, i64) = conn.query_row(
+        "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if free * page < SHRINK_FROM || free * 2 < pages {
+        return Ok(false);
+    }
+    conn.execute_batch("PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = DEFAULT;")?;
+    if checkpoints == Checkpoints::Sqlite {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
+    Ok(true)
+}
+
 impl Pool {
     fn new(path: &Path, checkpoints: Checkpoints, writer: Connection) -> Self {
         Pool {
             path: path.to_path_buf(),
             checkpoints,
-            writer: Mutex::new(writer),
+            writer: Arc::new(tokio::sync::Mutex::new(writer)),
+            reading: Arc::new(tokio::sync::Semaphore::new(READERS)),
             readers: Mutex::new(Vec::new()),
         }
     }
@@ -257,43 +287,16 @@ impl Pool {
             }
         };
         let out = f(&conn).map_err(Into::into);
-        let mut idle = self.readers.lock().unwrap();
-        if idle.len() < IDLE_READERS {
-            idle.push(conn);
-        }
+        self.readers.lock().unwrap().push(conn);
         out
     }
 
-    fn write<T, E: Into<anyhow::Error>>(
+    async fn on_writer<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut rusqlite::Transaction) -> std::result::Result<T, E>,
-        committed: impl FnOnce(&T),
+        f: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let mut conn = self.writer.lock().unwrap();
-        let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let out = f(&mut tx).map_err(Into::into)?;
-        tx.commit()?;
-        committed(&out);
-        Ok(out)
-    }
-}
-
-impl Pool {
-    fn shrink(&self) -> Result<bool> {
-        let conn = self.writer.lock().unwrap();
-        let (pages, free, page): (i64, i64, i64) = conn.query_row(
-            "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        if free * page < SHRINK_FROM || free * 2 < pages {
-            return Ok(false);
-        }
-        conn.execute_batch("PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = DEFAULT;")?;
-        if self.checkpoints == Checkpoints::Sqlite {
-            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        }
-        Ok(true)
+        let mut conn = self.writer.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || f(&mut conn)).await?
     }
 }
 
@@ -319,8 +322,14 @@ impl Db {
         T: Send + 'static,
         E: Into<anyhow::Error>,
     {
+        let permit = self.pool.reading.clone().acquire_owned().await?;
         let pool = self.pool.clone();
-        tokio::task::spawn_blocking(move || pool.read(f)).await?
+        tokio::task::spawn_blocking(move || {
+            let out = pool.read(f);
+            drop(permit);
+            out
+        })
+        .await?
     }
 
     pub(crate) async fn write<T, E>(
@@ -343,8 +352,9 @@ impl Db {
         T: Send + 'static,
         E: Into<anyhow::Error>,
     {
-        let pool = self.pool.clone();
-        tokio::task::spawn_blocking(move || pool.write(f, committed)).await?
+        self.pool
+            .on_writer(move |conn| in_transaction(conn, f, committed))
+            .await
     }
 
     pub fn settings(&self) -> HubSettings {
@@ -1460,8 +1470,10 @@ impl Db {
     }
 
     pub async fn shrink(&self) -> Result<bool> {
-        let pool = self.pool.clone();
-        tokio::task::spawn_blocking(move || pool.shrink()).await?
+        let checkpoints = self.pool.checkpoints;
+        self.pool
+            .on_writer(move |conn| shrink(conn, checkpoints))
+            .await
     }
 
     pub async fn replace_event(

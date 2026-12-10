@@ -206,9 +206,11 @@ back to it, so the hub needs no volume. Only Litestream checkpoints the database
 pinned by version and sha256 in `scripts/release`; the launcher fetches it with the hub, and the hub runs the one beside
 it.
 
-The database runs on blocking threads, never on the async ones: one connection writes, waiting up to a minute for
-SQLite's lock rather than failing, and a pool of read-only connections reads beside it. `/healthz`, the app's pings and
-the lease renewal never touch it.
+The database never runs on the async threads. Writes queue in async code, in order, for the one write connection, and
+each runs on a blocking thread while it holds it, so waiting writes hold no thread; a write waits up to a minute for
+SQLite's lock rather than failing. Up to eight reads run at once on blocking threads, each on its own read-only
+connection, so a read never waits behind a write or VACUUM. `/healthz`, the app's pings and the lease renewal never
+touch the database.
 
 Large bytes live in a blob store instead: immutable objects named by their sha256, under `<prefix>/blobs/` in the
 bucket when there is one, otherwise in `blobs/` in the data folder. Images in events are stored there as they arrive,

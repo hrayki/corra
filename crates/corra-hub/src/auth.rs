@@ -232,17 +232,23 @@ pub async fn session_exists(hub: &HubRef, id: &str) -> bool {
         .is_ok_and(|found| found.is_some())
 }
 
-pub async fn touch_session(hub: &HubRef, id: &str) {
+pub fn touch_session(hub: &HubRef, id: &str) {
     let id = id.to_owned();
-    let _ = hub
-        .db()
-        .write(move |c| {
-            c.execute(
-                "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
-                params![id, now_ms()],
-            )
-        })
-        .await;
+    let db = hub.db().clone();
+    tokio::spawn(async move {
+        let now = now_ms();
+        if let Err(e) = db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )
+            })
+            .await
+        {
+            tracing::warn!("couldn't note a sign-in's last use: {e:#}");
+        }
+    });
 }
 
 async fn end_session(hub: &HubRef, id: &str) -> Result<()> {

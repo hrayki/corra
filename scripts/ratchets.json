@@ -28,7 +28,7 @@
     "crates/corra-runner/src/agents/updates.rs": 1
   },
   "clippy::let_underscore_must_use": {
-    "crates/corra-hub/src/auth.rs": 2,
+    "crates/corra-hub/src/auth.rs": 1,
     "crates/corra-hub/src/downloads.rs": 2,
     "crates/corra-hub/src/github_auth.rs": 2,
     "crates/corra-hub/src/hub/approvals.rs": 6,

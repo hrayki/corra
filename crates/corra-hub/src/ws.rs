@@ -285,7 +285,7 @@ async fn app_loop(
                 signed_out = true;
                 return Ok(());
             }
-            crate::auth::touch_session(&hub, &client.session).await;
+            crate::auth::touch_session(&hub, &client.session);
         }
         send_json(&tx, &hub.snapshot().await?);
         for status in hub.project_status_messages().await {
