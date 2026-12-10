@@ -101,8 +101,17 @@ async fn run() -> Result<()> {
     {
         return serve(cli.data, listen, public_url, dev_no_auth).await;
     }
-    let db = Db::open(&cli.data.join("corra.db"))?;
-    match cli.cmd {
+    command(&cli.data, cli.cmd)
+}
+
+fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
+    let checkpoints =
+        match corra_proto::launcher::Storage::from_env().map_err(anyhow::Error::msg)? {
+            Some(_) => corra_hub::db::Checkpoints::Litestream,
+            None => corra_hub::db::Checkpoints::Sqlite,
+        };
+    let db = Db::open(&data.join("corra.db"), checkpoints)?;
+    match cmd {
         Cmd::Serve { .. } => unreachable!(),
         Cmd::Machine {
             cmd: MachineCmd::Add { name, token_file },
@@ -131,7 +140,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Secret { cmd } => {
-            let secrets = secrets::Secrets::open(db, &cli.data)?;
+            let secrets = secrets::Secrets::open(db, data)?;
             match cmd {
                 SecretCmd::Set { name } => {
                     let mut value = String::new();
@@ -239,6 +248,7 @@ async fn serve(
         data: data.clone(),
         public_url,
         dev_no_auth,
+        storage: storage.clone(),
     })?;
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind(listen).await?;

@@ -49,6 +49,7 @@ async fn serve(dir: &std::path::Path) -> (HubRef, String) {
         data: dir.to_path_buf(),
         public_url: base_url.clone(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();

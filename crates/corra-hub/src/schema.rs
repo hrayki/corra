@@ -1082,20 +1082,20 @@ fn old_auto_compact(v: &Value) -> AutoCompact {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Db;
+    use crate::db::{Checkpoints, Db};
 
     #[test]
     fn a_database_a_newer_hub_changed_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corra.db");
         assert_eq!(schema_of(&path).unwrap(), None);
-        drop(Db::open(&path).unwrap());
+        drop(Db::open(&path, Checkpoints::Sqlite).unwrap());
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
         Connection::open(&path)
             .unwrap()
             .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
-        let err = Db::open(&path).err().unwrap();
+        let err = Db::open(&path, Checkpoints::Sqlite).err().unwrap();
         assert!(is_newer_database(&err), "{err:#}");
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION + 1));
     }

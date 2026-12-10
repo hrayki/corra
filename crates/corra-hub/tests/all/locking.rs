@@ -9,6 +9,7 @@ fn hub(dir: &std::path::Path) -> HubRef {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        storage: None,
     })
     .unwrap()
     .state
@@ -140,7 +141,11 @@ async fn two_runners_with_one_token_never_both_connect() {
 #[test]
 fn a_machine_moves_only_along_its_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
-    let db = corra_hub::db::Db::open(&dir.path().join("corra.db")).unwrap();
+    let db = corra_hub::db::Db::open(
+        &dir.path().join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+    )
+    .unwrap();
     let m = db
         .insert_machine(corra_hub::db::NewMachine {
             name: "cloud".into(),

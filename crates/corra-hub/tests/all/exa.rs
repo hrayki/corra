@@ -187,6 +187,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();

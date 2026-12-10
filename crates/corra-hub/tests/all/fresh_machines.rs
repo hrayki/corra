@@ -95,6 +95,7 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();
@@ -262,6 +263,7 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();

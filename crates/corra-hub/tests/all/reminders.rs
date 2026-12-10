@@ -15,6 +15,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();
@@ -260,6 +261,7 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();

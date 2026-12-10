@@ -201,7 +201,8 @@ frames, and connections only to its own address.
 ## Storage
 
 With a bucket set, the hub runs under Litestream: an empty disk is restored from the bucket and every change streams
-back to it, so the hub needs no volume. Session files live in the database too.
+back to it, so the hub needs no volume. Only Litestream checkpoints the database's WAL then (the hub sets
+`wal_autocheckpoint` to 0, as Litestream advises), so the two never race over it. Session files live in the database too.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds

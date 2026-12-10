@@ -47,6 +47,7 @@ pub struct Options {
     pub data: PathBuf,
     pub public_url: String,
     pub dev_no_auth: bool,
+    pub storage: Option<std::sync::Arc<storage::Storage>>,
 }
 
 pub struct Built {
@@ -57,7 +58,11 @@ pub struct Built {
 pub fn build(opts: Options) -> Result<Built> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     std::fs::create_dir_all(&opts.data)?;
-    let db = db::Db::open(&opts.data.join("corra.db"))?;
+    let checkpoints = match opts.storage {
+        Some(_) => db::Checkpoints::Litestream,
+        None => db::Checkpoints::Sqlite,
+    };
+    let db = db::Db::open(&opts.data.join("corra.db"), checkpoints)?;
     let secrets = secrets::Secrets::open(db.clone(), &opts.data)?;
     let hub = Hub::new(
         db,

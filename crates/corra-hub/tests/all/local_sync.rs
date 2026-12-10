@@ -71,6 +71,7 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         data: dir.path().to_path_buf(),
         public_url: format!("http://{addr}"),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();
@@ -267,6 +268,7 @@ async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connect
         data: dir.path().to_path_buf(),
         public_url: format!("http://{addr}"),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();

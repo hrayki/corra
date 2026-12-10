@@ -14,6 +14,7 @@ fn test_hub(dir: &std::path::Path) -> HubRef {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap()
     .state
@@ -134,6 +135,7 @@ async fn serve(dir: &std::path::Path) -> (HubRef, String) {
         data: dir.to_path_buf(),
         public_url: base_url.clone(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap();
     let hub = built.state.hub.clone();

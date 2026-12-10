@@ -26,7 +26,7 @@ fn fixture() -> tempfile::TempDir {
 }
 
 fn migrate(dir: &Path) -> HubRef {
-    let db = Db::open(&dir.join("corra.db")).unwrap();
+    let db = Db::open(&dir.join("corra.db"), corra_hub::db::Checkpoints::Sqlite).unwrap();
     let secrets = Secrets::open(db.clone(), dir).unwrap();
     Hub::new(
         db,
@@ -600,6 +600,7 @@ fn open(dir: &std::path::Path) -> anyhow::Result<corra_hub::hub::HubRef> {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
+        storage: None,
     })?
     .state
     .hub)
@@ -695,10 +696,10 @@ fn shape(path: &Path) -> Vec<String> {
 async fn a_new_database_ends_with_the_tables_an_old_one_migrates_to() {
     let dir = tempfile::tempdir().unwrap();
     let fresh = dir.path().join("corra.db");
-    drop(Db::open(&fresh).unwrap());
+    drop(Db::open(&fresh, corra_hub::db::Checkpoints::Sqlite).unwrap());
     let made = fixture_of("corra-v18.db");
     let old = made.path().join("corra.db");
-    drop(Db::open(&old).unwrap());
+    drop(Db::open(&old, corra_hub::db::Checkpoints::Sqlite).unwrap());
     assert_eq!(shape(&fresh), shape(&old));
 }
 
@@ -996,7 +997,7 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
     let dir = fixture_of("corra-v20.db");
     let path = dir.path().join("corra.db");
     let (lead, worker, done) = put_thread_records_in_kv(&path);
-    drop(Db::open(&path).unwrap());
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     let approval: (String, String) = c
         .query_row(
@@ -1076,7 +1077,7 @@ fn the_tables_rewritten_in_place_are_checked_first() {
         &path,
         "CREATE TABLE thread_files (thread TEXT NOT NULL, path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (thread, path, part)) WITHOUT ROWID",
     );
-    drop(Db::open(&path).unwrap());
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite).unwrap());
     assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
 
     let dir = fixture_of("corra-v20.db");
@@ -1085,7 +1086,9 @@ fn the_tables_rewritten_in_place_are_checked_first() {
         &path,
         "CREATE TABLE thread_files (thread TEXT NOT NULL, path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (thread, path, part))",
     );
-    let err = Db::open(&path).err().unwrap();
+    let err = Db::open(&path, corra_hub::db::Checkpoints::Sqlite)
+        .err()
+        .unwrap();
     assert!(
         format!("{err:#}").contains("table thread_files isn't in the shape"),
         "{err:#}"

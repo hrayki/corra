@@ -189,12 +189,21 @@ pub struct MachineAuth {
     pub status: MachineStatus,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checkpoints {
+    Sqlite,
+    Litestream,
+}
+
 impl Db {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, checkpoints: Checkpoints) -> Result<Self> {
         let mut conn =
             Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        if checkpoints == Checkpoints::Litestream {
+            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        }
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         crate::schema::migrate(&mut conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -1641,7 +1650,7 @@ mod tests {
         let now = now_ms();
         let hour = 3_600_000;
         let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
-        let db = Db::open(&path).unwrap();
+        let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
         {
             let conn = db.conn.lock().unwrap();
             conn.execute(
@@ -1782,7 +1791,29 @@ mod tests {
             after.totals.cost_usd
         );
         drop(db);
-        let db = Db::open(&path).unwrap();
+        let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
         assert_eq!(usage(&db, app::UsageRange::All).totals, after.totals);
+    }
+
+    #[test]
+    fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
+        for (mode, checkpointed) in [
+            (Checkpoints::Sqlite, true),
+            (Checkpoints::Litestream, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("corra.db");
+            let db = Db::open(&path, mode).unwrap();
+            for i in 0..8 {
+                let file = NewSkillFile {
+                    path: format!("f{i}"),
+                    executable: false,
+                    data: vec![i as u8; 1 << 20],
+                };
+                db.set_skill(&format!("s{i}"), &[file], u64::MAX).unwrap();
+            }
+            let main = std::fs::metadata(&path).unwrap().len();
+            assert_eq!(main > 4 << 20, checkpointed, "{mode:?}: {main} bytes");
+        }
     }
 }

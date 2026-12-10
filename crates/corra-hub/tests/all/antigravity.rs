@@ -7,6 +7,7 @@ fn hub(dir: &std::path::Path) -> HubRef {
         data: dir.into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
+        storage: None,
     })
     .unwrap()
     .state
