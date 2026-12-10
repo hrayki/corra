@@ -6,7 +6,6 @@ use ts_rs::TS;
 use crate::{
     AgentKind, AgentPick, AgentSettings, AgentUsage, InputPart, LiveDelta, Machine, MachineId,
     Project, ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent, Thread, ThreadId,
-    ToolInfo,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,7 +303,6 @@ pub enum AppCall {
     GithubCancelSignIn,
     GithubSignOut,
     ListProviders,
-    ListTools,
     Presence {
         focused: bool,
     },
@@ -716,8 +714,6 @@ pub enum HubToApp {
         local: Option<LocalState>,
         #[serde(default)]
         providers: Vec<ProviderInfo>,
-        #[serde(default)]
-        tools: Vec<ToolInfo>,
         #[serde(default)]
         picks: Vec<AgentPick>,
         #[serde(default)]

@@ -191,7 +191,6 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         AppCall::GithubCancelSignIn => to(github_cancel_sign_in(hub), |r| r.github_cancel_sign_in),
         AppCall::GithubSignOut => to(github_sign_out(hub), |r| r.github_sign_out),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
-        AppCall::ListTools => to(list_tools(hub), |r| r.list_tools),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
         c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
@@ -223,10 +222,6 @@ async fn github_auth(hub: &HubRef) -> Result<GithubSignIn> {
 
 async fn list_providers(hub: &HubRef) -> Result<Vec<ProviderInfo>> {
     Ok(hub.providers().info(hub).await)
-}
-
-async fn list_tools(hub: &HubRef) -> Result<Vec<ToolInfo>> {
-    Ok(crate::tools::info(hub).await)
 }
 
 async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {

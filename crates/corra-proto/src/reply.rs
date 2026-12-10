@@ -5,7 +5,7 @@ use ts_rs::TS;
 use crate::app::{Found, HubSettings, UsageReport};
 use crate::{
     AgentPick, AgentUsage, EnvSecret, GithubSignIn, HubVersion, MachineId, Project, ProjectId,
-    ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId, ToolInfo,
+    ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -356,7 +356,6 @@ pub struct AppReplies {
     pub github_cancel_sign_in: GithubSignIn,
     pub github_sign_out: GithubSignIn,
     pub list_providers: Vec<ProviderInfo>,
-    pub list_tools: Vec<ToolInfo>,
     pub presence: (),
     pub push_key: PushKey,
     pub push_subscribe: (),

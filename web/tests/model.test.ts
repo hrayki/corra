@@ -61,7 +61,6 @@ const snapshot = (projects: Project[], machines: Machine[], threads: Thread[]): 
   machines,
   threads,
   providers: [],
-  tools: [],
   picks: [],
   harnesses: [],
 })

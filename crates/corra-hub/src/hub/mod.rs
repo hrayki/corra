@@ -783,7 +783,6 @@ impl Hub {
             settings: Some(self.settings()),
             local: None,
             providers: self.providers.info(self).await,
-            tools: crate::tools::info(self).await,
             picks: self.picks().await,
             harnesses: HarnessInfo::all(),
         })

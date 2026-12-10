@@ -247,14 +247,6 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             .any(|d| d.action.starts_with("exa."))
     );
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 0);
-    assert!(
-        !corra_hub::tools::info(&hub)
-            .await
-            .into_iter()
-            .find(|t| t.name == "exa")
-            .unwrap()
-            .ready
-    );
 
     let err_no_key = corra_hub::tools::call(
         &hub,
@@ -272,14 +264,6 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         .set(corra_hub::exa::SECRET_NAME, "exa-secret-1")
         .await
         .unwrap();
-    assert!(
-        corra_hub::tools::info(&hub)
-            .await
-            .into_iter()
-            .find(|t| t.name == "exa")
-            .unwrap()
-            .ready
-    );
 
     let defs = corra_hub::tools::defs_for_async(&hub, &project).await;
     let exa_actions: Vec<String> = defs

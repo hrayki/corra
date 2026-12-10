@@ -144,7 +144,7 @@ const LOCAL_THREAD_OPS = new Set<AppCall['op']>([
   'term_close',
 ])
 
-const LOCAL_FALLBACK_OPS = new Set<AppCall['op']>(['get_settings', 'list_providers', 'list_tools', 'presence'])
+const LOCAL_FALLBACK_OPS = new Set<AppCall['op']>(['get_settings', 'list_providers', 'presence'])
 
 export function pickTransport(call: AppCall, ctx: RouteContext): 'local' | 'hub' {
   if (!ctx.localConnected) return 'hub'

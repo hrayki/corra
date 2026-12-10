@@ -194,7 +194,6 @@ impl Runner {
             settings: None,
             local: Some(self.local_settings()),
             providers: vec![ProviderInfo::existing()],
-            tools: vec![],
             picks: vec![],
             harnesses: HarnessInfo::all(),
         }
@@ -254,7 +253,6 @@ impl Runner {
             AppCall::Presence { .. } => return client.ok(Value::Null),
             AppCall::GetSettings => return client.answer(Ok(self.local_settings())),
             AppCall::ListProviders => return client.answer(Ok(vec![ProviderInfo::existing()])),
-            AppCall::ListTools => return client.answer(Ok(Vec::<ToolInfo>::new())),
             call @ (AppCall::Subscribe { .. }
             | AppCall::Unsubscribe { .. }
             | AppCall::Earlier { .. }

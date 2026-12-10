@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Approval, CallRef, Hub, HubRef, Waiter};
+use crate::hub::{Approval, CallRef, HubRef, Waiter};
 
 const ASK_UNLESS_MAIN_ALLOWED: &[&str] = &["github.pr.merge"];
 
@@ -731,76 +731,4 @@ pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {
             permission_mode: parent.settings.permission_mode.clone(),
         }
     }
-}
-
-pub async fn info(hub: &Hub) -> Vec<ToolInfo> {
-    let mut saved: std::collections::HashSet<String> = hub
-        .secrets()
-        .names()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    if crate::github_auth::current(hub).await.is_some() {
-        saved.insert(crate::github_auth::PAT.to_string());
-    } else {
-        saved.remove(crate::github_auth::PAT);
-    }
-    let has = |k: &str| saved.contains(k);
-    let tool = |name: &str, label: &str, about: &str, needs: &[&str], host: Option<&str>| {
-        let missing: Vec<&str> = needs.iter().copied().filter(|k| !has(k)).collect();
-        ToolInfo {
-            name: name.into(),
-            label: label.into(),
-            about: about.into(),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
-            host: host.map(String::from),
-            ready: missing.is_empty(),
-            missing: (!missing.is_empty()).then(|| format!("Needs a {label} key")),
-        }
-    };
-    vec![
-        tool(
-            "github",
-            "GitHub",
-            "Clone, push, create repos, and work with pull requests, issues and checks. The hub holds the key.",
-            &["github.token"],
-            None,
-        ),
-        tool(
-            "exa",
-            "Exa",
-            "Web search, page fetching and research via Exa MCP. The hub holds the key.",
-            &[crate::exa::SECRET_NAME],
-            None,
-        ),
-        tool(
-            "threads",
-            "Other threads",
-            "List, read, start, message, stop, follow and settle threads in this project.",
-            &[],
-            None,
-        ),
-        tool(
-            "swarm",
-            "Swarms",
-            "Start worker threads in their own git worktrees or on fresh machines, follow them, and hear back once a batch ends.",
-            &[],
-            None,
-        ),
-        tool(
-            "reminders",
-            "Reminders",
-            "Schedule one-shot wakeups for a thread so cloud machines can sleep in between.",
-            &[],
-            None,
-        ),
-        tool(
-            "manage",
-            "Managing corra",
-            "Create and change projects, read and message any thread, and manage machines and keys. Only full-access projects get it.",
-            &[],
-            None,
-        ),
-    ]
 }
