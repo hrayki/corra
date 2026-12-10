@@ -1030,6 +1030,11 @@ impl Hub {
         self.redeliver_to(machine);
         self.touch_machine(machine);
         self.publish_machine(machine);
+        if !self.makes_machine(machine)
+            && let Err(e) = self.computer_project(machine)
+        {
+            tracing::warn!(%machine, "couldn't give the computer its project: {e:#}");
+        }
         Ok(())
     }
 

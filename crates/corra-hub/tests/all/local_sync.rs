@@ -257,3 +257,55 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     );
     assert_eq!(hub.db().events_between(tid, 0, i64::MAX).unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connects() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: true,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, built.router).await {
+            eprintln!("the test hub stopped: {e}");
+        }
+    });
+    let token = new_token("cm");
+    let machine = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "workstation".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .unwrap();
+    let mut apps = hub.subscribe();
+    let _ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let project = loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), apps.recv())
+            .await
+            .expect("the computer never got its project")
+            .unwrap();
+        if let corra_hub::hub::Outbound::All(HubToApp::Project { project }) = &*msg {
+            break project.clone();
+        }
+    };
+    assert_eq!(
+        (
+            project.name.as_str(),
+            project.computer,
+            project.path.as_deref()
+        ),
+        ("workstation", Some(machine.id), Some("~"))
+    );
+}

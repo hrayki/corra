@@ -89,11 +89,12 @@ itself. Every ten minutes the hub deletes any machine on its providers that it d
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.
 
-A paired computer gets its own project, named after it, when it pairs, running there with its folder at `~`; other
-projects can run on it too. Threads Desktop starts on it while the hub is away join its own project. Claude Code uses
-that computer's own binary and login by default unless the hub token is turned on for that machine in Settings. Corra
-installs and writes nothing there, neither a project's setup nor the shared skills, unless "Apply corra's setup on this
-computer" is on for it; the shared rules and the settings an agent takes per session reach corra's threads either way.
+A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
+first connects), running there with its folder at `~`; other projects can run on it too. Threads Desktop starts on it
+while the hub is away join its own project. Claude Code uses that computer's own binary and login by default unless the
+hub token is turned on for that machine in Settings. Corra installs and writes nothing there, neither a project's setup
+nor the shared skills, unless "Apply corra's setup on this computer" is on for it; the shared rules and the settings an
+agent takes per session reach corra's threads either way.
 
 ## A project's setup
 
