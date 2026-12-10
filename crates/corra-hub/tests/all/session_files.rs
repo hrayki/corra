@@ -3,7 +3,7 @@ use std::path::Path;
 
 use base64::Engine;
 use corra_hub::blobs::sha256_hex;
-use corra_hub::db::NewMachine;
+use corra_hub::db::{NewMachine, Shrink};
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::files::{CHUNK, Missing, SessionFile};
 use corra_proto::*;
@@ -366,16 +366,28 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     )
     .unwrap();
     let full = std::fs::metadata(&db).unwrap().len();
-    assert!(!hub.db().shrink().await.unwrap(), "shrank with little free");
+    assert_eq!(hub.db().shrink().await.unwrap(), Shrink::NotNeeded);
     big.execute_batch("DROP TABLE ballast; PRAGMA wal_checkpoint(TRUNCATE);")
         .unwrap();
-    drop(big);
+    big.execute("UPDATE threads SET status = 'idle'", [])
+        .unwrap();
+    let running = |status: &str| {
+        big.execute(
+            "UPDATE threads SET status = ?2 WHERE id = ?1",
+            [old.id.as_str(), status],
+        )
+        .unwrap();
+    };
 
-    assert!(hub.db().shrink().await.unwrap());
+    running("running");
+    assert_eq!(hub.db().shrink().await.unwrap(), Shrink::TurnRunning);
+    assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
+    running("idle");
+    assert!(matches!(hub.db().shrink().await.unwrap(), Shrink::Done(_)));
     let small = std::fs::metadata(&db).unwrap().len();
     assert!(small < full / 10, "{full} -> {small}");
     files_read_back(&hub, &old).await;
-    assert!(!hub.db().shrink().await.unwrap());
+    assert_eq!(hub.db().shrink().await.unwrap(), Shrink::NotNeeded);
 }
 
 struct Rig {

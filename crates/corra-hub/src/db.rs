@@ -268,20 +268,36 @@ fn in_transaction<T, E: Into<anyhow::Error>>(
     Ok(out)
 }
 
-fn shrink(conn: &mut Connection, checkpoints: Checkpoints) -> Result<bool> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shrink {
+    NotNeeded,
+    TurnRunning,
+    Done(std::time::Duration),
+}
+
+fn shrink(conn: &mut Connection, checkpoints: Checkpoints) -> Result<Shrink> {
     let (pages, free, page): (i64, i64, i64) = conn.query_row(
         "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     if free * page < SHRINK_FROM || free * 2 < pages {
-        return Ok(false);
+        return Ok(Shrink::NotNeeded);
     }
+    let running: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads WHERE status IN ('starting', 'running'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if running {
+        return Ok(Shrink::TurnRunning);
+    }
+    let began = std::time::Instant::now();
     conn.execute_batch("PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = DEFAULT;")?;
     if checkpoints == Checkpoints::Sqlite {
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
-    Ok(true)
+    Ok(Shrink::Done(began.elapsed()))
 }
 
 impl Pool {
@@ -1541,7 +1557,7 @@ impl Db {
         .await
     }
 
-    pub async fn shrink(&self) -> Result<bool> {
+    pub async fn shrink(&self) -> Result<Shrink> {
         let checkpoints = self.pool.checkpoints;
         self.pool
             .on_writer(move |conn| shrink(conn, checkpoints))

@@ -10,6 +10,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::Hub;
 use crate::blobs::sha256_hex;
+use crate::db::Shrink;
 use crate::session_files as files;
 
 const PACE: u64 = 4 << 20;
@@ -96,10 +97,23 @@ impl Hub {
     pub async fn move_old_data(&self) -> Result<bool> {
         let waiting = self.db.read(files::all_waiting).await?;
         if !self.move_all(&waiting).await {
+            tracing::info!(
+                "some threads' old files and images are still to move; trying again in 10 minutes"
+            );
             return Ok(false);
         }
-        if self.db.shrink().await? {
-            tracing::info!("shrank the database file");
+        match self.db.shrink().await? {
+            Shrink::NotNeeded => {}
+            Shrink::TurnRunning => {
+                tracing::info!(
+                    "a turn is running, so the database file shrinks on a try 10 minutes from now"
+                );
+                return Ok(false);
+            }
+            Shrink::Done(took) => tracing::info!(
+                "shrank the database file, holding writes for {:.1} s",
+                took.as_secs_f64()
+            ),
         }
         Ok(true)
     }

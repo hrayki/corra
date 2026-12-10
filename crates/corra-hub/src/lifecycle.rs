@@ -98,9 +98,7 @@ pub async fn spawn(hub: Arc<Hub>) {
                 }
                 match hub.move_old_data().await {
                     Ok(true) => moved.store(true, std::sync::atomic::Ordering::Relaxed),
-                    Ok(false) => tracing::info!(
-                        "some threads' old files and images are still to move; trying again in 10 minutes"
-                    ),
+                    Ok(false) => {}
                     Err(e) => tracing::warn!(
                         "couldn't move old files and images into the blob store: {e:#}"
                     ),

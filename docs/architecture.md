@@ -227,7 +227,7 @@ the hub starts, paced to 4 MiB/s, and the hub tries again every 10 minutes until
 one old file part and one event at a time, so the move needs little more memory than the largest part. Resuming a thread
 that hasn't moved yet first moves that thread's session files, and speeds up the part in flight. Each chunk is in the
 store before its old rows go, and once every thread has moved the hub runs VACUUM if more than half the database file is
-free.
+free and no turn is running, since VACUUM holds every write until it ends.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
