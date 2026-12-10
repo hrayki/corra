@@ -289,7 +289,7 @@ impl Pool {
         if free * page < SHRINK_FROM || free * 2 < pages {
             return Ok(false);
         }
-        conn.execute_batch("VACUUM")?;
+        conn.execute_batch("PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = DEFAULT;")?;
         if self.checkpoints == Checkpoints::Sqlite {
             conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         }

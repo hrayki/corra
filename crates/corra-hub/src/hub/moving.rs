@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use corra_proto::files::{CHUNK, SessionFile};
+use corra_proto::files::SessionFile;
 use corra_proto::{Event, ThreadId, now_ms};
 use tokio::sync::OwnedMutexGuard;
 
@@ -12,7 +12,7 @@ use crate::session_files as files;
 
 const PACE: u64 = 4 << 20;
 const IN_FLIGHT: usize = 4;
-const IMAGE_BATCH: usize = 16;
+const IMAGE_BATCH: usize = 4;
 
 pub(super) struct Pace {
     per_second: Option<u64>,
@@ -131,50 +131,47 @@ impl Hub {
             size: 0,
             chunks: vec![],
         };
-        let mut carry: Vec<u8> = Vec::with_capacity(CHUNK as usize);
+        let mut carry: Vec<u8> = Vec::new();
         for part in parts {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(IN_FLIGHT * 2);
             let asked = path.clone();
-            let data = self
-                .db
-                .read(move |c| files::old_part(c, thread, &asked, part))
-                .await?;
-            let mut rest = data.as_slice();
-            if !carry.is_empty() {
-                let take = (CHUNK as usize - carry.len()).min(rest.len());
-                carry.extend_from_slice(&rest[..take]);
-                rest = &rest[take..];
-                if carry.len() < CHUNK as usize {
-                    continue;
-                }
-                let full = std::mem::take(&mut carry);
-                self.store_chunks(&mut file, &full, pace).await?;
-            }
-            let whole = rest.len() / CHUNK as usize * CHUNK as usize;
-            self.store_chunks(&mut file, &rest[..whole], pace).await?;
-            carry = rest[whole..].to_vec();
+            let reading = self.db.read(move |c| {
+                files::old_part_chunks(c, thread, &asked, part, carry, |piece| {
+                    tx.blocking_send(piece).is_ok()
+                })
+            });
+            let (read, stored) = tokio::join!(reading, self.store_from(rx, &mut file, pace));
+            stored?;
+            carry = read?;
         }
-        self.store_chunks(&mut file, &carry, pace).await?;
+        if !carry.is_empty() {
+            let size = carry.len();
+            file.chunks.push(self.store_chunk(carry).await?);
+            file.size += size as u64;
+        }
         let now = now_ms();
         self.db
             .write(move |c| files::moved(c, thread, &file, now))
             .await
     }
 
-    async fn store_chunks(
+    async fn store_from(
         &self,
+        mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
         file: &mut SessionFile,
-        bytes: &[u8],
         pace: &mut Pace,
     ) -> Result<()> {
-        for batch in bytes.chunks(CHUNK as usize * IN_FLIGHT) {
+        let mut batch = Vec::with_capacity(IN_FLIGHT);
+        while rx.recv_many(&mut batch, IN_FLIGHT).await > 0 {
+            let size: usize = batch.iter().map(Vec::len).sum();
             let puts: Vec<_> = batch
-                .chunks(CHUNK as usize)
-                .map(|piece| self.store_chunk(piece.to_vec()))
+                .drain(..)
+                .map(|piece| self.store_chunk(piece))
                 .collect();
             file.chunks
                 .extend(futures_util::future::try_join_all(puts).await?);
-            file.size += batch.len() as u64;
-            pace.sent(batch.len()).await;
+            file.size += size as u64;
+            pace.sent(size).await;
         }
         Ok(())
     }

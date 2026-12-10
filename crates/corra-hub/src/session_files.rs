@@ -1,5 +1,5 @@
 use corra_proto::ThreadId;
-use corra_proto::files::SessionFile;
+use corra_proto::files::{CHUNK, SessionFile};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub fn list(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<SessionFile>> {
@@ -114,16 +114,37 @@ pub fn old_parts(c: &Connection, thread: ThreadId, path: &str) -> rusqlite::Resu
         .collect()
 }
 
-pub fn old_part(
+pub fn old_part_chunks(
     c: &Connection,
     thread: ThreadId,
     path: &str,
     part: i64,
+    mut carry: Vec<u8>,
+    mut send: impl FnMut(Vec<u8>) -> bool,
 ) -> rusqlite::Result<Vec<u8>> {
+    let chunk = CHUNK as usize;
     c.query_row(
         "SELECT data FROM thread_files WHERE thread = ?1 AND path = ?2 AND part = ?3",
         params![thread.to_string(), path, part],
-        |r| r.get(0),
+        |r| {
+            let mut rest = r.get_ref(0)?.as_blob()?;
+            let take = (chunk - carry.len() % chunk).min(rest.len());
+            carry.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if carry.len() < chunk {
+                return Ok(carry);
+            }
+            if !send(carry) {
+                return Ok(vec![]);
+            }
+            let mut pieces = rest.chunks_exact(chunk);
+            for piece in pieces.by_ref() {
+                if !send(piece.to_vec()) {
+                    return Ok(vec![]);
+                }
+            }
+            Ok(pieces.remainder().to_vec())
+        },
     )
 }
 
