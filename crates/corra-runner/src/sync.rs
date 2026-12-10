@@ -141,6 +141,83 @@ fn read_chunk(path: &Path, idx: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+enum Origin {
+    Hub(Option<String>),
+    Old(usize),
+    New(usize),
+}
+
+struct Step {
+    sha: String,
+    origin: Origin,
+}
+
+enum Piece {
+    Fetched(Vec<u8>),
+    At(PathBuf, usize),
+}
+
+fn plan(chunks: &[String], mine: &HashMap<String, usize>, links: &Links) -> Vec<Step> {
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    let mut steps = Vec::with_capacity(chunks.len());
+    for (i, sha) in chunks.iter().enumerate() {
+        let origin = if let Some(&old) = mine.get(sha) {
+            Origin::Old(old)
+        } else if let Some(&new) = first.get(sha.as_str()) {
+            Origin::New(new)
+        } else {
+            first.insert(sha, i);
+            Origin::Hub(links.links.get(sha).cloned())
+        };
+        steps.push(Step {
+            sha: sha.clone(),
+            origin,
+        });
+    }
+    steps
+}
+
+async fn write_in_order<G, Fut>(
+    steps: Vec<Step>,
+    old: &Path,
+    into: &Path,
+    get: G,
+) -> Result<std::fs::File>
+where
+    G: Fn(String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>>>,
+{
+    use futures_util::future::{Either, TryFutureExt, ready};
+    let mut out = std::fs::File::create(into)?;
+    let mut arriving = futures_util::stream::iter(steps.into_iter().map(|step| {
+        let sha = step.sha.clone();
+        match step.origin {
+            Origin::Hub(link) => Either::Left(get(step.sha, link).map_ok(Piece::Fetched)),
+            Origin::Old(i) => Either::Right(ready(Ok(Piece::At(old.to_path_buf(), i)))),
+            Origin::New(i) => Either::Right(ready(Ok(Piece::At(into.to_path_buf(), i)))),
+        }
+        .map_ok(move |piece| (sha, piece))
+    }))
+    .buffered(PARALLEL);
+    while let Some((sha, piece)) = arriving.try_next().await? {
+        let file = old.to_path_buf();
+        out = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+            use std::io::Write;
+            let bytes = match piece {
+                Piece::Fetched(bytes) => bytes,
+                Piece::At(path, idx) => read_chunk(&path, idx)?,
+            };
+            if sha256_hex(&bytes) != sha {
+                bail!("a chunk of {} changed while it was read", file.display());
+            }
+            out.write_all(&bytes)?;
+            Ok(out)
+        })
+        .await??;
+    }
+    Ok(out)
+}
+
 impl Syncer {
     pub fn new(hub: &str, token: &str) -> SyncRef {
         Arc::new(Syncer {
@@ -461,34 +538,30 @@ impl Syncer {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let fetched = self.fetch_chunks(thread, wanted).await?;
+        let links = self.links(thread, &wanted).await?;
         let tmp = path.with_file_name(format!(
             ".{}.corra-restore",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
-        let (from, into, chunks, size) =
-            (path.to_path_buf(), tmp.clone(), f.chunks.clone(), f.size);
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            use std::io::Write;
-            let mut out = std::fs::File::create(&into)?;
-            for sha in &chunks {
-                let bytes = match fetched.get(sha) {
-                    Some(b) => b.clone(),
-                    None => read_chunk(&from, mine[sha])?,
-                };
-                if sha256_hex(&bytes) != *sha {
-                    bail!("a chunk of {} changed while it was read", from.display());
+        let steps = plan(&f.chunks, &mine, &links);
+        let get = |sha: String, link: Option<String>| async move {
+            self.get_chunk(thread, &sha, link).await
+        };
+        let (from, size) = (path.to_path_buf(), f.size);
+        async {
+            let out = write_in_order(steps, &from, &tmp, get).await?;
+            let into = tmp.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                out.sync_all()?;
+                if out.metadata()?.len() != size {
+                    bail!("{} came back the wrong size", from.display());
                 }
-                out.write_all(&bytes)?;
-            }
-            out.sync_all()?;
-            if out.metadata()?.len() != size {
-                bail!("{} came back the wrong size", from.display());
-            }
-            std::fs::rename(&into, &from)?;
-            Ok(())
-        })
-        .await?
+                std::fs::rename(&into, &from)?;
+                Ok(())
+            })
+            .await?
+        }
+        .await
         .inspect_err(|_| {
             if let Err(e) = std::fs::remove_file(&tmp)
                 && e.kind() != std::io::ErrorKind::NotFound
@@ -648,6 +721,77 @@ pub fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             walk(&p, out);
         } else {
             out.push(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(n: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed.wrapping_add(1);
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_restore_writes_chunks_as_they_arrive_and_fetches_each_once() {
+        let chunk = CHUNK as usize;
+        let seeds: Vec<u32> = [0, 1]
+            .into_iter()
+            .chain(10..30)
+            .chain([10, 11, 0])
+            .collect();
+        let mut data: Vec<u8> = seeds.iter().flat_map(|s| noise(chunk, *s)).collect();
+        data.extend(noise(1000, 99));
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("conv.db");
+        let into = dir.path().join(".conv.db.corra-restore");
+        std::fs::write(&old, &data[..2 * chunk]).unwrap();
+
+        let chunks = hash_bytes(&data).chunks;
+        let first: HashMap<String, usize> = chunks
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, sha)| (sha.clone(), i))
+            .collect();
+        let mine: HashMap<String, usize> = hash_file(&old, &[])
+            .unwrap()
+            .chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, sha)| (sha, i))
+            .collect();
+        let gets = std::sync::Mutex::new(vec![]);
+        let get = |sha: String, _: Option<String>| {
+            let written = std::fs::metadata(&into).unwrap().len() / CHUNK;
+            let at = first[&sha];
+            gets.lock().unwrap().push((sha, at, written as usize));
+            let bytes = data[at * chunk..((at + 1) * chunk).min(data.len())].to_vec();
+            async move { Ok(bytes) }
+        };
+        let steps = plan(&chunks, &mine, &Links::default());
+        drop(write_in_order(steps, &old, &into, get).await.unwrap());
+
+        assert_eq!(std::fs::read(&into).unwrap(), data);
+        let gets = gets.into_inner().unwrap();
+        let fetched: HashSet<&String> = gets.iter().map(|(sha, _, _)| sha).collect();
+        assert_eq!(
+            (gets.len(), fetched.len()),
+            (21, 21),
+            "the 20 distinct middle chunks and the short last one, each once"
+        );
+        for (_, at, written) in &gets {
+            assert!(
+                *at < written + PARALLEL,
+                "chunk {at} was fetched with only {written} written"
+            );
         }
     }
 }

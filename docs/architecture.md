@@ -231,8 +231,9 @@ bucket when there is one, otherwise in `blobs/` in the data folder. Images in ev
 and the event keeps a reference that the app loads from `/blob/<sha256>`, cached as immutable. A thread's session files,
 each agent's own transcript and state that let the thread resume on any machine, are a manifest in the database (path,
 size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub
-lacks, and a restore fetches only the chunks the machine lacks; with a bucket, both go straight to it through links the
-hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256
+lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in order as they arrive, so
+it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it through links the hub signs
+for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256
 it is sent with (it checks once by sending one that doesn't), and every upload carries that sha256, so an object always
 holds the bytes its name says; an object the hub didn't write itself counts only once the bucket reports that sha256
 for it. A blob nothing uses is deleted after seven days, so a bad write never removes the last
