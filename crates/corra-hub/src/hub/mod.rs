@@ -739,17 +739,6 @@ impl Hub {
             .collect()
     }
 
-    pub fn machine_trusted(&self, machine: MachineId) -> bool {
-        let Ok(Some(m)) = self.db.machine(machine) else {
-            return false;
-        };
-        self.db
-            .projects()
-            .unwrap_or_default()
-            .iter()
-            .any(|p| p.trusted && (m.project == Some(p.id) || p.default_machine == Some(machine)))
-    }
-
     pub fn snapshot(&self) -> Result<HubToApp> {
         let mut machines = self.db.machines()?;
         for m in &mut machines {

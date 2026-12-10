@@ -236,7 +236,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     };
     hub.db().insert_thread(&thread).unwrap();
 
-    let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
         !defs_without_key
             .iter()
@@ -274,7 +274,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             .ready
     );
 
-    let defs = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let defs = corra_hub::tools::defs_for_async(&hub, &project).await;
     let exa_actions: Vec<String> = defs
         .iter()
         .filter(|d| d.action.starts_with("exa."))
@@ -298,7 +298,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     assert_eq!(search_def.input_schema["required"], json!(["query"]));
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
 
-    let _cached = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let _cached = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
 
     let search_out = corra_hub::tools::call(
@@ -358,11 +358,11 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     hub.secrets()
         .set(corra_hub::exa::SECRET_NAME, "exa-secret-2")
         .unwrap();
-    let _refetched = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let _refetched = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 2);
 
     hub.delete_credential(corra_hub::exa::SECRET_NAME).unwrap();
-    let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
         !defs_after_delete
             .iter()

@@ -626,7 +626,7 @@ async fn a_normal_project_creates_a_repo_without_asking_and_gets_it_attached() {
     let t = thread_on(&hub, p.id);
     let machine = t.machine.unwrap();
     assert!(
-        corra_hub::tools::defs_for(&hub, &p, machine)
+        corra_hub::tools::defs_for(&hub, &p)
             .iter()
             .any(|d| d.action == "github.repo.create")
     );

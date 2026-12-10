@@ -91,7 +91,7 @@ async fn normal_project_gets_project_scoped_thread_tools_but_not_cross_project_o
         })
         .unwrap();
 
-    let defs = corra_hub::tools::defs_for(&hub, &alpha, m_alpha.id);
+    let defs = corra_hub::tools::defs_for(&hub, &alpha);
     let actions: Vec<&str> = defs.iter().map(|d| d.action.as_str()).collect();
     for expected in [
         "threads.list",
@@ -249,4 +249,52 @@ fn runner_update_pending_reflects_connected_build_mismatch() {
         ..base
     };
     assert!(Hub::machine_update_pending(&legacy, Some("new-sha")));
+}
+
+#[tokio::test]
+async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_threads() {
+    let (_dir, hub) = test_hub();
+    let laptop = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            status: MachineStatus::Connected,
+            project: None,
+            size: String::new(),
+            token_hash: "laptop-hash".into(),
+            provider_ref: None,
+        })
+        .unwrap();
+    let on_laptop = |name: &str, trusted: bool| {
+        hub.create_project(NewProject {
+            name: name.into(),
+            machine: Some(laptop.id),
+            trusted,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let manager = on_laptop("manager", true);
+    let app = on_laptop("app", false);
+    let lead = add_thread(&hub, manager.id, laptop.id, "lead");
+    let worker = add_thread(&hub, app.id, laptop.id, "worker");
+
+    let has = |p: &Project| {
+        corra_hub::tools::defs_for(&hub, p)
+            .iter()
+            .any(|d| d.action == "projects.list")
+    };
+    assert!(has(&manager));
+    assert!(
+        !has(&app),
+        "a thread of another project on the same computer got manager tools"
+    );
+    let call = |thread: ThreadId| {
+        corra_hub::tools::call(&hub, laptop.id, thread, "", "projects.list", json!({}))
+    };
+    assert!(call(lead.id).await.is_ok());
+    let refused = call(worker.id).await.unwrap_err();
+    assert!(refused.to_string().contains("unknown tool"), "{refused:#}");
 }

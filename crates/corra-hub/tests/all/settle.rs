@@ -148,7 +148,7 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
     .unwrap();
     hub.set_follower(peer.id, Some(caller.id));
 
-    let defs = corra_hub::tools::defs_for(&hub, &alpha, m_alpha);
+    let defs = corra_hub::tools::defs_for(&hub, &alpha);
     assert!(defs.iter().any(|d| d.action == "threads.settle"));
 
     let done = settle(&hub, m_alpha, caller.id, peer.id, None)
@@ -206,7 +206,7 @@ async fn only_a_manager_settles_threads_in_other_projects() {
     assert!(refused.is_err());
     assert!(settled_at(&hub, foreign.id).is_none());
 
-    let defs = corra_hub::tools::defs_for(&hub, &boss, m_boss);
+    let defs = corra_hub::tools::defs_for(&hub, &boss);
     assert_eq!(
         defs.iter().filter(|d| d.action == "threads.settle").count(),
         1

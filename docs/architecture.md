@@ -172,8 +172,9 @@ governed by the harness's own permission mode, picked per thread; corra adds no 
 env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to pick up
 changes.
 
-A manager project is trusted with everything: its machine gets the hub's own keys, every repo with no push guard,
-merging without asking, and the tools that manage corra. Only the app can turn it on.
+A manager project is trusted with everything: its threads get the hub's own keys and the tools that manage corra, and
+its machine every repo with no push guard and merging without asking. Threads of other projects on the same computer
+get neither the keys nor the tools. Only the app can turn it on.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder, any
 extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a

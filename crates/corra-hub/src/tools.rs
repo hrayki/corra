@@ -347,13 +347,9 @@ fn all_defs() -> Vec<ToolDef> {
     ]
 }
 
-fn is_manager(hub: &HubRef, machine: MachineId) -> bool {
-    hub.machine_trusted(machine)
-}
-
-pub fn defs_for(hub: &HubRef, _project: &Project, machine: MachineId) -> Vec<ToolDef> {
+pub fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     let mut defs: Vec<ToolDef> = all_defs();
-    if is_manager(hub, machine) {
+    if project.trusted {
         let manage = crate::manage::defs(hub);
         defs.retain(|d| !manage.iter().any(|m| m.action == d.action));
         defs.extend(manage);
@@ -361,8 +357,8 @@ pub fn defs_for(hub: &HubRef, _project: &Project, machine: MachineId) -> Vec<Too
     defs
 }
 
-pub async fn defs_for_async(hub: &HubRef, project: &Project, machine: MachineId) -> Vec<ToolDef> {
-    let mut defs = defs_for(hub, project, machine);
+pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
+    let mut defs = defs_for(hub, project);
     defs.extend(hub.exa_tools().await);
     defs
 }
@@ -395,13 +391,13 @@ pub async fn call_routed(
         .db()
         .thread(thread)?
         .ok_or_else(|| anyhow!("no such thread"))?;
-    if crate::manage::is_manage(action) && is_manager(hub, machine) {
-        return crate::manage::run(hub, &t, action, input).await;
-    }
     let p = hub
         .db()
         .project(t.project)?
         .ok_or_else(|| anyhow!("no such project"))?;
+    if crate::manage::is_manage(action) && p.trusted {
+        return crate::manage::run(hub, &t, action, input).await;
+    }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call(exa_tool, input).await;
     }

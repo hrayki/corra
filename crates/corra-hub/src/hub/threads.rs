@@ -809,7 +809,7 @@ impl Hub {
             .db
             .project(t.project)?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let tools = crate::tools::defs_for_async(self, &p, machine).await;
+        let tools = crate::tools::defs_for_async(self, &p).await;
         let given = self.given_env(&p);
         let context = self.runtime_context(&p, &given);
         let agent_env = {
