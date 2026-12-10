@@ -27,6 +27,24 @@ pub fn new_id() -> uuid::Uuid {
     uuid::Uuid::now_v7()
 }
 
+pub fn computer_project_name(computer: &str) -> String {
+    let name: String = computer
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.trim_matches('-').is_empty() {
+        "computer".into()
+    } else {
+        name
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
@@ -447,7 +465,6 @@ pub struct Project {
     pub env: Vec<String>,
     pub allow_main: bool,
     pub trusted: bool,
-    pub personal: bool,
     pub created_at: i64,
 }
 

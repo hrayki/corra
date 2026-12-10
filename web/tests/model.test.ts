@@ -31,7 +31,6 @@ const project = (id: string, default_machine?: string): Project => ({
   env: [],
   allow_main: false,
   trusted: false,
-  personal: false,
   created_at: 1,
 })
 

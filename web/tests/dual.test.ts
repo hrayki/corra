@@ -30,7 +30,6 @@ const project = (id: string, name: string, provider: string, default_machine?: s
   env: [],
   allow_main: false,
   trusted: false,
-  personal: false,
   created_at: 1,
 })
 

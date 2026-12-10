@@ -108,8 +108,8 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         .unwrap();
 
     let base_ws = format!("ws://{addr}");
-    let mut ws_a = connect_runner(&base_ws, &tok_a).await;
     let mut apps = hub.subscribe();
+    let mut ws_a = connect_runner(&base_ws, &tok_a).await;
 
     let tid = new_id();
     let now = now_ms();
@@ -130,19 +130,17 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     .unwrap();
     assert_eq!(next_ack(&mut ws_a).await, (tid, 0));
     let synced = hub.db().thread(tid).unwrap().unwrap();
-    let mut last_published = None;
+    let mut published = None;
     while let Ok(msg) = apps.try_recv() {
         if let corra_hub::hub::Outbound::All(HubToApp::Project { project }) = &*msg
             && project.id == synced.project
         {
-            last_published = Some(project.personal);
+            published = Some(project.clone());
         }
     }
-    assert_eq!(
-        last_published,
-        Some(true),
-        "apps must learn the synced computer's project is personal, or it shows as a stray project"
-    );
+    let project = published.expect("apps learn of the computer's project");
+    assert_eq!(project.default_machine, Some(machine_a.id));
+    assert_eq!(project.path.as_deref(), Some("~"));
 
     let events = vec![
         (

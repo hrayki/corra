@@ -58,8 +58,8 @@ whatever name the harness gave them.
   24 hours with auto-pause, the most E2B allows on Pro; when the team's plan allows less, as Hobby's hour does, it asks
   for that, and the sandbox pauses when it runs out.
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
-  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Threads can pick any local folder, and Claude Code uses that
-  computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
+  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder at
+  `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
   token.
 
 ## Not supported

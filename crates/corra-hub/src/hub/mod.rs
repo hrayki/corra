@@ -587,6 +587,7 @@ impl Hub {
             provider_ref: None,
             status: MachineStatus::Offline,
         })?;
+        self.computer_project(m.id)?;
         self.decorate_machine(&mut m);
         self.publish_machine(m.id);
         Ok(Some((m, token)))

@@ -73,6 +73,30 @@ fn row_counts(path: &Path) -> BTreeMap<String, i64> {
         .collect()
 }
 
+fn computers_without_a_project(path: &Path) -> i64 {
+    let c = rusqlite::Connection::open(path).unwrap();
+    let personal: bool = c
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = 'personal_machine'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let placed = if personal {
+        "SELECT COALESCE(personal_machine, default_machine) AS m FROM projects"
+    } else {
+        "SELECT default_machine AS m FROM projects"
+    };
+    c.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM machines WHERE provider = ?1 AND status NOT IN ('destroying', 'destroyed') AND id NOT IN (SELECT m FROM ({placed}) WHERE m IS NOT NULL)"
+        ),
+        [EXISTING_PROVIDER],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
 fn machine_ids(path: &Path) -> Vec<MachineId> {
     let c = rusqlite::Connection::open(path).unwrap();
     c.prepare("SELECT id FROM machines")
@@ -107,10 +131,12 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         let dir = fixture_of(&name);
         let path = dir.path().join("corra.db");
         assert_eq!(schema_of(&path).unwrap(), Some(version), "{name}");
-        let before = row_counts(&path);
+        let mut before = row_counts(&path);
+        let computers_alone = computers_without_a_project(&path);
         let hub = migrate(dir.path());
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
+        *before.get_mut("projects").unwrap() += computers_alone;
         for (table, n) in &before {
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }
@@ -348,7 +374,7 @@ fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &T
         },
     )
     .unwrap();
-    hub.ensure_personal_project(laptop.id).unwrap();
+    hub.computer_project(laptop.id).unwrap();
     hub.save_project_setup_log(
         p.id,
         &SetupLog {
@@ -1062,6 +1088,40 @@ fn old_cloud_machine(c: &rusqlite::Connection, name: &str, status: &str) -> Mach
     id
 }
 
+fn put_machine_and_project_records_in_kv(c: &rusqlite::Connection, ids: [uuid::Uuid; 5]) {
+    let [busy, laptop, sleeper, project, lead] = ids;
+    let rows = [
+        (
+            format!("machine_prefs:{laptop}"),
+            json!({ "use_hub_claude": true }).to_string(),
+        ),
+        (
+            format!("ephemeral_machine:{sleeper}"),
+            json!({ "thread": lead, "expires_at": 4_102_444_800_000_i64 }).to_string(),
+        ),
+        (format!("awake_since:{sleeper}"), "1764000000000".into()),
+        (format!("awake_since:{busy}"), "1764000005000".into()),
+        (format!("starting_since:{sleeper}"), "1764000000000".into()),
+        (format!("personal_project:{laptop}"), project.to_string()),
+        (
+            format!("personal_project_owner:{project}"),
+            laptop.to_string(),
+        ),
+        (
+            format!("project:{project}:setup_log"),
+            json!({ "ok": false, "at": 5, "setup": "corra", "log": "boom" }).to_string(),
+        ),
+        (format!("setup_failed:{project}"), "the end of boom".into()),
+    ];
+    for (key, value) in rows {
+        c.execute(
+            "INSERT INTO kv(key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn machine_and_project_records_move_into_their_rows() {
     let dir = fixture_of("corra-v21.db");
@@ -1086,36 +1146,7 @@ async fn machine_and_project_records_move_into_their_rows() {
              UPDATE machines SET can_manage = 1;",
         )
         .unwrap();
-        let rows = [
-            (
-                format!("machine_prefs:{laptop}"),
-                json!({ "use_hub_claude": true }).to_string(),
-            ),
-            (
-                format!("ephemeral_machine:{sleeper}"),
-                json!({ "thread": lead, "expires_at": 4_102_444_800_000_i64 }).to_string(),
-            ),
-            (format!("awake_since:{sleeper}"), "1764000000000".into()),
-            (format!("awake_since:{busy}"), "1764000005000".into()),
-            (format!("starting_since:{sleeper}"), "1764000000000".into()),
-            (format!("personal_project:{laptop}"), project.to_string()),
-            (
-                format!("personal_project_owner:{project}"),
-                laptop.to_string(),
-            ),
-            (
-                format!("project:{project}:setup_log"),
-                json!({ "ok": false, "at": 5, "setup": "corra", "log": "boom" }).to_string(),
-            ),
-            (format!("setup_failed:{project}"), "the end of boom".into()),
-        ];
-        for (key, value) in rows {
-            c.execute(
-                "INSERT INTO kv(key, value) VALUES (?1, ?2)",
-                rusqlite::params![key, value],
-            )
-            .unwrap();
-        }
+        put_machine_and_project_records_in_kv(&c, [busy, laptop, sleeper, project, lead]);
         (busy, gone, laptop, sleeper, project, lead)
     };
 
@@ -1140,8 +1171,12 @@ async fn machine_and_project_records_move_into_their_rows() {
         hub.db().machine_provider_ref(busy).unwrap().as_deref(),
         Some("sb-busy")
     );
-    assert!(hub.db().project(project).unwrap().unwrap().personal);
-    assert_eq!(hub.ensure_personal_project(laptop).unwrap().id, project);
+    let own = hub.db().project(project).unwrap().unwrap();
+    assert_eq!(
+        (own.default_machine, own.path.as_deref()),
+        (Some(laptop), Some("~"))
+    );
+    assert_eq!(hub.computer_project(laptop).unwrap().id, project);
     let log = hub.project_setup_log(project).unwrap();
     assert_eq!(
         (log.ok, log.at, log.setup.as_deref(), log.log.as_str()),
@@ -1389,4 +1424,54 @@ async fn session_events_saved_before_their_choice_lists_read_with_empty_lists() 
         })
         .collect();
     assert_eq!(read, [(vec!["Bash".to_string()], 0, 0, 0)]);
+}
+
+fn old_computer(c: &rusqlite::Connection, name: &str, status: &str) -> MachineId {
+    let id = new_id();
+    c.execute(
+        "INSERT INTO machines (id, name, provider, status, size, token_hash, created_at) VALUES (?1, ?2, ?3, ?4, '', 'fixture-token-hash-' || ?2, 1764000000000)",
+        rusqlite::params![id.to_string(), name, EXISTING_PROVIDER, status],
+    )
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn personal_projects_become_ordinary_ones_and_every_computer_gets_a_project() {
+    let dir = fixture_of("corra-v25.db");
+    let path = dir.path().join("corra.db");
+    let (laptop, personal, desk, gone) = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let id = |sql: &str| -> uuid::Uuid {
+            c.query_row(sql, [], |r| r.get::<_, String>(0))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let laptop = id("SELECT id FROM machines WHERE name = 'laptop'");
+        let personal = id("SELECT id FROM projects WHERE personal_machine IS NOT NULL");
+        let desk = old_computer(&c, "fixture", "offline");
+        let gone = old_computer(&c, "old desk", "destroyed");
+        (laptop, personal, desk, gone)
+    };
+
+    let hub = migrate(dir.path());
+    let projects = hub.db().projects().unwrap();
+    let own = projects.iter().find(|p| p.id == personal).unwrap();
+    assert_eq!(
+        (own.name.as_str(), own.default_machine, own.path.as_deref()),
+        ("laptop", Some(laptop), Some("~"))
+    );
+    let made: Vec<(&str, Option<&str>)> = projects
+        .iter()
+        .filter(|p| p.default_machine == Some(desk))
+        .map(|p| (p.name.as_str(), p.path.as_deref()))
+        .collect();
+    assert_eq!(
+        made,
+        [("fixture-2", Some("~"))],
+        "a computer whose name a project has gets the next free name"
+    );
+    assert!(!projects.iter().any(|p| p.default_machine == Some(gone)));
+    assert_eq!(hub.computer_project(desk).unwrap().name, "fixture-2");
 }

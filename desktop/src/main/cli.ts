@@ -44,12 +44,6 @@ export function parseCorraUrl(raw: string): CliAction | null {
       hash: rest ? `#/new/${encodeURIComponent(rest)}` : "#/new",
     };
   }
-  if (host === "new-machine" && rest) {
-    return {
-      kind: "navigate",
-      hash: `#/new-machine/${encodeURIComponent(rest)}`,
-    };
-  }
   if (host === "settings") {
     return { kind: "navigate", hash: "#/settings" };
   }

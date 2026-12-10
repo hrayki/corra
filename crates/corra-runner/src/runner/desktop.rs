@@ -153,7 +153,6 @@ impl Runner {
             env: vec![],
             allow_main: false,
             trusted: false,
-            personal: true,
             created_at: 0,
         }
     }

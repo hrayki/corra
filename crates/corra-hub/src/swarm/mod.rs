@@ -440,11 +440,11 @@ async fn spawn_one(
                 120,
             )
             .await?;
-            (Some(m), Cwd::Swarm(dest.clone()), Some(branch), Some(dest))
+            (Some(m), Cwd::Picked(dest.clone()), Some(branch), Some(dest))
         }
         Workspace::Inherit => (
             coordinator.machine,
-            Cwd::Swarm(coordinator.cwd.clone()),
+            Cwd::Picked(coordinator.cwd.clone()),
             None,
             None,
         ),
@@ -454,7 +454,7 @@ async fn spawn_one(
         text: spec.prompt.clone(),
     }];
     let added = hub.add_thread(
-        Some(project.id),
+        project.id,
         agent,
         machine,
         cwd,

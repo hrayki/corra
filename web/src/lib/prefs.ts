@@ -116,7 +116,7 @@ export const prefs = {
   ),
   lastProject: optional('last-project'),
   lastAgent: optional('last-agent'),
-  lastFolder: (machine: string) => optional(`last-folder:${machine}`),
+  lastFolder: (project: string) => optional(`last-folder:${project}`),
   choices: (agent: AgentKind) => pref<Remembered>(`choices:${agent}`, json(isRemembered), {}, JSON.stringify),
   terminal: (thread: string) => optional(`terminal:${thread}`, 'session'),
   reloadedAt: pref('reloaded-at', number(0, Number.MAX_SAFE_INTEGER), 0, String, 'session'),

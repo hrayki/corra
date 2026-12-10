@@ -18,122 +18,62 @@ import { AgentIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
-import {
-  folderBasename,
-  folders,
-  isPersonalMachine,
-  machineLook,
-  personalMachineOf,
-  projectMachine,
-  recentMachineFolders,
-} from '../lib/machines'
+import { folderBasename, folders, machineLook, projectFolder, projectMachine, recentFolders } from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
 import type { CallOf } from '../lib/reply'
 import type { InputPart } from '../proto/InputPart'
 import type { Project } from '../proto/Project'
-import type { Machine } from '../proto/Machine'
 import { needsYou, toneText } from '../lib/status'
 import { prefs } from '../lib/prefs'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { errorText } from '../lib/action'
 
-type Target =
-  | { kind: 'project'; key: string; project: Project; machine?: string; label: string; laptop: boolean }
-  | { kind: 'machine'; key: string; machine: Machine; label: string; laptop: true }
-
-export function NewThread(props: { project?: string; machine?: string }) {
-  const projects = createMemo(() =>
-    Object.values(state.projects)
-      .filter((p) => !p.personal)
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  )
-  const names = createMemo(() => [...new Set(projects().map((p) => p.name))])
-  const personalMachines = createMemo(() =>
-    Object.values(state.machines)
-      .filter(isPersonalMachine)
-      .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || a.name.localeCompare(b.name)),
-  )
-
-  const [pickedMachineId, setPickedMachineId] = createSignal<string | undefined>(props.machine)
+export function NewThread(props: { project?: string }) {
+  const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const [name, setName] = createSignal<string | undefined>(props.project ?? prefs.lastProject.get())
   createEffect(() => {
-    if (props.machine) {
-      setPickedMachineId(props.machine)
-    } else if (props.project) {
-      setPickedMachineId(undefined)
-      setName(props.project)
-    }
+    if (props.project) setName(props.project)
   })
 
   const recent = () => {
     const t = Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
-    if (!t) return undefined
-    const p = state.projects[t.project]
-    return p && !p.personal ? p.name : undefined
+    return t ? state.projects[t.project]?.name : undefined
   }
-  const current = () => (name() && names().includes(name()!) ? name()! : (recent() ?? names()[0]))
-
-  const target = createMemo<Target | undefined>(() => {
-    const mid = pickedMachineId()
-    if (mid) {
-      const m = state.machines[mid]
-      if (m && isPersonalMachine(m)) return { kind: 'machine', key: `machine:${m.id}`, machine: m, label: m.name, laptop: true }
-    }
-    const p = projects().find((x) => x.name === current())
-    if (p) {
-      if (providerOf(p.provider)?.creates_machines)
-        return { kind: 'project', key: `hub:${p.provider}`, project: p, label: `${providerLabel(p.provider)} machine`, laptop: false }
-      const m = p.default_machine ? state.machines[p.default_machine] : undefined
-      return m ? { kind: 'project', key: `hub:${m.id}`, project: p, machine: m.id, label: m.name, laptop: true } : undefined
-    }
-    const firstPc = personalMachines()[0]
-    if (firstPc) return { kind: 'machine', key: `machine:${firstPc.id}`, machine: firstPc, label: firstPc.name, laptop: true }
-    return undefined
+  const project = createMemo<Project | undefined>(() => {
+    const list = projects()
+    const wanted = name() ?? recent()
+    return list.find((p) => p.name === wanted) ?? list.find((p) => p.name === recent()) ?? list[0]
   })
+  const machine = () => (project() ? projectMachine(project()!) : undefined)
+  const makes = () => !!providerOf(project()?.provider)?.creates_machines
+  const home = () => (project() ? projectFolder(project()!) : '~')
 
-  const machine = () => {
-    const t = target()
-    if (!t) return undefined
-    if (t.kind === 'machine') return t.machine
-    return t.laptop ? state.machines[t.machine!] : projectMachine(t.project)
-  }
-
-  const [folder, setFolder] = createSignal('~')
+  const [folder, setFolder] = createSignal('')
   const [browsing, setBrowsing] = createSignal(false)
   const [browsePath, setBrowsePath] = createSignal('')
   createEffect(
     on(
-      () => target()?.key,
-      () => {
-        const t = target()
-        if (t?.kind === 'machine') {
-          const recents = recentMachineFolders(t.machine.id)
-          const saved = prefs.lastFolder(t.machine.id).get()
-          setFolder(saved || recents[0] || '~')
-          setBrowsing(false)
-          setBrowsePath('')
-        } else {
-          setBrowsing(false)
-        }
+      () => project()?.id,
+      (id) => {
+        setFolder((id && prefs.lastFolder(id).get()) || home())
+        setBrowsing(false)
+        setBrowsePath('')
       },
     ),
   )
 
   const [dirList] = createResource(
     () => {
-      const t = target()
-      if (!browsing() || t?.kind !== 'machine' || t.machine.status !== 'connected') return null
-      return { machine: t.machine.id, path: browsePath() }
+      const m = machine()
+      if (!browsing() || !m || m.status !== 'connected') return null
+      return { machine: m.id, path: browsePath() }
     },
     async (req) => folders(req.machine, req.path),
   )
 
-  const recentFolders = createMemo(() => {
-    const t = target()
-    return t?.kind === 'machine' ? recentMachineFolders(t.machine.id).slice(0, 5) : []
-  })
+  const folderChoices = createMemo(() => (project() ? [home(), ...recentFolders(project()!)].slice(0, 6) : []))
 
   const [chosen, setAgentRaw] = createSignal<AgentKind>()
   const lastAgent = prefs.lastAgent.get()
@@ -153,45 +93,33 @@ export function NewThread(props: { project?: string; machine?: string }) {
   const [busy, setBusy] = createSignal(false)
   const [fresh, setFresh] = createSignal(false)
   createEffect(() => {
-    if (target()?.laptop) setFresh(false)
+    if (!makes()) setFresh(false)
   })
   const input = useInput(() => 'new')
   const upload = useUpload()
 
   const start = async () => {
-    const t = target()
-    if (!input.hasContent() || !t || busy()) return
+    const p = project()
+    if (!input.hasContent() || !p || busy()) return
     setError('')
     setBusy(true)
     try {
       prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
       const pendingFiles = input.files()
-      const createOpts = (initialInput: InputPart[]): CallOf<'create_thread'> => {
-        if (t.kind === 'machine') {
-          const cwd = folder().trim() || '~'
-          prefs.lastFolder(t.machine.id).set(cwd)
-          return {
-            op: 'create_thread',
-            machine: t.machine.id,
-            cwd,
-            agent: agent(),
-            settings: settings(),
-            input: initialInput,
-          }
-        }
-        prefs.lastProject.set(t.project.name)
-        const useFresh = !t.laptop && fresh()
-        return {
-          op: 'create_thread',
-          project: t.project.id,
-          agent: agent(),
-          machine: useFresh ? undefined : t.machine,
-          settings: settings(),
-          input: initialInput,
-          fresh: useFresh || undefined,
-        }
-      }
+      const cwd = folder().trim() || home()
+      prefs.lastProject.set(p.name)
+      prefs.lastFolder(p.id).set(cwd)
+      const useFresh = makes() && fresh()
+      const createOpts = (initialInput: InputPart[]): CallOf<'create_thread'> => ({
+        op: 'create_thread',
+        project: p.id,
+        agent: agent(),
+        cwd: cwd === home() ? undefined : cwd,
+        settings: settings(),
+        input: initialInput,
+        fresh: useFresh || undefined,
+      })
       if (pendingFiles.length) {
         const thread = await call(createOpts([]))
         const inline = sendsLocally(thread.id)
@@ -240,27 +168,12 @@ export function NewThread(props: { project?: string; machine?: string }) {
 
   const hasPaired = createMemo(() => Object.values(state.machines).some((m) => paired(m.provider) && m.status === 'connected'))
   const projectItems = createMemo<MenuItem[]>(() => {
-    const t = target()
-    const items: MenuItem[] = names().map((n) => ({
-      label: n,
-      checked: t?.kind === 'project' && t.project.name === n,
-      onSelect: () => {
-        setPickedMachineId(undefined)
-        setName(n)
-      },
+    const items: MenuItem[] = projects().map((p) => ({
+      label: p.name,
+      icon: <ProviderIcon provider={p.provider} mono size={14} />,
+      checked: project()?.id === p.id,
+      onSelect: () => setName(p.name),
     }))
-    const pcs = personalMachines()
-    if (pcs.length) {
-      if (items.length) items.push('sep')
-      for (const m of pcs) {
-        items.push({
-          label: m.name,
-          hint: 'Computer',
-          checked: t?.kind === 'machine' && t.machine.id === m.id,
-          onSelect: () => setPickedMachineId(m.id),
-        })
-      }
-    }
     if (hasPaired())
       items.push(...(items.length ? (['sep'] as MenuItem[]) : []), {
         label: 'Bring in a Claude Code session…',
@@ -281,7 +194,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
     onChange: (s) => setPicked({ ...picked(), ...s }),
   })
   const ready = loaded
-  const hasAnyTarget = () => names().length > 0 || personalMachines().length > 0
+  const hasAnyTarget = () => projects().length > 0
 
   const asking = createMemo(() =>
     Object.values(state.threads)
@@ -289,22 +202,14 @@ export function NewThread(props: { project?: string; machine?: string }) {
       .sort((a, b) => b.updated_at - a.updated_at),
   )
   const recentHere = createMemo(() => {
-    const t = target()
-    if (!t) return []
+    const p = project()
+    if (!p) return []
     const shown = new Set(asking().map((x) => x.id))
     return Object.values(state.threads)
-      .filter((th) => {
-        if (th.hidden_at || shown.has(th.id)) return false
-        return t.kind === 'machine' ? personalMachineOf(th)?.id === t.machine.id : th.project === t.project.id
-      })
+      .filter((th) => !th.hidden_at && !shown.has(th.id) && th.project === p.id)
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, 3)
   })
-  const targetTitle = () => {
-    const t = target()
-    if (!t) return current() ?? ''
-    return t.kind === 'machine' ? t.machine.name : t.project.name
-  }
 
   return (
     <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
@@ -342,43 +247,30 @@ export function NewThread(props: { project?: string; machine?: string }) {
         <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 sm:px-6 md:flex-none md:pt-[12vh] md:pb-12">
           <div class="shrink-0 max-md:order-2 max-md:pt-2 max-md:pb-3">
             <div class="mb-3 flex items-center gap-2">
-              <Menu label={target()?.kind === 'machine' ? 'Computer' : 'Project'} items={projectItems()} class={pill}>
-                <span class="text-mute max-md:hidden">{target()?.kind === 'machine' ? 'Computer' : 'Project'}</span>
-                <span class="max-w-40 truncate font-medium">{targetTitle()}</span>
+              <Menu label="Project" items={projectItems()} class={pill}>
+                <span class="text-mute max-md:hidden">Project</span>
+                <span class="max-w-40 truncate font-medium">{project()?.name ?? ''}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
-              <Show when={target()} fallback={<span class="text-[12.5px] text-mute">This project has nowhere to run yet.</span>}>
-                <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
-                  <Show when={target()?.kind === 'project'}>
-                    <span class="text-mute max-md:hidden">on</span>
-                  </Show>
-                  <Show
-                    when={machine()}
-                    fallback={
-                      <Show when={target()?.kind === 'project'}>
-                        <span class="flex min-w-0 items-center gap-1 text-mute">
-                          <ProviderIcon
-                            provider={(target() as Extract<Target, { kind: 'project' }>).project.provider}
-                            mono
-                            size={14}
-                            class="shrink-0"
-                          />
-                          <span class="truncate">{target()!.label}</span>
-                        </span>
-                      </Show>
-                    }
-                  >
-                    {(m) => (
-                      <span class={`flex min-w-0 items-center gap-1 font-medium ${toneText[machineLook(m()).tone]}`}>
-                        <ProviderIcon provider={m().provider} mono size={14} class="shrink-0" />
-                        <span class="truncate">
-                          {target()!.kind === 'machine' ? machineLook(m()).word : target()!.laptop ? m().name : machineLook(m()).word}
-                        </span>
-                      </span>
-                    )}
-                  </Show>
-                </span>
-              </Show>
+              <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
+                <span class="text-mute max-md:hidden">on</span>
+                <Show
+                  when={machine()}
+                  fallback={
+                    <span class="flex min-w-0 items-center gap-1 text-mute">
+                      <ProviderIcon provider={project()?.provider ?? ''} mono size={14} class="shrink-0" />
+                      <span class="truncate">{makes() ? `${providerLabel(project()?.provider)} machine` : 'no computer'}</span>
+                    </span>
+                  }
+                >
+                  {(m) => (
+                    <span class={`flex min-w-0 items-center gap-1 font-medium ${toneText[machineLook(m()).tone]}`}>
+                      <ProviderIcon provider={m().provider} mono size={14} class="shrink-0" />
+                      <span class="truncate">{makes() || m().name === project()?.name ? machineLook(m()).word : m().name}</span>
+                    </span>
+                  )}
+                </Show>
+              </span>
               <Menu
                 label="Agent"
                 align="end"
@@ -398,9 +290,8 @@ export function NewThread(props: { project?: string; machine?: string }) {
                 <ChevronDown size={13} class="text-faint" />
               </Menu>
             </div>
-            <Show when={target()?.kind === 'machine'}>
+            <Show when={project()}>
               {(() => {
-                const m = () => (target() as Extract<Target, { kind: 'machine' }>).machine
                 return (
                   <div class="mb-2.5">
                     <div class="flex items-center gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5">
@@ -408,11 +299,11 @@ export function NewThread(props: { project?: string; machine?: string }) {
                       <input
                         aria-label="Folder path"
                         class="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-ink placeholder:text-faint"
-                        placeholder="~/projects/my-app"
+                        placeholder={home()}
                         value={folder()}
                         onInput={(e) => setFolder(e.currentTarget.value)}
                       />
-                      <Show when={m().status === 'connected'}>
+                      <Show when={machine()?.status === 'connected'}>
                         <button
                           type="button"
                           onClick={() => {
@@ -426,9 +317,9 @@ export function NewThread(props: { project?: string; machine?: string }) {
                         </button>
                       </Show>
                     </div>
-                    <Show when={recentFolders().length > 0 && !browsing()}>
+                    <Show when={folderChoices().length > 1 && !browsing()}>
                       <div class="mt-1.5 flex flex-wrap items-center gap-1">
-                        <For each={recentFolders()}>
+                        <For each={folderChoices()}>
                           {(path) => (
                             <button
                               type="button"
@@ -531,7 +422,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
               left={
                 <>
                   {pickers.mode}
-                  <Show when={target() && !target()!.laptop}>
+                  <Show when={makes()}>
                     <button
                       type="button"
                       aria-pressed={fresh()}
@@ -552,13 +443,10 @@ export function NewThread(props: { project?: string; machine?: string }) {
               right={
                 <>
                   {pickers.model}
-                  <SendButton label="Start" disabled={!input.hasContent() || !target() || busy()} onClick={start} />
+                  <SendButton label="Start" disabled={!input.hasContent() || !project() || busy()} onClick={start} />
                 </>
               }
             />
-            <Show when={target()?.kind === 'project' && (target() as Extract<Target, { kind: 'project' }>).project.path}>
-              <p class="mt-2 px-1 font-mono text-[11.5px] text-faint">{(target() as Extract<Target, { kind: 'project' }>).project.path}</p>
-            </Show>
             <Show when={upload.progress()}>
               {(p) => (
                 <div class="mt-3">
@@ -584,9 +472,7 @@ export function NewThread(props: { project?: string; machine?: string }) {
             </Show>
             <Show when={recentHere().length}>
               <section>
-                <h2 class="mb-2 px-1 text-[13px] font-semibold">
-                  {target()?.kind === 'machine' ? `Recent on ${targetTitle()}` : `Recent in ${targetTitle()}`}
-                </h2>
+                <h2 class="mb-2 px-1 text-[13px] font-semibold">Recent in {project()?.name}</h2>
                 <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
                   <For each={recentHere()}>{(t) => <ThreadLine t={t} />}</For>
                 </div>

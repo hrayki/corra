@@ -81,7 +81,6 @@ impl Hub {
             env,
             allow_main: n.allow_main,
             trusted: n.trusted,
-            personal: false,
             created_at: now_ms(),
         };
         self.place_project(&mut p, Some(provider), n.kind, n.size)?;
@@ -398,13 +397,17 @@ impl Hub {
         crate::lifecycle::sleep_project(self, project).await
     }
 
-    pub fn ensure_personal_project(&self, machine: MachineId) -> Result<Project> {
+    pub fn computer_project(&self, machine: MachineId) -> Result<Project> {
         let m = self
             .db
             .machine(machine)?
             .ok_or_else(|| anyhow!("no such machine"))?;
-        if m.provider != "existing" {
-            bail!("{} is not a personal computer", m.name);
+        if self
+            .providers
+            .get(&m.provider)
+            .is_none_or(|p| p.creates_machines())
+        {
+            bail!("{} is not a paired computer", m.name);
         }
         if matches!(
             m.status,
@@ -412,50 +415,21 @@ impl Hub {
         ) {
             bail!("{} has been removed", m.name);
         }
-        let existing: Option<String> = self.db.with(|c| {
-            c.query_row(
-                "SELECT id FROM projects WHERE personal_machine = ?1",
-                [machine.to_string()],
-                |r| r.get(0),
-            )
-            .optional()
-        })?;
-        if let Some(id) = existing
-            && let Some(existing) = self.db.project(crate::db::uuid(id))?
+        if let Some(p) = self
+            .db
+            .projects()?
+            .into_iter()
+            .filter(|p| p.default_machine == Some(machine))
+            .min_by_key(|p| (p.created_at, p.id))
         {
-            return Ok(existing);
+            return Ok(p);
         }
-        let sanitized: String = m
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let base = if sanitized.trim_matches('-').is_empty() {
-            "computer".to_string()
-        } else {
-            sanitized
-        };
-        let mut p = self.create_project(NewProject {
-            name: base,
+        self.create_project(NewProject {
+            name: corra_proto::computer_project_name(&m.name),
             machine: Some(machine),
             path: Some("~".into()),
             ..Default::default()
-        })?;
-        self.db.with(|c| {
-            c.execute(
-                "UPDATE projects SET personal_machine = ?2 WHERE id = ?1",
-                params![p.id.to_string(), machine.to_string()],
-            )
-        })?;
-        p.personal = true;
-        self.publish_project(&p);
-        Ok(p)
+        })
     }
 
     pub async fn rerun_setup(self: &Arc<Self>, project: ProjectId) -> Result<SetupLog> {

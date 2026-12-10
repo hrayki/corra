@@ -76,20 +76,8 @@ export const importSession = (machine: string, session: string, project?: string
 
 export const createPairingCode = (name?: string) => call({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
 
-export const isPersonalMachine = (m: Machine) => paired(m.provider) && m.status !== 'destroyed'
-
-export function personalMachineOf(t: Thread): Machine | undefined {
-  const p = state.projects[t.project]
-  if (p?.personal || (p && paired(p.provider))) {
-    const id = t.machine ?? p.default_machine
-    const m = id ? state.machines[id] : undefined
-    if (m && isPersonalMachine(m)) return m
-  }
-  if (t.machine) {
-    const m = state.machines[t.machine]
-    if (m && isPersonalMachine(m)) return m
-  }
-  return undefined
+export function projectFolder(p: Project): string {
+  return p.path ?? `~/projects/${p.name}`
 }
 
 export function folderBasename(cwd: string | undefined): string {
@@ -100,19 +88,25 @@ export function folderBasename(cwd: string | undefined): string {
   return parts[parts.length - 1] || trimmed
 }
 
-export function threadFolderLabel(t: Thread, fallbackProject?: string): string {
+export function ownFolder(t: Thread): string | undefined {
   const p = state.projects[t.project]
-  const base = folderBasename(t.cwd)
-  if (base && base !== '~') return base
-  if (p && !p.personal && p.name) return p.name
-  return base || fallbackProject || ''
+  const cwd = t.cwd.trim().replace(/\/+$/, '')
+  if (!cwd || (p && cwd === projectFolder(p).replace(/\/+$/, ''))) return undefined
+  return folderBasename(cwd)
 }
 
-export function recentMachineFolders(machineId: string): string[] {
-  const seen = new Set<string>()
+export function threadPlace(t: Thread): string {
+  const name = state.projects[t.project]?.name ?? 'Other'
+  const folder = ownFolder(t)
+  return folder ? `${name} · ${folder}` : name
+}
+
+export function recentFolders(project: Project): string[] {
+  const home = projectFolder(project)
+  const seen = new Set<string>([home])
   const out: string[] = []
   const list = Object.values(state.threads)
-    .filter((t) => !t.hidden_at && personalMachineOf(t)?.id === machineId && t.cwd.trim())
+    .filter((t) => !t.hidden_at && t.project === project.id && t.cwd.trim())
     .sort((a, b) => b.updated_at - a.updated_at)
   for (const t of list) {
     const c = t.cwd.trim()

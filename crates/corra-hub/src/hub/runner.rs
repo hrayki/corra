@@ -49,7 +49,7 @@ impl Hub {
             }
             return self.db.runner_seq(s.thread);
         }
-        let project = self.ensure_personal_project(machine)?;
+        let project = self.computer_project(machine)?;
         let title = if s.title.trim().is_empty() {
             "Local thread".to_string()
         } else {
@@ -1029,6 +1029,11 @@ impl Hub {
         self.redeliver_to(machine);
         self.touch_machine(machine);
         self.publish_machine(machine);
+        if !self.makes_machine(machine)
+            && let Err(e) = self.computer_project(machine)
+        {
+            tracing::warn!(%machine, "couldn't give the computer its project: {e:#}");
+        }
         Ok(())
     }
 

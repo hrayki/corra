@@ -12,7 +12,7 @@ import { liveStatus, loaded, state, threadHarness } from '../lib/state'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
-import { isAwake, machineLook, threadFolderLabel, threadMachine } from '../lib/machines'
+import { isAwake, machineLook, threadMachine, threadPlace } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -232,9 +232,7 @@ export function ThreadPane(props: { id: string }) {
                 <h1 class="truncate text-[14px] font-semibold">{thread()!.title}</h1>
               </div>
               <div class="flex items-center gap-1.5 truncate pl-[22px] text-[12px] text-mute">
-                <span title={project()?.personal ? thread()!.cwd : undefined}>
-                  {project()?.personal ? threadFolderLabel(thread()!, project()?.name) : project()?.name}
-                </span>
+                <span title={thread()!.cwd}>{threadPlace(thread()!)}</span>
                 <span class="text-faint">·</span>
                 <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
                 <span class="text-faint max-sm:hidden">·</span>

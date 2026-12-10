@@ -12,7 +12,6 @@ test('every app link opens the page it was built for', () => {
     { kind: 'settings', page: 'machines' },
     { kind: 'new' },
     { kind: 'new', project: 'my app/v2 #1' },
-    { kind: 'new', machine: id },
     { kind: 'new-project' },
     { kind: 'import' },
     { kind: 'import', machine: id },

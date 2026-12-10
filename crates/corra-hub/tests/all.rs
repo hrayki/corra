@@ -61,6 +61,7 @@ pub(crate) fn seed_default_branch(data: &std::path::Path, repo: &str, branch: &s
 mod all {
     mod antigravity;
     mod approvals;
+    mod computers;
     mod deliveries;
     mod devices;
     mod downloads;
@@ -79,7 +80,6 @@ mod all {
     mod locking;
     mod media;
     mod merge;
-    mod personal_pc;
     mod projects;
     mod push;
     mod queue;

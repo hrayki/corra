@@ -15,7 +15,7 @@ import type { SetupLog } from '../proto/SetupLog'
 import type { StoredEvent } from '../proto/StoredEvent'
 import type { Thread } from '../proto/Thread'
 import type { ConnState } from './conn'
-import { mergeSources, withLocal, type SourceSnapshot } from './dual.ts'
+import { computerProject, mergeSources, withLocal, type SourceSnapshot } from './dual.ts'
 import { apply, applyDelta, emptyView, type ThreadView } from './timeline.ts'
 
 export type HubPhase = 'unset' | 'checking' | 'unreachable' | 'signin' | 'open'
@@ -240,9 +240,10 @@ export function reduce(s: State, m: StateMessage, source: Source) {
       if (source === 'local') {
         s.local.threads[m.thread.id] = true
         if (s.sources.local) upsert(s.sources.local.threads, m.thread)
-        const hubProject = s.local.machine
-          ? Object.values(s.projects).find((p) => p.default_machine === s.local.machine && p.id !== s.local.project)
-          : undefined
+        const hubProject = computerProject(
+          Object.values(s.projects).filter((p) => p.id !== s.local.project),
+          s.local.machine,
+        )
         putThread(s, { ...m.thread, project: s.threads[m.thread.id]?.project ?? hubProject?.id ?? m.thread.project })
       } else {
         if (s.sources.hub) upsert(s.sources.hub.threads, m.thread)

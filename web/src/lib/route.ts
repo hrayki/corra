@@ -1,6 +1,6 @@
 export type Route =
   | { kind: 'home' }
-  | { kind: 'new'; project?: string; machine?: string }
+  | { kind: 'new'; project?: string }
   | { kind: 'new-project' }
   | { kind: 'import'; machine?: string }
   | { kind: 'project'; id: string }
@@ -20,8 +20,6 @@ export function parse(h: string): Route {
   if (m) return { kind: 'import', machine: m[1] }
   m = h.match(/^#\/project\/([0-9a-f-]+)/)
   if (m) return { kind: 'project', id: m[1] }
-  m = h.match(/^#\/new-machine\/([0-9a-f-]+)/)
-  if (m) return { kind: 'new', machine: m[1] }
   m = h.match(/^#\/new(?:\/(.+))?$/)
   if (m) return { kind: 'new', project: m[1] ? decodeURIComponent(m[1]) : undefined }
   m = h.match(/^#\/pair\/([A-Za-z0-9-]+)/)
@@ -46,7 +44,6 @@ export function href(r: Route): string {
     case 'project':
       return `#/project/${r.id}`
     case 'new':
-      if (r.machine) return `#/new-machine/${r.machine}`
       return r.project ? `#/new/${encodeURIComponent(r.project)}` : '#/new'
     case 'pair':
       return `#/pair/${r.code}`

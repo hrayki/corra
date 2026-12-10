@@ -537,7 +537,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
             let t = hub
                 .create_thread_full(
-                    Some(p.id),
+                    p.id,
                     target_agent,
                     if fresh { None } else { machine },
                     crate::hub::Cwd::Project,

@@ -192,9 +192,7 @@ pub enum AppCall {
         thread: Option<ThreadId>,
     },
     CreateThread {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        project: Option<ProjectId>,
+        project: ProjectId,
         agent: AgentKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]

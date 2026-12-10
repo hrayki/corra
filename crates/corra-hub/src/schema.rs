@@ -137,6 +137,7 @@ const MIGRATIONS: &[Migration] = &[
     hub_settings,
     hub_records,
     session_lists,
+    computer_projects,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -877,6 +878,72 @@ fn session_lists(tx: &Transaction) -> Result<()> {
              OR json_type(data, '$.models') IS NULL OR json_type(data, '$.efforts') IS NULL
              OR json_type(data, '$.modes') IS NULL);",
     )?;
+    Ok(())
+}
+
+const COMPUTER_PROJECTS: &str = r#"
+CREATE TABLE new_projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    repos TEXT NOT NULL DEFAULT '[]',
+    default_machine TEXT,
+    provider TEXT NOT NULL,
+    size TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    path TEXT,
+    setup TEXT,
+    env TEXT NOT NULL DEFAULT '[]',
+    allow_main INTEGER NOT NULL DEFAULT 0,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    kind TEXT,
+    setup_ok INTEGER,
+    setup_at INTEGER,
+    setup_ran TEXT,
+    setup_log TEXT,
+    setup_failed TEXT
+);
+INSERT INTO new_projects (id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
+    allow_main, trusted, kind, setup_ok, setup_at, setup_ran, setup_log, setup_failed)
+  SELECT id, name, repos, COALESCE(personal_machine, default_machine), provider, size, settings, created_at,
+    CASE WHEN personal_machine IS NOT NULL THEN '~' ELSE path END, setup, env, allow_main, trusted, kind,
+    setup_ok, setup_at, setup_ran, setup_log, setup_failed
+  FROM projects;
+DROP TABLE projects;
+ALTER TABLE new_projects RENAME TO projects;
+"#;
+
+fn computer_projects(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(COMPUTER_PROJECTS)?;
+    let alone: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT id, name FROM machines WHERE provider = ?1 AND status NOT IN ('destroying', 'destroyed')
+               AND id NOT IN (SELECT default_machine FROM projects WHERE default_machine IS NOT NULL)
+             ORDER BY created_at",
+        )?
+        .query_map([EXISTING_PROVIDER], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (machine, computer) in alone {
+        let base = computer_project_name(&computer);
+        let mut name = base.clone();
+        let mut i = 2;
+        while tx
+            .query_row(
+                "SELECT 1 FROM projects WHERE name = ?1",
+                [&name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            name = format!("{base}-{i}");
+            i += 1;
+        }
+        tx.execute(
+            "INSERT INTO projects (id, name, default_machine, provider, size, created_at, path) VALUES (?1, ?2, ?3, ?4, '4x8', ?5, '~')",
+            params![new_id().to_string(), name, machine, EXISTING_PROVIDER, now_ms()],
+        )?;
+    }
     Ok(())
 }
 

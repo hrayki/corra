@@ -301,7 +301,7 @@ impl Db {
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind, personal_machine IS NOT NULL FROM projects ORDER BY name",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects ORDER BY name",
             )?;
             st.query_map([], row_project)?.collect()
         })
@@ -310,7 +310,7 @@ impl Db {
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind, personal_machine IS NOT NULL FROM projects WHERE id = ?1",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects WHERE id = ?1",
                 [id.to_string()],
                 row_project,
             )
@@ -370,7 +370,7 @@ impl Db {
     pub fn project_by_name(&self, name: &str) -> Result<Option<Project>> {
         self.with(|c| {
             c.query_row(
-                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind, personal_machine IS NOT NULL FROM projects WHERE name = ?1",
+                "SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env, allow_main, trusted, kind FROM projects WHERE name = ?1",
                 [name],
                 row_project,
             )
@@ -1435,7 +1435,6 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         env: parse(r.get(10)?),
         allow_main: r.get(11)?,
         trusted: r.get(12)?,
-        personal: r.get(14)?,
         kind: r.get(13)?,
         created_at: r.get(7)?,
     })

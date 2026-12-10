@@ -139,8 +139,8 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
     return parts
   }
   const project = () => {
-    const p = m().project ? state.projects[m().project!] : undefined
-    return p && !p.personal ? p : undefined
+    const id = m().project ?? Object.values(state.projects).find((p) => p.default_machine === m().id)?.id
+    return id ? state.projects[id] : undefined
   }
   const updateRunner = () => updating.run(() => call({ op: 'update_runner', machine: m().id }))
   const setPref = (patch: { use_hub_claude?: boolean; apply_kit?: boolean }) =>
@@ -267,11 +267,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
 }
 
 function Projects() {
-  const list = createMemo(() =>
-    Object.values(state.projects)
-      .filter((p) => !p.personal)
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  )
+  const list = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const openThreads = (p: Project) => Object.values(state.threads).filter((t) => t.project === p.id && !t.hidden_at && !t.settled_at).length
   return (
     <Section title="Projects" hint="The sidebar shows a project once it has open threads">

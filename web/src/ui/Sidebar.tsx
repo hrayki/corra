@@ -34,7 +34,7 @@ import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { prefs } from '../lib/prefs'
-import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
+import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
 import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
@@ -69,16 +69,7 @@ export function Sidebar() {
     return Object.values(state.threads).filter((t) => !t.hidden_at && (!needle || t.title.toLowerCase().includes(needle)))
   })
   const projectName = (t: Thread) => state.projects[t.project]?.name ?? 'Other'
-  const rowBadge = (t: Thread) => {
-    const pm = personalMachineOf(t)
-    if (!pm) return projectName(t)
-    const folder = threadFolderLabel(t, projectName(t))
-    return folder && folder !== pm.name ? `${pm.name} · ${folder}` : pm.name
-  }
-  const groupKeyOf = (t: Thread) => {
-    const pm = personalMachineOf(t)
-    return pm ? `machine:${pm.id}` : `project:${projectName(t)}`
-  }
+  const groupKeyOf = (t: Thread) => `project:${projectName(t)}`
   createEffect(() => {
     const id = current()
     const t = id ? state.threads[id] : undefined
@@ -109,13 +100,10 @@ export function Sidebar() {
     return [...byKey.entries()]
       .map(([key, open]) => {
         open.sort(newestSentFirst(state.sent))
-        const pm = personalMachineOf(open[0])
         return {
           key,
-          foldKey: pm ? key : projectName(open[0]),
-          kind: pm ? ('machine' as const) : ('project' as const),
-          name: pm ? pm.name : projectName(open[0]),
-          machineId: pm?.id,
+          foldKey: projectName(open[0]),
+          name: projectName(open[0]),
           keep,
           flag: mostUrgent(open.flatMap((t) => [t, ...workersOf(t)]).map(shown)),
           open,
@@ -190,7 +178,7 @@ export function Sidebar() {
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={rowBadge(t)} num={num(t)} />}</For>
+            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={threadPlace(t)} num={num(t)} />}</For>
           </Block>
         </Show>
         <For each={groups()}>
@@ -198,11 +186,9 @@ export function Sidebar() {
             const open = () => !folded()[g.foldKey]
             const listed = () => listedOf(g)
             const hidden = () => g.open.length - listed().length
-            const p = () => (g.kind === 'project' ? hubProject(g.name) : undefined)
-            const machine = () =>
-              g.kind === 'machine' && g.machineId ? state.machines[g.machineId] : p() ? projectMachine(p()!) : undefined
-            const newHref = () =>
-              href(g.kind === 'machine' && g.machineId ? { kind: 'new', machine: g.machineId } : { kind: 'new', project: g.name })
+            const p = () => hubProject(g.name)
+            const machine = () => (p() ? projectMachine(p()!) : undefined)
+            const newHref = () => href({ kind: 'new', project: g.name })
             const onProjectPage = () => {
               const r = route()
               return r.kind === 'project' && r.id === p()?.id
@@ -218,30 +204,17 @@ export function Sidebar() {
                 newHref={newHref()}
                 settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
                 trusted={!!p()?.trusted}
-                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={g.kind === 'machine'} />}</Show>}
+                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g.name} />}</Show>}
               >
                 <Show when={open()}>
                   <For each={listed()}>
                     {(t) => (
                       <Show
                         when={workersOf(t).length > 0}
-                        fallback={
-                          <Row
-                            t={t}
-                            active={current() === t.id}
-                            project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
-                            num={num(t)}
-                          />
-                        }
+                        fallback={<Row t={t} active={current() === t.id} project={ownFolder(t)} num={num(t)} />}
                       >
                         <div class="relative border-t border-line/60 first:border-t-0">
-                          <Row
-                            t={t}
-                            active={current() === t.id}
-                            project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
-                            num={num(t)}
-                            aside
-                          />
+                          <Row t={t} active={current() === t.id} project={ownFolder(t)} num={num(t)} aside />
                           <SwarmToggle workers={workersOf(t)} shown={shown} open={swarmShown(t)} onToggle={() => toggleSwarm(t.id)} />
                         </div>
                         <Show when={swarmShown(t)}>
@@ -274,7 +247,7 @@ export function Sidebar() {
           <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
             <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
               <div class={block}>
-                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={rowBadge(t)} />}</For>
+                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={threadPlace(t)} />}</For>
               </div>
             </Show>
           </div>

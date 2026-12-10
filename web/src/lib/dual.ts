@@ -3,6 +3,16 @@ import type { Machine } from '../proto/Machine'
 import type { Project } from '../proto/Project'
 import type { Thread } from '../proto/Thread'
 
+export function computerProject(projects: Iterable<Project>, machine: string | null | undefined): Project | undefined {
+  if (!machine) return undefined
+  let found: Project | undefined
+  for (const p of projects) {
+    if (p.default_machine !== machine) continue
+    if (!found || p.created_at < found.created_at || (p.created_at === found.created_at && p.id < found.id)) found = p
+  }
+  return found
+}
+
 export type SourceSnapshot = {
   projects: Project[]
   machines: Machine[]
@@ -49,7 +59,7 @@ export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot |
 
   const projectsById = new Map<string, Project>()
   for (const p of hub?.projects ?? []) projectsById.set(p.id, p)
-  const hubProjectForLocal = localMachineId ? [...projectsById.values()].find((p) => p.default_machine === localMachineId) : undefined
+  const hubProjectForLocal = computerProject(projectsById.values(), localMachineId)
   if (localProject && !hubProjectForLocal) {
     projectsById.set(localProject.id, localProject)
   }

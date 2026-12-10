@@ -19,7 +19,6 @@ const STRAY_AFTER_MS: i64 = 60_000;
 pub enum Cwd {
     Project,
     Picked(String),
-    Swarm(String),
 }
 
 impl Hub {
@@ -341,7 +340,7 @@ impl Hub {
         input: Vec<InputPart>,
     ) -> Result<Thread> {
         self.create_thread_full(
-            Some(project),
+            project,
             agent,
             machine,
             Cwd::Project,
@@ -365,7 +364,7 @@ impl Hub {
         max_hours: Option<u32>,
     ) -> Result<Thread> {
         self.create_thread_full(
-            Some(project),
+            project,
             agent,
             machine,
             Cwd::Project,
@@ -380,7 +379,7 @@ impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub async fn create_thread_full(
         self: &Arc<Self>,
-        project: Option<ProjectId>,
+        project: ProjectId,
         agent: AgentKind,
         machine: Option<MachineId>,
         cwd: Cwd,
@@ -399,7 +398,7 @@ impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn add_thread(
         self: &Arc<Self>,
-        project: Option<ProjectId>,
+        project: ProjectId,
         agent: AgentKind,
         machine: Option<MachineId>,
         cwd: Cwd,
@@ -408,29 +407,12 @@ impl Hub {
         fresh: bool,
         max_hours: Option<u32>,
     ) -> Result<Thread> {
-        let p = match project {
-            Some(pid) => self
-                .db
-                .project(pid)?
-                .ok_or_else(|| anyhow!("no such project"))?,
-            None => {
-                let m = machine
-                    .ok_or_else(|| anyhow!("choose a project or a computer to start a thread"))?;
-                self.ensure_personal_project(m)?
-            }
-        };
-        let target_machine = machine.or(p.default_machine);
-        let personal_target = target_machine
-            .and_then(|id| self.db.machine(id).ok().flatten())
-            .is_some_and(|m| m.provider == "existing")
-            || p.provider == "existing";
+        let p = self
+            .db
+            .project(project)?
+            .ok_or_else(|| anyhow!("no such project"))?;
         let resolved_cwd = match cwd {
-            Cwd::Swarm(c) => c,
-            Cwd::Picked(c) if !c.trim().is_empty() && personal_target => c.trim().to_string(),
-            Cwd::Picked(c) if !c.trim().is_empty() => {
-                bail!("custom folders are only supported on paired computers")
-            }
-            Cwd::Picked(_) | Cwd::Project if p.personal => "~".into(),
+            Cwd::Picked(c) if !c.trim().is_empty() => c.trim().to_string(),
             Cwd::Picked(_) | Cwd::Project => Self::project_cwd(&p),
         };
         let mut s = match self.pick(agent) {

@@ -168,7 +168,7 @@ const PROJECTS = [
   { n: 5, name: "mobile", repos: ["mobile"], machine: 5 },
   { n: 6, name: "legacy", repos: ["legacy"], machine: 6 },
   { n: 7, name: "playground", repos: ["playground"], machine: null },
-  { n: 8, name: "homelab", repos: [], machine: 7, paired: true },
+  { n: 8, name: "laptop", repos: [], machine: 7, paired: true, path: "~" },
 ];
 
 const QUESTIONS = [
@@ -675,6 +675,7 @@ const THREADS = [
   {
     n: 15,
     project: 8,
+    cwd: "~/homelab",
     title: "Upgrade the router firmware",
     status: "idle",
     ago: 30 * HOUR,
@@ -1253,7 +1254,7 @@ function putThread(db, t, now) {
     t.agent ?? "claude",
     p.machine && w?.workspace !== "fresh" ? id("a", p.machine) : null,
     t.agent && t.agent !== "claude" ? null : id("d", t.n),
-    worktree ?? `~/projects/${p.name}`,
+    worktree ?? t.cwd ?? p.path ?? `~/projects/${p.name}`,
     JSON.stringify(t.agent && t.agent !== "claude" ? {} : (p.settings ?? {})),
     t.status,
     events.length,
@@ -1334,7 +1335,7 @@ function seed() {
           `a project named ${p.name} already exists (${clash.id}); seed into a fresh dev hub`,
         );
       db.prepare(
-        "INSERT INTO projects (id, name, repos, default_machine, provider, size, settings, created_at, trusted, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, repos = excluded.repos, default_machine = excluded.default_machine, provider = excluded.provider, size = excluded.size, settings = excluded.settings, created_at = excluded.created_at, trusted = excluded.trusted, kind = excluded.kind",
+        "INSERT INTO projects (id, name, repos, default_machine, provider, size, settings, created_at, trusted, kind, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, repos = excluded.repos, default_machine = excluded.default_machine, provider = excluded.provider, size = excluded.size, settings = excluded.settings, created_at = excluded.created_at, trusted = excluded.trusted, kind = excluded.kind, path = excluded.path",
       ).run(
         pid,
         p.name,
@@ -1348,6 +1349,7 @@ function seed() {
         now - (30 - p.n) * DAY,
         p.trusted ? 1 : 0,
         m.kind ?? null,
+        p.path ?? null,
       );
     }
     const build = runnerBuild();

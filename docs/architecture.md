@@ -81,15 +81,16 @@ an app shows the thread or a question waits, the hub puts it to sleep. The next 
 was; running programs aren't kept, except on E2B, which pauses a machine with its memory. A machine that dies comes back
 with the next message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its
 connection waits for it; after ten minutes, or once its provider says it's gone, it counts as dead. Delete machine on
-the project page or in Settings deletes the machine and its disk. The sidebar shows a project or a paired computer only
-while it has threads; New thread starts one on any of them. Once a day the runner updates the harnesses it installed
+the project page or in Settings deletes the machine and its disk. The sidebar shows a project only while it has threads;
+New thread starts one in any of them, in the project's folder or any other folder on its machine. Once a day the runner updates the harnesses it installed
 itself. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.
 
-On a paired personal computer, each thread can pick any local folder. Claude Code uses that computer's own binary and
-login by default unless the hub token is turned on for that machine in Settings.
+A paired computer gets a project named after it when it pairs, running there with its folder at `~`; other projects can
+run on it too. Threads Desktop starts on it while the hub is away join the oldest project placed on it. Claude Code uses
+that computer's own binary and login by default unless the hub token is turned on for that machine in Settings.
 
 ## The setup kit
 

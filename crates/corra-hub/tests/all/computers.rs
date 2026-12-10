@@ -1,0 +1,207 @@
+use std::collections::HashSet;
+use std::time::Duration;
+
+use corra_hub::calls::exec_call;
+use corra_hub::hub::{HubRef, NewProject};
+use corra_proto::app::AppCall;
+use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::*;
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+fn connect_runner(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedReceiver<HubMsg> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.db()
+        .move_machine(machine, MachineStatus::Connected)
+        .unwrap();
+    hub.attach_runner(machine, tx, HashSet::new());
+    rx
+}
+
+async fn prompt_on(
+    hub: &HubRef,
+    machine: MachineId,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+) -> StartSpec {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("timed out waiting for the prompt")
+            .expect("runner channel closed");
+        if let HubMsg::Prompt { spec, .. } = msg {
+            return *spec;
+        }
+        if let HubMsg::Request { id, body } = msg {
+            let answer = if matches!(body, RunnerRequest::Title { .. }) {
+                serde_json::json!({ "title": "" })
+            } else {
+                serde_json::json!({ "ok": true, "log": "" })
+            };
+            hub.resolve_pending(machine, id, Ok(answer));
+        }
+    }
+}
+
+async fn serve(dir: &std::path::Path) -> (HubRef, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
+        public_url: base_url.clone(),
+        dev_no_auth: true,
+    })
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, built.router).await {
+            eprintln!("the test hub stopped: {e}");
+        }
+    });
+    (hub, base_url)
+}
+
+async fn pair(hub: &HubRef, base_url: &str, name: &str) -> MachineId {
+    let created = exec_call(
+        hub,
+        AppCall::CreatePairingCode {
+            name: Some(name.into()),
+        },
+    )
+    .await
+    .unwrap();
+    let code = created["code"].as_str().unwrap().to_string();
+    assert_eq!(created["hub_url"], base_url);
+    let client = reqwest::Client::new();
+    let paired: Value = client
+        .post(format!("{base_url}/pair/machine"))
+        .json(&serde_json::json!({ "code": format!("{}-{}", &code[..4], &code[4..]) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let again = client
+        .post(format!("{base_url}/pair/machine"))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 401, "a pairing code works once");
+    assert!(
+        hub.auth_machine_token(paired["token"].as_str().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    paired["machine_id"].as_str().unwrap().parse().unwrap()
+}
+
+fn own_project(hub: &HubRef, machine: MachineId) -> Project {
+    hub.db()
+        .projects()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.default_machine == Some(machine))
+        .expect("pairing gives the computer a project")
+}
+
+async fn start(hub: &HubRef, project: ProjectId, cwd: Option<&str>) -> Thread {
+    let made = exec_call(
+        hub,
+        AppCall::CreateThread {
+            project,
+            agent: AgentKind::Claude,
+            machine: None,
+            cwd: cwd.map(String::from),
+            settings: AgentSettings::default(),
+            input: vec![InputPart::Text {
+                text: "check the tests".into(),
+            }],
+            fresh: None,
+            max_hours: None,
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::from_value(made).unwrap()
+}
+
+fn has_hub_claude(spec: &StartSpec) -> bool {
+    spec.agent_env
+        .iter()
+        .any(|(k, v)| k == "CLAUDE_CODE_OAUTH_TOKEN" && v == "hub-oauth-secret")
+}
+
+#[tokio::test]
+async fn pairing_gives_a_computer_a_project_named_after_it_at_its_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let machine = pair(&hub, &base_url, "workstation").await;
+    let project = own_project(&hub, machine);
+    assert_eq!(project.name, "workstation");
+    assert_eq!(project.path.as_deref(), Some("~"));
+    let mut rx = connect_runner(&hub, machine);
+    let t = start(&hub, project.id, None).await;
+    assert_eq!((t.cwd.as_str(), t.machine), ("~", Some(machine)));
+    assert_eq!(prompt_on(&hub, machine, &mut rx).await.cwd, "~");
+}
+
+#[tokio::test]
+async fn a_thread_picks_its_folder_in_any_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let machine = pair(&hub, &base_url, "workstation").await;
+    let project = own_project(&hub, machine);
+    let mut rx = connect_runner(&hub, machine);
+    for folder in ["/home/alex/code/my-app", "/home/alex/scripts"] {
+        let t = start(&hub, project.id, Some(folder)).await;
+        assert_eq!(t.cwd, folder);
+        assert_eq!(prompt_on(&hub, machine, &mut rx).await.cwd, folder);
+    }
+    let cloud = hub
+        .create_project(NewProject {
+            name: "cloud-app".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        start(&hub, cloud.id, Some("~/scratch")).await.cwd,
+        "~/scratch"
+    );
+    assert_eq!(
+        start(&hub, cloud.id, None).await.cwd,
+        "~/projects/cloud-app"
+    );
+}
+
+#[tokio::test]
+async fn a_computer_gets_the_hubs_agent_keys_only_once_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    hub.secrets()
+        .set("claude.token", "hub-oauth-secret")
+        .unwrap();
+    let machine = pair(&hub, &base_url, "workstation").await;
+    let project = own_project(&hub, machine).id;
+    let mut m = hub.db().machine(machine).unwrap().unwrap();
+    hub.decorate_machine(&mut m);
+    assert!(!m.use_hub_claude);
+    let mut rx = connect_runner(&hub, machine);
+    start(&hub, project, None).await;
+    assert!(!has_hub_claude(&prompt_on(&hub, machine, &mut rx).await));
+
+    exec_call(
+        &hub,
+        AppCall::UpdateMachine {
+            machine,
+            name: None,
+            use_hub_claude: Some(true),
+            apply_kit: None,
+        },
+    )
+    .await
+    .unwrap();
+    start(&hub, project, None).await;
+    assert!(has_hub_claude(&prompt_on(&hub, machine, &mut rx).await));
+}
