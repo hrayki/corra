@@ -316,6 +316,7 @@ impl<K: std::hash::Hash + Eq + Copy + Send + 'static> OneAtATime<K> {
 pub struct Providers {
     by_name: RwLock<HashMap<&'static str, Arc<dyn Provider>>>,
     starting: Arc<Mutex<HashSet<MachineId>>>,
+    retiring: Arc<Mutex<HashSet<MachineId>>>,
     ephemeral_lock: tokio::sync::Mutex<()>,
     project_starts: OneAtATime<ProjectId>,
     temporary_starts: OneAtATime<MachineId>,
@@ -324,6 +325,14 @@ pub struct Providers {
 }
 
 struct Starting(Arc<Mutex<HashSet<MachineId>>>, MachineId);
+
+pub struct Retiring(Arc<Mutex<HashSet<MachineId>>>, MachineId);
+
+impl Drop for Retiring {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
 
 impl Drop for Starting {
     fn drop(&mut self) {
@@ -439,6 +448,7 @@ impl Providers {
         Providers {
             by_name: RwLock::new(by_name),
             starting: Arc::default(),
+            retiring: Arc::default(),
             ephemeral_lock: tokio::sync::Mutex::new(()),
             project_starts: OneAtATime::default(),
             temporary_starts: OneAtATime::default(),
@@ -742,6 +752,14 @@ impl Providers {
         }
         hub.prepare_setup(p, m.id).await?;
         Ok(m.id)
+    }
+
+    pub fn begin_retiring(&self, machine: MachineId) -> Option<Retiring> {
+        self.retiring
+            .lock()
+            .unwrap()
+            .insert(machine)
+            .then(|| Retiring(self.retiring.clone(), machine))
     }
 
     pub async fn reserved_for(&self, hub: &Hub, thread: ThreadId) -> Result<Option<Thread>> {
