@@ -17,6 +17,7 @@ before(async () => {
   server = await createServer({
     root: web,
     configFile: path.join(web, 'vite.config.ts'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'requests'),
     logLevel: 'error',
     server: { port: 0, strictPort: false, hmr: false },
     plugins: [
