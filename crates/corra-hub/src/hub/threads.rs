@@ -914,6 +914,8 @@ impl Hub {
             shared: Some(self.shared_session()),
             rules: p.rules.clone(),
         };
+        let mut input = input;
+        self.resolve_images(&mut input).await?;
         self.send_runner(
             machine,
             HubMsg::Prompt {

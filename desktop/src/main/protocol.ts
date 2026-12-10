@@ -78,7 +78,13 @@ export function resolveStaticAsset(
   return null;
 }
 
-const HUB_PROXY_PREFIXES = ["/auth/", "/download/", "/upload/", "/media/"];
+const HUB_PROXY_PREFIXES = [
+  "/auth/",
+  "/download/",
+  "/upload/",
+  "/media/",
+  "/blob/",
+];
 const hubAuthHeaders = new Map<string, string>();
 
 function isHubProxyPath(pathname: string): boolean {

@@ -62,6 +62,23 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
     )?)
 }
 
+fn link_blobs(
+    tx: &rusqlite::Transaction,
+    thread: ThreadId,
+    seq: i64,
+    event: &mut Event,
+) -> rusqlite::Result<()> {
+    for part in event.parts_mut() {
+        if let InputPart::StoredImage { sha256, .. } = part {
+            tx.execute(
+                "INSERT OR IGNORE INTO event_blobs (thread, seq, blob) VALUES (?1, ?2, ?3)",
+                params![thread.to_string(), seq, &*sha256],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(data)
@@ -1311,7 +1328,7 @@ impl Db {
         ts: i64,
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
-        let event = event.clone();
+        let mut event = event.clone();
         self.write(move |tx| {
         let (last_seq, last_runner): (i64, i64) = match tx
             .query_row(
@@ -1339,6 +1356,7 @@ impl Db {
             "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![thread.to_string(), seq, ts, kind, json(&event)],
         )?;
+        link_blobs(tx, thread, seq, &mut event)?;
         tx.execute(
             "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
             params![thread.to_string(), seq, runner_seq, now_ms()],
@@ -1404,10 +1422,13 @@ impl Db {
                 .and_then(|k| k.as_str())
                 .unwrap_or("")
                 .to_string();
-            tx.execute(
+            if tx.execute(
                 "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
-            )?;
+            )? == 1
+            {
+                link_blobs(tx, thread, e.seq, &mut e.event.clone())?;
+            }
             record_usage(tx, thread, e.seq, e.ts, &e.event);
             max = e.seq;
             fresh.push(e.clone());
@@ -1472,6 +1493,10 @@ impl Db {
         self.write(move |c| -> rusqlite::Result<_> {
             c.execute(
                 "INSERT INTO events(thread, seq, ts, kind, data) SELECT ?2, seq, ts, kind, data FROM events WHERE thread = ?1 AND seq <= ?3",
+                params![from.to_string(), to.to_string(), up_to],
+            )?;
+            c.execute(
+                "INSERT INTO event_blobs(thread, seq, blob) SELECT ?2, seq, blob FROM event_blobs WHERE thread = ?1 AND seq <= ?3",
                 params![from.to_string(), to.to_string(), up_to],
             )?;
             let n: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1", [to.to_string()], |r| r.get(0))?;

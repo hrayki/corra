@@ -143,6 +143,9 @@ pub async fn session(
         started_by: None,
         worker: None,
     };
+    for e in &mut events {
+        hub.store_images(&mut e.event).await?;
+    }
     hub.db().upsert_imported_thread(&t).await?;
     hub.db().insert_imported_events(t.id, events).await?;
     if let Some(stored) = hub.db().thread(t.id).await? {

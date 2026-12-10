@@ -16,6 +16,7 @@ async fn test_hub() -> (tempfile::TempDir, HubRef) {
         Providers::new("http://127.0.0.1".into()),
         secrets,
         dir.path().to_path_buf(),
+        corra_hub::blobs::Store::new(dir.path(), None),
     );
     (dir, hub)
 }

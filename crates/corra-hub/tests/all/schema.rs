@@ -33,6 +33,7 @@ async fn migrate(dir: &Path) -> HubRef {
         Providers::new("http://127.0.0.1:1".into()),
         secrets,
         dir.to_path_buf(),
+        corra_hub::blobs::Store::new(dir, None),
     )
 }
 
@@ -509,6 +510,22 @@ async fn make_the_schema_fixture() {
     hub.db().update_thread(&done).await.unwrap();
     fixture_swarm(&hub, &lead, &worker).await;
     fixture_turns(&hub, &lead, &worker).await;
+    hub.append(
+        lead.id,
+        None,
+        1_764_000_000_500,
+        Event::ItemCompleted {
+            turn: "t1".into(),
+            item: serde_json::from_value(json!({
+                "id": "t1:shot",
+                "type": "user_message",
+                "content": [{ "type": "image", "media_type": "image/png", "data": "iVBORw0KGgo=" }],
+            }))
+            .unwrap(),
+        },
+    )
+    .await
+    .unwrap();
     hub.db()
         .file_replace(lead.id, "s.jsonl", b"{}\n".to_vec())
         .await
@@ -722,6 +739,15 @@ fn shape(path: &Path) -> Vec<String> {
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
             columns.into_iter().chain(references).collect()
+        } else if kind == "trigger" {
+            let sql: String = c
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = ?1",
+                    [&name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            vec![sql.split_whitespace().collect::<Vec<_>>().join(" ")]
         } else {
             let unique: i64 = c
                 .query_row(

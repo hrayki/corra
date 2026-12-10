@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod blobs;
 pub mod calls;
 pub mod context;
 pub mod db;
@@ -65,11 +66,13 @@ pub async fn build(opts: Options) -> Result<Built> {
     let path = opts.data.join("corra.db");
     let db = tokio::task::spawn_blocking(move || db::Db::open(&path, checkpoints)).await??;
     let secrets = secrets::Secrets::open(db.clone(), &opts.data).await?;
+    let store = blobs::Store::new(&opts.data, opts.storage.clone());
     let hub = Hub::new(
         db,
         Providers::new(opts.public_url.clone()),
         secrets,
         opts.data.clone(),
+        store,
     );
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
     auth::load_access_key(&hub, &auth, &opts.data).await?;
@@ -101,6 +104,7 @@ pub async fn build(opts: Options) -> Result<Built> {
         .route("/app", get(ws::app_ws))
         .route("/download/{ticket}", get(downloads::serve))
         .route("/media/{thread}", get(files::media))
+        .route("/blob/{sha256}", get(files::blob))
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
         .route("/runner/files/{thread}", get(files::list))

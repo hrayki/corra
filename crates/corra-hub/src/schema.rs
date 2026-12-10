@@ -142,6 +142,8 @@ const MIGRATIONS: &[Migration] = &[
     computer_projects,
     project_setups,
     shared_agent_settings,
+    blob_store,
+    session_files,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -996,6 +998,68 @@ ALTER TABLE machines RENAME COLUMN apply_kit TO apply_setup;
 
 fn shared_agent_settings(tx: &Transaction) -> Result<()> {
     tx.execute_batch(SHARED_AGENT_SETTINGS)?;
+    Ok(())
+}
+
+const BLOB_STORE: &str = r#"
+CREATE TABLE blobs (
+    sha256 TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    orphaned_at INTEGER,
+    deleting INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX blobs_by_orphaned ON blobs(orphaned_at) WHERE orphaned_at IS NOT NULL;
+CREATE TABLE event_blobs (
+    thread TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    blob TEXT NOT NULL REFERENCES blobs(sha256),
+    PRIMARY KEY (thread, seq, blob),
+    FOREIGN KEY (thread, seq) REFERENCES events(thread, seq) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX event_blobs_by_blob ON event_blobs(blob);
+CREATE TRIGGER event_blob_alive BEFORE INSERT ON event_blobs
+WHEN (SELECT deleting FROM blobs WHERE sha256 = NEW.blob) <> 0
+BEGIN SELECT RAISE(ABORT, 'that blob is being deleted'); END;
+CREATE TRIGGER event_blob_kept AFTER INSERT ON event_blobs
+BEGIN UPDATE blobs SET orphaned_at = NULL WHERE sha256 = NEW.blob AND orphaned_at IS NOT NULL; END;
+"#;
+
+fn blob_store(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(BLOB_STORE)?;
+    Ok(())
+}
+
+const SESSION_FILES: &str = r#"
+CREATE TABLE session_files (
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (thread, path)
+) WITHOUT ROWID;
+CREATE TABLE session_chunks (
+    thread TEXT NOT NULL,
+    path TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    blob TEXT NOT NULL REFERENCES blobs(sha256),
+    PRIMARY KEY (thread, path, idx),
+    FOREIGN KEY (thread, path) REFERENCES session_files(thread, path) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX session_chunks_by_blob ON session_chunks(blob);
+CREATE TRIGGER session_chunk_alive BEFORE INSERT ON session_chunks
+WHEN (SELECT deleting FROM blobs WHERE sha256 = NEW.blob) <> 0
+BEGIN SELECT RAISE(ABORT, 'that blob is being deleted'); END;
+CREATE TRIGGER session_chunk_kept AFTER INSERT ON session_chunks
+BEGIN UPDATE blobs SET orphaned_at = NULL WHERE sha256 = NEW.blob AND orphaned_at IS NOT NULL; END;
+CREATE TABLE moving (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+INSERT INTO moving SELECT id FROM threads;
+"#;
+
+fn session_files(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(SESSION_FILES)?;
     Ok(())
 }
 

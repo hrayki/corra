@@ -24,6 +24,11 @@ pub struct Storage {
     http: reqwest::Client,
 }
 
+pub struct BlobUpload {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
     pub holder: String,
@@ -204,6 +209,103 @@ impl Storage {
         format!("{}/lease.json", self.prefix)
     }
 
+    fn blob_key(&self, sha256: &str) -> String {
+        format!("{}/blobs/{}/{sha256}", self.prefix, &sha256[..2])
+    }
+
+    pub(crate) fn blob_upload(&self, sha256: &str, checksum: String, ttl: Duration) -> BlobUpload {
+        let key = self.blob_key(sha256);
+        let mut put = self.bucket.put_object(Some(&self.creds), &key);
+        put.headers_mut()
+            .insert("x-amz-checksum-sha256", checksum.clone());
+        put.headers_mut().insert("if-none-match", "*");
+        BlobUpload {
+            url: put.sign(ttl).to_string(),
+            headers: vec![
+                ("x-amz-checksum-sha256".into(), checksum),
+                ("if-none-match".into(), "*".into()),
+            ],
+        }
+    }
+
+    pub(crate) fn blob_download(&self, sha256: &str, ttl: Duration) -> String {
+        self.bucket
+            .get_object(Some(&self.creds), &self.blob_key(sha256))
+            .sign(ttl)
+            .to_string()
+    }
+
+    pub(crate) async fn put_blob(
+        &self,
+        http: &reqwest::Client,
+        sha256: &str,
+        checksum: String,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let up = self.blob_upload(sha256, checksum, Duration::from_secs(300));
+        let mut req = http.put(&up.url).body(bytes);
+        for (k, v) in &up.headers {
+            req = req.header(k, v);
+        }
+        let r = req.send().await?;
+        if r.status().is_success() || r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Ok(());
+        }
+        bail!("the storage bucket answered {} for a blob", r.status())
+    }
+
+    pub(crate) async fn get_blob(
+        &self,
+        http: &reqwest::Client,
+        sha256: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let r = http
+            .get(self.blob_download(sha256, Duration::from_secs(300)))
+            .send()
+            .await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} for a blob", r.status());
+        }
+        Ok(Some(r.bytes().await?.to_vec()))
+    }
+
+    pub(crate) async fn blob_size(
+        &self,
+        http: &reqwest::Client,
+        sha256: &str,
+    ) -> Result<Option<u64>> {
+        let url = self
+            .bucket
+            .head_object(Some(&self.creds), &self.blob_key(sha256))
+            .sign(Duration::from_secs(300));
+        let r = http.head(url).send().await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} for a blob", r.status());
+        }
+        Ok(r.headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok()))
+    }
+
+    pub(crate) async fn delete_blob(&self, http: &reqwest::Client, sha256: &str) -> Result<()> {
+        let url = self
+            .bucket
+            .delete_object(Some(&self.creds), &self.blob_key(sha256))
+            .sign(Duration::from_secs(300));
+        let r = http.delete(url).send().await?;
+        if r.status().is_success() || r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        bail!("the storage bucket answered {} deleting a blob", r.status())
+    }
+
     fn litestream_config(&self, db: &Path) -> String {
         format!(
             "socket:\n  enabled: true\n  path: {SOCKET}\ndbs:\n  - path: {}\n    replica:\n      type: s3\n      bucket: {}\n      path: {}/db\n      endpoint: {}\n      region: {}\n      force-path-style: true\n      access-key-id: ${{CORRA_STORAGE_ACCESS_KEY}}\n      secret-access-key: ${{CORRA_STORAGE_SECRET_KEY}}\n",
@@ -304,7 +406,7 @@ pub async fn run_under_litestream(
             })
             .await;
     });
-    let holder = crate::hub::new_token("hold");
+    let holder = format!("hold_{}", corra_proto::new_id().simple());
     take(st.as_ref(), &holder, TIMING).await?;
     let _ = stop.send(());
     let _ = server.await;
@@ -346,10 +448,10 @@ async fn restore(config: &Path, db: &Path) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    if let Some(v) = crate::db::schema_of(db)?
-        && v > crate::db::SCHEMA_VERSION
+    if let Some(v) = crate::schema::schema_of(db)?
+        && v > crate::schema::SCHEMA_VERSION
     {
-        return Err(crate::db::NewerDatabase(v).into());
+        return Err(crate::schema::NewerDatabase(v).into());
     }
     Ok(())
 }

@@ -1,4 +1,5 @@
 mod approvals;
+mod blobs;
 mod env;
 mod projects;
 mod requests;
@@ -70,6 +71,7 @@ pub struct EphemeralMachine {
 pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
+    store: crate::blobs::Store,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
     apps: broadcast::Sender<Arc<Outbound>>,
@@ -191,6 +193,7 @@ impl Hub {
         providers: Providers,
         secrets: crate::secrets::Secrets,
         data: std::path::PathBuf,
+        store: crate::blobs::Store,
     ) -> HubRef {
         let (apps, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
@@ -215,6 +218,7 @@ impl Hub {
             removed,
             data,
             db,
+            store,
             runners: Mutex::new(HashMap::new()),
             apps,
             providers,

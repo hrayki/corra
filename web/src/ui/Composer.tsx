@@ -17,7 +17,7 @@ import { UploadCancelled, imageBlob, percent, uploadAll, uploadLabel, type Outgo
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
-import { Picture } from './pictures'
+import { Picture, inlinePicture, isPicture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
 import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/drafts'
 import { paired } from '../lib/catalog'
@@ -501,8 +501,11 @@ export function Composer(props: { thread: Thread }) {
     const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
     const now = input.text().trimEnd()
     if (text) input.setText(now ? `${now}\n\n${text}` : text)
-    const pics = parts.flatMap((p) => (p.type === 'image' ? [{ media_type: p.media_type, data: p.data }] : []))
-    if (pics.length) input.setImages((xs) => [...xs, ...pics])
+    const pics = parts.filter(isPicture)
+    if (pics.length)
+      void Promise.all(pics.map(inlinePicture))
+        .then((got) => input.setImages((xs) => [...xs, ...got]))
+        .catch((e) => setError(errorText(e)))
     const savedFiles = parts.flatMap((p) =>
       p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type }] : [],
     )
@@ -619,7 +622,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           <For each={items()}>
             {(q) => {
               const text = () => textOfParts(q.input)
-              const pics = () => q.input.filter((p) => p.type === 'image').length
+              const pics = () => q.input.filter(isPicture).length
               const attached = () => q.input.filter((p) => p.type === 'file')
               return (
                 <li class="flex min-w-0 items-center gap-1 rounded-lg py-0.5 pr-0.5 pl-2 hover:bg-ink/[0.035]">

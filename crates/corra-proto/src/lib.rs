@@ -388,6 +388,11 @@ pub enum InputPart {
         media_type: String,
         data: String,
     },
+    StoredImage {
+        media_type: String,
+        sha256: String,
+        size: u64,
+    },
     File {
         name: String,
         path: String,

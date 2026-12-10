@@ -334,3 +334,58 @@ pub async fn media(
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
+
+#[derive(Deserialize)]
+pub struct BlobQuery {
+    #[serde(default, rename = "type")]
+    media_type: String,
+}
+
+fn shown_type(media_type: &str) -> HeaderValue {
+    let image = media_type.strip_prefix("image/").is_some_and(|sub| {
+        !sub.is_empty()
+            && sub
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+    });
+    match HeaderValue::from_str(media_type) {
+        Ok(v) if image => v,
+        _ => HeaderValue::from_static("application/octet-stream"),
+    }
+}
+
+pub async fn blob(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    UrlPath(sha256): UrlPath<String>,
+    Query(q): Query<BlobQuery>,
+) -> Response {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !crate::blobs::is_sha256(&sha256) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match s.hub.event_image(&sha256).await {
+        Ok(Some(b)) => b,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::warn!("couldn't read blob {sha256}: {e:#}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, shown_type(&q.media_type))
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        )
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable"),
+        )
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}

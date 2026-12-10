@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createResource } from 'solid-js'
 import type { ToolOutput } from '../proto/ToolOutput'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
 import { shortPath } from '../lib/format'
-import { Picture } from './pictures'
+import { Picture, isPicture, pictureSrc } from './pictures'
 import { highlightCode, langOfPath } from '../lib/markdown'
 import { mcpParts } from '../lib/toolnames'
 
@@ -183,11 +183,7 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
         <Pre text={out()} error={props.output?.is_error} />
       </Show>
       <For each={props.output?.images ?? []}>
-        {(im) =>
-          im.type === 'image' ? (
-            <Picture class="max-h-80 rounded-lg border border-line" src={`data:${im.media_type};base64,${im.data}`} />
-          ) : null
-        }
+        {(im) => (isPicture(im) ? <Picture class="max-h-80 rounded-lg border border-line" src={pictureSrc(im)} /> : null)}
       </For>
     </div>
   )

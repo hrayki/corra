@@ -184,6 +184,7 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         Providers::new("http://127.0.0.1".into()),
         secrets,
         dir.path().to_path_buf(),
+        corra_hub::blobs::Store::new(dir.path(), None),
     );
     hub.set_github_api(format!("http://{addr}"));
     *hub.github_auth.web.lock().unwrap() = format!("http://{addr}");

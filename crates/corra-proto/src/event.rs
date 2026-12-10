@@ -310,6 +310,31 @@ pub struct ContextUse {
     pub window_tokens: Option<u64>,
 }
 
+impl Event {
+    pub fn parts_mut(&mut self) -> Vec<&mut InputPart> {
+        if let Event::TurnStarted { input, .. } = self {
+            return input.iter_mut().collect();
+        }
+        let (Event::ItemStarted { item, .. } | Event::ItemCompleted { item, .. }) = self else {
+            return vec![];
+        };
+        match &mut item.body {
+            ItemBody::UserMessage { content } => content.iter_mut().collect(),
+            ItemBody::ToolCall { output, .. } => output
+                .iter_mut()
+                .flat_map(|o| o.images.iter_mut())
+                .collect(),
+            ItemBody::AgentMessage { .. }
+            | ItemBody::Reasoning { .. }
+            | ItemBody::Todos { .. }
+            | ItemBody::TaskResult { .. }
+            | ItemBody::AgentInfo { .. }
+            | ItemBody::Compaction { .. }
+            | ItemBody::Download { .. } => vec![],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]

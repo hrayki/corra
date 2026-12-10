@@ -139,6 +139,8 @@ impl Hub {
         ts: i64,
         event: Event,
     ) -> Result<()> {
+        let mut event = event;
+        self.store_images(&mut event).await?;
         let Some(stored) = self.db.append_event(thread, runner_seq, ts, &event).await? else {
             return Ok(());
         };

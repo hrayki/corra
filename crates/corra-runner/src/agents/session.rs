@@ -307,6 +307,9 @@ pub fn content(input: &[InputPart], image: impl Fn(&str, &str) -> Value) -> Vec<
         .map(|p| match p {
             InputPart::Text { text } => json!({ "type": "text", "text": text }),
             InputPart::Image { media_type, data } => image(media_type, data),
+            InputPart::StoredImage { media_type, .. } => {
+                json!({ "type": "text", "text": format!("An image ({media_type}) was left out: the hub didn't send its bytes.") })
+            }
             InputPart::File {
                 name, path, size, ..
             } => {

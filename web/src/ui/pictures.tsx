@@ -5,8 +5,29 @@ import type { InputPart } from '../proto/InputPart'
 import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
 import { escapeCloses } from '../lib/keymap'
+import { deviceToken } from '../lib/auth'
 
 const [viewing, setViewing] = createSignal<string | null>(null)
+
+export type Pictured = Extract<InputPart, { type: 'image' } | { type: 'stored_image' }>
+
+export const isPicture = (p: InputPart): p is Pictured => p.type === 'image' || p.type === 'stored_image'
+
+export function pictureSrc(p: Pictured): string {
+  if (p.type === 'image') return `data:${p.media_type};base64,${p.data}`
+  return `/blob/${p.sha256}?type=${encodeURIComponent(p.media_type)}`
+}
+
+export async function inlinePicture(p: Pictured): Promise<{ media_type: string; data: string }> {
+  if (p.type === 'image') return { media_type: p.media_type, data: p.data }
+  const token = deviceToken()
+  const r = await fetch(pictureSrc(p), { credentials: 'include', headers: token ? { authorization: `Bearer ${token}` } : {} })
+  if (!r.ok) throw new Error(`The hub answered ${r.status} for an image`)
+  const bytes = new Uint8Array(await r.arrayBuffer())
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return { media_type: p.media_type, data: btoa(text) }
+}
 
 export function viewPicture(src: string) {
   setViewing(src)
@@ -27,14 +48,12 @@ export function Picture(props: { src: string; class?: string }) {
 }
 
 export function Thumbs(props: { parts: InputPart[]; class?: string }) {
-  const images = () => props.parts.filter((p) => p.type === 'image')
+  const images = () => props.parts.filter(isPicture)
   const files = () => props.parts.filter((p) => p.type === 'file')
   return (
     <Show when={images().length || files().length}>
       <div class={`flex max-w-[85%] flex-wrap justify-end gap-2 ${props.class ?? ''}`}>
-        <For each={images()}>
-          {(p) => <Picture class="size-14 rounded-lg border border-line object-cover" src={`data:${p.media_type};base64,${p.data}`} />}
-        </For>
+        <For each={images()}>{(p) => <Picture class="size-14 rounded-lg border border-line object-cover" src={pictureSrc(p)} />}</For>
         <For each={files()}>
           {(p) => (
             <button

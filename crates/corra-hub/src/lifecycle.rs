@@ -85,6 +85,13 @@ pub async fn spawn(hub: Arc<Hub>) {
             tracing::warn!("couldn't empty the trash: {e:#}");
         }
     });
+    every(&hub, soon, Duration::from_secs(3600), |hub| async move {
+        match hub.sweep_blobs(now_ms()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("deleted {n} blobs nothing has used for a week"),
+            Err(e) => tracing::warn!("couldn't sweep unused blobs: {e:#}"),
+        }
+    });
 }
 
 fn every<F, Job>(hub: &Arc<Hub>, first: Duration, period: Duration, job: F)
