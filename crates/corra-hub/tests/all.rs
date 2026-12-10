@@ -62,6 +62,7 @@ mod all {
     mod antigravity;
     mod approvals;
     mod blobs;
+    mod bucket;
     mod computers;
     mod deliveries;
     mod devices;

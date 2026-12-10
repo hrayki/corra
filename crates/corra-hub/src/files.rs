@@ -133,7 +133,7 @@ pub async fn put_chunk(
     if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    match s.hub.put_chunk(&sha256, body.to_vec()).await {
+    match s.hub.put_chunk(&sha256, body).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }

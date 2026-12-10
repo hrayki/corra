@@ -1,0 +1,513 @@
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use corra_hub::blobs::{GRACE_MS, Store, sha256_hex};
+use corra_hub::hub::HubRef;
+use corra_hub::storage::Storage;
+use corra_proto::files::{CHUNK, SessionFile};
+use corra_proto::*;
+
+use super::schema::{fixture_of, migrate_with};
+use super::session_files::{noise, put_old_rows, said_with, shown};
+
+struct Object {
+    bytes: Bytes,
+    checksum: Option<String>,
+    modified_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Gate {
+    held: usize,
+    most: usize,
+    passed: usize,
+}
+
+pub struct FakeBucket {
+    objects: Mutex<BTreeMap<String, Object>>,
+    checks: bool,
+    page: usize,
+    down: AtomicBool,
+    holding: Mutex<HashSet<String>>,
+    pass: tokio::sync::Semaphore,
+    gate: tokio::sync::watch::Sender<Gate>,
+    heads: AtomicUsize,
+}
+
+impl FakeBucket {
+    pub fn new(checks: bool) -> Arc<Self> {
+        Arc::new(FakeBucket {
+            objects: Mutex::default(),
+            checks,
+            page: 3,
+            down: AtomicBool::new(false),
+            holding: Mutex::default(),
+            pass: tokio::sync::Semaphore::new(0),
+            gate: tokio::sync::watch::Sender::default(),
+            heads: AtomicUsize::new(0),
+        })
+    }
+
+    async fn wait_at_gate(&self) {
+        self.gate.send_modify(|g| {
+            g.held += 1;
+            g.most = g.most.max(g.held);
+        });
+        self.pass.acquire().await.unwrap().forget();
+        self.gate.send_modify(|g| {
+            g.held -= 1;
+            g.passed += 1;
+        });
+    }
+
+    fn hold(&self, bytes: &[u8]) {
+        let mut holding = self.holding.lock().unwrap();
+        holding.extend(bytes.chunks(CHUNK as usize).map(sha256_hex));
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        let sha = key.rsplit('/').next().unwrap_or_default();
+        self.holding.lock().unwrap().contains(sha)
+    }
+
+    fn open(&self) {
+        self.holding.lock().unwrap().clear();
+        self.pass.add_permits(1 << 20);
+    }
+
+    fn blob(&self, sha: &str) -> Option<Bytes> {
+        self.objects
+            .lock()
+            .unwrap()
+            .get(&format!("hub/blobs/{}/{sha}", &sha[..2]))
+            .map(|o| o.bytes.clone())
+    }
+
+    fn blobs(&self) -> usize {
+        self.objects
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with("hub/blobs/"))
+            .count()
+    }
+
+    fn put_raw(&self, sha: &str, bytes: &[u8], modified_ms: i64) {
+        self.objects.lock().unwrap().insert(
+            format!("hub/blobs/{}/{sha}", &sha[..2]),
+            Object {
+                bytes: Bytes::copy_from_slice(bytes),
+                checksum: None,
+                modified_ms,
+            },
+        );
+    }
+}
+
+fn iso(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rest = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
+fn query(uri: &Uri, key: &str) -> Option<String> {
+    uri.query()?.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == key).then(|| v.replace("%2F", "/").replace("%2f", "/"))
+    })
+}
+
+async fn handle(
+    State(b): State<Arc<FakeBucket>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method == Method::PUT && b.holds(uri.path()) {
+        b.wait_at_gate().await;
+    }
+    if b.down.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let path = uri.path().trim_start_matches('/');
+    let Some(key) = path
+        .strip_prefix("b/")
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+    else {
+        return list(&b, &uri);
+    };
+    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    let mut objects = b.objects.lock().unwrap();
+    match method {
+        Method::PUT => {
+            let checksum = header("x-amz-checksum-sha256").map(str::to_string);
+            if let Some(sum) = &checksum {
+                let real = base64::engine::general_purpose::STANDARD
+                    .encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+                if b.checks && *sum != real {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+            }
+            if header("if-none-match") == Some("*") && objects.contains_key(&key) {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
+            objects.insert(
+                key,
+                Object {
+                    bytes: body,
+                    checksum,
+                    modified_ms: now_ms(),
+                },
+            );
+            StatusCode::OK.into_response()
+        }
+        Method::GET => match objects.get(&key) {
+            Some(o) => o.bytes.clone().into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        Method::HEAD => match objects.get(&key).inspect(|_| {
+            b.heads.fetch_add(1, Ordering::SeqCst);
+        }) {
+            Some(o) => {
+                let mut r = (
+                    StatusCode::OK,
+                    [("content-length", o.bytes.len().to_string())],
+                )
+                    .into_response();
+                if header("x-amz-checksum-mode") == Some("ENABLED")
+                    && let Some(sum) = &o.checksum
+                {
+                    r.headers_mut()
+                        .insert("x-amz-checksum-sha256", sum.parse().unwrap());
+                }
+                r
+            }
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        Method::DELETE => {
+            objects.remove(&key);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+fn list(b: &FakeBucket, uri: &Uri) -> Response {
+    let prefix = query(uri, "prefix").unwrap_or_default();
+    let after = query(uri, "continuation-token").unwrap_or_default();
+    let objects = b.objects.lock().unwrap();
+    let keys: Vec<(&String, &Object)> = objects
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix) && **k > after)
+        .take(b.page + 1)
+        .collect();
+    let more = keys.len() > b.page;
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>b</Name>"#,
+    );
+    for (k, o) in keys.iter().take(b.page) {
+        xml += &format!(
+            "<Contents><Key>{k}</Key><LastModified>{}</LastModified><Size>{}</Size></Contents>",
+            iso(o.modified_ms),
+            o.bytes.len()
+        );
+    }
+    xml += &format!("<IsTruncated>{more}</IsTruncated>");
+    if more {
+        xml += &format!(
+            "<NextContinuationToken>{}</NextContinuationToken>",
+            keys[b.page - 1].0
+        );
+    }
+    xml += "</ListBucketResult>";
+    xml.into_response()
+}
+
+pub async fn serve(fake: Arc<FakeBucket>) -> Arc<Storage> {
+    let app = axum::Router::new().fallback(handle).with_state(fake);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Storage::new(corra_proto::launcher::Storage {
+        endpoint,
+        bucket: "b".into(),
+        access_key: "key".into(),
+        secret_key: "secret".into(),
+        region: "auto".into(),
+        prefix: "hub".into(),
+    })
+    .unwrap()
+}
+
+struct Old {
+    dir: tempfile::TempDir,
+    hub: HubRef,
+    thread: ThreadId,
+    id: String,
+    files: Vec<(&'static str, Vec<u8>)>,
+}
+
+async fn old_thread(fake: &Arc<FakeBucket>, db_parts: usize, images: usize) -> Old {
+    let dir = fixture_of("corra-v28.db");
+    let db = dir.path().join("corra.db");
+    let id: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM threads WHERE title = 'lead the fixture work'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parts: Vec<Vec<u8>> = (0..db_parts)
+        .map(|i| noise(4 << 20, i as u32 + 100))
+        .collect();
+    let log = noise(300_000, 7);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(noise(100_000, 8));
+    let events: Vec<Event> = (0..images)
+        .map(|i| said_with(&format!("t9:{i}"), &encoded))
+        .collect();
+    put_old_rows(
+        &db,
+        &id,
+        &[
+            ("conversations/c.db", parts.clone()),
+            ("brain/c/notes.jsonl", vec![log.clone()]),
+        ],
+        &events,
+    );
+    let store = Store::new(dir.path(), Some(serve(fake.clone()).await));
+    let hub = migrate_with(dir.path(), store).await;
+    Old {
+        thread: id.parse().unwrap(),
+        id,
+        hub,
+        dir,
+        files: vec![
+            ("brain/c/notes.jsonl", log),
+            ("conversations/c.db", parts.concat()),
+            ("s.jsonl", b"{}\n".to_vec()),
+        ],
+    }
+}
+
+fn same_files(fake: &FakeBucket, listed: &[SessionFile], old: &Old) {
+    let got: Vec<(String, Vec<u8>)> = listed
+        .iter()
+        .map(|f| {
+            let bytes = f
+                .chunks
+                .iter()
+                .flat_map(|c| fake.blob(c).unwrap().to_vec())
+                .collect();
+            (f.path.clone(), bytes)
+        })
+        .collect();
+    let paths = |files: &[(String, Vec<u8>)]| -> Vec<(String, usize)> {
+        files.iter().map(|(p, b)| (p.clone(), b.len())).collect()
+    };
+    let want: Vec<(String, Vec<u8>)> = old
+        .files
+        .iter()
+        .map(|(p, b)| (p.to_string(), b.clone()))
+        .collect();
+    assert_eq!(paths(&got), paths(&want));
+    for ((path, got), (_, want)) in got.iter().zip(&want) {
+        assert!(got == want, "{path} came back different");
+    }
+}
+
+fn count(old: &Old, sql: &str) -> i64 {
+    rusqlite::Connection::open(old.dir.path().join("corra.db"))
+        .unwrap()
+        .query_row(sql, [&old.id], |r| r.get(0))
+        .unwrap()
+}
+
+async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), f)
+        .await
+        .unwrap_or_else(|_| panic!("waited too long for {what}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_sends_its_threads_files_many_at_once_past_the_paced_move() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 6, 12).await;
+    let before = shown(&old.hub, old.thread).await;
+    fake.hold(&old.files[1].1);
+    let mut gate = fake.gate.subscribe();
+    let mover = {
+        let hub = old.hub.clone();
+        tokio::spawn(async move { hub.move_old_data().await.unwrap() })
+    };
+    for round in 1..=3 {
+        within("a paced batch", gate.wait_for(|g| g.held == 4))
+            .await
+            .unwrap();
+        fake.pass.add_permits(4);
+        within(
+            "the batch to pass",
+            gate.wait_for(|g| g.passed == 4 * round),
+        )
+        .await
+        .unwrap();
+    }
+    within("a paced batch", gate.wait_for(|g| g.held == 4))
+        .await
+        .unwrap();
+    assert_eq!(
+        gate.borrow().most,
+        4,
+        "the background sent more than 4 at once"
+    );
+
+    let mut resume = std::pin::pin!(old.hub.session_files(old.thread));
+    let first = std::future::poll_fn(|cx| std::task::Poll::Ready(resume.as_mut().poll(cx))).await;
+    assert!(first.is_pending());
+    fake.pass.add_permits(4);
+    within("a hurried batch", gate.wait_for(|g| g.held >= 16))
+        .await
+        .unwrap();
+    fake.open();
+    let listed = within("the resume", resume).await.unwrap();
+    same_files(&fake, &listed, &old);
+    assert_eq!(
+        fake.heads.load(Ordering::SeqCst),
+        0,
+        "the move asked the bucket again for chunks it had just stored"
+    );
+    assert_eq!(
+        count(&old, "SELECT COUNT(*) FROM thread_files WHERE thread = ?1"),
+        0
+    );
+
+    assert!(within("the rest of the move", mover).await.unwrap());
+    assert_eq!(
+        count(&old, "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1"),
+        12
+    );
+    assert_eq!(shown(&old.hub, old.thread).await, before);
+}
+
+#[tokio::test]
+async fn the_hub_keeps_no_blobs_in_a_bucket_that_skips_checksums() {
+    let fake = FakeBucket::new(false);
+    let old = old_thread(&fake, 1, 1).await;
+    let e = old.hub.session_files(old.thread).await.unwrap_err();
+    assert!(format!("{e:#}").contains("sha256"), "{e:#}");
+    assert!(!old.hub.move_old_data().await.unwrap());
+    assert!(old.hub.put_blob(noise(10, 1)).await.is_err());
+    assert_eq!(fake.blobs(), 0);
+    assert_eq!(
+        count(&old, "SELECT COUNT(*) FROM thread_files WHERE thread = ?1"),
+        3
+    );
+}
+
+#[tokio::test]
+async fn a_move_cut_off_by_the_bucket_keeps_the_old_rows_and_finishes_later() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 2, 3).await;
+    let rows = "SELECT COUNT(*) FROM thread_files WHERE thread = ?1";
+    let before = count(&old, rows);
+    assert!(old.hub.put_blob(noise(10, 1)).await.is_ok());
+    fake.down.store(true, Ordering::SeqCst);
+    assert!(!old.hub.move_old_data().await.unwrap());
+    assert_eq!(count(&old, rows), before);
+    fake.down.store(false, Ordering::SeqCst);
+    assert!(old.hub.move_old_data().await.unwrap());
+    let listed = old.hub.session_files(old.thread).await.unwrap();
+    same_files(&fake, &listed, &old);
+    assert_eq!(
+        count(&old, "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1"),
+        3
+    );
+}
+
+#[tokio::test]
+async fn chunks_sent_by_link_and_never_saved_go_after_the_grace_period() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 0, 0).await;
+    let now = now_ms();
+    let used = noise(CHUNK as usize, 1);
+    super::session_files::save_file(&old.hub, old.thread, "s.jsonl", &used).await;
+    let mut kept = vec![sha256_hex(&used)];
+    let mut dropped = vec![];
+    for i in 0..7 {
+        let bytes = noise(100, 10 + i);
+        let sha = sha256_hex(&bytes);
+        let at = if i % 2 == 0 {
+            now - GRACE_MS - 1000
+        } else {
+            now
+        };
+        fake.put_raw(&sha, &bytes, at);
+        if i % 2 == 0 {
+            dropped.push(sha);
+        } else {
+            kept.push(sha);
+        }
+    }
+    let swept = old.hub.sweep_blobs(now).await.unwrap();
+    assert_eq!(swept, dropped.len());
+    for sha in &dropped {
+        assert!(fake.blob(sha).is_none(), "{sha} outlived its grace");
+    }
+    for sha in &kept {
+        assert!(fake.blob(sha).is_some(), "{sha} went too soon");
+    }
+    assert_eq!(old.hub.blob_sizes(dropped).await.unwrap(), vec![None; 4]);
+}
+
+#[tokio::test]
+async fn files_left_in_the_blob_folder_go_after_the_grace_period() {
+    let dir = fixture_of("corra-v28.db");
+    let hub = super::schema::migrate(dir.path()).await;
+    let now = now_ms();
+    let kept = hub.put_blob(noise(100, 1)).await.unwrap();
+    let mut left = vec![];
+    for (i, age) in [GRACE_MS + 1000, 1000].into_iter().enumerate() {
+        let bytes = noise(100, 2 + i as u32);
+        let sha = sha256_hex(&bytes);
+        let path = dir.path().join("blobs").join(&sha[..2]).join(&sha);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let at = std::time::UNIX_EPOCH + Duration::from_millis((now - age) as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+        left.push(path);
+    }
+    assert_eq!(hub.sweep_blobs(now).await.unwrap(), 1);
+    assert!(!left[0].exists());
+    assert!(left[1].exists());
+    assert_eq!(hub.blob(&kept).await.unwrap(), noise(100, 1));
+}

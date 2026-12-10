@@ -102,6 +102,14 @@ pub fn waiting_to_move(c: &Connection, thread: ThreadId) -> rusqlite::Result<boo
     )
 }
 
+pub fn files_waiting(c: &Connection, thread: ThreadId) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM thread_files WHERE thread = ?1)",
+        [thread.to_string()],
+        |r| r.get(0),
+    )
+}
+
 pub fn old_paths(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<String>> {
     c.prepare("SELECT DISTINCT path FROM thread_files WHERE thread = ?1 ORDER BY path")?
         .query_map([thread.to_string()], |r| r.get(0))?

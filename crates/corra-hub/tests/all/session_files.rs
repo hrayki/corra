@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::schema::{fixture_of, migrate};
 
-fn noise(n: usize, seed: u32) -> Vec<u8> {
+pub fn noise(n: usize, seed: u32) -> Vec<u8> {
     let mut x = seed;
     (0..n)
         .map(|_| {
@@ -25,7 +25,7 @@ pub async fn save_file(hub: &HubRef, thread: ThreadId, path: &str, bytes: &[u8])
     let mut chunks = vec![];
     for piece in bytes.chunks(CHUNK as usize) {
         let sha = sha256_hex(piece);
-        hub.put_chunk(&sha, piece.to_vec()).await.unwrap();
+        hub.put_chunk(&sha, piece.to_vec().into()).await.unwrap();
         chunks.push(sha);
     }
     let file = SessionFile {
@@ -54,7 +54,7 @@ pub async fn read_file(hub: &HubRef, thread: ThreadId, path: &str) -> Option<Vec
     Some(out)
 }
 
-fn said_with(id: &str, data: &str) -> Event {
+pub fn said_with(id: &str, data: &str) -> Event {
     Event::ItemCompleted {
         turn: "t9".into(),
         item: serde_json::from_value(json!({
@@ -69,7 +69,7 @@ fn said_with(id: &str, data: &str) -> Event {
     }
 }
 
-fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], events: &[Event]) {
+pub fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], events: &[Event]) {
     let c = rusqlite::Connection::open(db).unwrap();
     for (path, parts) in files {
         for (i, part) in parts.iter().enumerate() {
@@ -109,7 +109,7 @@ fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], events:
     .unwrap();
 }
 
-async fn shown(hub: &HubRef, thread: ThreadId) -> Vec<Event> {
+pub async fn shown(hub: &HubRef, thread: ThreadId) -> Vec<Event> {
     let mut out = vec![];
     for e in hub.db().events_after(thread, 0, i64::MAX).await.unwrap() {
         let mut event = e.event;
@@ -221,7 +221,7 @@ fn second_part(e: &Event) -> Option<&InputPart> {
 }
 
 #[tokio::test]
-async fn an_old_thread_moves_its_files_and_images_and_reads_back_the_same() {
+async fn an_old_thread_moves_its_files_when_touched_and_its_images_after() {
     let old = old_thread();
     let db = old.dir.path().join("corra.db");
     let hub = migrate(old.dir.path()).await;
@@ -230,6 +230,15 @@ async fn an_old_thread_moves_its_files_and_images_and_reads_back_the_same() {
     assert_eq!(count(&db, waiting, &old.id), 1);
 
     files_read_back(&hub, &old).await;
+    for (sql, n) in [
+        ("SELECT COUNT(*) FROM thread_files WHERE thread = ?1", 0),
+        (waiting, 1),
+        ("SELECT COUNT(*) FROM event_blobs WHERE thread = ?1", 0),
+    ] {
+        assert_eq!(count(&db, sql, &old.id), n, "{sql}");
+    }
+
+    assert!(hub.move_old_data().await.unwrap());
     assert_eq!(
         shown(&hub, old.thread).await,
         before,
@@ -261,7 +270,7 @@ async fn an_old_thread_moves_its_files_and_images_and_reads_back_the_same() {
         ("SELECT COUNT(*) FROM thread_files WHERE thread = ?1", 0),
         (waiting, 0),
         ("SELECT COUNT(*) FROM event_blobs WHERE thread = ?1", 2),
-        ("SELECT COUNT(*) FROM moving WHERE thread <> ?1", 3),
+        ("SELECT COUNT(*) FROM moving WHERE thread <> ?1", 0),
     ] {
         assert_eq!(count(&db, sql, &old.id), n, "{sql}");
     }
@@ -283,7 +292,7 @@ async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
         before.push(shown(&hub, t.id).await);
     }
 
-    hub.move_old_data().await.unwrap();
+    assert!(hub.move_old_data().await.unwrap());
     for sql in [
         "SELECT COUNT(*) FROM thread_files WHERE ?1 = ?1",
         "SELECT COUNT(*) FROM moving WHERE ?1 = ?1",
@@ -294,7 +303,7 @@ async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
         assert_eq!(&shown(&hub, t.id).await, was, "{}", t.title);
     }
     files_read_back(&hub, &old).await;
-    hub.move_old_data().await.unwrap();
+    assert!(hub.move_old_data().await.unwrap());
 }
 
 #[tokio::test]

@@ -45,6 +45,10 @@ fn fixture() -> tempfile::TempDir {
 }
 
 pub async fn migrate(dir: &Path) -> HubRef {
+    migrate_with(dir, corra_hub::blobs::Store::new(dir, None)).await
+}
+
+pub async fn migrate_with(dir: &Path, store: corra_hub::blobs::Store) -> HubRef {
     let db = Db::open(&dir.join("corra.db"), corra_hub::db::Checkpoints::Sqlite).unwrap();
     let secrets = Secrets::open(db.clone(), dir).await.unwrap();
     Hub::new(
@@ -52,7 +56,7 @@ pub async fn migrate(dir: &Path) -> HubRef {
         Providers::new("http://127.0.0.1:1".into()),
         secrets,
         dir.to_path_buf(),
-        corra_hub::blobs::Store::new(dir, None),
+        store,
     )
 }
 

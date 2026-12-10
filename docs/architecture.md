@@ -218,10 +218,14 @@ and the event keeps a reference that the app loads from `/blob/<sha256>`, cached
 each agent's own transcript and state that let the thread resume on any machine, are a manifest in the database (path,
 size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub
 lacks, and a restore fetches only the chunks the machine lacks; with a bucket, both go straight to it through links the
-hub signs for 15 minutes. A blob nothing uses is deleted after seven days, so a bad write never removes the last good
-copy. Threads from before the blob store move into it in the background after the hub starts, or when first touched,
-each chunk checked in the store before its old rows go; the hub then runs VACUUM once more than half the database file
-is free.
+hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256
+it is sent with (it checks once by sending one that doesn't), and every upload carries that sha256, so an object always
+holds the bytes its name says. A blob nothing uses is deleted after seven days, so a bad write never removes the last
+good copy; a chunk uploaded through a link but never saved in a manifest is found by listing the store, a page at a
+time, and deleted after the same seven days. Threads from before the blob store move into it in the background after
+the hub starts, paced to 4 MiB/s, and the hub tries again every 10 minutes until every thread has moved. Resuming a
+thread that hasn't moved yet first moves that thread's session files at full speed. Each chunk is in the store before
+its old rows go, and once every thread has moved the hub runs VACUUM if more than half the database file is free.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds

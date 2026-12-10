@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
+use axum::body::Bytes;
 use corra_proto::files::SessionFile;
 use corra_proto::{Event, ThreadId, now_ms};
 use tokio::sync::OwnedMutexGuard;
@@ -12,6 +14,7 @@ use crate::session_files as files;
 
 const PACE: u64 = 4 << 20;
 const IN_FLIGHT: usize = 4;
+const HURRIED: usize = 32;
 const IMAGE_BATCH: usize = 4;
 
 pub(super) struct Pace {
@@ -21,7 +24,7 @@ pub(super) struct Pace {
 }
 
 impl Pace {
-    pub(super) fn free() -> Self {
+    fn free() -> Self {
         Pace {
             per_second: None,
             started: Instant::now(),
@@ -48,6 +51,37 @@ impl Pace {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Hurried(std::sync::Mutex<HashMap<ThreadId, usize>>);
+
+struct Hurry<'a> {
+    set: &'a Hurried,
+    thread: ThreadId,
+}
+
+impl Hurried {
+    fn hurry(&self, thread: ThreadId) -> Hurry<'_> {
+        *self.0.lock().unwrap().entry(thread).or_default() += 1;
+        Hurry { set: self, thread }
+    }
+
+    fn has(&self, thread: ThreadId) -> bool {
+        self.0.lock().unwrap().contains_key(&thread)
+    }
+}
+
+impl Drop for Hurry<'_> {
+    fn drop(&mut self) {
+        let mut hurried = self.set.0.lock().unwrap();
+        if let Some(n) = hurried.get_mut(&self.thread) {
+            *n -= 1;
+            if *n == 0 {
+                hurried.remove(&self.thread);
+            }
+        }
+    }
+}
+
 impl Hub {
     pub(super) async fn files_lock(&self, thread: ThreadId) -> OwnedMutexGuard<()> {
         let lock: Arc<tokio::sync::Mutex<()>> = self
@@ -60,12 +94,15 @@ impl Hub {
         lock.lock_owned().await
     }
 
-    pub async fn move_old_data(&self) -> Result<()> {
+    pub async fn move_old_data(&self) -> Result<bool> {
         let waiting = self.db.read(files::all_waiting).await?;
-        if self.move_all(&waiting).await && self.db.shrink().await? {
+        if !self.move_all(&waiting).await {
+            return Ok(false);
+        }
+        if self.db.shrink().await? {
             tracing::info!("shrank the database file");
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn move_all(&self, waiting: &[ThreadId]) -> bool {
@@ -94,18 +131,18 @@ impl Hub {
     }
 
     pub(crate) async fn files_ready(&self, thread: ThreadId) -> Result<()> {
+        let _hurry = self.hurried.hurry(thread);
         if !self
             .db
-            .read(move |c| files::waiting_to_move(c, thread))
+            .read(move |c| files::files_waiting(c, thread))
             .await?
         {
             return Ok(());
         }
-        self.move_old_thread(thread, &mut Pace::free()).await
+        self.move_old_files(thread, &mut Pace::free()).await
     }
 
     async fn move_old_thread(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
-        let _moving = self.files_lock(thread).await;
         if !self
             .db
             .read(move |c| files::waiting_to_move(c, thread))
@@ -113,11 +150,17 @@ impl Hub {
         {
             return Ok(());
         }
+        self.move_old_files(thread, pace).await?;
+        self.move_old_images(thread, pace).await?;
+        self.db.write(move |c| files::done_moving(c, thread)).await
+    }
+
+    async fn move_old_files(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
+        let _moving = self.files_lock(thread).await;
         for path in self.db.read(move |c| files::old_paths(c, thread)).await? {
             self.move_old_file(thread, path, pace).await?;
         }
-        self.move_old_images(thread, pace).await?;
-        self.db.write(move |c| files::done_moving(c, thread)).await
+        Ok(())
     }
 
     async fn move_old_file(&self, thread: ThreadId, path: String, pace: &mut Pace) -> Result<()> {
@@ -133,21 +176,23 @@ impl Hub {
         };
         let mut carry: Vec<u8> = Vec::new();
         for part in parts {
-            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(IN_FLIGHT * 2);
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(HURRIED * 2);
             let asked = path.clone();
             let reading = self.db.read(move |c| {
                 files::old_part_chunks(c, thread, &asked, part, carry, |piece| {
                     tx.blocking_send(piece).is_ok()
                 })
             });
-            let (read, stored) = tokio::join!(reading, self.store_from(rx, &mut file, pace));
+            let (read, stored) =
+                tokio::join!(reading, self.store_from(thread, rx, &mut file, pace));
             stored?;
             carry = read?;
         }
         if !carry.is_empty() {
-            let size = carry.len();
-            file.chunks.push(self.store_chunk(carry).await?);
-            file.size += size as u64;
+            let sha = sha256_hex(&carry);
+            file.size += carry.len() as u64;
+            self.put_blob_as(&sha, carry.into()).await?;
+            file.chunks.push(sha);
         }
         let now = now_ms();
         self.db
@@ -157,33 +202,36 @@ impl Hub {
 
     async fn store_from(
         &self,
+        thread: ThreadId,
         mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
         file: &mut SessionFile,
         pace: &mut Pace,
     ) -> Result<()> {
-        let mut batch = Vec::with_capacity(IN_FLIGHT);
-        while rx.recv_many(&mut batch, IN_FLIGHT).await > 0 {
-            let size: usize = batch.iter().map(Vec::len).sum();
-            let puts: Vec<_> = batch
+        let mut batch = Vec::with_capacity(HURRIED);
+        loop {
+            let hurried = self.hurried.has(thread);
+            let n = if hurried { HURRIED } else { IN_FLIGHT };
+            while let Some(room) = n.checked_sub(batch.len()).filter(|r| *r > 0) {
+                if rx.recv_many(&mut batch, room).await == 0 {
+                    break;
+                }
+            }
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let pieces: Vec<(String, Bytes)> = batch
                 .drain(..)
-                .map(|piece| self.store_chunk(piece))
+                .map(|piece| (sha256_hex(&piece), Bytes::from(piece)))
                 .collect();
+            let size: usize = pieces.iter().map(|(_, b)| b.len()).sum();
             file.chunks
-                .extend(futures_util::future::try_join_all(puts).await?);
+                .extend(pieces.iter().map(|(sha, _)| sha.clone()));
             file.size += size as u64;
-            pace.sent(size).await;
+            self.put_blobs(pieces, n).await?;
+            if !hurried {
+                pace.sent(size).await;
+            }
         }
-        Ok(())
-    }
-
-    async fn store_chunk(&self, piece: Vec<u8>) -> Result<String> {
-        let size = piece.len() as u64;
-        let sha = sha256_hex(&piece);
-        self.put_blob_as(&sha, piece).await?;
-        if !self.store.verify(&sha, size).await? {
-            bail!("chunk {sha} didn't read back whole");
-        }
-        Ok(sha)
     }
 
     async fn move_old_images(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {

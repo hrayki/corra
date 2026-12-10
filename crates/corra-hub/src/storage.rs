@@ -29,6 +29,17 @@ pub struct BlobUpload {
     pub headers: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrote {
+    Created,
+    Existed,
+}
+
+pub struct Listed {
+    pub sha256: String,
+    pub modified_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
     pub holder: String,
@@ -184,27 +195,48 @@ pub fn from_env() -> Result<Option<Arc<Storage>>> {
             bail!("with remote storage, set {k}: the hub's disk doesn't last");
         }
     }
-    let bucket = Bucket::new(
-        env.endpoint.parse()?,
-        UrlStyle::Path,
-        env.bucket.clone(),
-        env.region.clone(),
-    )
-    .map_err(|e| anyhow!("storage bucket: {e}"))?;
-    Ok(Some(Arc::new(Storage {
-        endpoint: env.endpoint,
-        bucket_name: env.bucket,
-        prefix: env.prefix,
-        region: env.region,
-        bucket,
-        creds: Credentials::new(env.access_key, env.secret_key),
-        http: reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()?,
-    })))
+    Storage::new(env).map(Some)
+}
+
+fn iso_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let num = |from: usize, len: usize| -> Option<i64> { s.get(from..from + len)?.parse().ok() };
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let (y, m, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000)
 }
 
 impl Storage {
+    pub fn new(env: corra_proto::launcher::Storage) -> Result<Arc<Storage>> {
+        let bucket = Bucket::new(
+            env.endpoint.parse()?,
+            UrlStyle::Path,
+            env.bucket.clone(),
+            env.region.clone(),
+        )
+        .map_err(|e| anyhow!("storage bucket: {e}"))?;
+        Ok(Arc::new(Storage {
+            endpoint: env.endpoint,
+            bucket_name: env.bucket,
+            prefix: env.prefix,
+            region: env.region,
+            bucket,
+            creds: Credentials::new(env.access_key, env.secret_key),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()?,
+        }))
+    }
+
     fn lease_key(&self) -> String {
         format!("{}/lease.json", self.prefix)
     }
@@ -240,18 +272,56 @@ impl Storage {
         http: &reqwest::Client,
         sha256: &str,
         checksum: String,
-        bytes: Vec<u8>,
-    ) -> Result<()> {
+        bytes: axum::body::Bytes,
+    ) -> Result<Wrote> {
         let up = self.blob_upload(sha256, checksum, Duration::from_secs(300));
         let mut req = http.put(&up.url).body(bytes);
         for (k, v) in &up.headers {
             req = req.header(k, v);
         }
         let r = req.send().await?;
-        if r.status().is_success() || r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
-            return Ok(());
+        if r.status().is_success() {
+            return Ok(Wrote::Created);
+        }
+        if r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Ok(Wrote::Existed);
         }
         bail!("the storage bucket answered {} for a blob", r.status())
+    }
+
+    pub(crate) async fn checks_sha256(
+        &self,
+        http: &reqwest::Client,
+        wrong: String,
+    ) -> Result<bool> {
+        let key = format!("{}/checksum-check", self.prefix);
+        let mut put = self.bucket.put_object(Some(&self.creds), &key);
+        put.headers_mut()
+            .insert("x-amz-checksum-sha256", wrong.clone());
+        let url = put.sign(Duration::from_secs(300));
+        let r = http
+            .put(url)
+            .header("x-amz-checksum-sha256", wrong)
+            .body(&b"corra"[..])
+            .send()
+            .await?;
+        if r.status() == reqwest::StatusCode::BAD_REQUEST {
+            return Ok(true);
+        }
+        if !r.status().is_success() && r.status() != reqwest::StatusCode::NOT_IMPLEMENTED {
+            bail!(
+                "the storage bucket answered {} checking it verifies checksums",
+                r.status()
+            );
+        }
+        let gone = self
+            .bucket
+            .delete_object(Some(&self.creds), &key)
+            .sign(Duration::from_secs(300));
+        if let Err(e) = http.delete(gone).send().await {
+            tracing::warn!("couldn't remove the checksum check from the bucket: {e}");
+        }
+        Ok(false)
     }
 
     pub(crate) async fn get_blob(
@@ -272,26 +342,68 @@ impl Storage {
         Ok(Some(r.bytes().await?.to_vec()))
     }
 
-    pub(crate) async fn blob_size(
+    pub(crate) async fn blob_head(
         &self,
         http: &reqwest::Client,
         sha256: &str,
-    ) -> Result<Option<u64>> {
-        let url = self
-            .bucket
-            .head_object(Some(&self.creds), &self.blob_key(sha256))
-            .sign(Duration::from_secs(300));
-        let r = http.head(url).send().await?;
+    ) -> Result<Option<(u64, Option<String>)>> {
+        let key = self.blob_key(sha256);
+        let mut head = self.bucket.head_object(Some(&self.creds), &key);
+        head.headers_mut().insert("x-amz-checksum-mode", "ENABLED");
+        let url = head.sign(Duration::from_secs(300));
+        let r = http
+            .head(url)
+            .header("x-amz-checksum-mode", "ENABLED")
+            .send()
+            .await?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !r.status().is_success() {
             bail!("the storage bucket answered {} for a blob", r.status());
         }
-        Ok(r.headers()
-            .get(reqwest::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok()))
+        let header = |name: &str| {
+            r.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let Some(size) = header("content-length").and_then(|v| v.parse().ok()) else {
+            bail!("the storage bucket gave a blob no size");
+        };
+        Ok(Some((size, header("x-amz-checksum-sha256"))))
+    }
+
+    pub(crate) async fn list_blobs(
+        &self,
+        http: &reqwest::Client,
+        after: Option<String>,
+    ) -> Result<(Vec<Listed>, Option<String>)> {
+        let prefix = format!("{}/blobs/", self.prefix);
+        let mut list = self.bucket.list_objects_v2(Some(&self.creds));
+        list.with_prefix(prefix.as_str());
+        list.with_max_keys(1000);
+        if let Some(token) = &after {
+            list.with_continuation_token(token.as_str());
+        }
+        let url = list.sign(Duration::from_secs(300));
+        let r = http.get(url).send().await?;
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} listing blobs", r.status());
+        }
+        let page = rusty_s3::actions::ListObjectsV2::parse_response(&r.text().await?)
+            .map_err(|e| anyhow!("the storage bucket's list of blobs didn't parse: {e}"))?;
+        let listed = page
+            .contents
+            .into_iter()
+            .filter_map(|c| {
+                Some(Listed {
+                    sha256: c.key.rsplit('/').next()?.to_string(),
+                    modified_ms: iso_ms(c.last_modified.as_deref()?)?,
+                })
+            })
+            .collect();
+        Ok((listed, page.next_continuation_token))
     }
 
     pub(crate) async fn delete_blob(&self, http: &reqwest::Client, sha256: &str) -> Result<()> {

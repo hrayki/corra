@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use axum::body::Bytes;
+
 use crate::storage::{BlobUpload, Storage};
+pub use crate::storage::{Listed, Wrote};
 
 pub const GRACE_MS: i64 = 7 * 24 * 3600 * 1000;
 const LINK_TTL: Duration = Duration::from_secs(900);
@@ -16,6 +19,7 @@ const LINK_TTL: Duration = Duration::from_secs(900);
 pub struct Store {
     place: Arc<Place>,
     http: reqwest::Client,
+    checked: Arc<tokio::sync::OnceCell<()>>,
 }
 
 enum Place {
@@ -35,7 +39,7 @@ pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn checksum_of(sha256: &str) -> Result<String> {
+pub(crate) fn checksum_of(sha256: &str) -> Result<String> {
     use base64::Engine;
     if !is_sha256(sha256) {
         bail!("{sha256} isn't a sha256");
@@ -59,16 +63,37 @@ impl Store {
                 .timeout(Duration::from_secs(120))
                 .build()
                 .expect("http client"),
+            checked: Arc::default(),
         }
     }
 
-    pub async fn write(&self, sha256: &str, bytes: Vec<u8>) -> Result<()> {
+    pub async fn ready(&self) -> Result<()> {
+        let Place::Bucket(st) = self.place.as_ref() else {
+            return Ok(());
+        };
+        self.checked
+            .get_or_try_init(|| async {
+                let wrong = checksum_of(&sha256_hex(b"not what is sent"))?;
+                if st.checks_sha256(&self.http, wrong).await? {
+                    return Ok(());
+                }
+                bail!(
+                    "the storage bucket accepts objects that don't match the sha256 they're sent with, so corra keeps no blobs in it"
+                )
+            })
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn write(&self, sha256: &str, bytes: Bytes) -> Result<Wrote> {
         match self.place.as_ref() {
             Place::Folder(root) => {
                 let path = object_path(root, sha256)?;
-                tokio::task::spawn_blocking(move || write_file(&path, &bytes)).await?
+                tokio::task::spawn_blocking(move || write_file(&path, &bytes)).await??;
+                Ok(Wrote::Created)
             }
             Place::Bucket(st) => {
+                self.ready().await?;
                 st.put_blob(&self.http, sha256, checksum_of(sha256)?, bytes)
                     .await
             }
@@ -115,7 +140,14 @@ impl Store {
                 Ok(bytes) => bytes.len() as u64 == size,
                 Err(_) => false,
             }),
-            Place::Bucket(st) => Ok(st.blob_size(&self.http, sha256).await? == Some(size)),
+            Place::Bucket(st) => {
+                self.ready().await?;
+                let want = checksum_of(sha256)?;
+                Ok(match st.blob_head(&self.http, sha256).await? {
+                    Some((n, sum)) => n == size && sum.is_none_or(|s| s == want),
+                    None => false,
+                })
+            }
         }
     }
 
@@ -123,10 +155,17 @@ impl Store {
         matches!(self.place.as_ref(), Place::Bucket(_))
     }
 
-    pub async fn uploaded_size(&self, sha256: &str) -> Result<Option<u64>> {
+    pub async fn list(&self, after: Option<String>) -> Result<(Vec<Listed>, Option<String>)> {
         match self.place.as_ref() {
-            Place::Folder(_) => Ok(None),
-            Place::Bucket(st) => st.blob_size(&self.http, sha256).await,
+            Place::Folder(root) => {
+                let root = root.clone();
+                tokio::task::spawn_blocking(move || list_folder(&root, after)).await?
+            }
+            Place::Bucket(st) => {
+                let (mut listed, next) = st.list_blobs(&self.http, after).await?;
+                listed.retain(|l| is_sha256(&l.sha256));
+                Ok((listed, next))
+            }
         }
     }
 
@@ -150,6 +189,43 @@ fn object_path(root: &Path, sha256: &str) -> Result<PathBuf> {
         bail!("{sha256} isn't a sha256");
     }
     Ok(root.join(&sha256[..2]).join(sha256))
+}
+
+fn list_folder(root: &Path, after: Option<String>) -> Result<(Vec<Listed>, Option<String>)> {
+    let mut dirs: Vec<String> = match std::fs::read_dir(root) {
+        Ok(rd) => rd
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.len() == 2 && is_sha256(&format!("{n:0<64}")))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    dirs.sort();
+    let Some(dir) = dirs
+        .into_iter()
+        .find(|d| after.as_ref().is_none_or(|a| d > a))
+    else {
+        return Ok((vec![], None));
+    };
+    let mut listed = vec![];
+    for e in std::fs::read_dir(root.join(&dir))?.flatten() {
+        let Ok(sha256) = e.file_name().into_string() else {
+            continue;
+        };
+        if !is_sha256(&sha256) {
+            continue;
+        }
+        let modified = e.metadata()?.modified()?;
+        let modified_ms = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        listed.push(Listed {
+            sha256,
+            modified_ms,
+        });
+    }
+    Ok((listed, Some(dir)))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -179,30 +255,61 @@ fn unreferenced(sha: &str) -> String {
     )
 }
 
-pub fn deleting(c: &Connection, sha256: &str) -> rusqlite::Result<Option<bool>> {
-    c.query_row(
-        "SELECT deleting <> 0 FROM blobs WHERE sha256 = ?1",
-        [sha256],
-        |r| r.get(0),
-    )
-    .optional()
+pub fn states(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<Option<bool>>> {
+    let mut q = c.prepare_cached("SELECT deleting <> 0 FROM blobs WHERE sha256 = ?1")?;
+    shas.iter()
+        .map(|sha| q.query_row([sha], |r| r.get(0)).optional())
+        .collect()
 }
 
-pub fn keep(c: &Connection, sha256: &str) -> rusqlite::Result<()> {
+pub fn keep(c: &Connection, sha256: &str) -> rusqlite::Result<bool> {
     c.execute(
-        "UPDATE blobs SET orphaned_at = NULL WHERE sha256 = ?1 AND orphaned_at IS NOT NULL",
+        "UPDATE blobs SET orphaned_at = NULL WHERE sha256 = ?1 AND deleting = 0",
         [sha256],
-    )?;
-    Ok(())
+    )
+    .map(|n| n == 1)
 }
 
-pub fn record(c: &Connection, sha256: &str, size: u64, now: i64) -> rusqlite::Result<()> {
+pub fn record(c: &Connection, sha256: &str, size: u64, now: i64) -> rusqlite::Result<bool> {
     c.execute(
         "INSERT INTO blobs (sha256, size, created_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (sha256) DO UPDATE SET orphaned_at = NULL",
         params![sha256, size as i64, now],
     )?;
+    c.query_row(
+        "SELECT deleting = 0 FROM blobs WHERE sha256 = ?1",
+        [sha256],
+        |r| r.get(0),
+    )
+}
+
+pub fn drop_unused(c: &Connection, sha256: &str) -> rusqlite::Result<()> {
+    let unused = unreferenced("?1");
+    c.execute(
+        &format!("DELETE FROM blobs WHERE sha256 = ?1 AND deleting = 0 AND {unused}"),
+        [sha256],
+    )?;
     Ok(())
+}
+
+pub fn rowless(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<String>> {
+    let mut q = c.prepare_cached("SELECT EXISTS (SELECT 1 FROM blobs WHERE sha256 = ?1)")?;
+    let mut out = vec![];
+    for sha in shas {
+        if !q.query_row([sha], |r| r.get::<_, bool>(0))? {
+            out.push(sha.clone());
+        }
+    }
+    Ok(out)
+}
+
+pub fn claim_rowless(c: &Connection, sha256: &str, now: i64) -> rusqlite::Result<bool> {
+    c.execute(
+        "INSERT INTO blobs (sha256, size, created_at, orphaned_at, deleting) VALUES (?1, 0, ?2, ?2, 1)
+         ON CONFLICT (sha256) DO NOTHING",
+        params![sha256, now],
+    )
+    .map(|n| n == 1)
 }
 
 pub fn sizes(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<Option<u64>>> {

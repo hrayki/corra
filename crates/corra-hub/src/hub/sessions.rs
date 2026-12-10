@@ -27,6 +27,9 @@ impl Hub {
             .filter_map(|(sha, size)| size.is_none().then_some(sha))
             .collect();
         let mut uploads = BTreeMap::new();
+        if !missing.is_empty() {
+            self.store.ready().await?;
+        }
         for sha in &missing {
             if let Some(up) = self.blob_upload_link(sha)? {
                 uploads.insert(
@@ -41,7 +44,7 @@ impl Hub {
         Ok(Missing { missing, uploads })
     }
 
-    pub async fn put_chunk(&self, sha256: &str, bytes: Vec<u8>) -> Result<()> {
+    pub async fn put_chunk(&self, sha256: &str, bytes: axum::body::Bytes) -> Result<()> {
         if bytes.len() as u64 > CHUNK {
             bail!("a chunk is at most {CHUNK} bytes");
         }
