@@ -98,8 +98,6 @@ async fn a_change_to_a_projects_setup_reaches_its_awake_machine_and_nothing_else
     assert_eq!(setup.tools, ["go@latest", "node@26"]);
     assert_eq!(setup.packages, ["ffmpeg", "poppler-utils"]);
     assert_eq!(setup.script, "make deps\n");
-    assert_eq!(setup.rules, "Run make check before pushing.");
-    assert!(setup.managed);
     let mut apps = hub.subscribe();
     hub.resolve_pending(
         machine,

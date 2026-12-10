@@ -745,6 +745,9 @@ pub struct SwarmWorker {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct StartSpec {
     pub thread: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
     pub agent: AgentKind,
     pub cwd: String,
     pub extra_dirs: Vec<String>,
@@ -769,6 +772,8 @@ pub struct StartSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub shared: Option<SharedSession>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

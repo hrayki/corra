@@ -35,6 +35,29 @@ fn codex_session() -> Value {
 }
 
 #[tokio::test]
+async fn the_shared_rules_then_the_projects_follow_corras_context_in_the_system_prompt() {
+    let (mut cx, _rx, _cmd) = launch(&Codex, vec![], |spec| {
+        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+        spec.context = Some("Corra runtime for this thread:\n- Project: web.\n".into());
+        spec.shared = Some(corra_proto::SharedSession {
+            rules: "Answer plainly.\n".into(),
+            ..Default::default()
+        });
+        spec.rules = "Run make check before pushing.\n".into();
+    });
+    let init = cx.expect("initialize").await;
+    cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())
+        .await;
+    let auth = cx.expect("authenticate").await;
+    cx.answer(&auth, json!({})).await;
+    let new = cx.expect("session/new").await;
+    assert_eq!(
+        new["params"]["systemPrompt"]["content"][0]["text"],
+        "You are working in a corra thread on this machine. The project folder is /tmp.\n\nCorra runtime for this thread:\n- Project: web.\n\nAnswer plainly.\n\nRun make check before pushing."
+    );
+}
+
+#[tokio::test]
 async fn codex_signs_in_with_its_key_appends_context_and_maps_mcp_calls_and_child_sessions() {
     let (mut cx, mut rx, _cmd) = launch(&Codex, vec![], |spec| {
         spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];

@@ -97,7 +97,7 @@ computer" is on for it; the shared rules and the settings an agent takes per ses
 
 ## A project's setup
 
-A project names its repos, its rules (an `AGENTS.md` text), the tools corra installs with mise (by mise name, like
+A project names its repos, its rules (what its agents read first), the tools corra installs with mise (by mise name, like
 `node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The hub
 keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when the
 project changes while the machine is awake, and on Re-run setup. A message that woke the machine waits until it's done.
@@ -109,9 +109,6 @@ installs the packages apt doesn't have yet, trusts and installs each repo's own 
 bash in the project folder. The script gets the project's env vars, `CORRA_PROJECT`, `CORRA_PROJECT_DIR` and mise's
 shims first on `PATH`. Tools install again when they change, and the script runs again when it changes or on Re-run
 setup, so it has to be safe to run twice. The project page shows the last setup's log, and threads show when it failed.
-
-The project folder gets an `AGENTS.md` of corra's: the list of its repos if there's more than one, then the project's
-rules. On a paired computer the runner leaves an `AGENTS.md` it didn't write alone.
 
 ## Shared agent settings
 
@@ -167,10 +164,12 @@ merging without asking, and the tools that manage corra. Only the app can turn i
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder, any
 extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
-manager project, whether pushing to the default branch and merging wait for a yes, and the names of the env vars corra
-sets, never their values. Claude Code gets them with `--append-system-prompt`, Antigravity through
-`_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt`, and OpenCode through an `instructions` file
-passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has no system prompt.
+manager project, whether pushing to the default branch and merging wait for a yes, the names of the env vars corra
+sets, never their values, and the project's repos when it has more than one. The shared rules from Settings → Agents
+come next, then the project's rules; corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code
+gets them with `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
+`systemPrompt`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has
+no system prompt. A change to any of them restarts an idle thread's agent on the same session at its next message.
 
 The hub reaches GitHub with either a token saved in Settings or a GitHub sign-in through an OAuth App's device flow. A
 sign-in's access token lasts eight hours; the hub refreshes it with its refresh token shortly before then or when

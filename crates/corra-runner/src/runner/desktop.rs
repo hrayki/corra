@@ -492,6 +492,8 @@ impl Runner {
             resume_at: None,
             context: None,
             shared: None,
+            rules: String::new(),
+            project: None,
         };
         self.start(spec, Some(input), tx);
         client.answer(Ok(thread));

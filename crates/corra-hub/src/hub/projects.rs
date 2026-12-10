@@ -550,10 +550,8 @@ impl Hub {
         let hub = self;
         MachineSetup {
             project: p.name.clone(),
-            managed: true,
             cwd: Hub::project_cwd(p),
             repos: p.repos.clone(),
-            rules: p.rules.clone(),
             tools: p.tools.clone(),
             packages: p.packages.clone(),
             script: p.script.clone(),
@@ -563,10 +561,7 @@ impl Hub {
     }
 
     pub fn setup_on(&self, p: &Project, machine: MachineId) -> Result<MachineSetup> {
-        let setup = MachineSetup {
-            managed: self.makes_machine(machine),
-            ..self.machine_setup(p)
-        };
+        let setup = self.machine_setup(p);
         if !self.machine_prefs(machine).apply_setup {
             return Ok(MachineSetup {
                 tools: vec![],

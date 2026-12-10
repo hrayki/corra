@@ -820,6 +820,7 @@ impl Hub {
         let notes = self.launch_notes(thread)?;
         let spec = StartSpec {
             thread,
+            project: Some(t.project),
             agent: t.agent,
             cwd: t.cwd.clone(),
             extra_dirs: vec![],
@@ -834,6 +835,7 @@ impl Hub {
             resume_at: notes.resume_at,
             context: Some(context),
             shared: Some(self.shared_session()),
+            rules: p.rules.clone(),
         };
         self.send_runner(
             machine,

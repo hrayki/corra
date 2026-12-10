@@ -9,10 +9,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineSetup {
     pub project: String,
-    pub managed: bool,
     pub cwd: String,
     pub repos: Vec<crate::Repo>,
-    pub rules: String,
     pub tools: Vec<String>,
     pub packages: Vec<String>,
     pub script: String,
@@ -24,17 +22,6 @@ pub struct MachineSetup {
 pub struct Skill {
     pub name: String,
     pub files: Vec<crate::app::SkillFile>,
-}
-
-impl MachineSetup {
-    pub fn is_empty(&self) -> bool {
-        self.repos.is_empty()
-            && self.rules.trim().is_empty()
-            && self.tools.is_empty()
-            && self.packages.is_empty()
-            && self.script.trim().is_empty()
-            && self.skills.as_ref().is_none_or(Vec::is_empty)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

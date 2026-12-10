@@ -3,7 +3,7 @@ import X from 'lucide-solid/icons/x'
 import { Btn } from './controls'
 
 export const SETUP_HINTS = {
-  rules: 'What every agent in this project reads first, as its AGENTS.md.',
+  rules: 'What every agent in this project reads first, in its system prompt.',
   tools: "Installed with mise, like node@22, go@latest or npm:prettier. A repo's own mise.toml is installed too.",
   packages: 'Installed with apt, like ffmpeg or sqlite3.',
   script: 'Runs with bash in the project folder after the tools and packages, and again whenever it changes.',

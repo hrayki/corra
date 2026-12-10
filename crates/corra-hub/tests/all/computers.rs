@@ -307,3 +307,40 @@ async fn a_computers_switch_gates_what_corra_installs_there_but_not_its_threads_
         "with the switch on, the shared skills land too"
     );
 }
+
+#[tokio::test]
+async fn a_projects_rules_reach_its_threads_in_their_system_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, base_url) = serve(dir.path()).await;
+    let machine = pair(&hub, &base_url, "workstation").await;
+    let project = own_project(&hub, machine).id;
+    hub.change_project(
+        project,
+        ProjectChange {
+            rules: Some("Run make check before pushing.".into()),
+            repos: Some(vec![
+                Repo {
+                    name: "web".into(),
+                    github: Some("o/web".into()),
+                },
+                Repo {
+                    name: "api".into(),
+                    github: Some("o/api".into()),
+                },
+            ]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut rx = connect_runner(&hub, machine);
+    start(&hub, project, None).await;
+    let (setup, spec) = setup_then_prompt(&hub, machine, &mut rx).await;
+    assert_eq!(spec.rules, "Run make check before pushing.");
+    assert_eq!(spec.project, Some(project));
+    let context = spec.context.unwrap();
+    assert!(
+        context.contains("`web/` (o/web), `api/` (o/api)"),
+        "{context}"
+    );
+    assert_eq!(setup.repos.len(), 2);
+}

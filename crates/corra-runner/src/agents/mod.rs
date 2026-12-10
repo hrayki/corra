@@ -199,15 +199,12 @@ pub fn runtime_context(ctx: &SessionCtx) -> String {
         out.push_str("\n\n");
         out.push_str(given.trim_end());
     }
-    if let Some(rules) = ctx
-        .spec
-        .shared
-        .as_ref()
-        .map(|s| s.rules.trim())
-        .filter(|r| !r.is_empty())
-    {
-        out.push_str("\n\n");
-        out.push_str(rules);
+    let shared = ctx.spec.shared.as_ref().map_or("", |s| s.rules.trim());
+    for rules in [shared, ctx.spec.rules.trim()] {
+        if !rules.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(rules);
+        }
     }
     out
 }

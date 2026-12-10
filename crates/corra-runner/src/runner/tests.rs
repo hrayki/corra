@@ -75,6 +75,8 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         resume_at: None,
         context: None,
         shared: None,
+        rules: String::new(),
+        project: None,
     };
     Session {
         cmds,

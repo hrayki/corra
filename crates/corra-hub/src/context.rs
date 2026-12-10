@@ -26,14 +26,29 @@ pub fn render(p: &Project, env_names: &[&str]) -> String {
     } else {
         names.join(", ")
     };
-    format!(
+    let mut out = format!(
         "Corra runtime for this thread:\n\
          - Project: {name}. {role}\n\
          - Pushing to the default branch or a tag, and merging pull requests (allow_main is {allow}): {main}.\n\
          - Env vars corra sets for you, by name only; read their values from the environment: {env}.\n",
         name = p.name,
         allow = if p.allow_main { "on" } else { "off" },
-    )
+    );
+    if p.repos.len() > 1 {
+        let repos: Vec<String> = p
+            .repos
+            .iter()
+            .map(|r| match &r.github {
+                Some(g) => format!("`{}/` ({g})", r.name),
+                None => format!("`{}/`", r.name),
+            })
+            .collect();
+        out.push_str(&format!(
+            "- The project folder holds its repos: {}.\n",
+            repos.join(", ")
+        ));
+    }
+    out
 }
 
 impl Hub {

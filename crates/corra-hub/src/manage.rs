@@ -80,7 +80,7 @@ pub fn defs(hub: &HubRef) -> Vec<ToolDef> {
         let more = json!({
             "size": size,
             "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. Replaces the list." },
-            "rules": { "type": "string", "description": "The project's AGENTS.md: rules every agent in it reads. Replaces the text." },
+            "rules": { "type": "string", "description": "Rules every agent in the project reads first, in its system prompt. Replaces the text." },
             "tools": { "type": "array", "items": { "type": "string" }, "description": "Tools corra installs with mise, by mise name, like node@22, go@latest or npm:prettier. Replaces the list. A repo's own mise.toml is installed without being listed." },
             "packages": { "type": "array", "items": { "type": "string" }, "description": "System packages corra installs with apt, like ffmpeg. Replaces the list." },
             "script": { "type": "string", "description": "A bash script for what tools and packages can't do, run in the project folder after them, again whenever it changes. Empty for none." },

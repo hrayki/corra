@@ -18,6 +18,8 @@ fn spec_changed(cur: &StartSpec, next: &StartSpec) -> bool {
         || next.resume_at.is_some()
         || next.moved_from.is_some()
         || cur.context != next.context
+        || cur.shared != next.shared
+        || cur.rules != next.rules
         || spec_mark(&cur.tools, &cur.agent_env) != spec_mark(&next.tools, &next.agent_env)
 }
 
@@ -115,6 +117,8 @@ impl Runner {
             resume_at: None,
             context: None,
             shared: None,
+            rules: String::new(),
+            project: None,
         })
     }
 

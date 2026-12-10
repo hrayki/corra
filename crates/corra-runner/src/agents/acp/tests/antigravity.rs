@@ -289,6 +289,8 @@ async fn a_watched_subagent_streams_its_steps_under_its_call_and_reports_back() 
             fork_of: None,
             context: None,
             shared: None,
+            rules: String::new(),
+            project: None,
         },
         cwd: "/tmp".into(),
         extra_dirs: vec![],

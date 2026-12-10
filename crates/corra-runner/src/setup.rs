@@ -20,8 +20,6 @@ struct Applied {
     tools: Option<String>,
     #[serde(default)]
     script: Option<String>,
-    #[serde(default)]
-    note: Option<String>,
 }
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -70,7 +68,6 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
         ok = false;
         line(&mut log, &format!("{e:#}"));
     }
-    write_note(&root, setup, &mut applied, &mut log);
     let mut skills_log = vec![];
     let skills = crate::skills::apply(
         setup.skills.as_deref(),
@@ -334,82 +331,6 @@ async fn script(
     Ok(())
 }
 
-fn note_for(setup: &MachineSetup) -> String {
-    let mut note = String::new();
-    if setup.repos.len() > 1 {
-        let list: Vec<String> = setup
-            .repos
-            .iter()
-            .map(|r| match &r.github {
-                Some(g) => format!("`{}/` ({g})", r.name),
-                None => format!("`{}/`", r.name),
-            })
-            .collect();
-        note = format!(
-            "This project holds {}. Each has its own AGENTS.md.\n",
-            list.join(", ")
-        );
-    }
-    let rules = setup.rules.trim();
-    if !rules.is_empty() {
-        if !note.is_empty() {
-            note.push('\n');
-        }
-        note.push_str(rules);
-        note.push('\n');
-    }
-    note
-}
-
-const CLAUDE_NOTE: &str = "@AGENTS.md\n";
-
-fn write_note(root: &Path, setup: &MachineSetup, applied: &mut Applied, log: &mut String) {
-    if root.join(".git").exists() {
-        return;
-    }
-    let note = note_for(setup);
-    let (agents, claude) = (root.join("AGENTS.md"), root.join("CLAUDE.md"));
-    let now = std::fs::read_to_string(&agents).ok();
-    let ours = setup.managed || now.is_none() || now == applied.note || now.as_ref() == Some(&note);
-    if !ours {
-        if !note.is_empty() {
-            line(
-                log,
-                &format!(
-                    "Left {} as it is, since corra didn't write it; the project's rules aren't in it.",
-                    agents.display()
-                ),
-            );
-        }
-        return;
-    }
-    let claude_ours = setup.managed
-        || std::fs::read_to_string(&claude)
-            .ok()
-            .is_none_or(|c| c == CLAUDE_NOTE);
-    let written = if note.is_empty() {
-        let gone = now.is_none() || std::fs::remove_file(&agents).is_ok();
-        if claude_ours
-            && claude.exists()
-            && let Err(e) = std::fs::remove_file(&claude)
-        {
-            line(log, &format!("Couldn't remove {}: {e}", claude.display()));
-        }
-        gone
-    } else {
-        let saved = std::fs::write(&agents, &note).is_ok();
-        if claude_ours && let Err(e) = std::fs::write(&claude, CLAUDE_NOTE) {
-            line(log, &format!("Couldn't write {}: {e}", claude.display()));
-        }
-        saved
-    };
-    if written {
-        applied.note = (!note.is_empty()).then_some(note);
-    } else {
-        line(log, &format!("Couldn't write {}", agents.display()));
-    }
-}
-
 async fn run(
     program: &Path,
     args: &[&str],
@@ -533,49 +454,5 @@ mod tests {
             mise_toml(&tools),
             "[tools]\n\"go\" = \"latest\"\n\"node\" = \"latest\"\n\"java\" = \"temurin-11\"\n\"github:rust-cross/cargo-zigbuild\" = \"latest\"\n\"npm:@scope/pkg\" = \"latest\"\n\"npm:@other/pkg\" = \"1.2\"\n"
         );
-    }
-
-    fn computer(rules: &str) -> MachineSetup {
-        MachineSetup {
-            project: "laptop".into(),
-            managed: false,
-            cwd: "~".into(),
-            repos: vec![],
-            rules: rules.into(),
-            tools: vec![],
-            packages: vec![],
-            script: String::new(),
-            env: vec![],
-            skills: None,
-        }
-    }
-
-    #[test]
-    fn a_computers_own_agents_md_is_left_alone_and_corras_note_follows_the_rules() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let agents = root.join("AGENTS.md");
-        let mut applied = Applied::default();
-        let mut log = String::new();
-
-        write_note(root, &computer("Be brief."), &mut applied, &mut log);
-        assert_eq!(std::fs::read_to_string(&agents).unwrap(), "Be brief.\n");
-        write_note(root, &computer("Be briefer."), &mut applied, &mut log);
-        assert_eq!(std::fs::read_to_string(&agents).unwrap(), "Be briefer.\n");
-        write_note(root, &computer(""), &mut applied, &mut log);
-        assert!(!agents.exists() && !root.join("CLAUDE.md").exists());
-
-        std::fs::write(&agents, "my own rules\n").unwrap();
-        write_note(root, &computer("Be brief."), &mut applied, &mut log);
-        write_note(root, &computer(""), &mut applied, &mut log);
-        assert_eq!(std::fs::read_to_string(&agents).unwrap(), "my own rules\n");
-        assert!(log.contains("didn't write it"), "{log}");
-
-        let cloud = MachineSetup {
-            managed: true,
-            ..computer("Be brief.")
-        };
-        write_note(root, &cloud, &mut applied, &mut log);
-        assert_eq!(std::fs::read_to_string(&agents).unwrap(), "Be brief.\n");
     }
 }

@@ -182,6 +182,8 @@ fn launch(
             fork_of: None,
             context: None,
             shared: None,
+            rules: String::new(),
+            project: None,
         },
         cwd: "/tmp".into(),
         extra_dirs: vec![],
