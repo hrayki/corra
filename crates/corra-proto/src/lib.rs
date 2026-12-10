@@ -1,5 +1,6 @@
 pub mod app;
 pub mod event;
+pub mod files;
 pub mod launcher;
 pub mod reply;
 pub mod runner;

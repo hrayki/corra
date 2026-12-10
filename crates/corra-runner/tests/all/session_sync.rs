@@ -1,0 +1,229 @@
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
+use corra_proto::*;
+use corra_runner::sync::{Syncer, walk};
+
+struct Rig {
+    url: String,
+    data: tempfile::TempDir,
+    hub: HubRef,
+    thread: ThreadId,
+    first: String,
+    second: String,
+}
+
+async fn machine(hub: &HubRef, name: &str, project: ProjectId) -> (MachineId, String) {
+    let token = new_token("cm");
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: name.into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: Some(project),
+            size: EXISTING_PROVIDER.into(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    (m.id, token)
+}
+
+async fn rig() -> Rig {
+    let data = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: data.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some(EXISTING_PROVIDER.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (first_id, first) = machine(&hub, "first", p.id).await;
+    let (_, second) = machine(&hub, "second", p.id).await;
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(first_id),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        worker: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    Rig {
+        url: format!("http://{addr}"),
+        data,
+        hub,
+        thread: t.id,
+        first,
+        second,
+    }
+}
+
+fn noise(n: usize, seed: u32) -> Vec<u8> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    walk(dir, &mut out);
+    out
+}
+
+fn blobs_stored(data: &Path) -> usize {
+    files_in(&data.join("blobs"))
+        .iter()
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+        .count()
+}
+
+fn same_files(a: &Path, b: &Path) {
+    let mut names: Vec<_> = files_in(a)
+        .iter()
+        .map(|p| p.strip_prefix(a).unwrap().to_path_buf())
+        .filter(|p| !p.to_string_lossy().ends_with("-shm"))
+        .collect();
+    names.sort();
+    for n in &names {
+        assert_eq!(
+            std::fs::read(a.join(n)).unwrap(),
+            std::fs::read(b.join(n)).unwrap(),
+            "{} differs",
+            n.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunks() {
+    let r = rig().await;
+    let here = tempfile::tempdir().unwrap();
+    let base = here.path();
+    std::fs::create_dir_all(base.join("brain/a")).unwrap();
+    std::fs::write(base.join("s.jsonl"), noise(200_000, 1)).unwrap();
+    std::fs::write(base.join("conv.db"), noise(300_000, 2)).unwrap();
+    std::fs::write(base.join("conv.db-wal"), noise(10_000, 3)).unwrap();
+    std::fs::write(base.join("brain/a/notes.md"), b"plan").unwrap();
+    std::fs::write(base.join("empty.txt"), b"").unwrap();
+
+    let first = Syncer::new(&r.url, &r.first);
+    first.upload(r.thread, base, files_in(base)).await.unwrap();
+    let stored = blobs_stored(r.data.path());
+    assert_eq!(stored, 4 + 5 + 1 + 1, "every chunk of every file, once");
+
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(base.join("s.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(&mut log, b"{\"more\":1}\n").unwrap();
+    let mut db = std::fs::read(base.join("conv.db")).unwrap();
+    db[150_000] ^= 0xff;
+    std::fs::write(base.join("conv.db"), &db).unwrap();
+    std::fs::remove_file(base.join("conv.db-wal")).unwrap();
+    first.upload(r.thread, base, files_in(base)).await.unwrap();
+    assert_eq!(
+        blobs_stored(r.data.path()),
+        stored + 2,
+        "only the jsonl's last chunk and the db's changed chunk"
+    );
+
+    let there = tempfile::tempdir().unwrap();
+    std::fs::write(there.path().join("conv.db-wal"), b"stale").unwrap();
+    let second = Syncer::new(&r.url, &r.second);
+    second.restore(r.thread, there.path(), true).await.unwrap();
+    same_files(base, there.path());
+    assert!(!there.path().join("conv.db-wal").exists());
+
+    let files = r.hub.session_files(r.thread).await.unwrap();
+    let wal = files.iter().find(|f| f.path == "conv.db-wal").unwrap();
+    assert_eq!((wal.size, wal.chunks.len()), (0, 0));
+}
+
+#[tokio::test]
+async fn a_restore_completes_a_partial_copy() {
+    let r = rig().await;
+    let here = tempfile::tempdir().unwrap();
+    std::fs::write(here.path().join("s.jsonl"), noise(400_000, 4)).unwrap();
+    let first = Syncer::new(&r.url, &r.first);
+    first
+        .upload(r.thread, here.path(), files_in(here.path()))
+        .await
+        .unwrap();
+
+    let there = tempfile::tempdir().unwrap();
+    std::fs::write(there.path().join("s.jsonl"), &noise(400_000, 4)[..70_000]).unwrap();
+    let second = Syncer::new(&r.url, &r.second);
+    assert_eq!(
+        second.restore(r.thread, there.path(), false).await.unwrap(),
+        1
+    );
+    same_files(here.path(), there.path());
+}
+
+#[tokio::test]
+async fn a_bundle_saved_whole_comes_back_whole() {
+    let r = rig().await;
+    let first = Syncer::new(&r.url, &r.first);
+    let bundle = noise(150_000, 5);
+    first
+        .put_file(r.thread, "work/app.bundle", bundle.clone())
+        .await
+        .unwrap();
+    let second = Syncer::new(&r.url, &r.second);
+    assert_eq!(
+        second.list_prefix(r.thread, "work/").await.unwrap(),
+        ["work/app.bundle"]
+    );
+    assert_eq!(
+        second
+            .get_file(r.thread, "work/app.bundle")
+            .await
+            .unwrap()
+            .unwrap(),
+        bundle
+    );
+}

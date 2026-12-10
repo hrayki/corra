@@ -83,8 +83,7 @@ async fn writes_wait_while_the_backup_process_holds_the_write_lock() {
 
     let held = hold_write_lock(dir.path(), 300);
     assert_eq!(
-        hub.db()
-            .file_append(t.id, "log", 0, b"ab".to_vec())
+        hub.append_session_file(t.id, "log", 0, b"ab")
             .await
             .unwrap(),
         Ok(2)
@@ -92,15 +91,12 @@ async fn writes_wait_while_the_backup_process_holds_the_write_lock() {
     held.join().unwrap();
 
     let held = hold_write_lock(dir.path(), 300);
-    hub.db()
-        .file_replace(t.id, "log", b"c".to_vec())
-        .await
-        .unwrap();
+    hub.write_session_file(t.id, "log", b"c").await.unwrap();
     held.join().unwrap();
 
     assert_eq!(hub.db().thread(t.id).await.unwrap().unwrap().last_seq, 1);
     assert_eq!(
-        hub.db().file_read(t.id, "log").await.unwrap().as_deref(),
+        hub.read_session_file(t.id, "log").await.unwrap().as_deref(),
         Some(&b"c"[..])
     );
 }

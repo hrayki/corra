@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use corra_proto::ThreadId;
+use corra_proto::files::{Missing, Needed, SessionFile};
 use corra_proto::runner::RunnerRequest;
 use serde::Deserialize;
 use serde_json::json;
@@ -58,16 +59,104 @@ pub async fn list(
     if !may_read(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(files) = s.hub.db().file_sizes(thread).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    Json(json!(
-        files
-            .into_iter()
-            .map(|(p, n)| json!({ "path": p, "size": n }))
-            .collect::<Vec<_>>()
-    ))
-    .into_response()
+    match s.hub.session_files(thread).await {
+        Ok(files) => Json(files).into_response(),
+        Err(e) => failed("list a thread's files", &e),
+    }
+}
+
+pub async fn save(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(thread): UrlPath<ThreadId>,
+    Json(files): Json<Vec<SessionFile>>,
+) -> Response {
+    if !allowed(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if files.iter().any(|f| safe_rel(&f.path).is_none()) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match s.hub.save_session_files(thread, files).await {
+        Ok(Ok(())) => Json(json!({})).into_response(),
+        Ok(Err(missing)) => (
+            StatusCode::CONFLICT,
+            Json(Missing {
+                missing,
+                uploads: Default::default(),
+            }),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(%thread, "refused a thread's files: {e:#}");
+            (StatusCode::BAD_REQUEST, e.to_string()).into_response()
+        }
+    }
+}
+
+pub async fn missing(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(thread): UrlPath<ThreadId>,
+    Json(needed): Json<Needed>,
+) -> Response {
+    if !allowed(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.missing_chunks(needed.chunks).await {
+        Ok(m) => Json(m).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub async fn links(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(thread): UrlPath<ThreadId>,
+    Json(needed): Json<Needed>,
+) -> Response {
+    if !may_read(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.chunk_links(thread, needed.chunks).await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => failed("link a thread's chunks", &e),
+    }
+}
+
+pub async fn put_chunk(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
+    body: Bytes,
+) -> Response {
+    if !allowed(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.put_chunk(&sha256, body.to_vec()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub async fn get_chunk(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
+) -> Response {
+    if !may_read(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.session_chunk(thread, &sha256).await {
+        Ok(Some(b)) => b.into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => failed("read a chunk", &e),
+    }
+}
+
+fn failed(what: &str, e: &anyhow::Error) -> Response {
+    tracing::warn!("couldn't {what}: {e:#}");
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
 pub async fn skill_file(
@@ -117,20 +206,19 @@ pub async fn put(
     };
     let rel = rel.to_string_lossy().to_string();
     if q.replace {
-        return match s.hub.db().file_replace(thread, &rel, body.to_vec()).await {
-            Ok(()) => Json(json!({ "size": body.len() })).into_response(),
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        return match s.hub.write_session_file(thread, &rel, &body).await {
+            Ok(size) => Json(json!({ "size": size })).into_response(),
+            Err(e) => failed("save a thread's file", &e),
         };
     }
     match s
         .hub
-        .db()
-        .file_append(thread, &rel, q.offset, body.to_vec())
+        .append_session_file(thread, &rel, q.offset, &body)
         .await
     {
         Ok(Ok(size)) => Json(json!({ "size": size })).into_response(),
         Ok(Err(size)) => (StatusCode::CONFLICT, Json(json!({ "size": size }))).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(e) => failed("add to a thread's file", &e),
     }
 }
 
@@ -146,10 +234,14 @@ pub async fn get(
     let Some(rel) = safe_rel(&q.path) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match s.hub.db().file_read(thread, &rel.to_string_lossy()).await {
+    match s
+        .hub
+        .read_session_file(thread, &rel.to_string_lossy())
+        .await
+    {
         Ok(Some(b)) => b.into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(e) => failed("read a thread's file", &e),
     }
 }
 

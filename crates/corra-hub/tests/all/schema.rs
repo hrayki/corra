@@ -10,22 +10,41 @@ use corra_hub::swarm::wake::Wake;
 use corra_proto::*;
 use serde_json::json;
 
-fn old() -> PathBuf {
+pub fn old() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old")
 }
 
-fn fixture_of(db: &str) -> tempfile::TempDir {
+pub fn fixture_of(db: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(old().join(db), dir.path().join("corra.db")).unwrap();
     std::fs::copy(old().join("master.key"), dir.path().join("master.key")).unwrap();
+    copy_tree(
+        &old().join(db.replace(".db", ".blobs")),
+        &dir.path().join("blobs"),
+    );
     dir
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    std::fs::create_dir_all(to).unwrap();
+    for e in entries {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
 }
 
 fn fixture() -> tempfile::TempDir {
     fixture_of("corra-v18.db")
 }
 
-async fn migrate(dir: &Path) -> HubRef {
+pub async fn migrate(dir: &Path) -> HubRef {
     let db = Db::open(&dir.join("corra.db"), corra_hub::db::Checkpoints::Sqlite).unwrap();
     let secrets = Secrets::open(db.clone(), dir).await.unwrap();
     Hub::new(
@@ -153,12 +172,17 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         assert_eq!(threads.len() as i64, after["threads"], "{name}");
         let mut events = 0;
         for t in &threads {
-            events += hub
-                .db()
-                .events_after(t.id, 0, i64::MAX)
-                .await
-                .unwrap()
-                .len();
+            for e in hub.db().events_after(t.id, 0, i64::MAX).await.unwrap() {
+                let mut event = e.event;
+                for p in event.parts_mut() {
+                    hub.resolve_images(std::slice::from_mut(p)).await.unwrap();
+                }
+                events += 1;
+            }
+            for f in hub.session_files(t.id).await.unwrap() {
+                let bytes = hub.read_session_file(t.id, &f.path).await.unwrap();
+                assert_eq!(bytes.map(|b| b.len() as u64), Some(f.size), "{name}");
+            }
         }
         assert_eq!(events as i64, after["events"], "{name}");
         for id in machine_ids(&path) {
@@ -526,8 +550,7 @@ async fn make_the_schema_fixture() {
     )
     .await
     .unwrap();
-    hub.db()
-        .file_replace(lead.id, "s.jsonl", b"{}\n".to_vec())
+    hub.write_session_file(lead.id, "s.jsonl", b"{}\n")
         .await
         .unwrap();
     drop(
@@ -566,6 +589,11 @@ async fn make_the_schema_fixture() {
     if out.exists() {
         std::fs::remove_file(&out).unwrap();
     }
+    let blobs = old().join(format!("corra-v{SCHEMA_VERSION}.blobs"));
+    if blobs.exists() {
+        std::fs::remove_dir_all(&blobs).unwrap();
+    }
+    copy_tree(&dir.path().join("blobs"), &blobs);
     rusqlite::Connection::open(dir.path().join("corra.db"))
         .unwrap()
         .execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
@@ -638,8 +666,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!(reminders.len(), 1);
     assert_eq!(reminders[0].message, "check on the builder");
     assert_eq!(
-        hub.db()
-            .file_read(lead.id, "s.jsonl")
+        hub.read_session_file(lead.id, "s.jsonl")
             .await
             .unwrap()
             .as_deref(),

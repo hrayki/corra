@@ -4,6 +4,7 @@ mod env;
 mod projects;
 mod requests;
 mod runner;
+mod sessions;
 pub mod threads;
 
 use std::collections::{HashMap, HashSet};
@@ -72,6 +73,7 @@ pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
     store: crate::blobs::Store,
+    session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
     apps: broadcast::Sender<Arc<Outbound>>,
@@ -219,6 +221,7 @@ impl Hub {
             data,
             db,
             store,
+            session_locks: Mutex::new(HashMap::new()),
             runners: Mutex::new(HashMap::new()),
             apps,
             providers,

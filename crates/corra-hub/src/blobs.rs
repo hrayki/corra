@@ -109,6 +109,16 @@ impl Store {
         }
     }
 
+    pub async fn verify(&self, sha256: &str, size: u64) -> Result<bool> {
+        match self.place.as_ref() {
+            Place::Folder(_) => Ok(match self.read(sha256).await {
+                Ok(bytes) => bytes.len() as u64 == size,
+                Err(_) => false,
+            }),
+            Place::Bucket(st) => Ok(st.blob_size(&self.http, sha256).await? == Some(size)),
+        }
+    }
+
     pub async fn uploaded_size(&self, sha256: &str) -> Result<Option<u64>> {
         match self.place.as_ref() {
             Place::Folder(_) => Ok(None),

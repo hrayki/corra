@@ -608,6 +608,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "corra-hub",
  "corra-proto",
  "corra-sign",
  "crc32fast",

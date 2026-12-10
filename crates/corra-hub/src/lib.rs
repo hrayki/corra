@@ -22,6 +22,7 @@ pub mod reminders;
 pub mod schedule;
 pub mod schema;
 pub mod secrets;
+pub mod session_files;
 pub mod storage;
 pub mod swarm;
 pub mod tools;
@@ -89,6 +90,7 @@ pub async fn build(opts: Options) -> Result<Built> {
     };
     let large = Router::new()
         .route("/runner/file/{thread}", get(files::get).put(files::put))
+        .route("/runner/files/{thread}", get(files::list).put(files::save))
         .route("/git/{*path}", get(gitproxy::proxy).post(gitproxy::proxy))
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));
     let streams = Router::new()
@@ -107,7 +109,12 @@ pub async fn build(opts: Options) -> Result<Built> {
         .route("/blob/{sha256}", get(files::blob))
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
-        .route("/runner/files/{thread}", get(files::list))
+        .route("/runner/chunks/{thread}", post(files::missing))
+        .route("/runner/chunks/{thread}/links", post(files::links))
+        .route(
+            "/runner/chunk/{thread}/{sha256}",
+            get(files::get_chunk).put(files::put_chunk),
+        )
         .route("/runner/skill/{sha256}", get(files::skill_file))
         .route(
             "/healthz",

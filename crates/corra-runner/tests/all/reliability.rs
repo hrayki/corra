@@ -142,6 +142,14 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
                                 )
                                 .await;
                         }
+                    } else if sock
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .is_err()
+                    {
+                        eprintln!("the runner hung up before the 404");
                     }
                 });
             }
@@ -967,6 +975,14 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
                                 )
                                 .await;
                         }
+                    } else if sock
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .is_err()
+                    {
+                        eprintln!("the runner hung up before the 404");
                     }
                 });
             }

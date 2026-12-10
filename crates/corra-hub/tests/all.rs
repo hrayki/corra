@@ -92,6 +92,7 @@ mod all {
     mod secret;
     mod security;
     mod seen;
+    mod session_files;
     mod settle;
     mod setup;
     mod shared_agents;

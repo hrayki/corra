@@ -1,0 +1,527 @@
+use std::net::SocketAddr;
+use std::path::Path;
+
+use base64::Engine;
+use corra_hub::blobs::sha256_hex;
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
+use corra_proto::files::{CHUNK, Missing, SessionFile};
+use corra_proto::*;
+use serde_json::json;
+
+use super::schema::{fixture_of, migrate};
+
+fn noise(n: usize, seed: u32) -> Vec<u8> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+fn said_with(id: &str, data: &str) -> Event {
+    Event::ItemCompleted {
+        turn: "t9".into(),
+        item: serde_json::from_value(json!({
+            "id": id,
+            "type": "user_message",
+            "content": [
+                { "type": "text", "text": "look" },
+                { "type": "image", "media_type": "image/png", "data": data },
+            ],
+        }))
+        .unwrap(),
+    }
+}
+
+fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], events: &[Event]) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    for (path, parts) in files {
+        for (i, part) in parts.iter().enumerate() {
+            c.execute(
+                "INSERT INTO thread_files (thread, path, part, data) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![thread, path, i as i64, part],
+            )
+            .unwrap();
+        }
+    }
+    let mut seq: i64 = c
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1",
+            [thread],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for e in events {
+        seq += 1;
+        let data = serde_json::to_value(e).unwrap();
+        c.execute(
+            "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                thread,
+                seq,
+                1_764_000_009_000i64 + seq,
+                data["kind"].as_str().unwrap(),
+                data.to_string()
+            ],
+        )
+        .unwrap();
+    }
+    c.execute(
+        "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
+        rusqlite::params![thread, seq],
+    )
+    .unwrap();
+}
+
+async fn shown(hub: &HubRef, thread: ThreadId) -> Vec<Event> {
+    let mut out = vec![];
+    for e in hub.db().events_after(thread, 0, i64::MAX).await.unwrap() {
+        let mut event = e.event;
+        for p in event.parts_mut() {
+            hub.resolve_images(std::slice::from_mut(p)).await.unwrap();
+        }
+        out.push(event);
+    }
+    out
+}
+
+fn count(db: &Path, sql: &str, thread: &str) -> i64 {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(sql, [thread], |r| r.get(0))
+        .unwrap()
+}
+
+struct OldThread {
+    dir: tempfile::TempDir,
+    id: String,
+    thread: ThreadId,
+    files: Vec<(&'static str, Vec<u8>)>,
+    picture: Vec<u8>,
+    loose: String,
+}
+
+fn old_thread() -> OldThread {
+    let dir = fixture_of("corra-v28.db");
+    let db = dir.path().join("corra.db");
+    let id: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM threads WHERE title = 'lead the fixture work'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parts: Vec<Vec<u8>> = [1000, 70_000, 5, 130_000, CHUNK as usize]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| noise(*n, i as u32 + 10))
+        .collect();
+    let whole_db = noise(200_000, 3);
+    let picture = noise(20_000, 4);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&picture);
+    let loose = format!("{}\n{}", &encoded[..40], &encoded[40..]);
+    put_old_rows(
+        &db,
+        &id,
+        &[
+            ("logs/big.jsonl", parts.clone()),
+            ("conv.db", vec![whole_db.clone()]),
+        ],
+        &[
+            said_with("t9:a", &encoded),
+            said_with("t9:b", &encoded),
+            said_with("t9:c", &loose),
+        ],
+    );
+    OldThread {
+        thread: id.parse().unwrap(),
+        id,
+        dir,
+        files: vec![
+            ("conv.db", whole_db),
+            ("logs/big.jsonl", parts.concat()),
+            ("s.jsonl", b"{}\n".to_vec()),
+        ],
+        picture,
+        loose,
+    }
+}
+
+async fn files_read_back(hub: &HubRef, old: &OldThread) {
+    let listed: Vec<(String, u64, usize)> = hub
+        .session_files(old.thread)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.path, f.size, f.chunks.len()))
+        .collect();
+    let wanted: Vec<(String, u64, usize)> = old
+        .files
+        .iter()
+        .map(|(path, bytes)| {
+            let n = bytes.len() as u64;
+            (path.to_string(), n, n.div_ceil(CHUNK) as usize)
+        })
+        .collect();
+    assert_eq!(listed, wanted);
+    for (path, bytes) in &old.files {
+        assert_eq!(
+            hub.read_session_file(old.thread, path)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(bytes),
+            "{path}"
+        );
+    }
+}
+
+fn second_part(e: &Event) -> Option<&InputPart> {
+    let Event::ItemCompleted { item, .. } = e else {
+        return None;
+    };
+    let ItemBody::UserMessage { content } = &item.body else {
+        return None;
+    };
+    content.get(1)
+}
+
+#[tokio::test]
+async fn an_old_thread_moves_its_files_and_images_and_reads_back_the_same() {
+    let old = old_thread();
+    let db = old.dir.path().join("corra.db");
+    let hub = migrate(old.dir.path()).await;
+    let before = shown(&hub, old.thread).await;
+    let waiting = "SELECT COUNT(*) FROM moving WHERE thread = ?1";
+    assert_eq!(count(&db, waiting, &old.id), 1);
+
+    files_read_back(&hub, &old).await;
+    assert_eq!(
+        shown(&hub, old.thread).await,
+        before,
+        "events changed in the move"
+    );
+    let events = hub
+        .db()
+        .events_after(old.thread, 0, i64::MAX)
+        .await
+        .unwrap();
+    let parts: Vec<Option<&InputPart>> = events[events.len() - 3..]
+        .iter()
+        .map(|e| second_part(&e.event))
+        .collect();
+    let stored = InputPart::StoredImage {
+        media_type: "image/png".into(),
+        sha256: sha256_hex(&old.picture),
+        size: old.picture.len() as u64,
+    };
+    let left_inline = InputPart::Image {
+        media_type: "image/png".into(),
+        data: old.loose.clone(),
+    };
+    assert_eq!(parts, [Some(&stored), Some(&stored), Some(&left_inline)]);
+    let sha = sha256_hex(&old.picture);
+    let object = old.dir.path().join("blobs").join(&sha[..2]).join(&sha);
+    assert_eq!(std::fs::read(object).unwrap(), old.picture);
+    for (sql, n) in [
+        ("SELECT COUNT(*) FROM thread_files WHERE thread = ?1", 0),
+        (waiting, 0),
+        ("SELECT COUNT(*) FROM event_blobs WHERE thread = ?1", 2),
+        ("SELECT COUNT(*) FROM moving WHERE thread <> ?1", 3),
+    ] {
+        assert_eq!(count(&db, sql, &old.id), n, "{sql}");
+    }
+
+    drop(hub);
+    let hub = migrate(old.dir.path()).await;
+    assert_eq!(shown(&hub, old.thread).await, before);
+    files_read_back(&hub, &old).await;
+}
+
+struct Rig {
+    url: String,
+    hub: HubRef,
+    thread: ThreadId,
+    owner: String,
+    neighbour: String,
+    stranger: String,
+    strangers_thread: ThreadId,
+}
+
+async fn machine(hub: &HubRef, project: ProjectId) -> (MachineId, String) {
+    let token = new_token("cm");
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: format!("m-{}", new_id().simple()),
+            provider: EXISTING_PROVIDER.into(),
+            project: Some(project),
+            size: EXISTING_PROVIDER.into(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    (m.id, token)
+}
+
+async fn thread_on(hub: &HubRef, project: ProjectId, machine: MachineId) -> ThreadId {
+    let t = Thread {
+        id: new_id(),
+        project,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        worker: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    t.id
+}
+
+async fn rig(dir: &Path) -> Rig {
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let mut projects = vec![];
+    for name in ["mine", "theirs"] {
+        let p = hub
+            .create_project(NewProject {
+                name: name.into(),
+                provider: Some(EXISTING_PROVIDER.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        projects.push(p.id);
+    }
+    let (owner_id, owner) = machine(&hub, projects[0]).await;
+    let (_, neighbour) = machine(&hub, projects[0]).await;
+    let (stranger_id, stranger) = machine(&hub, projects[1]).await;
+    Rig {
+        url: format!("http://{addr}"),
+        thread: thread_on(&hub, projects[0], owner_id).await,
+        strangers_thread: thread_on(&hub, projects[1], stranger_id).await,
+        hub,
+        owner,
+        neighbour,
+        stranger,
+    }
+}
+
+impl Rig {
+    async fn put_chunk(&self, token: &str, thread: ThreadId, sha: &str, body: &[u8]) -> u16 {
+        reqwest::Client::new()
+            .put(format!("{}/runner/chunk/{thread}/{sha}", self.url))
+            .bearer_auth(token)
+            .body(body.to_vec())
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    async fn save(&self, token: &str, files: serde_json::Value) -> reqwest::Response {
+        reqwest::Client::new()
+            .put(format!("{}/runner/files/{}", self.url, self.thread))
+            .bearer_auth(token)
+            .json(&files)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, token: &str, path: &str) -> reqwest::Response {
+        reqwest::Client::new()
+            .get(format!("{}{path}", self.url))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn append(&self, path: &str, offset: u64, body: &[u8]) -> (u16, u64) {
+        let r = reqwest::Client::new()
+            .put(format!("{}/runner/file/{}", self.url, self.thread))
+            .query(&[("path", path), ("offset", &offset.to_string())])
+            .bearer_auth(&self.owner)
+            .body(body.to_vec())
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        let v: serde_json::Value = r.json().await.unwrap();
+        (status, v["size"].as_u64().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn the_hub_keeps_only_chunks_that_match_their_hash_and_manifests_that_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let a = noise(CHUNK as usize, 1);
+    let b = noise(500, 2);
+    let (sa, sb) = (sha256_hex(&a), sha256_hex(&b));
+
+    assert_eq!(r.put_chunk(&r.owner, r.thread, &sa, &b).await, 400);
+    assert_eq!(
+        r.put_chunk(
+            &r.owner,
+            r.thread,
+            &sha256_hex(&[a.clone(), b.clone()].concat()),
+            &[a.clone(), b.clone()].concat()
+        )
+        .await,
+        400
+    );
+    assert_eq!(r.put_chunk(&r.owner, r.thread, &sa, &a).await, 204);
+
+    let file = |size: usize, chunks: &[&str]| json!([{ "path": "s.jsonl", "size": size, "chunks": chunks }]);
+    let missing = r.save(&r.owner, file(a.len() + b.len(), &[&sa, &sb])).await;
+    assert_eq!(missing.status().as_u16(), 409);
+    assert_eq!(
+        missing.json::<Missing>().await.unwrap().missing,
+        std::slice::from_ref(&sb)
+    );
+    assert_eq!(r.put_chunk(&r.owner, r.thread, &sb, &b).await, 204);
+    for (size, chunks) in [
+        (a.len() + b.len(), vec![sa.as_str()]),
+        (a.len() + 9, vec![sa.as_str(), sb.as_str()]),
+    ] {
+        assert_eq!(
+            r.save(&r.owner, file(size, &chunks))
+                .await
+                .status()
+                .as_u16(),
+            400
+        );
+    }
+    let wrong_place =
+        json!([{ "path": "../s.jsonl", "size": a.len() + b.len(), "chunks": [&sa, &sb] }]);
+    assert_eq!(r.save(&r.owner, wrong_place).await.status().as_u16(), 400);
+    assert_eq!(
+        r.save(&r.owner, file(a.len() + b.len(), &[&sa, &sb]))
+            .await
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        r.hub.read_session_file(r.thread, "s.jsonl").await.unwrap(),
+        Some([a, b].concat())
+    );
+}
+
+#[tokio::test]
+async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let mine = noise(700, 1);
+    let theirs = noise(800, 2);
+    let (sm, st) = (sha256_hex(&mine), sha256_hex(&theirs));
+    r.hub
+        .write_session_file(r.thread, "s.jsonl", &mine)
+        .await
+        .unwrap();
+    r.hub
+        .write_session_file(r.strangers_thread, "s.jsonl", &theirs)
+        .await
+        .unwrap();
+
+    assert_eq!(r.put_chunk(&r.neighbour, r.thread, &sm, &mine).await, 401);
+    assert_eq!(r.save(&r.neighbour, json!([])).await.status().as_u16(), 401);
+    let listed = r
+        .get(&r.neighbour, &format!("/runner/files/{}", r.thread))
+        .await;
+    assert_eq!(listed.status().as_u16(), 200);
+    assert_eq!(
+        listed.json::<Vec<SessionFile>>().await.unwrap()[0].chunks,
+        std::slice::from_ref(&sm)
+    );
+    let chunk = r
+        .get(&r.neighbour, &format!("/runner/chunk/{}/{sm}", r.thread))
+        .await;
+    assert_eq!(chunk.bytes().await.unwrap().to_vec(), mine);
+
+    for path in [
+        format!("/runner/files/{}", r.thread),
+        format!("/runner/chunk/{}/{sm}", r.thread),
+        format!("/runner/file/{}?path=s.jsonl", r.thread),
+    ] {
+        assert_eq!(
+            r.get(&r.stranger, &path).await.status().as_u16(),
+            401,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        r.get(&r.owner, &format!("/runner/chunk/{}/{st}", r.thread))
+            .await
+            .status()
+            .as_u16(),
+        404,
+        "another thread's chunk came back through this one"
+    );
+}
+
+#[tokio::test]
+async fn an_old_runner_appending_across_chunks_gets_back_every_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let pieces: Vec<Vec<u8>> = [40_000, 40_000, 3, CHUNK as usize + 7]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| noise(*n, i as u32))
+        .collect();
+    let mut size = 0;
+    for p in &pieces {
+        assert_eq!(
+            r.append("s.jsonl", size, p).await,
+            (200, size + p.len() as u64)
+        );
+        size += p.len() as u64;
+    }
+    assert_eq!(r.append("s.jsonl", 5, b"late").await, (409, size));
+    let back = r
+        .get(&r.owner, &format!("/runner/file/{}?path=s.jsonl", r.thread))
+        .await;
+    assert_eq!(back.bytes().await.unwrap().to_vec(), pieces.concat());
+    let f = &r.hub.session_files(r.thread).await.unwrap()[0];
+    assert_eq!(f.chunks.len() as u64, size.div_ceil(CHUNK));
+}

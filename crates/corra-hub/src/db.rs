@@ -442,74 +442,6 @@ impl Db {
         .await
     }
 
-    pub async fn file_sizes(&self, thread: ThreadId) -> Result<Vec<(String, u64)>> {
-        self.read(move |c| {
-            let mut st = c.prepare(
-                "SELECT path, SUM(length(data)) FROM thread_files WHERE thread = ?1 GROUP BY path ORDER BY path",
-            )?;
-            st.query_map([thread.to_string()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
-            })?
-            .collect()
-        }).await
-    }
-
-    pub async fn file_read(&self, thread: ThreadId, path: &str) -> Result<Option<Vec<u8>>> {
-        let path = path.to_string();
-        self.read(move |c| -> rusqlite::Result<_> {
-            let mut st = c.prepare(
-                "SELECT data FROM thread_files WHERE thread = ?1 AND path = ?2 ORDER BY part",
-            )?;
-            let parts: Vec<Vec<u8>> = st
-                .query_map(params![thread.to_string(), path], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            Ok((!parts.is_empty()).then(|| parts.concat()))
-        })
-        .await
-    }
-
-    pub async fn file_replace(&self, thread: ThreadId, path: &str, data: Vec<u8>) -> Result<()> {
-        let path = path.to_string();
-        self.write(move |tx| {
-            tx.execute(
-                "DELETE FROM thread_files WHERE thread = ?1 AND path = ?2",
-                params![thread.to_string(), path],
-            )?;
-            tx.execute(
-                "INSERT INTO thread_files(thread, path, part, data) VALUES (?1, ?2, 0, ?3)",
-                params![thread.to_string(), path, data],
-            )
-            .map(|_| ())
-        })
-        .await
-    }
-
-    pub async fn file_append(
-        &self,
-        thread: ThreadId,
-        path: &str,
-        offset: u64,
-        data: Vec<u8>,
-    ) -> Result<std::result::Result<u64, u64>> {
-        let path = path.to_string();
-        self.write(move |tx| -> rusqlite::Result<_> {
-            let (size, last): (i64, i64) = tx.query_row(
-                "SELECT COALESCE(SUM(length(data)), 0), COALESCE(MAX(part), -1) FROM thread_files WHERE thread = ?1 AND path = ?2",
-                params![thread.to_string(), path],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            if size as u64 != offset {
-                return Ok(Err(size as u64));
-            }
-            tx.execute(
-                "INSERT INTO thread_files(thread, path, part, data) VALUES (?1, ?2, ?3, ?4)",
-                params![thread.to_string(), path, last + 1, data],
-            )?;
-            rusqlite::Result::Ok(Ok(offset + data.len() as u64))
-        })
-        .await
-    }
-
     pub async fn first_send(&self, id: &str, now: i64) -> Result<bool> {
         let id = id.to_string();
         self.write(move |c| -> rusqlite::Result<_> {
@@ -1487,6 +1419,38 @@ impl Db {
             )
             .map(|n| n > 0)
         }).await
+    }
+
+    pub async fn image_events(&self, thread: ThreadId) -> Result<Vec<(i64, String)>> {
+        self.read(move |c| {
+            c.prepare(
+                "SELECT seq, data FROM events WHERE thread = ?1 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq",
+            )?
+            .query_map([thread.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()
+        })
+        .await
+    }
+
+    pub async fn replace_event(
+        &self,
+        thread: ThreadId,
+        seq: i64,
+        was: String,
+        event: &Event,
+    ) -> Result<bool> {
+        let mut event = event.clone();
+        self.write(move |tx| {
+            let changed = tx.execute(
+                "UPDATE events SET data = ?4 WHERE thread = ?1 AND seq = ?2 AND data = ?3",
+                params![thread.to_string(), seq, was, json(&event)],
+            )? == 1;
+            if changed {
+                link_blobs(tx, thread, seq, &mut event)?;
+            }
+            Ok::<_, rusqlite::Error>(changed)
+        })
+        .await
     }
 
     pub async fn copy_events(&self, from: ThreadId, to: ThreadId, up_to: i64) -> Result<i64> {
