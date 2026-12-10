@@ -214,6 +214,7 @@ pub enum Checkpoints {
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const IDLE_READERS: usize = 4;
+const SHRINK_FROM: i64 = 64 << 20;
 
 struct Pool {
     path: std::path::PathBuf,
@@ -274,6 +275,25 @@ impl Pool {
         tx.commit()?;
         committed(&out);
         Ok(out)
+    }
+}
+
+impl Pool {
+    fn shrink(&self) -> Result<bool> {
+        let conn = self.writer.lock().unwrap();
+        let (pages, free, page): (i64, i64, i64) = conn.query_row(
+            "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if free * page < SHRINK_FROM || free * 2 < pages {
+            return Ok(false);
+        }
+        conn.execute_batch("VACUUM")?;
+        if self.checkpoints == Checkpoints::Sqlite {
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        Ok(true)
     }
 }
 
@@ -1421,15 +1441,27 @@ impl Db {
         }).await
     }
 
-    pub async fn image_events(&self, thread: ThreadId) -> Result<Vec<(i64, String)>> {
+    pub async fn image_events(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>> {
         self.read(move |c| {
             c.prepare(
-                "SELECT seq, data FROM events WHERE thread = ?1 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq",
+                "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq LIMIT ?3",
             )?
-            .query_map([thread.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![thread.to_string(), after, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<rusqlite::Result<_>>()
         })
         .await
+    }
+
+    pub async fn shrink(&self) -> Result<bool> {
+        let pool = self.pool.clone();
+        tokio::task::spawn_blocking(move || pool.shrink()).await?
     }
 
     pub async fn replace_event(

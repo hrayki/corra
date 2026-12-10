@@ -85,6 +85,11 @@ pub async fn spawn(hub: Arc<Hub>) {
             tracing::warn!("couldn't empty the trash: {e:#}");
         }
     });
+    once(&hub, Duration::from_secs(15), |hub| async move {
+        if let Err(e) = hub.move_old_data().await {
+            tracing::warn!("couldn't move old files and images into the blob store: {e:#}");
+        }
+    });
     every(&hub, soon, Duration::from_secs(3600), |hub| async move {
         match hub.sweep_blobs(now_ms()).await {
             Ok(0) => {}

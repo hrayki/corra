@@ -79,6 +79,21 @@ pub fn uses_chunk(c: &Connection, thread: ThreadId, sha256: &str) -> rusqlite::R
     )
 }
 
+pub fn all_waiting(c: &Connection) -> rusqlite::Result<Vec<ThreadId>> {
+    c.prepare("SELECT thread FROM moving ORDER BY thread")?
+        .query_map([], |r| {
+            let id: String = r.get(0)?;
+            id.parse().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })
+        })?
+        .collect()
+}
+
 pub fn waiting_to_move(c: &Connection, thread: ThreadId) -> rusqlite::Result<bool> {
     c.query_row(
         "SELECT EXISTS (SELECT 1 FROM moving WHERE thread = ?1)",
@@ -93,22 +108,23 @@ pub fn old_paths(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<Strin
         .collect()
 }
 
-pub fn old_parts(
+pub fn old_parts(c: &Connection, thread: ThreadId, path: &str) -> rusqlite::Result<Vec<i64>> {
+    c.prepare("SELECT part FROM thread_files WHERE thread = ?1 AND path = ?2 ORDER BY part")?
+        .query_map(params![thread.to_string(), path], |r| r.get(0))?
+        .collect()
+}
+
+pub fn old_part(
     c: &Connection,
     thread: ThreadId,
     path: &str,
-    mut each: impl FnMut(&[u8]) -> bool,
-) -> rusqlite::Result<()> {
-    let mut q =
-        c.prepare("SELECT data FROM thread_files WHERE thread = ?1 AND path = ?2 ORDER BY part")?;
-    let mut rows = q.query(params![thread.to_string(), path])?;
-    while let Some(r) = rows.next()? {
-        let data: Vec<u8> = r.get(0)?;
-        if !each(&data) {
-            break;
-        }
-    }
-    Ok(())
+    part: i64,
+) -> rusqlite::Result<Vec<u8>> {
+    c.query_row(
+        "SELECT data FROM thread_files WHERE thread = ?1 AND path = ?2 AND part = ?3",
+        params![thread.to_string(), path, part],
+        |r| r.get(0),
+    )
 }
 
 pub fn moved(

@@ -242,6 +242,57 @@ async fn an_old_thread_moves_its_files_and_images_and_reads_back_the_same() {
     files_read_back(&hub, &old).await;
 }
 
+#[tokio::test]
+async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
+    let old = old_thread();
+    let db = old.dir.path().join("corra.db");
+    let hub = migrate(old.dir.path()).await;
+    let threads = hub.db().threads().await.unwrap();
+    let mut before = vec![];
+    for t in &threads {
+        before.push(shown(&hub, t.id).await);
+    }
+
+    hub.move_old_data().await.unwrap();
+    for sql in [
+        "SELECT COUNT(*) FROM thread_files WHERE ?1 = ?1",
+        "SELECT COUNT(*) FROM moving WHERE ?1 = ?1",
+    ] {
+        assert_eq!(count(&db, sql, ""), 0, "{sql}");
+    }
+    for (t, was) in threads.iter().zip(&before) {
+        assert_eq!(&shown(&hub, t.id).await, was, "{}", t.title);
+    }
+    files_read_back(&hub, &old).await;
+    hub.move_old_data().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
+    let old = old_thread();
+    let db = old.dir.path().join("corra.db");
+    let hub = migrate(old.dir.path()).await;
+    let big = rusqlite::Connection::open(&db).unwrap();
+    big.execute_batch(
+        "CREATE TABLE ballast (data BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+         INSERT INTO ballast SELECT randomblob(1 << 20) FROM n;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    let full = std::fs::metadata(&db).unwrap().len();
+    assert!(!hub.db().shrink().await.unwrap(), "shrank with little free");
+    big.execute_batch("DROP TABLE ballast; PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(big);
+
+    assert!(hub.db().shrink().await.unwrap());
+    let small = std::fs::metadata(&db).unwrap().len();
+    assert!(small < full / 10, "{full} -> {small}");
+    files_read_back(&hub, &old).await;
+    assert!(!hub.db().shrink().await.unwrap());
+}
+
 struct Rig {
     url: String,
     hub: HubRef,

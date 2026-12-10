@@ -119,6 +119,10 @@ impl Store {
         }
     }
 
+    pub fn is_remote(&self) -> bool {
+        matches!(self.place.as_ref(), Place::Bucket(_))
+    }
+
     pub async fn uploaded_size(&self, sha256: &str) -> Result<Option<u64>> {
         match self.place.as_ref() {
             Place::Folder(_) => Ok(None),
