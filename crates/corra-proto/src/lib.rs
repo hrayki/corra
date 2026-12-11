@@ -187,6 +187,47 @@ pub struct HarnessInfo {
     pub modes: Vec<Choice>,
     #[serde(default)]
     pub shared: SharedReach,
+    #[serde(default)]
+    pub compaction: Compaction,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Compaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cache_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub key_cache_minutes: Option<u32>,
+    #[serde(default)]
+    pub auto_off: bool,
+    #[serde(default)]
+    pub auto_window: bool,
+}
+
+pub const AUTO_COMPACT_VAR: &str = "CORRA_AUTO_COMPACT";
+
+impl Compaction {
+    fn of(
+        command: &str,
+        cache_minutes: Option<u32>,
+        key_cache_minutes: Option<u32>,
+        auto_off: bool,
+        auto_window: bool,
+    ) -> Self {
+        Compaction {
+            command: Some(command.into()),
+            cache_minutes,
+            key_cache_minutes,
+            auto_off,
+            auto_window,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,33 +271,38 @@ fn mode(id: &str, name: &str) -> Choice {
     }
 }
 
+fn base(kind: AgentKind) -> HarnessInfo {
+    HarnessInfo {
+        kind,
+        name: kind.name().into(),
+        vendor: String::new(),
+        protocol: HarnessProtocol::Acp,
+        supports_fork: false,
+        supports_fork_at_turn: false,
+        supports_rewind: false,
+        supports_subagents: false,
+        supports_background_work: false,
+        supports_stop_task: false,
+        supports_usage: false,
+        supports_effort: false,
+        supports_permission_modes: true,
+        supports_images: true,
+        installs_itself: false,
+        auto_mode_per_model: false,
+        titles_itself: false,
+        title_model: None,
+        default_model: None,
+        models: vec![],
+        modes: vec![],
+        shared: SharedReach::default(),
+        compaction: Compaction::default(),
+    }
+}
+
 impl HarnessInfo {
     pub fn of(kind: AgentKind) -> Self {
         use Reach::{Account, Files, Missing, Session};
-        let base = HarnessInfo {
-            kind,
-            name: kind.name().into(),
-            vendor: String::new(),
-            protocol: HarnessProtocol::Acp,
-            supports_fork: false,
-            supports_fork_at_turn: false,
-            supports_rewind: false,
-            supports_subagents: false,
-            supports_background_work: false,
-            supports_stop_task: false,
-            supports_usage: false,
-            supports_effort: false,
-            supports_permission_modes: true,
-            supports_images: true,
-            installs_itself: false,
-            auto_mode_per_model: false,
-            titles_itself: false,
-            title_model: None,
-            default_model: None,
-            models: vec![],
-            modes: vec![],
-            shared: SharedReach::default(),
-        };
+        let base = base(kind);
         match kind {
             AgentKind::Claude => HarnessInfo {
                 vendor: "Anthropic".into(),
@@ -272,6 +318,7 @@ impl HarnessInfo {
                 auto_mode_per_model: true,
                 title_model: Some("claude-haiku-5-5".into()),
                 default_model: Some("default".into()),
+                compaction: Compaction::of("/compact", Some(60), Some(5), true, true),
                 modes: vec![
                     mode("default", "Manual"),
                     mode("acceptEdits", "Accept edits"),
@@ -305,6 +352,7 @@ impl HarnessInfo {
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
                 supports_effort: true,
+                compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
                 installs_itself: true,
                 shared: SharedReach::new(Files, Session, Account, Session),
                 modes: vec![
@@ -319,6 +367,7 @@ impl HarnessInfo {
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
                 titles_itself: true,
+                compaction: Compaction::of("/compact", None, None, true, false),
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_effort: true,

@@ -173,7 +173,7 @@ async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     install_missing(&client, &places, &release).await
 }
 
-fn with_instructions(existing: Option<&str>, file: &str) -> Option<String> {
+fn with_instructions(existing: Option<&str>, file: &str, compact_off: bool) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         None => json!({}),
         Some(s) => serde_json::from_str::<Value>(s)
@@ -184,6 +184,12 @@ fn with_instructions(existing: Option<&str>, file: &str) -> Option<String> {
         Some(Value::Array(list)) => list.push(json!(file)),
         None | Some(Value::Null) => config["instructions"] = json!([file]),
         Some(_) => return None,
+    }
+    if compact_off {
+        if !config["compaction"].is_object() {
+            config["compaction"] = json!({});
+        }
+        config["compaction"]["auto"] = false.into();
     }
     Some(config.to_string())
 }
@@ -207,7 +213,12 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
         .find(|(k, _)| k == CONFIG)
         .map(|(_, v)| v.clone())
         .or_else(|| std::env::var(CONFIG).ok());
-    match with_instructions(existing.as_deref(), &path.to_string_lossy()) {
+    let compact_off = ctx
+        .spec
+        .agent_env
+        .iter()
+        .any(|(k, v)| k == corra_proto::AUTO_COMPACT_VAR && v == "off");
+    match with_instructions(existing.as_deref(), &path.to_string_lossy(), compact_off) {
         Some(config) => {
             cmd.env(CONFIG, config);
         }
@@ -384,19 +395,20 @@ mod tests {
     fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
         let file = "/home/me/.corra/opencode/context/t1.md";
         assert_eq!(
-            with_instructions(None, file).as_deref(),
+            with_instructions(None, file, false).as_deref(),
             Some(r#"{"instructions":["/home/me/.corra/opencode/context/t1.md"]}"#)
         );
         let theirs =
             r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"]}"#;
         let merged: Value =
-            serde_json::from_str(&with_instructions(Some(theirs), file).unwrap()).unwrap();
+            serde_json::from_str(&with_instructions(Some(theirs), file, true).unwrap()).unwrap();
         assert_eq!(merged["model"], "anthropic/claude-sonnet-5-5");
         assert_eq!(merged["instructions"], json!(["AGENTS.local.md", file]));
+        assert_eq!(merged["compaction"], json!({ "auto": false }));
         assert!(merged.get("skills").is_none());
-        assert_eq!(with_instructions(Some("not json"), file), None);
+        assert_eq!(with_instructions(Some("not json"), file, false), None);
         assert_eq!(
-            with_instructions(Some(r#"{"instructions":"x"}"#), file),
+            with_instructions(Some(r#"{"instructions":"x"}"#), file, false),
             None
         );
     }

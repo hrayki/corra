@@ -227,14 +227,20 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
 pub const COMPACT: &str = "/compact";
 const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-pub async fn cache_ttl(hub: &Hub) -> i64 {
+pub async fn cache_ttl(hub: &Hub, agent: AgentKind) -> Option<i64> {
+    let c = agent.harness().compaction;
+    c.command.as_ref()?;
     let saved = hub.secrets().names().await.unwrap_or_default();
     let has = |k: &str| saved.iter().any(|n| n == k);
-    if !has("claude.token") && has("anthropic.api_key") {
-        5 * 60 * 1000
+    let first = agent.logins().first().copied().unwrap_or_default();
+    let key_only = first.first().is_some_and(|plan| !has(plan.key))
+        && first.iter().skip(1).any(|k| has(k.key));
+    let minutes = if key_only {
+        c.key_cache_minutes?
     } else {
-        60 * 60 * 1000
-    }
+        c.cache_minutes?
+    };
+    Some(i64::from(minutes) * 60 * 1000)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -331,16 +337,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
     if !settings.compact_idle {
         return Ok(());
     }
-    let ttl = cache_ttl(hub).await;
-    let (lead, min_left) = if ttl <= 10 * 60 * 1000 {
-        (90_000, 15_000)
-    } else {
-        (12 * 60 * 1000, 30_000)
-    };
     let over = settings.compact_over;
-    if crate::usage::blocked(hub, AgentKind::Claude, now).await {
-        return Ok(());
-    }
     let cached: Vec<(ThreadId, CacheUse)> = hub.db().read(move |c| {
         c.prepare(
             "SELECT cache_tokens, cache_at, cache_tried, id FROM threads WHERE cache_tokens IS NOT NULL",
@@ -349,14 +346,28 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         .collect()
     }).await?;
     for (thread, mut c) in cached {
-        if c.tried || c.tokens < over || now < c.at + ttl - lead || now > c.at + ttl - min_left {
+        if c.tried || c.tokens < over {
             continue;
         }
         let Some(t) = hub.db().thread(thread).await? else {
             continue;
         };
+        let (Some(command), Some(ttl)) = (
+            t.agent.harness().compaction.command,
+            cache_ttl(hub, t.agent).await,
+        ) else {
+            continue;
+        };
+        let (lead, min_left) = if ttl <= 10 * 60 * 1000 {
+            (90_000, 15_000)
+        } else {
+            (12 * 60 * 1000, 30_000)
+        };
+        if now < c.at + ttl - lead || now > c.at + ttl - min_left {
+            continue;
+        }
         if t.hidden_at.is_some()
-            || t.agent != AgentKind::Claude
+            || crate::usage::blocked(hub, t.agent, now).await
             || t.status != ThreadStatus::Idle
             || !hub.queued(thread).await.is_empty()
             || planned_continue(hub, thread).await.is_some()
@@ -374,15 +385,8 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         {
             hub.woke_to_compact(m);
         }
-        hub.send(
-            thread,
-            vec![InputPart::Text {
-                text: COMPACT.into(),
-            }],
-            None,
-            false,
-        )
-        .await?;
+        hub.send(thread, vec![InputPart::Text { text: command }], None, false)
+            .await?;
     }
     Ok(())
 }
@@ -393,7 +397,7 @@ mod tests {
     use corra_proto::app::{AutoCompact, SettingChange};
 
     #[tokio::test]
-    async fn claude_agent_env_reflects_auto_compact_window_setting() {
+    async fn the_auto_compact_setting_reaches_each_agent_that_can_follow_it() {
         let dir = tempfile::tempdir().unwrap();
         let built = crate::build(crate::Options {
             data: dir.path().to_path_buf(),
@@ -404,40 +408,35 @@ mod tests {
         .await
         .unwrap();
         let hub = built.state.hub;
+        let given = |hub: &HubRef, agent: AgentKind| {
+            let hub = hub.clone();
+            async move { hub.agent_env(agent).await.unwrap() }
+        };
+        let compact = |v: &str| vec![(corra_proto::AUTO_COMPACT_VAR.to_string(), v.to_string())];
 
-        assert!(hub.agent_env(AgentKind::Claude).await.unwrap().is_empty());
+        assert!(given(&hub, AgentKind::Claude).await.is_empty());
 
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Tokens(
             600_000,
         )))
         .await
         .unwrap();
-        assert_eq!(
-            hub.agent_env(AgentKind::Claude).await.unwrap(),
-            vec![(
-                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
-                "600000".to_string()
-            )]
-        );
-        assert!(
-            hub.agent_env(AgentKind::Antigravity)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(given(&hub, AgentKind::Claude).await, compact("600000"));
+        assert_eq!(given(&hub, AgentKind::Codex).await, compact("600000"));
+        assert!(given(&hub, AgentKind::Opencode).await.is_empty());
+        assert!(given(&hub, AgentKind::Antigravity).await.is_empty());
 
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Off))
             .await
             .unwrap();
-        assert_eq!(
-            hub.agent_env(AgentKind::Claude).await.unwrap(),
-            vec![("DISABLE_AUTO_COMPACT".to_string(), "1".to_string())]
-        );
+        assert_eq!(given(&hub, AgentKind::Claude).await, compact("off"));
+        assert_eq!(given(&hub, AgentKind::Opencode).await, compact("off"));
+        assert!(given(&hub, AgentKind::Codex).await.is_empty());
 
         hub.change_setting(SettingChange::AutoCompactWindow(AutoCompact::Auto))
             .await
             .unwrap();
-        assert!(hub.agent_env(AgentKind::Claude).await.unwrap().is_empty());
+        assert!(given(&hub, AgentKind::Claude).await.is_empty());
     }
 
     #[tokio::test]
@@ -489,7 +488,7 @@ mod tests {
         assert_eq!(
             claude_off,
             vec![(
-                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                corra_proto::AUTO_COMPACT_VAR.to_string(),
                 "500000".to_string()
             )]
         );
@@ -515,7 +514,7 @@ mod tests {
         assert!(
             claude_on
                 .iter()
-                .any(|(k, v)| k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW" && v == "500000")
+                .any(|(k, v)| k == corra_proto::AUTO_COMPACT_VAR && v == "500000")
         );
         let agy_on = hub
             .agent_env_for_machine(AgentKind::Antigravity, machine.id)

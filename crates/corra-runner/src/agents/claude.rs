@@ -222,6 +222,14 @@ fn shared_args(cmd: &mut Command, ctx: &SessionCtx) {
     }
 }
 
+fn claude_var<'a>(k: &'a str, v: &'a str) -> (&'a str, &'a str) {
+    match (k, v) {
+        (AUTO_COMPACT_VAR, "off") => ("DISABLE_AUTO_COMPACT", "1"),
+        (AUTO_COMPACT_VAR, tokens) => ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tokens),
+        _ => (k, v),
+    }
+}
+
 fn spawn_claude(
     ctx: &SessionCtx,
     settings: &AgentSettings,
@@ -274,6 +282,7 @@ fn spawn_claude(
         .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
         .env("DISABLE_AUTOUPDATER", "1");
     for (k, v) in &ctx.spec.agent_env {
+        let (k, v) = claude_var(k, v);
         cmd.env(k, v);
     }
     super::session_env(&mut cmd, ctx);
@@ -686,4 +695,25 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
         _ => tracing::debug!("unhandled claude message type {ty}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn the_hubs_auto_compact_setting_becomes_claude_codes_own_variables() {
+        assert_eq!(
+            claude_var(AUTO_COMPACT_VAR, "off"),
+            ("DISABLE_AUTO_COMPACT", "1")
+        );
+        assert_eq!(
+            claude_var(AUTO_COMPACT_VAR, "600000"),
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "600000")
+        );
+        assert_eq!(
+            claude_var("ANTHROPIC_API_KEY", "sk"),
+            ("ANTHROPIC_API_KEY", "sk")
+        );
+    }
 }

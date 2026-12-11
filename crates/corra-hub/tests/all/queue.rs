@@ -918,3 +918,48 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
     assert!(waiting(&hub, thread).await.is_empty());
     assert_eq!(tried_to_send(&hub, thread).await, 2);
 }
+
+#[tokio::test]
+async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_cache_never_does() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, claude) = setup(dir.path()).await;
+    let of = |agent: AgentKind| {
+        let hub = hub.clone();
+        async move {
+            let mut t = hub.db().thread(claude).await.unwrap().unwrap();
+            t.id = new_id();
+            t.agent = agent;
+            hub.db().insert_thread(&t).await.unwrap();
+            t.id
+        }
+    };
+    let codex = of(AgentKind::Codex).await;
+    let opencode = of(AgentKind::Opencode).await;
+    let antigravity = of(AgentKind::Antigravity).await;
+    hub.change_setting(corra_proto::app::SettingChange::CompactIdle(true))
+        .await
+        .unwrap();
+    hub.change_setting(corra_proto::app::SettingChange::CompactOver(100_000))
+        .await
+        .unwrap();
+    let t0 = now_ms();
+    for t in [claude, codex, opencode, antigravity] {
+        note_cache_use(&hub, t, 150_000, t0).await;
+    }
+    let minutes = |m: i64| t0 + m * 60 * 1000;
+    compact_idle(&hub, minutes(20)).await.unwrap();
+    let sent = |t: ThreadId| tried_to_send(&hub, t);
+    assert_eq!(
+        (sent(claude).await, sent(codex).await),
+        (0, 1),
+        "Codex's 30-minute cache is due, Claude's hour isn't"
+    );
+    compact_idle(&hub, minutes(52)).await.unwrap();
+    assert_eq!(sent(claude).await, 1);
+    assert_eq!(
+        (sent(opencode).await, sent(antigravity).await),
+        (0, 0),
+        "compacted an agent whose cache lifetime isn't known"
+    );
+}

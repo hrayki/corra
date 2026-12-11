@@ -1005,16 +1005,16 @@ impl Hub {
                 }
             }
         }
-        if agent == AgentKind::Claude {
-            match self.settings().auto_compact_window {
-                corra_proto::app::AutoCompact::Auto => {}
-                corra_proto::app::AutoCompact::Off => {
-                    env.push(("DISABLE_AUTO_COMPACT".to_string(), "1".to_string()));
-                }
-                corra_proto::app::AutoCompact::Tokens(n) => {
-                    env.push(("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), n.to_string()));
-                }
-            }
+        let can = agent.harness().compaction;
+        let auto = match self.settings().auto_compact_window {
+            corra_proto::app::AutoCompact::Off if can.auto_off => Some("off".to_string()),
+            corra_proto::app::AutoCompact::Tokens(n) if can.auto_window => Some(n.to_string()),
+            corra_proto::app::AutoCompact::Auto
+            | corra_proto::app::AutoCompact::Off
+            | corra_proto::app::AutoCompact::Tokens(_) => None,
+        };
+        if let Some(v) = auto {
+            env.push((corra_proto::AUTO_COMPACT_VAR.to_string(), v));
         }
         Ok(env)
     }

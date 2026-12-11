@@ -1,8 +1,6 @@
 {
   "agent-check": {
-    "crates/corra-hub/src/hub/mod.rs": 1,
     "crates/corra-hub/src/hub/threads.rs": 1,
-    "crates/corra-hub/src/schedule.rs": 1,
     "crates/corra-proto/src/lib.rs": 4
   },
   "cfg-test-hook": {

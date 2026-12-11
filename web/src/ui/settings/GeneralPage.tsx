@@ -218,7 +218,10 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   ]
   return (
     <>
-      <Row title="Auto-compact" detail="Compacts a long thread on its own.">
+      <Row
+        title="Auto-compact"
+        detail="Compacts a long thread on its own. A window applies to Claude Code and Codex, and Off to Claude Code and OpenCode."
+      >
         <Segmented label="Auto-compact" value={mode()} options={options} onChange={setMode} />
       </Row>
       <Show when={mode() === 'custom'}>
@@ -289,7 +292,10 @@ function CompactIdle(props: { onError: (e: string) => void }) {
     })
   }
   return (
-    <Row title="Compact idle threads" detail="Sends /compact just before the prompt cache expires, while the summary is cheap.">
+    <Row
+      title="Compact idle threads"
+      detail="Sends /compact to a Claude Code or Codex thread just before its prompt cache expires, while the summary is cheap."
+    >
       <span class="text-mute" classList={{ 'opacity-40': !enabled() }}>
         over
       </span>

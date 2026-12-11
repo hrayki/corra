@@ -102,8 +102,15 @@ impl AcpAgent for Codex {
             args: crate::agent_token::args(AgentKind::Codex),
         });
         let shared = ctx.spec.shared.as_ref();
-        if chatgpt.is_some() || shared.is_some() {
-            match with_config(given_var(ctx, CONFIG).as_deref(), shared, chatgpt.as_ref()) {
+        let compact_at =
+            given_var(ctx, corra_proto::AUTO_COMPACT_VAR).and_then(|v| v.parse::<u64>().ok());
+        if chatgpt.is_some() || shared.is_some() || compact_at.is_some() {
+            let made = Made {
+                shared,
+                chatgpt: chatgpt.as_ref(),
+                compact_at,
+            };
+            match with_config(given_var(ctx, CONFIG).as_deref(), &made) {
                 Some(config) => {
                     cmd.env(CONFIG, config);
                 }
@@ -174,24 +181,30 @@ struct ChatgptPlan {
 
 const PROVIDER: &str = "corra-chatgpt";
 
-fn with_config(
-    existing: Option<&str>,
-    shared: Option<&corra_proto::SharedSession>,
-    chatgpt: Option<&ChatgptPlan>,
-) -> Option<String> {
+#[derive(Default)]
+struct Made<'a> {
+    shared: Option<&'a corra_proto::SharedSession>,
+    chatgpt: Option<&'a ChatgptPlan>,
+    compact_at: Option<u64>,
+}
+
+fn with_config(existing: Option<&str>, made: &Made) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         None => serde_json::json!({}),
         Some(e) => serde_json::from_str::<serde_json::Value>(e)
             .ok()
             .filter(serde_json::Value::is_object)?,
     };
-    if let Some(s) = shared {
+    if let Some(n) = made.compact_at {
+        config["model_auto_compact_token_limit"] = n.into();
+    }
+    if let Some(s) = made.shared {
         if !config["features"].is_object() {
             config["features"] = serde_json::json!({});
         }
         config["features"]["memories"] = s.memory.into();
     }
-    if let Some(plan) = chatgpt {
+    if let Some(plan) = made.chatgpt {
         if !config["model_providers"].is_object() {
             config["model_providers"] = serde_json::json!({});
         }
@@ -441,8 +454,17 @@ mod tests {
     fn the_shared_settings_join_any_codex_config_already_given() {
         let off = corra_proto::SharedSession::default();
         let theirs = r#"{"model":"gpt-5.5","features":{"web_search":true}}"#;
-        let merged: Value =
-            serde_json::from_str(&with_config(Some(theirs), Some(&off), None).unwrap()).unwrap();
+        let merged: Value = serde_json::from_str(
+            &with_config(
+                Some(theirs),
+                &Made {
+                    shared: Some(&off),
+                    ..Made::default()
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(merged["model"], "gpt-5.5");
         assert_eq!(
             merged["features"],
@@ -452,10 +474,28 @@ mod tests {
             memory: true,
             ..off
         };
-        let mine: Value =
-            serde_json::from_str(&with_config(None, Some(&on), None).unwrap()).unwrap();
+        let mine: Value = serde_json::from_str(
+            &with_config(
+                None,
+                &Made {
+                    shared: Some(&on),
+                    ..Made::default()
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(mine, json!({ "features": { "memories": true } }));
-        assert_eq!(with_config(Some("[1]"), Some(&on), None), None);
+        assert_eq!(
+            with_config(
+                Some("[1]"),
+                &Made {
+                    shared: Some(&on),
+                    ..Made::default()
+                }
+            ),
+            None
+        );
     }
 
     #[test]
@@ -470,9 +510,20 @@ mod tests {
             ],
         };
         let theirs = r#"{"model_providers":{"other":{"name":"Other"}},"model":"gpt-6"}"#;
-        let config: Value =
-            serde_json::from_str(&with_config(Some(theirs), None, Some(&plan)).unwrap()).unwrap();
+        let config: Value = serde_json::from_str(
+            &with_config(
+                Some(theirs),
+                &Made {
+                    chatgpt: Some(&plan),
+                    compact_at: Some(300_000),
+                    ..Made::default()
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(config["model"], "gpt-6");
+        assert_eq!(config["model_auto_compact_token_limit"], 300_000);
         assert_eq!(config["model_provider"], PROVIDER);
         assert_eq!(config["model_providers"]["other"]["name"], "Other");
         let p = &config["model_providers"][PROVIDER];
