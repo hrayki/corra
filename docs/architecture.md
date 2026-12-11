@@ -404,7 +404,7 @@ The thread tools reach every project: any thread can list and read any thread, a
 settle threads in other projects, within the limits on manager projects and machines above. Every form of
 `threads.start` passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`,
 which keeps manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session
-passes `admit_thread` too.
+and a fork pass `admit_thread` too.
 
 `threads.start` starts one thread, or up to 12 at once that work in parallel, each with any agent, model and effort. A
 new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise in

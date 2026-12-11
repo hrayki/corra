@@ -325,3 +325,42 @@ async fn a_session_from_a_paired_computer_lands_in_its_project_in_its_own_folder
     );
     assert_eq!(r.hub.db().projects().await.unwrap().len(), before);
 }
+
+#[tokio::test]
+async fn a_fork_isnt_made_beside_manager_threads() {
+    let r = rig().await;
+    let parent = corra_hub::import::session(&r.hub, wanted(&r, "recent"))
+        .await
+        .unwrap()
+        .thread;
+    r.hub
+        .append(
+            parent,
+            None,
+            now_ms(),
+            Event::TurnCompleted {
+                turn: "t1".into(),
+                outcome: corra_proto::TurnOutcome::Completed,
+                usage: None,
+                error: None,
+                anchor: None,
+                resets_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    let ops = r
+        .hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("importcloud".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    thread_on(&r.hub, ops.id, r.machine, "ops-work").await;
+    let err = r.hub.fork_thread(parent, None).await.unwrap_err();
+    assert!(err.to_string().contains("manager threads"), "{err}");
+    assert_eq!(r.hub.db().threads().await.unwrap().len(), 2);
+}
