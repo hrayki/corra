@@ -100,6 +100,7 @@ async fn two_model_turn(db: &Db, b: ThreadId, now: i64) {
                         input_tokens: 100,
                         output_tokens: 1,
                         cost_usd: Some(0.0001),
+                        reasoning_tokens: Some(40),
                         ..Default::default()
                     },
                 ],
@@ -159,6 +160,10 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
     let after = usage(&db, app::UsageRange::All).await;
     assert_eq!(after.totals.turns, 5);
     assert_eq!(after.totals.input_tokens, all.totals.input_tokens + 105);
+    assert_eq!(
+        after.totals.reasoning_tokens,
+        all.totals.reasoning_tokens + 40
+    );
     assert!(
         (after.totals.cost_usd - 5.26131272).abs() < 1e-9,
         "{}",

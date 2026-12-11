@@ -1146,6 +1146,7 @@ function seedUsage(t, salt) {
       output_tokens: number;
       cache_read_tokens: number;
       cache_write_tokens: number;
+      reasoning_tokens?: number;
       cost_usd?: number;
     } = {
       model,
@@ -1154,6 +1155,8 @@ function seedUsage(t, salt) {
       cache_read_tokens: between(20_000, 420_000) * scale,
       cache_write_tokens: between(800, 30_000) * scale,
     };
+    if (model.startsWith("gemini"))
+      m.reasoning_tokens = Math.round(m.output_tokens * (0.2 + rnd() * 0.5));
     const price = PRICES[model];
     if (price)
       m.cost_usd =
@@ -1194,7 +1197,7 @@ function putUsage(
   compactions = 0,
 ) {
   const ins = db.prepare(
-    "INSERT OR IGNORE INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   usage.models.forEach((m, i) =>
     ins.run(
@@ -1212,6 +1215,7 @@ function putUsage(
       i === 0 ? 1 : 0,
       i === 0 ? usage.duration_ms : 0,
       i === 0 ? compactions : 0,
+      m.reasoning_tokens ?? 0,
     ),
   );
 }

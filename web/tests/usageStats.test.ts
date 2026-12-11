@@ -32,6 +32,7 @@ test('costNote says how much of the cost is an estimate', () => {
     output_tokens: 0,
     cache_read_tokens: 0,
     cache_write_tokens: 0,
+    reasoning_tokens: 0,
     cache_hit: 0,
     turns: 1,
     duration_ms: 0,

@@ -378,6 +378,7 @@ pub(super) async fn open_session(
     if st.session.is_empty() {
         bail!("{label} opened a conversation without an id");
     }
+    st.session_cost = Some(0.0);
     st.choices.read(&r);
     absorb_choice_updates(acp, st);
     Ok(())

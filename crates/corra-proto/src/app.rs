@@ -612,6 +612,7 @@ pub struct UsageTotals {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
     pub cache_hit: f64,
     pub cost_usd: f64,
     pub estimated_usd: f64,

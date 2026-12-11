@@ -7,6 +7,19 @@ use super::turn::{close_slot, close_text, current, rearm_wake, show_todos};
 use super::{AcpAgent, State, announce};
 use crate::agents::SessionCtx;
 
+fn add_session_cost(st: &mut State, u: &Value) {
+    let Some(spent) = u["cost"]["amount"]
+        .as_f64()
+        .filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"] == "USD")
+    else {
+        return;
+    };
+    if let Some(before) = st.session_cost.replace(spent) {
+        let turn = st.turn_usage.get_or_insert_default();
+        turn.cost_usd = Some(turn.cost_usd.unwrap_or(0.0) + (spent - before).max(0.0));
+    }
+}
+
 pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
     match u["sessionUpdate"].as_str().unwrap_or("") {
         "agent_message_chunk" => on_chunk(ctx, st, u, false),
@@ -22,6 +35,7 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             if let Some(used) = u["used"].as_u64() {
                 ctx.out.context(used, u["size"].as_u64());
             }
+            add_session_cost(st, u);
         }
         "available_commands_update" => {
             st.slash = u["availableCommands"]

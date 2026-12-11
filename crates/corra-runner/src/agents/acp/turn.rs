@@ -184,6 +184,7 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
             cache_read_tokens: usage.cache_read_tokens,
             cache_write_tokens: usage.cache_write_tokens,
             cost_usd: usage.cost_usd,
+            reasoning_tokens: usage.reasoning_tokens,
         }];
     }
     usage

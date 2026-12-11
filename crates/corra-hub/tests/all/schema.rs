@@ -1851,3 +1851,29 @@ async fn work_saved_for_a_move_is_dropped_and_the_session_stays() {
         .unwrap();
     assert_eq!(chunks, 1);
 }
+
+#[tokio::test]
+async fn reasoning_tokens_of_turns_counted_before_they_were_kept_are_kept() {
+    let dir = fixture_of("corra-v36.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let changed = c
+        .execute(
+            "UPDATE events SET data = json_set(data, '$.usage.reasoning_tokens', 77)
+             WHERE kind = 'turn_completed' AND thread IN (SELECT thread FROM usage_turns)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(c);
+    migrate(dir.path()).await;
+    let kept: Vec<(String, i64)> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .prepare("SELECT turn, reasoning_tokens FROM usage_turns")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kept, [("t1".to_string(), 77)]);
+}

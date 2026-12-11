@@ -150,6 +150,7 @@ const MIGRATIONS: &[Migration] = &[
     no_moves,
     tool_approvals,
     one_codex_and_opencode_key,
+    reasoning_tokens,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1163,6 +1164,20 @@ fn one_codex_and_opencode_key(tx: &Transaction) -> Result<()> {
     tx.execute(
         "DELETE FROM secrets WHERE name IN ('codex.access_token', 'openrouter.api_key')",
         [],
+    )?;
+    Ok(())
+}
+
+fn reasoning_tokens(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE usage_turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+         UPDATE usage_turns SET reasoning_tokens = COALESCE((
+             SELECT json_extract(e.data, '$.usage.reasoning_tokens') FROM events e INDEXED BY events_by_kind
+             WHERE e.thread = usage_turns.thread AND e.kind = 'turn_completed'
+               AND json_extract(e.data, '$.turn') = usage_turns.turn
+               AND json_type(e.data, '$.usage.reasoning_tokens') = 'integer'
+             ORDER BY e.seq DESC LIMIT 1), 0)
+         WHERE turns = 1;",
     )?;
     Ok(())
 }

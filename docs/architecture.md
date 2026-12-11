@@ -359,8 +359,10 @@ only the windows its request touched, so each reading updates those and keeps th
 fill the gaps: a `claude setup-token` token lacks the scope it needs.
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
-the thread header: tokens, cache reads and writes, running time, compactions and cost. Claude Code reports each turn's
-cost per model at API list prices. A turn with no reported cost, such as an Antigravity turn, is priced from the
+the thread header: tokens, the reasoning tokens among the output tokens, cache reads and writes, running time,
+compactions and cost. Claude Code reports each turn's cost per model at API list prices. OpenCode reports what its
+session has spent so far, so a turn costs the difference from the last report; the first turn after the runner reopens
+a session has no earlier report and is estimated. A turn with no reported cost, such as an Antigravity turn, is priced from the
 list-price table in `crates/corra-hub/src/prices.rs`, and the app marks that part as an estimate. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.
 

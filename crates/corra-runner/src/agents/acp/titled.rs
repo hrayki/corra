@@ -111,5 +111,6 @@ fn usage_of(u: &Value, model: String) -> ModelUsage {
         cache_read_tokens: n("cachedReadTokens"),
         cache_write_tokens: n("cachedWriteTokens"),
         cost_usd: None,
+        reasoning_tokens: u.get("thoughtTokens").and_then(Value::as_u64),
     }
 }

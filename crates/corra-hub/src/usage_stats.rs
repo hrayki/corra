@@ -81,8 +81,8 @@ pub fn record(
     for (i, m) in parts.iter().enumerate() {
         let is_main = i == main;
         c.execute(
-            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 turn,
                 ts,
@@ -98,6 +98,7 @@ pub fn record(
                 is_main as i64,
                 if is_main { usage.duration_ms.unwrap_or(0) as i64 } else { 0 },
                 if is_main { compactions } else { 0 },
+                m.reasoning_tokens.unwrap_or(0) as i64,
             ],
         )?;
     }
@@ -122,8 +123,8 @@ pub fn record_aside(
     };
     for m in models {
         c.execute(
-            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, 0)",
+            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, 0, ?12)",
             params![
                 format!("title:{id}"),
                 ts,
@@ -136,6 +137,7 @@ pub fn record_aside(
                 m.cache_read_tokens as i64,
                 m.cache_write_tokens as i64,
                 m.cost_usd,
+                m.reasoning_tokens.unwrap_or(0) as i64,
             ],
         )?;
     }
@@ -150,6 +152,7 @@ fn whole_turn(usage: &Usage, model: String) -> ModelUsage {
         cache_read_tokens: usage.cache_read_tokens,
         cache_write_tokens: usage.cache_write_tokens,
         cost_usd: usage.cost_usd,
+        reasoning_tokens: usage.reasoning_tokens,
     }
 }
 
@@ -179,7 +182,7 @@ pub fn report(
     let mut st = c.prepare(&format!(
         "SELECT thread, project, agent, model, cost_usd IS NOT NULL,
                 SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                SUM(COALESCE(cost_usd, 0)), SUM(turns), SUM(duration_ms), SUM(compactions)
+                SUM(COALESCE(cost_usd, 0)), SUM(turns), SUM(duration_ms), SUM(compactions), SUM(reasoning_tokens)
          FROM usage_turns
          WHERE {only} ts >= ?1
          GROUP BY thread, project, agent, model, cost_usd IS NOT NULL"
@@ -201,6 +204,7 @@ pub fn report(
                 turns: r.get::<_, i64>(10)? as u64,
                 duration_ms: r.get::<_, i64>(11)? as u64,
                 compactions: r.get::<_, i64>(12)? as u64,
+                reasoning_tokens: r.get::<_, i64>(13)? as u64,
             })
         },
     )?;
@@ -263,6 +267,7 @@ struct Row {
     turns: u64,
     duration_ms: u64,
     compactions: u64,
+    reasoning_tokens: u64,
 }
 
 impl Row {
@@ -272,6 +277,7 @@ impl Row {
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
+            reasoning_tokens: self.reasoning_tokens,
             turns: self.turns,
             duration_ms: self.duration_ms,
             compactions: self.compactions,
@@ -302,6 +308,7 @@ fn add(to: &mut UsageTotals, part: &UsageTotals) {
     to.output_tokens += part.output_tokens;
     to.cache_read_tokens += part.cache_read_tokens;
     to.cache_write_tokens += part.cache_write_tokens;
+    to.reasoning_tokens += part.reasoning_tokens;
     to.cost_usd += part.cost_usd;
     to.estimated_usd += part.estimated_usd;
     to.unpriced_tokens += part.unpriced_tokens;

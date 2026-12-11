@@ -1729,6 +1729,7 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
             cache_read_tokens: 16267,
             cache_write_tokens: 3626,
             cost_usd: Some(0.00121272),
+            reasoning_tokens: None,
         }],
         "the summary's tokens are only in the per-model breakdown"
     );

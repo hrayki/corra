@@ -265,3 +265,71 @@ async fn opencode_names_its_thread_and_its_placeholder_name_is_not_passed_on() {
         .collect();
     assert_eq!(titles, ["Fix the build"]);
 }
+
+fn turn_cost(out: &[AgentOut]) -> (Option<f64>, Option<u64>) {
+    events(out)
+        .into_iter()
+        .find_map(|e| {
+            if let Event::TurnCompleted { usage: Some(u), .. } = e {
+                Some((u.cost_usd, u.models[0].reasoning_tokens))
+            } else {
+                None
+            }
+        })
+        .expect("no turn usage")
+}
+
+async fn spend(
+    oc: &mut Agy,
+    rx: &mut mpsc::UnboundedReceiver<AgentOut>,
+    total: f64,
+) -> Vec<AgentOut> {
+    let p = oc.expect("session/prompt").await;
+    oc.send(up(json!({ "sessionUpdate": "usage_update", "used": 7800, "size": 200000, "cost": { "amount": total, "currency": "USD" } })))
+        .await;
+    oc.answer(&p, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 12, "totalTokens": 120 } }))
+        .await;
+    drain(rx, ended).await
+}
+
+#[tokio::test]
+async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
+    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let first = spend(&mut oc, &mut rx, 0.25).await;
+    assert_eq!(turn_cost(&first), (Some(0.25), Some(12)));
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "again".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let second = spend(&mut oc, &mut rx, 0.4).await;
+    let (cost, _) = turn_cost(&second);
+    assert!((cost.unwrap() - 0.15).abs() < 1e-9, "{cost:?}");
+
+    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |spec| {
+        spec.resume_session = Some("ses_root".into());
+    });
+    let init = oc.expect("initialize").await;
+    oc.answer(&init, serde_json::from_str(OPENCODE_INIT).unwrap())
+        .await;
+    let resume = oc.expect("session/resume").await;
+    oc.answer(&resume, opencode_session()).await;
+    let unknown = spend(&mut oc, &mut rx, 3.0).await;
+    assert_eq!(
+        turn_cost(&unknown).0,
+        None,
+        "the resumed session's earlier spend isn't this turn's"
+    );
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "again".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let known = spend(&mut oc, &mut rx, 3.5).await;
+    assert_eq!(turn_cost(&known).0, Some(0.5));
+}

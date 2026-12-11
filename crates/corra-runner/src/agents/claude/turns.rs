@@ -201,6 +201,7 @@ pub(super) fn model_usage(v: &Value) -> Vec<ModelUsage> {
                 cache_read_tokens: n("cacheReadInputTokens"),
                 cache_write_tokens: n("cacheCreationInputTokens"),
                 cost_usd: u["costUSD"].as_f64(),
+                reasoning_tokens: None,
             }
         })
         .collect();

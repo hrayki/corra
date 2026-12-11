@@ -347,6 +347,7 @@ pub fn add_usage(a: Usage, b: Usage) -> Usage {
                 x.cache_read_tokens += m.cache_read_tokens;
                 x.cache_write_tokens += m.cache_write_tokens;
                 x.cost_usd = add_cost(x.cost_usd, m.cost_usd);
+                x.reasoning_tokens = add_count(x.reasoning_tokens, m.reasoning_tokens);
             }
             None => models.push(m),
         }
