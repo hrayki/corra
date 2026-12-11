@@ -5,6 +5,7 @@ pub enum Outcome {
     Done,
     Stopped,
     Failed,
+    Deleted,
 }
 
 impl Outcome {
@@ -13,6 +14,7 @@ impl Outcome {
             Outcome::Done => "done",
             Outcome::Stopped => "stopped",
             Outcome::Failed => "failed",
+            Outcome::Deleted => "deleted",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -20,6 +22,7 @@ impl Outcome {
             "done" => Some(Outcome::Done),
             "stopped" => Some(Outcome::Stopped),
             "failed" => Some(Outcome::Failed),
+            "deleted" => Some(Outcome::Deleted),
             _ => None,
         }
     }

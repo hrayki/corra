@@ -971,3 +971,96 @@ async fn only_the_starter_tells_the_user_its_threads_have_finished() {
             .collect::<HashSet<_>>()
     );
 }
+
+async fn two_started(s: &mut Setup) -> (ThreadId, ThreadId) {
+    let out = tool(
+        s,
+        "threads.start",
+        json!({ "threads": [{ "prompt": "Review the parser" }, { "prompt": "Check the docs" }] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["wake"].as_str(), Some("all"));
+    let [review, docs] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    finish_turn(&s.hub, review, "t1", "Looks right.", TurnOutcome::Completed).await;
+    (review, docs)
+}
+
+#[tokio::test]
+async fn deleting_the_last_working_thread_of_a_batch_still_wakes_its_starter() {
+    let mut s = setup().await;
+    let (_, docs) = two_started(&mut s).await;
+    trash(&s.hub, docs).await;
+    s.hub.delete_thread(docs).await.unwrap();
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .expect("the starter never heard");
+    assert!(
+        woke.starts_with("[corra] All 2 threads you started together have ended:")
+            && woke.contains("was deleted"),
+        "{woke}"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
+    let mut s = setup().await;
+    let (_, docs) = two_started(&mut s).await;
+    s.hub
+        .append(
+            docs,
+            None,
+            now_ms(),
+            Event::TurnStarted {
+                turn: "t1".into(),
+                input: vec![],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
+        .await
+        .unwrap();
+    let place = |machine: Option<MachineId>| {
+        s.hub.db().modify_thread(docs, move |t| {
+            t.machine = machine;
+            true
+        })
+    };
+    place(None).await.unwrap();
+    tool(&s, "threads.stop", json!({ "thread": docs.to_string() }))
+        .await
+        .unwrap_err();
+    place(Some(s.machine)).await.unwrap();
+    for event in [
+        Event::ItemCompleted {
+            turn: "t1".into(),
+            item: Item {
+                id: "t1-msg".into(),
+                parent: None,
+                body: ItemBody::AgentMessage {
+                    text: "Two pages are stale.".into(),
+                },
+            },
+        },
+        Event::TurnCompleted {
+            turn: "t1".into(),
+            outcome: TurnOutcome::Completed,
+            error: None,
+            usage: None,
+            anchor: None,
+            resets_at: None,
+        },
+    ] {
+        s.hub.append(docs, None, now_ms(), event).await.unwrap();
+    }
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .expect("the starter never heard");
+    assert!(
+        woke.starts_with("[corra] All 2 threads you started together have ended:")
+            && woke.contains("Two pages are stale."),
+        "{woke}"
+    );
+}

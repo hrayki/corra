@@ -1189,6 +1189,7 @@ impl Hub {
     }
 
     pub async fn remove_thread(&self, thread: ThreadId) -> Result<()> {
+        self.member_deleted(thread).await;
         self.db.delete_thread(thread).await?;
         self.live_status.lock().unwrap().remove(&thread);
         self.working.lock().unwrap().remove(&thread);

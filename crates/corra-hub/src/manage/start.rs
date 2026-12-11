@@ -103,8 +103,17 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             }
         }
         Wake::All => {
-            hub.wait_on(caller.id, ready.iter().map(|(t, _)| t.id).collect())
-                .await?
+            let waited = hub
+                .wait_on(caller.id, ready.iter().map(|(t, _)| t.id).collect())
+                .await;
+            if let Err(e) = waited {
+                for (t, _) in &ready {
+                    if let Err(gone) = hub.delete_with_nested(t).await {
+                        tracing::warn!(thread = %t.id, "couldn't remove a thread that didn't start: {gone:#}");
+                    }
+                }
+                return Err(e);
+            }
         }
         Wake::Never => {}
     }

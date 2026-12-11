@@ -375,7 +375,8 @@ shows it there wherever that thread shows; a thread nested under another can't n
 hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
 default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the
 default for several); or not at all. A thread started with others that starts a new turn after they all reported is
-reported on its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. The hub's
+reported on its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. A thread deleted before
+it ends counts as ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's
 own compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't
 notify you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh
 machine also shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub

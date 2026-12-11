@@ -526,9 +526,8 @@ async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -
     let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
     let quiet = hub.follower(t.id).await == Some(caller.id)
         && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
-    if matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting) {
-        hub.stopped_by(t.id, caller.id).await;
-    }
+    let marked = matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting)
+        && hub.stopped_by(t.id, caller.id).await;
     if quiet {
         hub.mark_quiet_stop(t.id, true);
     }
@@ -536,6 +535,9 @@ async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -
         Ok(unsent) => unsent,
         Err(e) => {
             hub.mark_quiet_stop(t.id, false);
+            if marked {
+                hub.stop_failed(t.id).await;
+            }
             return Err(e);
         }
     };
