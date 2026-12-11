@@ -448,13 +448,8 @@ async fn an_old_kind_machine_stays_for_its_open_threads_and_goes_once_they_settl
             .unwrap();
     }
     assert_eq!(status_of(&hub, old).await, MachineStatus::Asleep);
-    assert_eq!(hub.machines_for_work(Some(old), &p).await.unwrap(), [old]);
-    assert!(
-        !hub.machines_for_work(None, &p)
-            .await
-            .unwrap()
-            .contains(&old)
-    );
+    assert_eq!(hub.approve(Some(old), &p).await.unwrap().machines, [old]);
+    assert!(!hub.approve(None, &p).await.unwrap().machines.contains(&old));
 
     hub.send(
         t.id,

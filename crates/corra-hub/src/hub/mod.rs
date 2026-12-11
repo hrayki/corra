@@ -27,7 +27,7 @@ pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
 pub(crate) use threads::Landing;
-pub use threads::{Cwd, Fresh, NewThread};
+pub use threads::{Approved, Cwd, Fresh, NewThread};
 
 use crate::db::{Db, MachineAuth, Readable};
 use crate::providers::Providers;
@@ -46,6 +46,7 @@ pub struct Delivery {
     pub input: Vec<InputPart>,
     pub settings: Option<AgentSettings>,
     pub at: i64,
+    pub approved: Option<Approved>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

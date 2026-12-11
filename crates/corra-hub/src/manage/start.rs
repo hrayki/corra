@@ -7,7 +7,7 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Cwd, Fresh, HubRef, Landing, NewThread};
+use crate::hub::{Approved, Cwd, Fresh, HubRef, Landing, NewThread};
 use args::{Wake, Workspace};
 
 fn short(id: ThreadId) -> String {
@@ -49,6 +49,7 @@ struct Placed {
     project: Project,
     on: Option<MachineId>,
     shares_folder: bool,
+    approved: Option<Approved>,
 }
 
 async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start) -> Result<Placed> {
@@ -62,11 +63,15 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         None => None,
     };
     let target = on.or(p.default_machine);
-    let lands_on = match req.workspace {
-        Workspace::Fresh => vec![],
-        Workspace::Folder | Workspace::Worktree => hub.machines_for_work(target, &p).await?,
+    let approved = match req.workspace {
+        Workspace::Fresh => Approved {
+            machines: vec![],
+            new: true,
+            at: now_ms(),
+        },
+        Workspace::Folder | Workspace::Worktree => hub.approve(target, &p).await?,
     };
-    super::may_start(hub, caller, from, &p, &lands_on).await?;
+    super::may_start(hub, caller, from, &p, &approved.machines).await?;
     if req.under_me && caller.nested {
         bail!(
             "this thread is nested under another, so it can't nest threads under itself; start them without under_me"
@@ -81,6 +86,7 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         shares_folder: target == caller.machine && p.id == caller.project,
         project: p,
         on,
+        approved: (!from.trusted).then_some(approved),
     })
 }
 
@@ -139,7 +145,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let threads: Vec<Thread> = ready.iter().map(|(t, _)| t.clone()).collect();
     arrange_wake(hub, caller, req.wake, &threads).await?;
     for (t, input) in ready {
-        hub.start_thread(&t, input);
+        hub.start_thread(&t, input, placed.approved.clone());
     }
     Ok(json!({
         "threads": out,

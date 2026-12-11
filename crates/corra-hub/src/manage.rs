@@ -3,7 +3,7 @@ use corra_proto::app::SettingChange;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::HubRef;
+use crate::hub::{Approved, HubRef};
 
 pub mod start;
 
@@ -258,15 +258,24 @@ pub async fn find_thread_scoped(
     from: &Project,
     reach: Reach<'_>,
 ) -> Result<Thread> {
+    Ok(find_checked(hub, key, from, reach).await?.0)
+}
+
+async fn find_checked(
+    hub: &HubRef,
+    key: &str,
+    from: &Project,
+    reach: Reach<'_>,
+) -> Result<(Thread, Option<Approved>)> {
     let threads = hub.db().threads().await?;
     let t = crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))?;
     let Reach::Control(caller) = reach else {
-        return Ok(t);
+        return Ok((t, None));
     };
     if from.trusted {
-        return Ok(t);
+        return Ok((t, None));
     }
     let p = hub
         .db()
@@ -279,7 +288,8 @@ pub async fn find_thread_scoped(
             t.title
         );
     }
-    for m in hub.machines_for_work(t.machine, &p).await? {
+    let approved = hub.approve(t.machine, &p).await?;
+    for &m in &approved.machines {
         if Some(m) != caller.machine
             && let Some(why) = hub.guarded_machine(m).await?
         {
@@ -289,7 +299,7 @@ pub async fn find_thread_scoped(
             );
         }
     }
-    Ok(t)
+    Ok((t, Some(approved)))
 }
 
 fn shared_agents(hub: &HubRef) -> Value {
@@ -513,12 +523,17 @@ async fn send_thread(
     message: String,
     queue: bool,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
+    let (t, approved) = find_checked(hub, key, from, Reach::Control(caller)).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
-    hub.send(t.id, vec![InputPart::Text { text: message }], None, queue)
-        .await?;
+    hub.send_checked(
+        t.id,
+        vec![InputPart::Text { text: message }],
+        queue,
+        approved,
+    )
+    .await?;
     Ok(json!({ "sent_to": t.title }))
 }
 

@@ -148,6 +148,7 @@ const MIGRATIONS: &[Migration] = &[
     key_registry,
     threads_under_threads,
     no_moves,
+    tool_approvals,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1144,6 +1145,16 @@ DELETE FROM thread_files WHERE path >= 'work/' AND path < 'work0';
 
 fn no_moves(tx: &Transaction) -> Result<()> {
     tx.execute_batch(NO_MOVES)?;
+    Ok(())
+}
+
+const TOOL_APPROVALS: &str = r#"
+ALTER TABLE queue ADD COLUMN approved TEXT;
+ALTER TABLE deliveries ADD COLUMN approved TEXT;
+"#;
+
+fn tool_approvals(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(TOOL_APPROVALS)?;
     Ok(())
 }
 

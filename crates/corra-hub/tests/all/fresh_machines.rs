@@ -769,3 +769,91 @@ async fn work_for_a_thread_on_a_dead_fresh_machine_is_checked_where_it_will_run(
     );
     send(on_fresh[1]).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_message_checked_for_a_fresh_machine_that_expires_before_it_goes_is_refused() {
+    let mut r = reach_setup().await;
+    let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
+    let fleeting = cloud_machine(&r.hub, alpha.id, "fleeting", MachineStatus::Asleep).await;
+    let target = owner(&r.hub, r.home.id, fleeting).await;
+    let expires = |expires_at: i64| {
+        let hub = r.hub.clone();
+        async move {
+            hub.set_ephemeral(
+                fleeting,
+                &EphemeralMachine {
+                    thread: target,
+                    expires_at,
+                },
+            )
+            .await
+        }
+    };
+    expires(now_ms() + 3_600_000).await.unwrap();
+    let turn = |event: Event| r.hub.append(target, None, now_ms(), event);
+    turn(Event::TurnStarted {
+        turn: "t1".into(),
+        input: vec![],
+        settings: AgentSettings::default(),
+        cause: None,
+    })
+    .await
+    .unwrap();
+    corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        r.caller,
+        "t1",
+        "threads.send",
+        serde_json::json!({ "thread": target.to_string(), "message": "go on", "queue": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.hub.queued(target).await.len(), 1);
+
+    expires(now_ms() - 1).await.unwrap();
+    let mut apps = r.hub.subscribe();
+    turn(Event::TurnCompleted {
+        turn: "t1".into(),
+        outcome: TurnOutcome::Completed,
+        error: None,
+        usage: None,
+        anchor: None,
+        resets_at: None,
+    })
+    .await
+    .unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                msg = r.laptop_rx.recv() => {
+                    if let Some(HubMsg::Prompt { spec, .. }) = msg {
+                        panic!("the message went to the laptop for {}", spec.thread);
+                    }
+                }
+                out = apps.recv() => {
+                    if let Ok(out) = out
+                        && let corra_hub::hub::Outbound::Thread(t, app::HubToApp::Events { events, .. }) = &*out
+                        && *t == target
+                        && let Some(text) = events.iter().find_map(|e| {
+                            if let Event::Notice { text, .. } = &e.event {
+                                Some(text.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    {
+                        break text;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("the queued message neither went nor was refused");
+    assert!(refused.contains("would now run on laptop"), "{refused}");
+    assert_eq!(
+        r.hub.db().thread(target).await.unwrap().unwrap().machine,
+        Some(fleeting)
+    );
+}

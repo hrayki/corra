@@ -17,6 +17,7 @@ use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 mod landing;
 mod titles;
 
+pub use landing::Approved;
 pub(crate) use landing::Landing;
 
 const STRAY_AFTER_MS: i64 = 60_000;
@@ -248,22 +249,28 @@ impl Hub {
         let found = self
             .db
             .read(move |c| {
-                c.prepare("SELECT id, thread, input, settings, at FROM deliveries ORDER BY at")?
-                    .query_map([], |r| {
-                        Ok((
-                            r.get(0)?,
-                            Delivery {
-                                thread: uuid(r.get(1)?),
-                                input: from_json(2, r.get(2)?)?,
-                                settings: r
-                                    .get::<_, Option<String>>(3)?
-                                    .map(|s| from_json(3, s))
-                                    .transpose()?,
-                                at: r.get(4)?,
-                            },
-                        ))
-                    })?
-                    .readable("the messages on their way")
+                c.prepare(
+                    "SELECT id, thread, input, settings, at, approved FROM deliveries ORDER BY at",
+                )?
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        Delivery {
+                            thread: uuid(r.get(1)?),
+                            input: from_json(2, r.get(2)?)?,
+                            settings: r
+                                .get::<_, Option<String>>(3)?
+                                .map(|s| from_json(3, s))
+                                .transpose()?,
+                            at: r.get(4)?,
+                            approved: r
+                                .get::<_, Option<String>>(5)?
+                                .map(|s| from_json(5, s))
+                                .transpose()?,
+                        },
+                    ))
+                })?
+                .readable("the messages on their way")
             })
             .await;
         found.unwrap_or_else(|e| {
@@ -439,7 +446,7 @@ impl Hub {
         input: Vec<InputPart>,
     ) -> Result<Thread> {
         let t = self.add_thread(n, &input).await?;
-        self.start_thread(&t, input);
+        self.start_thread(&t, input, None);
         Ok(t)
     }
 
@@ -531,12 +538,17 @@ impl Hub {
         Ok(t)
     }
 
-    pub fn start_thread(self: &Arc<Self>, t: &Thread, input: Vec<InputPart>) {
+    pub fn start_thread(
+        self: &Arc<Self>,
+        t: &Thread,
+        input: Vec<InputPart>,
+        approved: Option<Approved>,
+    ) {
         let hub = self.clone();
         let id = t.id;
         tokio::spawn(async move {
             let first = input.clone();
-            match hub.deliver(id, input, None).await {
+            match hub.deliver(id, input, None, approved).await {
                 Ok(()) => hub.name_thread(id, &first).await,
                 Err(e) => {
                     hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"))
@@ -580,7 +592,11 @@ impl Hub {
         Ok(items)
     }
 
-    async fn take_queued(&self, thread: ThreadId, id: Option<&str>) -> Result<Option<Queued>> {
+    async fn take_queued(
+        &self,
+        thread: ThreadId,
+        id: Option<&str>,
+    ) -> Result<Option<(Queued, Option<Approved>)>> {
         let id = id.map(str::to_string);
         let taken = self
             .db
@@ -593,16 +609,18 @@ impl Hub {
                     return Ok(None);
                 };
                 let item = items.remove(at);
-                tx.execute(
-                    "DELETE FROM queue WHERE thread = ?1 AND id = ?2",
+                let approved: Option<String> = tx.query_row(
+                    "DELETE FROM queue WHERE thread = ?1 AND id = ?2 RETURNING approved",
                     params![thread.to_string(), item.id],
+                    |r| r.get(0),
                 )?;
-                Ok(Some((item, items)))
+                let approved = approved.map(|a| from_json(0, a)).transpose()?;
+                Ok(Some((item, approved, items)))
             })
             .await?;
-        Ok(taken.map(|(item, items)| {
+        Ok(taken.map(|(item, approved, items)| {
             self.publish_queue(thread, items);
-            item
+            (item, approved)
         }))
     }
 
@@ -622,6 +640,17 @@ impl Hub {
         input: Vec<InputPart>,
         id: Option<String>,
     ) -> Result<Queued> {
+        self.enqueue_checked(thread, input, id, None).await
+    }
+
+    async fn enqueue_checked(
+        &self,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+        id: Option<String>,
+        approved: Option<Approved>,
+    ) -> Result<Queued> {
+        let approved = approved.as_ref().map(json);
         let item = Queued {
             id: id.unwrap_or_else(|| new_id().to_string()),
             input,
@@ -632,8 +661,8 @@ impl Hub {
             .db
             .write(move |tx| {
                 tx.execute(
-                    "INSERT INTO queue (thread, id, input, at) VALUES (?1, ?2, ?3, ?4)",
-                    params![thread.to_string(), queued_id, queued_input, queued_at],
+                    "INSERT INTO queue (thread, id, input, at, approved) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![thread.to_string(), queued_id, queued_input, queued_at, approved],
                 )?;
                 queue_of(tx, thread)
             })
@@ -647,11 +676,11 @@ impl Hub {
     }
 
     pub async fn unqueue(&self, thread: ThreadId, id: &str) -> Result<Option<Queued>> {
-        self.take_queued(thread, Some(id)).await
+        Ok(self.take_queued(thread, Some(id)).await?.map(|(q, _)| q))
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
-        let next = match self.take_queued(thread, None).await {
+        let (next, approved) = match self.take_queued(thread, None).await {
             Ok(Some(next)) => next,
             Ok(None) => return,
             Err(e) => {
@@ -663,7 +692,9 @@ impl Hub {
             return;
         };
         tokio::spawn(async move {
-            let _ = hub.send(thread, next.input, None, false).await;
+            let _ = hub
+                .send_inner(thread, next.input, None, false, None, approved)
+                .await;
         });
     }
 
@@ -679,6 +710,18 @@ impl Hub {
             .map(|_| ())
     }
 
+    pub async fn send_checked(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+        queue: bool,
+        approved: Option<Approved>,
+    ) -> Result<()> {
+        self.send_inner(thread, input, None, queue, None, approved)
+            .await
+            .map(|_| ())
+    }
+
     pub fn send_once(
         self: &Arc<Self>,
         thread: ThreadId,
@@ -686,6 +729,18 @@ impl Hub {
         settings: Option<AgentSettings>,
         queue: bool,
         client_id: Option<String>,
+    ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
+        self.send_inner(thread, input, settings, queue, client_id, None)
+    }
+
+    fn send_inner(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+        settings: Option<AgentSettings>,
+        queue: bool,
+        client_id: Option<String>,
+        approved: Option<Approved>,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
         Box::pin(async move {
             if let Some(id) = &client_id
@@ -699,12 +754,13 @@ impl Hub {
                 self.used_beyond_compacting(m);
             }
             if queue && self.busy(thread).await {
-                self.enqueue(thread, input, client_id).await?;
+                self.enqueue_checked(thread, input, client_id, approved)
+                    .await?;
                 return Ok(true);
             }
             let hub = self.clone();
             tokio::spawn(async move {
-                if let Err(e) = hub.deliver(thread, input, settings).await {
+                if let Err(e) = hub.deliver(thread, input, settings, approved).await {
                     hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
                         .await;
                     let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
@@ -727,6 +783,7 @@ impl Hub {
         thread: ThreadId,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
+        approved: Option<Approved>,
     ) -> Result<()> {
         let id = new_id().to_string();
         let d = Delivery {
@@ -734,17 +791,19 @@ impl Hub {
             input,
             settings,
             at: now_ms(),
+            approved,
         };
         let row = (
             id.clone(),
             json(&d.input),
             d.settings.as_ref().map(json),
             d.at,
+            d.approved.as_ref().map(json),
         );
         self.db.write(move |c| {
             c.execute(
-                "INSERT INTO deliveries (id, thread, input, settings, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![row.0, thread.to_string(), row.1, row.2, row.3],
+                "INSERT INTO deliveries (id, thread, input, settings, at, approved) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![row.0, thread.to_string(), row.1, row.2, row.3, row.4],
             )
         }).await?;
         self.deliver_tracked(id, d).await
@@ -754,7 +813,7 @@ impl Hub {
         let thread = d.thread;
         *self.delivering.lock().unwrap().entry(thread).or_default() += 1;
         let r = self
-            .deliver_now(thread, d.input, d.settings, Some(id.clone()))
+            .deliver_now(thread, d.input, d.settings, Some(id.clone()), d.approved)
             .await;
         if r.is_err()
             && let Err(e) = self
@@ -816,6 +875,7 @@ impl Hub {
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
         delivery: Option<String>,
+        approved: Option<Approved>,
     ) -> Result<()> {
         let mut t = self.reopen_to_deliver(thread, settings.clone()).await?;
         if let Some(m) = t.machine
@@ -832,7 +892,7 @@ impl Hub {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
         }
-        let machine = self.ensure_machine(&mut t).await?;
+        let machine = self.ensure_machine(&mut t, approved.as_ref()).await?;
         self.github_recheck().await;
         self.current_runner(machine, t.project).await?;
         self.touch_machine(machine);
@@ -1029,7 +1089,7 @@ impl Hub {
         {
             self.wait_for_sleep(m).await;
         }
-        let m = self.ensure_machine(&mut t).await?;
+        let m = self.ensure_machine(&mut t, None).await?;
         self.touch_machine(m);
         Ok(m)
     }
@@ -1288,7 +1348,7 @@ impl Hub {
         let mut t = t;
         let machine = match t.machine {
             Some(m) if self.runner_connected(m) => m,
-            _ => self.ensure_machine(&mut t).await?,
+            _ => self.ensure_machine(&mut t, None).await?,
         };
         self.stop_session(machine, thread).await;
         self.runner_request_timeout(

@@ -205,7 +205,10 @@ paired computer or on a manager machine (one that belongs to a manager project o
 thread that lands on one, unless that machine is its own. One rule in `crates/corra-hub/src/hub/threads/landing.rs`
 says where work lands, and both this check and the delivery use it: a thread's machine while it exists (a fresh one
 only until its time runs out), otherwise its project's machine. A project's own machine is checked together with the
-project's others, since a message that finds it dead goes on to them. It can still list and read every thread.
+project's others, since a message that finds it dead goes on to them. A message or start from another thread carries
+the machines its check approved, kept with it while it's queued or on its way, and the hub refuses it rather than run
+it anywhere else, such as when a fresh machine runs out of time in between; the user's messages and a thread's own turns
+follow the thread as above. It can still list and read every thread.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
 any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
