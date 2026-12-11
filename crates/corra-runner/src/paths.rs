@@ -70,6 +70,13 @@ pub fn corra_dir_in(home: &std::path::Path) -> PathBuf {
     home.join(".corra")
 }
 
+pub fn worktree(name: &str) -> anyhow::Result<PathBuf> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        anyhow::bail!("a worktree's name is letters, digits and '-', not {name:?}");
+    }
+    Ok(corra_dir().join("worktrees").join(name))
+}
+
 pub fn gh_config() -> PathBuf {
     corra_dir().join("gh")
 }

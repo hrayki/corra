@@ -44,7 +44,8 @@ async fn add_thread(hub: &HubRef, project: ProjectId, machine: MachineId, title:
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t
@@ -155,7 +156,11 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
     )
     .await
     .unwrap();
-    let child: ThreadId = started["thread"].as_str().unwrap().parse().unwrap();
+    let child: ThreadId = started["threads"][0]["thread"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let child = hub.db().thread(child).await.unwrap().unwrap();
     assert_eq!(child.project, beta.id);
 
@@ -168,8 +173,6 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
         ("threads.stop", json!({ "thread": managed_id })),
         ("threads.follow", json!({ "thread": managed_id })),
         ("threads.settle", json!({ "thread": managed_id })),
-        ("threads.start", json!({ "project": "ops", "prompt": "hi" })),
-        ("threads.start", json!({ "on": "m-ops", "prompt": "hi" })),
         ("projects.list", json!({})),
         ("env.list", json!({})),
     ] {
@@ -184,6 +187,128 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
             .unwrap()
             .iter()
             .all(|t| t.project != ops.id || t.id == managed.id)
+    );
+}
+
+#[tokio::test]
+async fn a_normal_thread_starts_no_thread_of_any_kind_in_a_manager_project() {
+    let (_dir, hub) = test_hub().await;
+    let (alpha, m_alpha) = cloud_project(&hub, "alpha", false).await;
+    let (ops, _) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, alpha.id, m_alpha, "alpha caller").await;
+    let call = |input: serde_json::Value| {
+        let hub = hub.clone();
+        async move {
+            corra_hub::tools::call(&hub, m_alpha, caller.id, "t1", "threads.start", input).await
+        }
+    };
+    let in_ops = "a manager project, which only manager threads can start threads in";
+    let on_ops = "only manager threads can start threads there from another machine";
+    for (payload, why) in [
+        (json!({ "project": "ops", "prompt": "hi" }), in_ops),
+        (
+            json!({ "project": "ops", "prompt": "hi", "under_me": true }),
+            in_ops,
+        ),
+        (
+            json!({ "project": "ops", "prompt": "hi", "workspace": "fresh" }),
+            in_ops,
+        ),
+        (
+            json!({ "project": "ops", "on": "m-alpha", "prompt": "hi", "workspace": "worktree" }),
+            in_ops,
+        ),
+        (
+            json!({ "project": "ops", "threads": [{ "prompt": "a" }, { "prompt": "b" }] }),
+            in_ops,
+        ),
+        (json!({ "on": "m-ops", "prompt": "hi" }), on_ops),
+        (
+            json!({ "on": "m-ops", "prompt": "hi", "under_me": true }),
+            on_ops,
+        ),
+        (
+            json!({ "on": "m-ops", "threads": [{ "prompt": "a" }, { "prompt": "b" }], "wake": "each" }),
+            on_ops,
+        ),
+    ] {
+        let refused = call(payload.clone()).await;
+        let err = refused
+            .as_ref()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(err.contains(why), "{payload}: {refused:?}");
+    }
+    assert!(
+        hub.db()
+            .threads()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.project != ops.id),
+        "a thread was started in the manager project"
+    );
+}
+
+async fn paired_laptop(hub: &HubRef) -> (Machine, Project) {
+    let laptop = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            status: MachineStatus::Connected,
+            project: None,
+            size: String::new(),
+            token_hash: "laptop-hash".into(),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    let home = hub.computer_project(laptop.id).await.unwrap();
+    (laptop, home)
+}
+
+#[tokio::test]
+async fn a_normal_thread_starts_no_thread_of_any_kind_on_another_paired_computer() {
+    let (_dir, hub) = test_hub().await;
+    let (alpha, m_alpha) = cloud_project(&hub, "alpha", false).await;
+    let caller = add_thread(&hub, alpha.id, m_alpha, "alpha caller").await;
+    let (_, home) = paired_laptop(&hub).await;
+    for payload in [
+        json!({ "on": "laptop", "prompt": "hi", "under_me": true }),
+        json!({ "on": "laptop", "prompt": "hi", "workspace": "worktree" }),
+        json!({ "on": "laptop", "threads": [{ "prompt": "a" }, { "prompt": "b" }], "wake": "never" }),
+        json!({ "project": home.name, "threads": [{ "prompt": "a" }, { "prompt": "b" }] }),
+    ] {
+        let refused = corra_hub::tools::call(
+            &hub,
+            m_alpha,
+            caller.id,
+            "t1",
+            "threads.start",
+            payload.clone(),
+        )
+        .await;
+        let err = refused
+            .as_ref()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err.contains("is a paired computer"),
+            "{payload}: {refused:?}"
+        );
+    }
+    assert!(
+        hub.db()
+            .threads()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.project != home.id),
+        "a thread was started on the paired computer"
     );
 }
 
@@ -208,21 +333,7 @@ async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_hold
     .unwrap();
     assert!(hub.holds_github(m_beta).await.unwrap());
 
-    let laptop = hub
-        .db()
-        .insert_machine(NewMachine {
-            name: "laptop".into(),
-            provider: EXISTING_PROVIDER.into(),
-            kind: None,
-            status: MachineStatus::Connected,
-            project: None,
-            size: String::new(),
-            token_hash: "laptop-hash".into(),
-            provider_ref: None,
-        })
-        .await
-        .unwrap();
-    let home = hub.computer_project(laptop.id).await.unwrap();
+    let (laptop, home) = paired_laptop(&hub).await;
     let local = add_thread(&hub, home.id, laptop.id, "on the laptop").await;
 
     let call = |from: &Thread, action: &'static str, input: serde_json::Value| {
@@ -279,7 +390,11 @@ async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_hold
     let mine = call(&local, "threads.start", json!({ "prompt": "help" }))
         .await
         .unwrap();
-    let child: ThreadId = mine["thread"].as_str().unwrap().parse().unwrap();
+    let child: ThreadId = mine["threads"][0]["thread"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let child = hub.db().thread(child).await.unwrap().unwrap();
     assert_eq!(
         child.machine,
@@ -298,15 +413,12 @@ async fn a_manager_thread_and_a_normal_thread_never_share_a_cloud_machine() {
     let start = |p: &Project, m: MachineId| {
         let (hub, project) = (hub.clone(), p.id);
         async move {
-            hub.create_thread_full(
-                project,
-                AgentKind::Claude,
-                Some(m),
-                corra_hub::hub::Cwd::Project,
-                AgentSettings::default(),
+            hub.create_thread(
+                corra_hub::hub::NewThread {
+                    machine: Some(m),
+                    ..corra_hub::hub::NewThread::new(project, AgentKind::Claude)
+                },
                 vec![InputPart::Text { text: "hi".into() }],
-                false,
-                None,
             )
             .await
             .map_err(|e| e.to_string())
@@ -319,18 +431,17 @@ async fn a_manager_thread_and_a_normal_thread_never_share_a_cloud_machine() {
     assert!(refused.contains(with_normal), "{refused}");
     let refused = start(&web, m_ops).await.unwrap_err();
     assert!(refused.contains(with_manager), "{refused}");
-    let placed = corra_hub::tools::call(
-        &hub,
-        m_ops,
-        lead.id,
-        "t1",
-        "threads.start",
+    for payload in [
         json!({ "project": "ops", "on": "m-web", "prompt": "hi" }),
-    )
-    .await
-    .unwrap_err()
-    .to_string();
-    assert!(placed.contains(with_normal), "{placed}");
+        json!({ "project": "ops", "on": "m-web", "prompt": "hi", "under_me": true }),
+        json!({ "project": "ops", "on": "m-web", "threads": [{ "prompt": "a" }, { "prompt": "b" }] }),
+    ] {
+        let placed = corra_hub::tools::call(&hub, m_ops, lead.id, "t1", "threads.start", payload)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(placed.contains(with_normal), "{placed}");
+    }
 
     hub.set_thread_status(work.id, ThreadStatus::Running)
         .await

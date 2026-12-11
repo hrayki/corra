@@ -42,7 +42,8 @@ async fn thread(hub: &HubRef, agent: AgentKind) -> Thread {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t
@@ -88,8 +89,8 @@ async fn agents_prompt_follow_and_start_antigravity_threads_without_a_gemini_key
     )
     .await
     .unwrap();
-    assert_eq!(started["agent"], "antigravity");
-    assert_eq!(started["following"], true);
+    assert_eq!(started["threads"][0]["agent"], "antigravity");
+    assert_eq!(started["wake"], "each");
 }
 
 #[tokio::test]
@@ -122,9 +123,13 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     )
     .await
     .unwrap();
-    assert_eq!(res["agent"], "claude");
-    assert_eq!(res["following"], true);
-    let spawned_id: ThreadId = res["thread"].as_str().unwrap().parse().unwrap();
+    assert_eq!(res["threads"][0]["agent"], "claude");
+    assert_eq!(res["wake"], "each");
+    let spawned_id: ThreadId = res["threads"][0]["thread"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let spawned = hub.db().thread(spawned_id).await.unwrap().unwrap();
     assert_eq!(spawned.agent, AgentKind::Claude);
     assert_eq!(spawned.started_by, Some(agy.id));
@@ -146,7 +151,11 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     )
     .await
     .unwrap();
-    let spawned2_id: ThreadId = res2["thread"].as_str().unwrap().parse().unwrap();
+    let spawned2_id: ThreadId = res2["threads"][0]["thread"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let spawned2 = hub.db().thread(spawned2_id).await.unwrap().unwrap();
     assert_eq!(spawned2.settings.model, None);
 
@@ -160,8 +169,8 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     )
     .await
     .unwrap();
-    assert_eq!(ok["agent"], "antigravity");
-    assert_eq!(ok["following"], true);
+    assert_eq!(ok["threads"][0]["agent"], "antigravity");
+    assert_eq!(ok["wake"], "each");
 }
 
 #[tokio::test]
@@ -191,10 +200,9 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
     let say = || vec![InputPart::Text { text: "hi".into() }];
     let claude = hub
         .create_thread(
-            p.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+            corra_hub::hub::NewThread {
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
+            },
             say(),
         )
         .await
@@ -203,10 +211,9 @@ async fn a_projects_default_model_starts_claude_threads_but_not_antigravity_ones
     assert_eq!(claude.settings.effort.as_deref(), Some("high"));
     let agy = hub
         .create_thread(
-            p.id,
-            AgentKind::Antigravity,
-            None,
-            AgentSettings::default(),
+            corra_hub::hub::NewThread {
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Antigravity)
+            },
             say(),
         )
         .await
@@ -236,10 +243,9 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
     let say = || vec![InputPart::Text { text: "hi".into() }];
     let first = hub
         .create_thread(
-            p.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+            corra_hub::hub::NewThread {
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
+            },
             say(),
         )
         .await
@@ -272,10 +278,9 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
     .unwrap();
     let next = hub
         .create_thread(
-            q.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+            corra_hub::hub::NewThread {
+                ..corra_hub::hub::NewThread::new(q.id, AgentKind::Claude)
+            },
             say(),
         )
         .await
@@ -289,10 +294,9 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
 
     let agy = hub
         .create_thread(
-            p.id,
-            AgentKind::Antigravity,
-            None,
-            AgentSettings::default(),
+            corra_hub::hub::NewThread {
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Antigravity)
+            },
             say(),
         )
         .await

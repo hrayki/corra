@@ -345,29 +345,33 @@ Settings are one typed row (`HubSettings` in `crates/corra-proto/src/app.rs`), c
 at a time.
 
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
-follower gets a short message. Cross-project follow notes carry status only, without reply text. A thread started with
-`threads.start` is followed by the one that started it. Each thread has one follower, and following can't go in a
-circle. A turn that ends with subagents still running is reported once they finish, even across a hub restart.
-`threads.settle` settles a thread or reopens it, like Settle in the app: settling deletes its fresh machine, and the
-caller stops following it.
+follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread has one
+follower, and following can't go in a circle. A turn that ends with subagents still running is reported once they
+finish, even across a hub restart. `threads.settle` settles a thread or reopens it, like Settle in the app: settling
+deletes its fresh machine, and the caller stops hearing from it.
 
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
-settle threads in other projects, within the limits on manager projects and machines above. A new thread in the
-caller's project starts on the caller's machine, and one in another project on that project's machine.
+settle threads in other projects, within the limits on manager projects and machines above. Every form of
+`threads.start` passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`,
+which keeps manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session
+passes `admit_thread` too.
 
-A thread can coordinate a swarm with the `swarm.*` tools: it starts workers, each with a role, a prompt and any agent,
-model and effort, and they nest under it in the sidebar. By default a worker gets a git worktree of each repo in the
-coordinator's folder under `~/.corra/worktrees/<swarm>/<role>`, on the branch `swarm/<swarm>/<role>`, made from the
-last commit, so the coordinator's working copy stays as it was. A worker can instead run on a fresh temporary machine,
-or share the coordinator's folder for read-only work. The hub keeps each swarm, its workers, their batches and how each
-worker's last turn ended in its database, and wakes the coordinator once when a whole batch has ended, early when a
-worker in it fails, or after every worker with `wake: each`. A worker that starts a new turn after its batch has
-reported is a batch of its own. The hub's own compaction of an idle worker doesn't count as a worker's turn, and while a
-swarm is open its workers' finished turns don't notify you; the coordinator's does. `swarm.finish` stops the workers,
-settles their threads, which deletes fresh machines, and removes the worktrees. Branches stay unless it's asked to
-delete them, and a worktree with uncommitted changes keeps the swarm open unless it's forced. A worker can't start a
-swarm of its own. Deleting the coordinator deletes its workers too: the hub stops them, removes their worktrees that
-have no uncommitted changes, and deletes their threads and fresh machines. Their branches stay.
+`threads.start` starts one thread, or up to 12 at once that work in parallel, each with any agent, model and effort. A
+new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise in
+its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's
+folder, made from the last commit on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so
+the caller's working copy stays as it was, or run on a fresh temporary machine. By default a new thread is an ordinary
+thread in the sidebar. Started with `under_me`, it nests under the thread that started it, collapsed, and the sidebar
+shows it there wherever that thread shows; a thread nested under another can't nest threads under itself. The caller
+hears from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the
+default for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the
+default for several); or not at all. A thread started with others that starts a new turn after they all reported is
+reported on its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. The hub's
+own compaction of an idle thread doesn't count as a turn, and a thread another thread follows or waits on doesn't
+notify you; the one that waits does. `threads.read` of a thread the caller started with its own worktree or fresh
+machine also shows its commits and the files it changed. Deleting a thread deletes the threads nested under it: the hub
+stops them and deletes their fresh machines, and removes each worktree that has no uncommitted changes, keeping its
+branch.
 
 Agents can schedule one-shot reminders with `reminders.set`, stored in the hub's database so they survive restarts and
 wake a sleeping machine when due.

@@ -7,6 +7,7 @@ mod requests;
 mod runner;
 mod sessions;
 pub mod threads;
+mod waits;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +26,7 @@ pub use approvals::Approval;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
-pub use threads::Cwd;
+pub use threads::{Cwd, Fresh, NewThread};
 
 use crate::db::{Db, MachineAuth, Readable};
 use crate::providers::Providers;

@@ -133,7 +133,8 @@ mod tests {
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         }
     }
 

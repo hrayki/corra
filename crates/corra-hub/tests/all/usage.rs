@@ -166,7 +166,8 @@ async fn one_agents_limit_leaves_the_others_alone() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
 

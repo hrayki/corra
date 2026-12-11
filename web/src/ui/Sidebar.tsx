@@ -35,7 +35,7 @@ import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
 import { prefs } from '../lib/prefs'
 import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
-import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
+import { nestUnder, nestedMark, nestedTally } from '../lib/nested'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
 
@@ -53,12 +53,12 @@ export function Sidebar() {
     setFoldedRaw(next)
     prefs.sidebarFolded.set(next)
   }
-  const [swarmsOpen, setSwarmsOpenRaw] = createSignal(prefs.sidebarSwarms.get())
-  const toggleSwarm = (id: string) => {
-    const next = { ...swarmsOpen(), [id]: !swarmsOpen()[id] }
+  const [nestOpen, setNestOpenRaw] = createSignal(prefs.sidebarNested.get())
+  const toggleNest = (id: string) => {
+    const next = { ...nestOpen(), [id]: !nestOpen()[id] }
     if (!next[id]) delete next[id]
-    setSwarmsOpenRaw(next)
-    prefs.sidebarSwarms.set(next)
+    setNestOpenRaw(next)
+    prefs.sidebarNested.set(next)
   }
   const current = () => {
     const r = route()
@@ -77,26 +77,27 @@ export function Sidebar() {
     untrack(() => markSeen(t))
   })
   const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current())
+  const nest = createMemo(() => nestUnder(threads()))
+  const childrenOf = (t: Thread) => nest().children.get(t.id) ?? []
+  const nestShown = (t: Thread) => !!nestOpen()[t.id] || childrenOf(t).some((w) => w.id === current())
+  const topLevel = (t: Thread) => !nest().nested.has(t.id)
   const pinned = createMemo(() =>
     threads()
-      .filter((t) => t.pinned_at)
+      .filter((t) => t.pinned_at && topLevel(t))
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
   const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, groupKeyOf))
-  const nest = createMemo(() => nestWorkers(threads().filter((t) => !t.pinned_at && !t.settled_at)))
-  const workersOf = (t: Thread) => nest().workers.get(t.id) ?? []
-  const swarmShown = (t: Thread) => !!swarmsOpen()[t.id] || workersOf(t).some((w) => w.id === current())
   const groups = createMemo(() => {
     const byKey = new Map<string, Thread[]>()
     for (const t of threads()) {
-      if (t.pinned_at || t.settled_at || nest().nested.has(t.id)) continue
+      if (t.pinned_at || t.settled_at || !topLevel(t)) continue
       const key = groupKeyOf(t)
       const list = byKey.get(key)
       if (list) list.push(t)
       else byKey.set(key, [t])
     }
     const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
-    const keep = (t: Thread) => own(t) || workersOf(t).some(own)
+    const keep = (t: Thread) => own(t) || childrenOf(t).some(own)
     return [...byKey.entries()]
       .map(([key, open]) => {
         open.sort(newestSentFirst(state.sent))
@@ -105,16 +106,16 @@ export function Sidebar() {
           foldKey: projectName(open[0]),
           name: projectName(open[0]),
           keep,
-          flag: mostUrgent(open.flatMap((t) => [t, ...workersOf(t)]).map(shown)),
+          flag: mostUrgent(open.flatMap((t) => [t, ...childrenOf(t)]).map(shown)),
           open,
-          hasCurrent: open.some((t) => t.id === current() || workersOf(t).some((w) => w.id === current())),
+          hasCurrent: open.some((t) => t.id === current() || childrenOf(t).some((w) => w.id === current())),
         }
       })
       .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
   })
   const settled = createMemo(() =>
     threads()
-      .filter((t) => t.settled_at && !t.pinned_at)
+      .filter((t) => t.settled_at && !t.pinned_at && topLevel(t))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
@@ -126,6 +127,17 @@ export function Sidebar() {
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
+  const family = (t: Thread, place?: string, n?: number) => (
+    <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={n} />}>
+      <div class="relative border-t border-line/60 first:border-t-0">
+        <Row t={t} active={current() === t.id} project={place} num={n} aside />
+        <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
+      </div>
+      <Show when={nestShown(t)}>
+        <For each={childrenOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worktree?.branch} nested />}</For>
+      </Show>
+    </Show>
+  )
   return (
     <aside class="flex h-full w-full flex-col bg-panel">
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
@@ -178,7 +190,7 @@ export function Sidebar() {
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={threadPlace(t)} num={num(t)} />}</For>
+            <For each={pinned()}>{(t) => family(t, threadPlace(t), num(t))}</For>
           </Block>
         </Show>
         <For each={groups()}>
@@ -207,22 +219,7 @@ export function Sidebar() {
                 side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g.name} />}</Show>}
               >
                 <Show when={open()}>
-                  <For each={listed()}>
-                    {(t) => (
-                      <Show
-                        when={workersOf(t).length > 0}
-                        fallback={<Row t={t} active={current() === t.id} project={ownFolder(t)} num={num(t)} />}
-                      >
-                        <div class="relative border-t border-line/60 first:border-t-0">
-                          <Row t={t} active={current() === t.id} project={ownFolder(t)} num={num(t)} aside />
-                          <SwarmToggle workers={workersOf(t)} shown={shown} open={swarmShown(t)} onToggle={() => toggleSwarm(t.id)} />
-                        </div>
-                        <Show when={swarmShown(t)}>
-                          <For each={workersOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worker!.role} nested />}</For>
-                        </Show>
-                      </Show>
-                    )}
-                  </For>
+                  <For each={listed()}>{(t) => family(t, ownFolder(t), num(t))}</For>
                   <Show when={hidden() > 0 || more()[g.foldKey]}>
                     <button
                       class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
@@ -247,7 +244,7 @@ export function Sidebar() {
           <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
             <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
               <div class={block}>
-                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={threadPlace(t)} />}</For>
+                <For each={settled()}>{(t) => family(t, threadPlace(t))}</For>
               </div>
             </Show>
           </div>
@@ -439,20 +436,20 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function SwarmToggle(props: { workers: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
-  const states = () => props.workers.map(props.shown)
-  const n = () => props.workers.length
-  const what = () => `${n()} ${n() === 1 ? 'worker' : 'workers'}`
+function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
+  const states = () => props.nested.map(props.shown)
+  const n = () => props.nested.length
+  const what = () => `${n()} ${n() === 1 ? 'thread' : 'threads'} under this one`
   return (
     <button
       type="button"
       class="absolute top-1.5 right-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink max-md:top-0.5 max-md:h-10 max-md:px-2.5"
       aria-expanded={props.open}
       aria-label={`${props.open ? 'Hide' : 'Show'} ${what()}`}
-      title={`${what()}: ${swarmTally(states())}`}
+      title={`${what()}: ${nestedTally(states()).join(' · ')}`}
       onClick={props.onToggle}
     >
-      <StatusMark status={swarmMark(states())} class="-mx-[2px]" />
+      <StatusMark status={nestedMark(states())} class="-mx-[2px]" />
       <span class="num">{n()}</span>
       <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
     </button>

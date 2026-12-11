@@ -107,10 +107,10 @@ async fn claude_titles_a_new_thread_of_either_agent_from_its_first_message() {
             "Split the session store into a reader and a writer, and keep one cache for both.";
         let t = hub
             .create_thread(
-                project,
-                agent,
-                Some(machine),
-                AgentSettings::default(),
+                corra_hub::hub::NewThread {
+                    machine: Some(machine),
+                    ..corra_hub::hub::NewThread::new(project, agent)
+                },
                 text(first),
             )
             .await
@@ -145,10 +145,10 @@ async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
     let (project, machine, mut rx) = setup(&hub).await;
     let t = hub
         .create_thread(
-            project,
-            AgentKind::Claude,
-            Some(machine),
-            AgentSettings::default(),
+            corra_hub::hub::NewThread {
+                machine: Some(machine),
+                ..corra_hub::hub::NewThread::new(project, AgentKind::Claude)
+            },
             text("Fix the flaky login test"),
         )
         .await

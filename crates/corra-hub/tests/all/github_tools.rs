@@ -144,7 +144,8 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     (dir, hub, reruns, t)

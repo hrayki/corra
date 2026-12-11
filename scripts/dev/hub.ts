@@ -755,37 +755,42 @@ const THREADS = [
     ago: 3 * MIN,
     turns: [
       {
-        text: "Ship the billing page: API, UI and an end-to-end run. Use a swarm.",
+        text: "Ship the billing page: API, UI and an end-to-end run, in parallel.",
         items: [
           tool(
-            "mcp__corra__swarm_spawn",
+            "mcp__corra__threads_start",
             {
-              workers: [
-                {
-                  role: "api",
-                  prompt: "Add GET /billing/invoices with pagination.",
-                },
-                {
-                  role: "ui",
-                  prompt: "Build the billing page against the new endpoint.",
-                },
-                {
-                  role: "review",
-                  prompt: "Review both branches for security issues.",
-                  agent: "antigravity",
-                  workspace: "inherit",
-                },
-                {
-                  role: "e2e",
-                  prompt: "Run the end-to-end suite on a clean machine.",
-                  fresh: true,
-                },
+              under_me: true,
+              workspace: "worktree",
+              threads: [
+                { prompt: "Add GET /billing/invoices with pagination." },
+                { prompt: "Build the billing page against the new endpoint." },
               ],
             },
-            '{"swarm":"b7c41e09","wake":"batch","workers":[…]}',
+            '{"threads":[…],"wake":"all","under_me":true,"workspace":"worktree"}',
+          ),
+          tool(
+            "mcp__corra__threads_start",
+            {
+              under_me: true,
+              prompt: "Review both branches for security issues.",
+              agent: "antigravity",
+              wake: "all",
+            },
+            '{"threads":[…],"wake":"all","under_me":true,"workspace":"folder"}',
+          ),
+          tool(
+            "mcp__corra__threads_start",
+            {
+              under_me: true,
+              prompt: "Run the end-to-end suite on a clean machine.",
+              workspace: "fresh",
+              wake: "all",
+            },
+            '{"threads":[…],"wake":"all","under_me":true,"workspace":"fresh"}',
           ),
           {
-            text: "Four workers are on it; I’ll hear back once the batch ends.",
+            text: "Four threads are on it under this one; I’ll hear back as they end.",
           },
         ],
       },
@@ -798,7 +803,7 @@ const THREADS = [
     status: "running",
     ago: 1 * MIN,
     startedBy: 17,
-    worker: { swarm: "b7c41e09", role: "api", workspace: "worktree" },
+    under: { workspace: "worktree", batch: "b7c41e09" },
     turns: [
       {
         text: "Add GET /billing/invoices with pagination.",
@@ -824,7 +829,7 @@ const THREADS = [
     status: "waiting",
     ago: 2 * MIN,
     startedBy: 17,
-    worker: { swarm: "b7c41e09", role: "ui", workspace: "worktree" },
+    under: { workspace: "worktree", batch: "b7c41e09" },
     turns: [
       {
         text: "Build the billing page against the new endpoint.",
@@ -859,7 +864,7 @@ const THREADS = [
     status: "idle",
     ago: 2 * MIN,
     startedBy: 17,
-    worker: { swarm: "b7c41e09", role: "review", workspace: "inherit" },
+    under: { workspace: "folder", batch: "c3a9d0f2" },
     turns: [
       {
         text: "Review both branches for security issues.",
@@ -878,7 +883,7 @@ const THREADS = [
     status: "error",
     ago: 2 * MIN,
     startedBy: 17,
-    worker: { swarm: "b7c41e09", role: "e2e", workspace: "fresh" },
+    under: { workspace: "fresh", batch: "e81b5c44" },
     turns: [
       {
         text: "Run the end-to-end suite on a clean machine.",
@@ -1237,16 +1242,14 @@ function putThread(db, t, now) {
     events.findLastIndex(
       ({ e }) => e.kind === "turn_completed" && e.outcome === "completed",
     ) + 1;
-  const w = t.worker;
+  const w = t.under;
+  const short = tid.slice(-8);
   const worktree =
-    w?.workspace === "worktree"
-      ? `~/.corra/worktrees/${w.swarm}/${w.role}`
-      : null;
+    w?.workspace === "worktree" ? `/home/corra/.corra/worktrees/${short}` : null;
   db.prepare("DELETE FROM events WHERE thread = ?").run(tid);
   db.prepare("DELETE FROM threads WHERE id = ?").run(tid);
-  db.prepare("DELETE FROM swarm_workers WHERE thread = ?").run(tid);
   db.prepare(
-    "INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     tid,
     id("b", p.n),
@@ -1266,6 +1269,9 @@ function putThread(db, t, now) {
     t.startedBy ? id("c", t.startedBy) : null,
     reply,
     t.unread ? 0 : reply,
+    w ? 1 : 0,
+    worktree,
+    worktree ? `corra/${short}` : null,
   );
   const ins = db.prepare(
     "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?, ?, ?, ?, ?)",
@@ -1274,28 +1280,19 @@ function putThread(db, t, now) {
     ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e)),
   );
   if (w) {
-    db.prepare(
-      "INSERT OR IGNORE INTO swarms (id, coordinator, created_at) VALUES (?, ?, ?)",
-    ).run(w.swarm, id("c", t.startedBy), now - t.ago);
     const outcome = { idle: "done", error: "failed" }[t.status] ?? null;
     const last = t.turns.at(-1);
     db.prepare(
-      "INSERT INTO swarm_workers (thread, swarm, role, workspace, branch, worktree, batch, wake, outcome, error, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO waits (thread, waiter, batch, outcome, error, summary) VALUES (?, ?, ?, ?, ?, ?)",
     ).run(
       tid,
-      w.swarm,
-      w.role,
-      w.workspace,
-      worktree ? `swarm/${w.swarm}/${w.role}` : null,
-      worktree,
-      `${w.swarm}-1`,
-      "batch",
+      id("c", t.startedBy),
+      w.batch,
       outcome,
       last?.failed ?? null,
       outcome === "done"
         ? (last?.items.findLast((i) => i.text)?.text ?? null)
         : null,
-      now - t.ago,
     );
   }
   db.prepare("DELETE FROM usage_turns WHERE thread = ?").run(tid);

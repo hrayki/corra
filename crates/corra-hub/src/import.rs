@@ -141,7 +141,8 @@ pub async fn session(
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     for e in &mut events {
         hub.store_images(&mut e.event).await?;

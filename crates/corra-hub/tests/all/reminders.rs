@@ -66,7 +66,8 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
@@ -318,7 +319,8 @@ async fn reminder_queues_when_thread_is_busy_and_clears_when_hidden() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

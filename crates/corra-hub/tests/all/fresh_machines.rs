@@ -108,7 +108,8 @@ async fn owner(hub: &Hub, project: ProjectId, machine: MachineId) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t.id
@@ -140,14 +141,12 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
         .unwrap();
 
     let t1 = hub
-        .create_thread_with_options(
-            p.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+        .create_thread(
+            corra_hub::hub::NewThread {
+                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(2) }),
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
+            },
             vec![InputPart::Text { text: "one".into() }],
-            true,
-            Some(2),
         )
         .await
         .unwrap();
@@ -168,28 +167,24 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     assert!(!hub.is_ephemeral(primary).await);
 
     let t2 = hub
-        .create_thread_with_options(
-            p.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+        .create_thread(
+            corra_hub::hub::NewThread {
+                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
+            },
             vec![InputPart::Text { text: "two".into() }],
-            true,
-            Some(4),
         )
         .await
         .unwrap();
     let t3 = hub
-        .create_thread_with_options(
-            p.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+        .create_thread(
+            corra_hub::hub::NewThread {
+                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
+            },
             vec![InputPart::Text {
                 text: "three".into(),
             }],
-            true,
-            Some(4),
         )
         .await
         .unwrap();
@@ -199,16 +194,14 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     assert_ne!(m2, m3);
 
     let over_cap = hub
-        .create_thread_with_options(
-            p.id,
-            AgentKind::Claude,
-            None,
-            AgentSettings::default(),
+        .create_thread(
+            corra_hub::hub::NewThread {
+                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+                ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
+            },
             vec![InputPart::Text {
                 text: "four".into(),
             }],
-            true,
-            Some(4),
         )
         .await
         .unwrap_err();

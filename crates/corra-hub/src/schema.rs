@@ -146,6 +146,7 @@ const MIGRATIONS: &[Migration] = &[
     session_files,
     github_sign_in_only,
     key_registry,
+    threads_under_threads,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1086,6 +1087,50 @@ ALTER TABLE machines RENAME COLUMN use_hub_claude TO use_hub_logins;
 
 fn key_registry(tx: &Transaction) -> Result<()> {
     tx.execute_batch(KEY_REGISTRY)?;
+    Ok(())
+}
+
+const THREADS_UNDER_THREADS: &str = r#"
+ALTER TABLE threads ADD COLUMN nested INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN worktree TEXT;
+ALTER TABLE threads ADD COLUMN branch TEXT;
+CREATE TABLE waits (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    waiter TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    batch TEXT NOT NULL,
+    outcome TEXT,
+    error TEXT,
+    summary TEXT
+);
+CREATE INDEX waits_by_batch ON waits(batch);
+CREATE INDEX waits_by_waiter ON waits(waiter);
+CREATE TEMP TABLE workers AS
+  SELECT w.rowid AS n, w.thread, s.coordinator, s.finished_at IS NULL AS open, w.workspace, w.branch, w.worktree,
+    w.batch, w.wake, w.outcome, w.error, w.summary
+  FROM swarm_workers w JOIN swarms s ON s.id = w.swarm;
+UPDATE threads SET
+  nested = 1,
+  started_by = (SELECT coordinator FROM temp.workers w WHERE w.thread = threads.id),
+  worktree = (SELECT COALESCE(w.worktree, threads.cwd) FROM temp.workers w
+    WHERE w.thread = threads.id AND w.workspace = 'worktree' AND w.branch IS NOT NULL),
+  branch = (SELECT w.branch FROM temp.workers w
+    WHERE w.thread = threads.id AND w.workspace = 'worktree' AND w.branch IS NOT NULL)
+WHERE id IN (SELECT thread FROM temp.workers);
+INSERT INTO waits (thread, waiter, batch, outcome, error, summary)
+  SELECT thread, coordinator, batch, outcome, error, summary FROM temp.workers
+  WHERE open AND wake = 'batch' ORDER BY n;
+UPDATE threads SET follower = (SELECT coordinator FROM temp.workers w WHERE w.thread = threads.id)
+WHERE follower IS NULL
+  AND id IN (SELECT thread FROM temp.workers WHERE open AND wake = 'each')
+  AND NOT EXISTS (SELECT 1 FROM temp.workers w JOIN threads c ON c.id = w.coordinator
+    WHERE w.thread = threads.id AND c.follower = threads.id);
+DROP TABLE temp.workers;
+DROP TABLE swarm_workers;
+DROP TABLE swarms;
+"#;
+
+fn threads_under_threads(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(THREADS_UNDER_THREADS)?;
     Ok(())
 }
 

@@ -13,8 +13,8 @@ import { refreshChanges, totals } from '../lib/changes'
 import { AgentPanel } from './panel/AgentPanel'
 import { DiffPanel } from './panel/DiffPanel'
 import { FilesPanel } from './panel/FilesPanel'
-import { SwarmPanel } from './panel/SwarmPanel'
-import { workersOf } from '../lib/swarm'
+import { StartedPanel } from './panel/StartedPanel'
+import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
 
@@ -36,8 +36,8 @@ function Part(props: { what: string; children: JSX.Element }) {
 }
 
 export function SidePanel(props: { thread: string }) {
-  const workers = createMemo(() => workersOf(Object.values(state.threads), props.thread))
-  const tab = () => (panel()?.kind === 'swarm' && !workers().length ? 'diff' : panel()?.kind)
+  const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
+  const tab = () => (panel()?.kind === 'threads' && !started().length ? 'diff' : panel()?.kind)
   const changed = () => totals(props.thread).files
   const startDrag = (e: PointerEvent) => {
     e.preventDefault()
@@ -58,13 +58,13 @@ export function SidePanel(props: { thread: string }) {
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
       <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">
         <div class="flex min-w-0 flex-1 items-center gap-1 no-scrollbar overflow-x-auto">
-          <Show when={workers().length}>
+          <Show when={started().length}>
             <Tab
-              active={tab() === 'swarm'}
-              onClick={() => setPanel({ kind: 'swarm' })}
+              active={tab() === 'threads'}
+              onClick={() => setPanel({ kind: 'threads' })}
               icon={<Network size={14} />}
-              label="Swarm"
-              count={workers().length}
+              label="Threads"
+              count={started().length}
             />
           </Show>
           <Tab
@@ -105,8 +105,8 @@ export function SidePanel(props: { thread: string }) {
         </button>
       </div>
       <div class="min-h-0 flex-1 overflow-auto">
-        <Show when={tab() === 'swarm'}>
-          <SwarmPanel workers={workers()} />
+        <Show when={tab() === 'threads'}>
+          <StartedPanel parent={props.thread} threads={started()} />
         </Show>
         <Show when={tab() === 'diff'}>
           <DiffPanel thread={props.thread} turn={(panel() as { turn?: string }).turn} file={(panel() as { file?: string }).file} />

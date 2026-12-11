@@ -7,7 +7,7 @@ export type Panel =
   | { kind: 'files'; path?: string; line?: number }
   | { kind: 'terminal' }
   | { kind: 'agent'; tool: string }
-  | { kind: 'swarm' }
+  | { kind: 'threads' }
 
 const [panel, setPanelSignal] = createSignal<Panel | null>(null)
 const [panelWidthSignal, setPanelWidthSignal] = createSignal(prefs.panelWidth.get())

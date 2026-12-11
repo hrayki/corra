@@ -33,7 +33,8 @@ async fn long_thread(hub: &HubRef) -> Thread {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let add = async |e: Event| hub.append(t.id, None, 1, e).await.unwrap();
@@ -172,11 +173,15 @@ async fn a_thread_an_agent_starts_knows_which_thread_started_it() {
         parent.id,
         "turn",
         "threads.start",
-        json!({ "project": project.name, "prompt": "check the logs", "follow": false }),
+        json!({ "project": project.name, "prompt": "check the logs", "wake": "never" }),
     )
     .await
     .unwrap();
-    let child: ThreadId = started["thread"].as_str().unwrap().parse().unwrap();
+    let child: ThreadId = started["threads"][0]["thread"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(
         hub.db().thread(child).await.unwrap().unwrap().started_by,
         Some(parent.id)
@@ -231,7 +236,8 @@ async fn slim_events_defers_large_tool_outputs_but_keeps_agent_and_thread_start_
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let big_text = "x".repeat(4000);
@@ -378,7 +384,8 @@ async fn settle_thread(
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let row = t.clone();

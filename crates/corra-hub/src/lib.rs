@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod batch;
 pub mod blobs;
 pub mod calls;
 pub mod context;
@@ -25,7 +26,6 @@ pub mod schema;
 pub mod secrets;
 pub mod session_files;
 pub mod storage;
-pub mod swarm;
 pub mod tools;
 pub mod ua;
 pub mod update;

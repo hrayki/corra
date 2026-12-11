@@ -45,7 +45,8 @@ async fn thread(
         settled_at: None,
         hidden_at: hidden_days_ago.map(|d| now - d * DAY),
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let row = t.clone();

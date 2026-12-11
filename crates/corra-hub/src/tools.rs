@@ -14,12 +14,6 @@ const TOOL_ACTIONS: &[&str] = &[
     "threads.stop",
     "threads.follow",
     "threads.settle",
-    "swarm.spawn",
-    "swarm.status",
-    "swarm.send",
-    "swarm.read",
-    "swarm.stop",
-    "swarm.finish",
     "reminders.set",
     "reminders.list",
     "reminders.cancel",
@@ -55,7 +49,6 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
     let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
-    let worker = json!({ "type": "string", "description": "The worker's role, or its thread id." });
     let (any, other) = if manager {
         ("in any project", "any other")
     } else {
@@ -86,20 +79,35 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
         tool(
             "threads.start",
             &format!(
-                "Start a new thread with its own agent working on a prompt, in this project or {other}. Returns the new thread's id. You follow the new thread, as threads.follow describes, unless follow is false."
+                "Start one thread, or several to work in parallel, each with its own agent working on a prompt, in this project or {other}. A new thread shows in the user's sidebar like any other; with under_me it nests under this thread instead. Returns each new thread's id. How you hear from them is up to wake."
             ),
             json!({
+                "prompt": { "type": "string", "description": "The task for the new agent. It doesn't see this conversation, so say everything it needs, including whether to commit." },
+                "threads": {
+                    "type": "array",
+                    "description": "Instead of prompt: several threads to start together, 1 to 12. Each takes a prompt and its own agent, model or effort; the other fields apply to all of them.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "prompt": { "type": "string" },
+                            "agent": { "type": "string", "enum": crate::manage::agent_names() },
+                            "model": { "type": "string" },
+                            "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS }
+                        },
+                        "required": ["prompt"]
+                    }
+                },
                 "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
-                "prompt": { "type": "string", "description": "The task for the new agent." },
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
                 "on": { "type": "string", "description": "A machine's name. Leave out for this machine in this project, or the project's usual machine in another. A machine other than a paired computer never runs manager threads and other projects' open threads together." },
                 "model": { "type": "string", "description": "Optional model id." },
-                "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                "follow": { "type": "boolean", "description": "False to start it without following it." },
-                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with its project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
-                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine (1 to 24, default 4). Ignored unless fresh is true." }
+                "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS, "description": "Optional effort." },
+                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder, the default: your folder when it runs on this machine in this project, else its project's folder. worktree: its own git worktree of each repo in your folder, on a new branch made from the last commit, so your uncommitted changes aren't in it; it runs on this machine. fresh: a fresh temporary cloud machine with its project's repos and setup, deleted when the thread is settled or trashed, or when its time limit ends." },
+                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine, 1 to 24, default 4." },
+                "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread in the sidebar, collapsed, instead of listing them on their own." },
+                "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each, the default for one thread: you hear from each thread whenever it finishes a turn, stops with an error or waits on the user, as threads.follow describes. all, the default for several: you hear once, when every thread started in this call has ended its turn, or early if one stops with an error. never: you don't hear from them." }
             }),
-            &["prompt"],
+            &[],
         ),
         tool(
             "threads.send",
@@ -126,7 +134,7 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
             ),
             json!({
                 "thread": thread,
-                "follow": { "type": "boolean", "description": "False to stop following. Defaults to true." }
+                "follow": { "type": "boolean", "description": "False to stop following it, which also stops a wake you asked for when starting it. Defaults to true." }
             }),
             &["thread"],
         ),
@@ -140,74 +148,6 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
                 "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." }
             }),
             &["thread"],
-        ),
-        tool(
-            "swarm.spawn",
-            "Start worker threads in this project that work on parts of your task in parallel while you coordinate them. Each worker gets a role and a prompt and, by default, its own git worktree on the branch swarm/<swarm>/<role>, made from the last commit of each repo in your folder, so your uncommitted changes aren't in it. With wake batch, the default for several workers, you get one message when every worker in this call has ended, or earlier if one stops with an error; with each, a message from every worker as it ends. Returns the swarm id and each worker's thread.",
-            json!({
-                "workers": {
-                    "type": "array",
-                    "description": "The workers to start, 1 to 12.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "role": { "type": "string", "description": "A short name for the worker, unique in the swarm: lowercase letters, digits and '-', like api or review-1." },
-                            "prompt": { "type": "string", "description": "The worker's task. It doesn't see this conversation, so say everything it needs, including whether to commit." },
-                            "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs it. Defaults to this thread's agent." },
-                            "model": { "type": "string", "description": "Optional model id." },
-                            "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                            "workspace": { "type": "string", "enum": ["worktree", "inherit"], "description": "worktree, the default, for its own git worktree and branch; inherit to share your folder, for read-only work like reviews and research." },
-                            "fresh": { "type": "boolean", "description": "True to run it on a fresh temporary cloud machine with this project's repos and setup instead. The machine is deleted when the swarm finishes or after 4 hours." }
-                        },
-                        "required": ["role", "prompt"]
-                    }
-                },
-                "wake": { "type": "string", "enum": ["batch", "each"], "description": "batch to hear once when every worker in this call has ended, or early if one stops with an error; each to hear from every worker as it ends or waits for the user. Defaults to batch for several workers." }
-            }),
-            &["workers"],
-        ),
-        tool(
-            "swarm.status",
-            "Show this thread's swarm: each worker's thread, role, agent and model, branch and worktree, live status, and how its last turn ended, with the start of its last message or its error.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "swarm.send",
-            "Send a follow-up message to one of your swarm's workers. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends. You hear from it when its turn ends.",
-            json!({
-                "worker": worker,
-                "message": { "type": "string" },
-                "queue": { "type": "boolean", "description": "True to hold the message until the worker's turn ends." }
-            }),
-            &["worker", "message"],
-        ),
-        tool(
-            "swarm.read",
-            "Read one of your swarm's workers: its recent turns, how its last turn ended, and its changes, meaning the commits on its branch and the files changed since it started.",
-            json!({
-                "worker": worker,
-                "last": { "type": "integer", "description": "How many turns to read. Defaults to 2." }
-            }),
-            &["worker"],
-        ),
-        tool(
-            "swarm.stop",
-            "Stop one of your swarm's workers mid-turn, or all of them. Stopping a worker doesn't send you a message.",
-            json!({
-                "worker": { "type": "string", "description": "The worker's role or thread id. Leave it out to stop every worker." }
-            }),
-            &[],
-        ),
-        tool(
-            "swarm.finish",
-            "Close this thread's swarm: stop its workers, settle their threads, delete their fresh machines and remove their worktrees. Committed work stays on each worker's branch. A worktree with uncommitted changes is kept and the swarm stays open, unless force is true.",
-            json!({
-                "remove_worktrees": { "type": "boolean", "description": "False to leave the worktrees on disk. Defaults to true." },
-                "delete_branches": { "type": "boolean", "description": "True to delete the workers' branches too, losing commits that weren't pushed or merged." },
-                "force": { "type": "boolean", "description": "True to remove worktrees even when they have uncommitted changes, throwing those changes away." }
-            }),
-            &[],
         ),
         tool(
             "reminders.set",
@@ -635,7 +575,6 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             Ok(json!({ "cancelled": true, "id": id }))
         }
         "github.repo.create" => crate::github::create_repo(hub, p, &input).await,
-        a if a.starts_with("swarm.") => crate::swarm::run(hub, t, p, a, &input).await,
         a if a.starts_with("github.") => crate::github::run(hub, p, a, &input).await,
         _ => bail!("unknown tool {action}"),
     }

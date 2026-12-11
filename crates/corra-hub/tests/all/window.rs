@@ -33,7 +33,8 @@ async fn thread(hub: &HubRef, turns: usize) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();

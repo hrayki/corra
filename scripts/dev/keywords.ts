@@ -7,7 +7,7 @@ export const KEYWORDS = [
   {
     word: "mcp TOOL JSON",
     match: /^\s*mcp\s+(\S+)\s*([\s\S]*)$/i,
-    does: "calls a corra tool, like mcp swarm_status {}",
+    does: "calls a corra tool, like mcp threads_list {}",
   },
   {
     word: "/compact",

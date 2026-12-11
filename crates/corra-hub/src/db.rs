@@ -7,8 +7,6 @@ use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub use crate::schema::{NewerDatabase, SCHEMA_VERSION, is_newer_database, schema_of};
-use crate::swarm::wake::{Member, Outcome, Step, Wake};
-use crate::swarm::{Stepped, Worker};
 
 pub struct StoredSkillFile {
     pub skill: String,
@@ -1042,7 +1040,7 @@ impl Db {
         let t = t.clone();
         self.write(move |c| {
             c.execute(
-                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     t.id.to_string(),
                     t.project.to_string(),
@@ -1057,6 +1055,10 @@ impl Db {
                     t.created_at,
                     t.updated_at,
                     t.started_by.map(|s| s.to_string()),
+                    t.nested,
+                    t.worktree.as_ref().map(|w| w.path.clone()),
+                    t.worktree.as_ref().map(|w| w.branch.clone()),
+                    t.settled_at,
                 ],
             )
             .map(|_| ())
@@ -1117,6 +1119,9 @@ impl Db {
                    UNION ALL
                    SELECT t.follower, up.n + 1 FROM threads t JOIN up ON t.id = up.id
                    WHERE t.follower IS NOT NULL AND up.n < 64
+                   UNION ALL
+                   SELECT w.waiter, up.n + 1 FROM waits w JOIN up ON w.thread = up.id
+                   WHERE up.n < 64
                  )
                  SELECT EXISTS (SELECT 1 FROM up WHERE id = ?1)",
                 params![thread.to_string(), follower.to_string()],
@@ -1130,195 +1135,6 @@ impl Db {
                 params![thread.to_string(), follower.to_string()],
             )?;
             Ok(true)
-        })
-        .await
-    }
-
-    pub async fn open_swarm(&self, coordinator: ThreadId) -> Result<Option<String>> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT id FROM swarms WHERE coordinator = ?1 AND finished_at IS NULL",
-                [coordinator.to_string()],
-                |r| r.get(0),
-            )
-            .optional()
-        })
-        .await
-    }
-
-    pub async fn open_or_start_swarm(
-        &self,
-        coordinator: ThreadId,
-        id: &str,
-        now: i64,
-    ) -> Result<String> {
-        let id = id.to_string();
-        self.write(move |c| {
-            c.execute(
-                "INSERT OR IGNORE INTO swarms(id, coordinator, created_at) VALUES (?1, ?2, ?3)",
-                params![id, coordinator.to_string(), now],
-            )?;
-            c.query_row(
-                "SELECT id FROM swarms WHERE coordinator = ?1 AND finished_at IS NULL",
-                [coordinator.to_string()],
-                |r| r.get(0),
-            )
-        })
-        .await
-    }
-
-    pub async fn finish_swarm(&self, id: &str, now: i64) -> Result<()> {
-        let id = id.to_string();
-        self.write(move |c| {
-            c.execute(
-                "UPDATE swarms SET finished_at = ?2 WHERE id = ?1 AND finished_at IS NULL",
-                params![id, now],
-            )
-            .map(|_| ())
-        })
-        .await
-    }
-
-    pub async fn insert_worker(&self, w: &Worker, now: i64) -> Result<()> {
-        let w = w.clone();
-        self.write(move |c| {
-            c.execute(
-                "INSERT INTO swarm_workers(thread, swarm, role, workspace, branch, worktree, batch, wake, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    w.thread.to_string(),
-                    w.info.swarm,
-                    w.info.role,
-                    w.info.workspace.as_str(),
-                    w.info.branch,
-                    w.info.worktree,
-                    w.batch,
-                    w.wake.as_str(),
-                    now,
-                ],
-            )
-            .map(|_| ())
-        }).await
-    }
-
-    pub async fn worker(&self, thread: ThreadId) -> Result<Option<Worker>> {
-        self.read(move |c| {
-            c.query_row(
-                &format!("{WORKER_SELECT} WHERE w.thread = ?1"),
-                [thread.to_string()],
-                row_worker,
-            )
-            .optional()
-        })
-        .await
-    }
-
-    pub async fn workers(&self, swarm: &str) -> Result<Vec<Worker>> {
-        let swarm = swarm.to_string();
-        self.read(move |c| {
-            let mut st = c.prepare(&format!(
-                "{WORKER_SELECT} WHERE w.swarm = ?1 ORDER BY w.rowid"
-            ))?;
-            st.query_map([swarm], row_worker)?.collect()
-        })
-        .await
-    }
-
-    pub async fn workers_of(&self, coordinator: ThreadId) -> Result<Vec<Worker>> {
-        self.read(move |c| {
-            let mut st = c.prepare(&format!(
-                "{WORKER_SELECT} WHERE s.coordinator = ?1 ORDER BY w.rowid"
-            ))?;
-            st.query_map([coordinator.to_string()], row_worker)?
-                .collect()
-        })
-        .await
-    }
-
-    pub async fn set_worker_place(
-        &self,
-        thread: ThreadId,
-        branch: Option<&str>,
-        worktree: Option<&str>,
-    ) -> Result<()> {
-        let branch = branch.map(str::to_string);
-        let worktree = worktree.map(str::to_string);
-        self.write(move |c| {
-            c.execute(
-                "UPDATE swarm_workers SET branch = ?2, worktree = ?3 WHERE thread = ?1",
-                params![thread.to_string(), branch, worktree],
-            )
-            .map(|_| ())
-        })
-        .await
-    }
-
-    pub async fn swarm_step(
-        &self,
-        thread: ThreadId,
-        decide: impl FnOnce(&[Member]) -> Option<Step> + Send + 'static,
-        error: Option<&str>,
-        summary: Option<&str>,
-    ) -> Result<Option<Stepped>> {
-        let error = error.map(str::to_string);
-        let summary = summary.map(str::to_string);
-        self.write(move |tx| -> rusqlite::Result<_> {
-        let found: Option<(String, String, Option<String>)> = tx
-            .query_row(
-                "SELECT w.batch, s.coordinator, w.outcome FROM swarm_workers w JOIN swarms s ON s.id = w.swarm WHERE w.thread = ?1 AND s.finished_at IS NULL",
-                [thread.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((batch, coordinator, before)) = found else {
-            return Ok(None);
-        };
-        let members: Vec<Member> = {
-            let mut st = tx.prepare(
-                "SELECT thread, wake, outcome FROM swarm_workers WHERE batch = ?1 ORDER BY rowid",
-            )?;
-            st.query_map([&batch], |r| {
-                Ok(Member {
-                    thread: uuid(r.get(0)?),
-                    wake: Wake::parse(&r.get::<_, String>(1)?).unwrap_or(Wake::Each),
-                    outcome: r
-                        .get::<_, Option<String>>(2)?
-                        .and_then(|s| Outcome::parse(&s)),
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?
-        };
-        let Some(step) = decide(&members) else {
-            return Ok(None);
-        };
-        let id = thread.to_string();
-        tx.execute(
-            "UPDATE swarm_workers SET outcome = ?2 WHERE thread = ?1",
-            params![id, step.outcome.map(|o| o.as_str())],
-        )?;
-        if before.is_none() && step.outcome.is_some() {
-            tx.execute(
-                "UPDATE swarm_workers SET error = ?2, summary = COALESCE(?3, summary) WHERE thread = ?1",
-                params![id, error, summary],
-            )?;
-        }
-        if step.own_batch {
-            tx.execute(
-                "UPDATE swarm_workers SET batch = ?2 WHERE thread = ?1",
-                params![id, crate::swarm::short_id()],
-            )?;
-        }
-        let workers = {
-            let mut st = tx.prepare(&format!(
-                "{WORKER_SELECT} WHERE w.batch = ?1 ORDER BY w.rowid"
-            ))?;
-            st.query_map([&batch], row_worker)?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        rusqlite::Result::Ok(Some(Stepped {
-            step,
-            coordinator: uuid(coordinator),
-            batch: workers,
-        }))
         })
         .await
     }
@@ -1852,41 +1668,7 @@ fn record_usage(
 
 const PROJECT_COLUMNS: &str = "id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
 
-const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, w_swarm, w_role, w_workspace, w_branch, w_worktree, w_finished FROM threads LEFT JOIN (SELECT w.thread AS w_thread, w.swarm AS w_swarm, w.role AS w_role, w.workspace AS w_workspace, w.branch AS w_branch, w.worktree AS w_worktree, s.finished_at IS NOT NULL AS w_finished FROM swarm_workers w JOIN swarms s ON s.id = w.swarm) ON w_thread = threads.id";
-
-const WORKER_SELECT: &str = "SELECT w.thread, w.swarm, w.role, w.workspace, w.branch, w.worktree, s.finished_at IS NOT NULL, w.batch, w.wake, w.outcome, w.error, w.summary FROM swarm_workers w JOIN swarms s ON s.id = w.swarm";
-
-fn swarm_worker_at(r: &rusqlite::Row, at: usize) -> rusqlite::Result<SwarmWorker> {
-    Ok(SwarmWorker {
-        swarm: r.get(at)?,
-        role: r.get(at + 1)?,
-        workspace: Workspace::parse(&r.get::<_, String>(at + 2)?).unwrap_or(Workspace::Inherit),
-        branch: r.get(at + 3)?,
-        worktree: r.get(at + 4)?,
-        finished: r.get(at + 5)?,
-    })
-}
-
-fn row_swarm_worker(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<SwarmWorker>> {
-    match r.get::<_, Option<String>>(at)? {
-        Some(_) => swarm_worker_at(r, at).map(Some),
-        None => Ok(None),
-    }
-}
-
-fn row_worker(r: &rusqlite::Row) -> rusqlite::Result<Worker> {
-    Ok(Worker {
-        thread: uuid(r.get(0)?),
-        info: swarm_worker_at(r, 1)?,
-        batch: r.get(7)?,
-        wake: Wake::parse(&r.get::<_, String>(8)?).unwrap_or(Wake::Each),
-        outcome: r
-            .get::<_, Option<String>>(9)?
-            .and_then(|s| Outcome::parse(&s)),
-        error: r.get(10)?,
-        summary: r.get(11)?,
-    })
-}
+const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch FROM threads";
 
 fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -1953,7 +1735,11 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
         settled_at: r.get(13)?,
         hidden_at: r.get(14)?,
         started_by: opt_uuid(r.get(15)?),
-        worker: row_swarm_worker(r, 18)?,
+        nested: r.get(18)?,
+        worktree: match (r.get(19)?, r.get(20)?) {
+            (Some(path), Some(branch)) => Some(Worktree { path, branch }),
+            _ => None,
+        },
     })
 }
 

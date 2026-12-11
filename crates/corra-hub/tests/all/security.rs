@@ -87,7 +87,8 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -208,7 +209,8 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
                 settled_at: None,
                 hidden_at: None,
                 started_by: None,
-                worker: None,
+                nested: false,
+                worktree: None,
             })
             .await
             .unwrap();

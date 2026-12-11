@@ -54,7 +54,8 @@ impl LocalThread {
             settled_at: self.settled_at,
             hidden_at: self.hidden_at,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         }
     }
 }

@@ -5,8 +5,6 @@ use corra_hub::db::{Db, NewMachine, SCHEMA_VERSION, schema_of};
 use corra_hub::hub::{Hub, HubRef, NewProject};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
-use corra_hub::swarm::Worker;
-use corra_hub::swarm::wake::Wake;
 use corra_proto::*;
 use serde_json::json;
 
@@ -200,6 +198,8 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
             .filter(|n| !n.starts_with("machine_token.") && n != corra_hub::keys::KEY_CHECK)
             .collect();
         before.remove("secrets");
+        before.remove("swarms");
+        let workers = before.remove("swarm_workers");
         let hub = migrate(dir.path()).await;
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
@@ -214,6 +214,13 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         );
         let threads = hub.db().threads().await.unwrap();
         assert_eq!(threads.len() as i64, after["threads"], "{name}");
+        if let Some(workers) = workers {
+            let nested = threads.iter().filter(|t| t.nested).count() as i64;
+            assert_eq!(
+                nested, workers,
+                "{name}: swarm workers nested under their lead"
+            );
+        }
         let mut events = 0;
         for t in &threads {
             for e in hub.db().events_after(t.id, 0, i64::MAX).await.unwrap() {
@@ -277,7 +284,8 @@ async fn thread(
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t
@@ -356,39 +364,19 @@ async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine
     (laptop, sleeper)
 }
 
-async fn fixture_swarm(hub: &HubRef, lead: &Thread, worker: &Thread) {
-    hub.db().set_started_by(worker.id, lead.id).await.unwrap();
-    hub.db()
-        .set_follower(worker.id, Some(lead.id))
-        .await
-        .unwrap();
-    let swarm = hub
-        .db()
-        .open_or_start_swarm(lead.id, "swarm-fixture", 1_764_000_000_000)
-        .await
-        .unwrap();
-    hub.db()
-        .insert_worker(
-            &Worker {
-                thread: worker.id,
-                info: SwarmWorker {
-                    swarm,
-                    role: "builder".into(),
-                    workspace: Workspace::Worktree,
-                    branch: Some("swarm/fixture/builder".into()),
-                    worktree: Some("~/worktrees/builder".into()),
-                    finished: false,
-                },
-                batch: "batch-fixture".into(),
-                wake: Wake::Batch,
-                outcome: None,
-                error: None,
-                summary: None,
-            },
-            1_764_000_000_000,
-        )
-        .await
-        .unwrap();
+async fn fixture_nested(hub: &HubRef, lead: &Thread, worker: &Thread) {
+    let row = Thread {
+        started_by: Some(lead.id),
+        nested: true,
+        worktree: Some(Worktree {
+            path: "~/worktrees/builder".into(),
+            branch: "corra/builder".into(),
+        }),
+        ..worker.clone()
+    };
+    hub.db().delete_thread(worker.id).await.unwrap();
+    hub.db().insert_thread(&row).await.unwrap();
+    hub.wait_on(lead.id, vec![worker.id]).await.unwrap();
 }
 
 async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
@@ -589,7 +577,7 @@ async fn make_the_schema_fixture() {
         })
         .await
         .unwrap();
-    fixture_swarm(&hub, &lead, &worker).await;
+    fixture_nested(&hub, &lead, &worker).await;
     fixture_turns(&hub, &lead, &worker).await;
     hub.append(
         lead.id,
@@ -691,14 +679,16 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     let worker = by_title("build the fixture");
     let done = by_title("an old settled thread");
     assert!(done.settled_at.is_some() && done.pinned_at.is_some());
-    assert_eq!(worker.started_by, Some(lead.id));
-    assert_eq!(hub.follower(worker.id).await, Some(lead.id));
+    assert_eq!((worker.started_by, worker.nested), (Some(lead.id), true));
     assert_eq!(
-        hub.db().open_swarm(lead.id).await.unwrap().as_deref(),
-        Some("swarm-fixture")
+        worker.worktree,
+        Some(Worktree {
+            path: "~/worktrees/builder".into(),
+            branch: "swarm/fixture/builder".into(),
+        })
     );
-    let w = hub.db().worker(worker.id).await.unwrap().unwrap();
-    assert_eq!((w.info.role.as_str(), w.wake), ("builder", Wake::Batch));
+    assert_eq!(hub.follower(worker.id).await, Some(lead.id));
+    assert_eq!(hub.waiter(worker.id).await, Some(lead.id));
     assert_eq!(lead.last_reply_seq, 3);
 
     let events = hub.db().events_after(lead.id, 0, 100).await.unwrap();

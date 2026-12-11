@@ -438,15 +438,17 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
     else {
         return Err(misrouted());
     };
-    hub.create_thread_full(
-        project,
-        agent,
-        machine,
-        cwd.map_or(crate::hub::Cwd::Project, crate::hub::Cwd::Picked),
-        settings,
+    hub.create_thread(
+        crate::hub::NewThread {
+            machine,
+            cwd: cwd.map_or(crate::hub::Cwd::Project, crate::hub::Cwd::Picked),
+            settings,
+            fresh: fresh
+                .unwrap_or(false)
+                .then_some(crate::hub::Fresh { max_hours }),
+            ..crate::hub::NewThread::new(project, agent)
+        },
         input,
-        fresh.unwrap_or(false),
-        max_hours,
     )
     .await
 }

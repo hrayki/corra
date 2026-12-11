@@ -291,7 +291,8 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
@@ -430,7 +431,8 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         };
         hub.db().insert_thread(&t).await.unwrap();
         t
@@ -577,7 +579,8 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

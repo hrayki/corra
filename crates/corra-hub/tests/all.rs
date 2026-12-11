@@ -100,9 +100,9 @@ mod all {
     mod shared_agents;
     mod signin;
     mod sleep;
+    mod started;
     mod status;
     mod strays;
-    mod swarm;
     mod titles;
     mod tools_scope;
     mod update;

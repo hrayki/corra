@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 
 use crate::hub::HubRef;
 
+pub mod start;
+
 pub fn agent_names() -> Vec<&'static str> {
     AgentKind::ALL.iter().map(AgentKind::as_str).collect()
 }
@@ -318,14 +320,14 @@ fn shared_agents(hub: &HubRef) -> Value {
     })
 }
 
-async fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
+pub(crate) async fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
     hub.db()
         .project_by_name(name.trim())
         .await?
         .ok_or_else(|| anyhow!("no project is named {name}"))
 }
 
-async fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
+pub(crate) async fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
     let name = name.trim();
     let all = hub.db().machines().await?;
     all.iter()
@@ -425,7 +427,13 @@ fn digest(events: &[StoredEvent], last: usize) -> Value {
     json!(turns.into_iter().skip(skip).collect::<Vec<_>>())
 }
 
-pub async fn read_thread(hub: &HubRef, key: &str, last: usize, from: &Project) -> Result<Value> {
+pub async fn read_thread(
+    hub: &HubRef,
+    caller: &Thread,
+    key: &str,
+    last: usize,
+    from: &Project,
+) -> Result<Value> {
     let t = find_thread_scoped(hub, key, from, Reach::Read).await?;
     let last = last.max(1);
     let from = hub
@@ -435,7 +443,7 @@ pub async fn read_thread(hub: &HubRef, key: &str, last: usize, from: &Project) -
         .last()
         .map_or(0, |e| e.seq - 1);
     let events = hub.db().events_after(t.id, from, 1_000_000).await?;
-    Ok(json!({
+    let mut v = json!({
         "id": t.id,
         "title": t.title,
         "agent": t.agent,
@@ -443,8 +451,16 @@ pub async fn read_thread(hub: &HubRef, key: &str, last: usize, from: &Project) -
         "model": t.settings.model,
         "effort": t.settings.effort,
         "permission_mode": t.settings.permission_mode,
+        "folder": t.cwd,
         "turns": digest(&events, last),
-    }))
+    });
+    if let Some(w) = &t.worktree {
+        v["branch"] = json!(w.branch);
+    }
+    if let Some(work) = start::work_of(hub, caller, &t).await {
+        v["work"] = work;
+    }
+    Ok(v)
 }
 
 async fn follow_thread(
@@ -518,6 +534,9 @@ async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -
     let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
     let quiet = hub.follower(t.id).await == Some(caller.id)
         && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting);
+    if matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting) {
+        hub.stopped_by(t.id, caller.id).await;
+    }
     if quiet {
         hub.mark_quiet_stop(t.id, true);
     }
@@ -551,9 +570,9 @@ pub async fn run_thread_tool(
         "threads.list" => list_threads(hub, caller, input).await,
         "threads.read" => {
             let last = input["last"].as_u64().unwrap_or(3) as usize;
-            read_thread(hub, &key()?, last, from).await
+            read_thread(hub, caller, &key()?, last, from).await
         }
-        "threads.start" => start_thread(hub, caller, from, input).await,
+        "threads.start" => start::run(hub, caller, from, input).await,
         "threads.send" => {
             let queue = input["queue"].as_bool().unwrap_or(false);
             send_thread(hub, caller, from, &key()?, text(input, "message")?, queue).await
@@ -688,77 +707,36 @@ async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Va
                     "permission_mode": t.settings.permission_mode,
                     "this_thread": t.id == caller.id,
                     "following": following,
+                    "started_by": t.started_by,
+                    "nested": t.nested,
+                    "branch": t.worktree.as_ref().map(|w| &w.branch),
                 }));
     }
     Ok(json!(list))
 }
 
-async fn start_thread(
+pub(crate) async fn may_start(
     hub: &HubRef,
     caller: &Thread,
     from: &Project,
-    input: &Value,
-) -> Result<Value> {
-    let target_agent = agent_named(input["agent"].as_str(), caller.agent)?;
-    let p = match input["project"].as_str() {
-        Some(name) => find_project(hub, name).await?,
-        None => from.clone(),
-    };
-    if p.trusted && !from.trusted {
+    target: &Project,
+    lands_on: Option<MachineId>,
+) -> Result<()> {
+    if from.trusted {
+        return Ok(());
+    }
+    if target.trusted {
         bail!(
             "{} is a manager project, which only manager threads can start threads in",
-            p.name
+            target.name
         );
     }
-    let machine = match input["on"].as_str() {
-        Some(n) => Some(find_machine(hub, n).await?.id),
-        None if p.id == caller.project => caller.machine,
-        None => None,
-    };
-    let fresh = input["fresh"].as_bool().unwrap_or(false);
-    let lands_on = match machine {
-        _ if fresh => None,
-        Some(m) => Some(m),
-        None => hub.project_machine(&p).await?,
-    };
-    if let Some(m) = lands_on.filter(|m| !from.trusted && Some(*m) != caller.machine)
+    if let Some(m) = lands_on.filter(|m| Some(*m) != caller.machine)
         && let Some(why) = hub.guarded_machine(m).await?
     {
         bail!("{why}, so only manager threads can start threads there from another machine");
     }
-    let base = crate::tools::child_settings(caller, target_agent);
-    let settings = AgentSettings {
-        model: input["model"].as_str().map(String::from).or(base.model),
-        effort: input["effort"].as_str().map(String::from).or(base.effort),
-        ..base
-    };
-    let follow = input["follow"].as_bool().unwrap_or(true);
-    let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
-    let t = hub
-        .create_thread_full(
-            p.id,
-            target_agent,
-            if fresh { None } else { machine },
-            crate::hub::Cwd::Project,
-            settings,
-            vec![InputPart::Text {
-                text: text(input, "prompt")?,
-            }],
-            fresh,
-            max_hours,
-        )
-        .await?;
-    hub.mark_started_by(t.id, caller.id).await;
-    if follow {
-        hub.set_follower(t.id, Some(caller.id)).await;
-    }
-    Ok(json!({
-        "thread": t.id,
-        "title": t.title,
-        "agent": target_agent,
-        "following": follow,
-        "fresh": fresh,
-    }))
+    Ok(())
 }
 
 async fn move_thread(

@@ -21,6 +21,41 @@ pub enum Cwd {
     Picked(String),
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fresh {
+    pub max_hours: Option<u32>,
+}
+
+pub struct NewThread {
+    pub id: ThreadId,
+    pub project: ProjectId,
+    pub agent: AgentKind,
+    pub machine: Option<MachineId>,
+    pub cwd: Cwd,
+    pub settings: AgentSettings,
+    pub fresh: Option<Fresh>,
+    pub started_by: Option<ThreadId>,
+    pub nested: bool,
+    pub worktree: Option<Worktree>,
+}
+
+impl NewThread {
+    pub fn new(project: ProjectId, agent: AgentKind) -> Self {
+        NewThread {
+            id: new_id(),
+            project,
+            agent,
+            machine: None,
+            cwd: Cwd::Project,
+            settings: AgentSettings::default(),
+            fresh: None,
+            started_by: None,
+            nested: false,
+            worktree: None,
+        }
+    }
+}
+
 impl Hub {
     pub async fn history_before(
         &self,
@@ -94,6 +129,7 @@ impl Hub {
         if let Err(e) = self.db.unfollow(thread, follower).await {
             tracing::warn!(%thread, "couldn't stop following the thread: {e:#}");
         }
+        self.stop_waiting(thread, follower).await;
     }
 
     async fn followed(&self, thread: ThreadId) -> Option<(ThreadId, Thread, String)> {
@@ -104,7 +140,9 @@ impl Hub {
     }
 
     pub async fn tell_follower(&self, thread: ThreadId, event: &Event) {
-        crate::swarm::on_event(self, thread, event).await;
+        if let Some((waiter, text)) = self.waiter_news(thread, event).await {
+            self.say_to(thread, waiter, text).await;
+        }
         if !matches!(event, Event::TurnCompleted { .. } | Event::Request { .. }) {
             return;
         }
@@ -149,7 +187,9 @@ impl Hub {
     }
 
     pub async fn tell_follower_text(&self, thread: ThreadId, what: &str) {
-        crate::swarm::on_failure(self, thread, what).await;
+        if let Some((waiter, text)) = self.waiter_news_failed(thread, what).await {
+            self.say_to(thread, waiter, text).await;
+        }
         if let Some((follower, t, project)) = self.followed(thread).await {
             self.say_to(thread, follower, crate::follow::line(&t, &project, what))
                 .await;
@@ -390,126 +430,46 @@ impl Hub {
 
     pub async fn create_thread(
         self: &Arc<Self>,
-        project: ProjectId,
-        agent: AgentKind,
-        machine: Option<MachineId>,
-        settings: AgentSettings,
+        n: NewThread,
         input: Vec<InputPart>,
     ) -> Result<Thread> {
-        self.create_thread_full(
-            project,
-            agent,
-            machine,
-            Cwd::Project,
-            settings,
-            input,
-            false,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_thread_with_options(
-        self: &Arc<Self>,
-        project: ProjectId,
-        agent: AgentKind,
-        machine: Option<MachineId>,
-        settings: AgentSettings,
-        input: Vec<InputPart>,
-        fresh: bool,
-        max_hours: Option<u32>,
-    ) -> Result<Thread> {
-        self.create_thread_full(
-            project,
-            agent,
-            machine,
-            Cwd::Project,
-            settings,
-            input,
-            fresh,
-            max_hours,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_thread_full(
-        self: &Arc<Self>,
-        project: ProjectId,
-        agent: AgentKind,
-        machine: Option<MachineId>,
-        cwd: Cwd,
-        settings: AgentSettings,
-        input: Vec<InputPart>,
-        fresh: bool,
-        max_hours: Option<u32>,
-    ) -> Result<Thread> {
-        let t = self
-            .add_thread(
-                project, agent, machine, cwd, settings, &input, fresh, max_hours,
-            )
-            .await?;
+        let t = self.add_thread(n, &input).await?;
         self.start_thread(&t, input);
         Ok(t)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn add_thread(
-        self: &Arc<Self>,
-        project: ProjectId,
-        agent: AgentKind,
-        machine: Option<MachineId>,
-        cwd: Cwd,
-        settings: AgentSettings,
-        input: &[InputPart],
-        fresh: bool,
-        max_hours: Option<u32>,
-    ) -> Result<Thread> {
+    pub async fn add_thread(self: &Arc<Self>, n: NewThread, input: &[InputPart]) -> Result<Thread> {
         let p = self
             .db
-            .project(project)
+            .project(n.project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        let resolved_cwd = match cwd {
+        let cwd = match n.cwd {
             Cwd::Picked(c) if !c.trim().is_empty() => c.trim().to_string(),
             Cwd::Picked(_) | Cwd::Project => Self::project_cwd(&p),
         };
-        let mut s = match self.pick(agent).await {
+        let mut settings = match self.pick(n.agent).await {
             Some(k) => AgentSettings {
                 permission_mode: None,
                 ..k.settings
             },
-            None if agent == AgentKind::Claude => AgentSettings {
+            None if n.agent == AgentKind::Claude => AgentSettings {
                 permission_mode: None,
                 ..p.settings.clone()
             },
             None => AgentSettings::default(),
         };
-        s.merge(&settings);
-        let id = new_id();
-        if !fresh && let Some(m) = machine.or(p.default_machine) {
-            self.keep_apart(p.id, p.trusted, m).await?;
-        }
-        let (resolved_machine, _reserving) = if fresh {
-            let (m, reserving) = self
-                .providers
-                .reserve_ephemeral(self, &p, id, max_hours)
-                .await?;
-            (Some(m.id), Some(reserving))
-        } else {
-            (machine.or(p.default_machine), None)
-        };
+        settings.merge(&n.settings);
         let now = now_ms();
         let t = Thread {
-            id,
+            id: n.id,
             project: p.id,
             title: title_from(input),
-            agent,
-            machine: resolved_machine,
+            agent: n.agent,
+            machine: n.machine,
             session_id: None,
-            cwd: resolved_cwd,
-            settings: s,
+            cwd,
+            settings,
             status: ThreadStatus::Starting,
             last_seq: 0,
             last_reply_seq: 0,
@@ -519,12 +479,39 @@ impl Hub {
             pinned_at: None,
             settled_at: None,
             hidden_at: None,
-            started_by: None,
-            worker: None,
+            started_by: n.started_by,
+            nested: n.nested,
+            worktree: n.worktree,
+        };
+        self.admit_thread(t, n.fresh).await
+    }
+
+    pub(crate) async fn admit_thread(&self, mut t: Thread, fresh: Option<Fresh>) -> Result<Thread> {
+        let p = self
+            .db
+            .project(t.project)
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        let _reserving = match fresh {
+            Some(f) => {
+                let (m, reserving) = self
+                    .providers
+                    .reserve_ephemeral(self, &p, t.id, f.max_hours)
+                    .await?;
+                t.machine = Some(m.id);
+                Some(reserving)
+            }
+            None => {
+                t.machine = t.machine.or(p.default_machine);
+                if let Some(m) = t.machine {
+                    self.keep_apart(p.id, p.trusted, m).await?;
+                }
+                None
+            }
         };
         if let Err(e) = self.db.insert_thread(&t).await {
-            if fresh
-                && let Some(m) = resolved_machine
+            if fresh.is_some()
+                && let Some(m) = t.machine
                 && let Err(e) = self
                     .db
                     .retire_machine(m, &super::hash_token(&super::new_token("removed")))
@@ -1186,13 +1173,6 @@ impl Hub {
         Ok(m)
     }
 
-    pub async fn mark_started_by(&self, thread: ThreadId, parent: ThreadId) {
-        let _ = self.db.set_started_by(thread, parent).await;
-        if let Ok(Some(t)) = self.db.thread(thread).await {
-            self.publish_thread(&t);
-        }
-    }
-
     pub async fn sweep_hidden(self: &Arc<Self>, now: i64) -> Result<usize> {
         let Some(days) = self.retention_days() else {
             return Ok(0);
@@ -1227,8 +1207,67 @@ impl Hub {
         if t.hidden_at.is_none() {
             bail!("move the thread to the trash first");
         }
-        crate::swarm::delete_workers(self, &t).await?;
-        self.discard_thread(&t).await
+        self.delete_with_nested(&t).await
+    }
+
+    pub(crate) async fn delete_with_nested(self: &Arc<Self>, t: &Thread) -> Result<()> {
+        let mut gone: Vec<Thread> = self
+            .db
+            .threads()
+            .await?
+            .into_iter()
+            .filter(|n| n.nested && n.started_by == Some(t.id))
+            .collect();
+        gone.push(t.clone());
+        let own_root = match t.started_by {
+            Some(s) => self.db.thread(s).await?.map(|s| s.cwd),
+            None => None,
+        };
+        let removals = gone.iter().map(|n| {
+            let root = if n.id == t.id {
+                own_root.clone()
+            } else {
+                Some(t.cwd.clone())
+            };
+            async move {
+                self.stop_live(n);
+                let (Some(w), Some(root)) = (&n.worktree, root) else {
+                    return;
+                };
+                let Some(machine) = n.machine.filter(|m| self.runner_connected(*m)) else {
+                    return;
+                };
+                if let Err(e) = self.remove_worktree(machine, &root, w, false).await {
+                    tracing::info!(thread = %n.id, "kept a deleted thread's worktree: {e:#}");
+                }
+            }
+        });
+        futures_util::future::join_all(removals).await;
+        for n in &gone {
+            self.discard_thread(n).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn remove_worktree(
+        &self,
+        machine: MachineId,
+        root: &str,
+        w: &Worktree,
+        discard: bool,
+    ) -> Result<serde_json::Value> {
+        self.runner_request_timeout(
+            machine,
+            RunnerRequest::WorktreeRemove {
+                cwd: root.to_string(),
+                dest: w.path.clone(),
+                branch: w.branch.clone(),
+                delete_branch: discard,
+                force: discard,
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     pub(crate) async fn discard_thread(self: &Arc<Self>, t: &Thread) -> Result<()> {
@@ -1417,7 +1456,8 @@ impl Hub {
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
             ..t.clone()
         };
         self.db.insert_thread(&n).await?;

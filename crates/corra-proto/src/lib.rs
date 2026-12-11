@@ -743,9 +743,11 @@ pub struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub started_by: Option<ThreadId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub nested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub worker: Option<SwarmWorker>,
+    pub worktree: Option<Worktree>,
 }
 
 impl Thread {
@@ -758,48 +760,12 @@ impl Thread {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", ts(export))]
-pub enum Workspace {
-    Worktree,
-    Fresh,
-    Inherit,
-}
-
-impl Workspace {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Workspace::Worktree => "worktree",
-            Workspace::Fresh => "fresh",
-            Workspace::Inherit => "inherit",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "worktree" => Some(Workspace::Worktree),
-            "fresh" => Some(Workspace::Fresh),
-            "inherit" => Some(Workspace::Inherit),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
-pub struct SwarmWorker {
-    pub swarm: String,
-    pub role: String,
-    pub workspace: Workspace,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub worktree: Option<String>,
-    pub finished: bool,
+pub struct Worktree {
+    pub path: String,
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

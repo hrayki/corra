@@ -602,10 +602,9 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         for t in self.db.threads_in_project(project).await? {
-            crate::swarm::delete_workers(self, &t).await?;
-        }
-        for t in self.db.threads_in_project(project).await? {
-            self.discard_thread(&t).await?;
+            if self.db.thread(t.id).await?.is_some() {
+                self.delete_with_nested(&t).await?;
+            }
         }
         crate::lifecycle::reset_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);

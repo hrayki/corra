@@ -49,6 +49,7 @@ const thread = (id: string, project: string, machine: string | undefined, status
   settings: {},
   status,
   last_seq,
+  nested: false,
   last_reply_seq: last_seq,
   seen_seq: last_seq,
   created_at: 1,

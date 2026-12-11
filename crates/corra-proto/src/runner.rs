@@ -315,7 +315,7 @@ pub enum RunnerRequest {
     },
     WorktreeAdd {
         cwd: String,
-        dest: String,
+        name: String,
         branch: String,
     },
     WorktreeRemove {

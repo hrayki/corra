@@ -264,7 +264,7 @@ pub async fn on_event(hub: &Hub, thread: ThreadId, event: &Event) {
         queued: !hub.queued(thread).await.is_empty(),
         quiet: crate::schedule::is_quiet_turn(hub, thread),
         followed: hub.follower(thread).await.is_some_and(|f| f != thread)
-            || t.worker.as_ref().is_some_and(|w| !w.finished),
+            || hub.waiter(thread).await.is_some(),
     };
     let Some(n) = notice(&t, event, &facts) else {
         return;
@@ -521,7 +521,8 @@ mod tests {
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         }
     }
 

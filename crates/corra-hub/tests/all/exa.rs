@@ -236,7 +236,8 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
