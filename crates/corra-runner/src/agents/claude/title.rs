@@ -6,21 +6,20 @@ use tokio::process::Command;
 use super::claude_bin;
 use super::files::session_base;
 use super::turns::model_usage;
-use crate::agents::title::clean_title;
+use crate::agents::title::{Scratch, clean_title};
 use crate::agents::{Env, Titled};
 
 pub async fn title(prompt: &str, env: Env) -> Result<Titled> {
-    let dir = crate::agents::title::folder();
-    std::fs::create_dir_all(&dir)?;
-    let asked = ask(&dir, prompt, env).await;
-    for gone in [session_base(&dir), dir] {
-        if let Err(e) = std::fs::remove_dir_all(&gone)
+    let mut scratch = Scratch::new()?;
+    scratch.on_drop(|dir| {
+        let base = session_base(dir);
+        if let Err(e) = std::fs::remove_dir_all(&base)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!("couldn't remove {}: {e}", gone.display());
+            tracing::warn!("couldn't remove {}: {e}", base.display());
         }
-    }
-    asked
+    });
+    ask(scratch.path(), prompt, env).await
 }
 
 async fn ask(dir: &std::path::Path, prompt: &str, env: Env) -> Result<Titled> {
