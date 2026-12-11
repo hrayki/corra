@@ -89,10 +89,12 @@ itself. Every ten minutes the hub deletes any machine on its providers that it d
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.
 
-A thread whose machine is gone, such as a fresh machine that was deleted or ran out of time, or the old machine after
-its project changes provider or kind, continues on its project's machine at its next message, in the project's folder,
-with its whole conversation. Its session files come from the hub; what it left uncommitted on the old machine is gone
-with it.
+A thread stays on the machine it was placed on: its next message wakes that machine, and never runs anywhere else while
+the machine exists. A thread whose machine is gone, such as a fresh machine that was deleted, failed or ran out of time,
+continues on its project's machine at its next message, in the project's folder, with its whole conversation. Its
+session files come from the hub; what it left uncommitted on the old machine is gone with it. When a project changes
+provider or kind, its new threads go to a machine of the new kind, and the old machine stays for the threads still open
+on it; the hub deletes it once they are all settled.
 
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
 first connects), running there with its folder at `~`; other projects can run on it too. Threads Desktop starts on it

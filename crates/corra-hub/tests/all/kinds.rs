@@ -151,7 +151,7 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("fake".into()),
-            kind: Some("small".into()),
+            kind: Some("big".into()),
             ..Default::default()
         })
         .await
@@ -175,7 +175,9 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
             .set_machine_sleep_ref(m.id, Some("snap"))
             .await
             .unwrap();
+        open_thread(&hub, p.id, m.id).await;
     }
+    let p = to_small(&hub, p.id).await;
     let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["create small"]);
 
@@ -354,27 +356,15 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
     );
 }
 
-#[tokio::test]
-async fn threads_leave_a_machine_of_the_old_kind_without_waking_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, fake) = setup(dir.path()).await;
-    let p = hub
-        .create_project(NewProject {
-            name: "p".into(),
-            provider: Some("fake".into()),
-            kind: Some("small".into()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let old = hub
+async fn old_machine(hub: &HubRef, p: ProjectId, name: &str) -> MachineId {
+    let m = hub
         .db()
         .insert_machine(NewMachine {
-            name: "old".into(),
+            name: name.into(),
             provider: "fake".into(),
-            project: Some(p.id),
+            project: Some(p),
             size: "4x8".into(),
-            token_hash: "h".into(),
+            token_hash: format!("h-{name}"),
             provider_ref: None,
             status: MachineStatus::Asleep,
             kind: Some("big".into()),
@@ -382,24 +372,28 @@ async fn threads_leave_a_machine_of_the_old_kind_without_waking_it() {
         .await
         .unwrap();
     hub.db()
-        .set_machine_sleep_ref(old.id, Some("snap"))
+        .set_machine_sleep_ref(m.id, Some(&format!("snap-{name}")))
         .await
         .unwrap();
+    m.id
+}
+
+async fn open_thread(hub: &HubRef, p: ProjectId, m: MachineId) -> Thread {
     let t = Thread {
         id: new_id(),
-        project: p.id,
+        project: p,
         title: "t".into(),
         agent: AgentKind::Claude,
-        machine: Some(old.id),
+        machine: Some(m),
         session_id: Some("s-1".into()),
         cwd: "~/projects/p/api".into(),
         settings: AgentSettings::default(),
-        status: ThreadStatus::Waiting,
+        status: ThreadStatus::Idle,
         last_seq: 0,
         last_reply_seq: 0,
         seen_seq: 0,
-        created_at: 0,
-        updated_at: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
@@ -408,39 +402,102 @@ async fn threads_leave_a_machine_of_the_old_kind_without_waking_it() {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
+    t
+}
 
+async fn to_small(hub: &HubRef, p: ProjectId) -> Project {
+    hub.change_project(
+        p,
+        corra_hub::hub::ProjectChange {
+            kind: Some("small".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn status_of(hub: &HubRef, m: MachineId) -> MachineStatus {
+    hub.db().machine(m).await.unwrap().unwrap().status
+}
+
+#[tokio::test]
+async fn an_old_kind_machine_stays_for_its_open_threads_and_goes_once_they_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake) = setup(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fake".into()),
+            kind: Some("big".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     let mut apps = hub.subscribe();
-    corra_hub::lifecycle::retire_replaced(&hub, p.id).await;
-    loop {
-        let out = tokio::time::timeout(std::time::Duration::from_secs(3), apps.recv())
+    let spare = old_machine(&hub, p.id, "spare").await;
+    let old = old_machine(&hub, p.id, "old").await;
+    let t = open_thread(&hub, p.id, old).await;
+    let p = to_small(&hub, p.id).await;
+
+    while status_of(&hub, spare).await != MachineStatus::Destroyed {
+        tokio::time::timeout(std::time::Duration::from_secs(3), apps.recv())
             .await
-            .expect("the old machine was never retired")
+            .expect("the unused old machine was never retired")
             .unwrap();
-        if let corra_hub::hub::Outbound::All(app::HubToApp::Machine { machine }) = &*out
-            && machine.id == old.id
-            && machine.status == MachineStatus::Destroyed
-        {
-            break;
-        }
     }
-    let after = hub.db().thread(t.id).await.unwrap().unwrap();
-    assert_eq!(
-        (
-            after.machine,
-            after.cwd.as_str(),
-            after.session_id.as_deref(),
-            after.status
-        ),
-        (None, "~/projects/p", Some("s-1"), ThreadStatus::Idle)
-    );
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Asleep);
+    assert_eq!(hub.machines_for_work(Some(old), &p).await.unwrap(), [old]);
     assert!(
-        !fake
-            .calls
-            .lock()
+        !hub.machines_for_work(None, &p)
+            .await
             .unwrap()
-            .iter()
-            .any(|c| c.starts_with("wake")),
-        "{:?}",
-        fake.calls.lock().unwrap()
+            .contains(&old)
     );
+
+    hub.send(
+        t.id,
+        vec![InputPart::Text {
+            text: "go on".into(),
+        }],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(
+        hub.db().thread(t.id).await.unwrap().unwrap().status,
+        ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+    ) || !fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.starts_with("wake"))
+    {
+        let left = deadline - tokio::time::Instant::now();
+        tokio::time::timeout(left, apps.recv())
+            .await
+            .expect("the message never ended")
+            .unwrap();
+    }
+    assert_eq!(
+        fake.calls.lock().unwrap().first().map(String::as_str),
+        Some("wake snap-old big 4x8")
+    );
+
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_ne!(status_of(&hub, old).await, MachineStatus::Destroyed);
+    hub.change_thread(
+        t.id,
+        corra_hub::hub::ThreadChange {
+            settled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Destroyed);
 }

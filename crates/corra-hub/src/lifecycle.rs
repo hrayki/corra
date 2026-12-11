@@ -178,6 +178,7 @@ async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
 pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     let now = now_ms();
     let threads = hub.db().threads().await?;
+    let projects = hub.db().projects().await?;
     for m in hub.db().machines().await? {
         let Some(provider) = hub.providers().get(&m.provider) else {
             continue;
@@ -214,6 +215,14 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 }
                 continue;
             }
+        }
+        if unused_old(hub, &m, &projects).await? {
+            if hub.holds_files(&m) {
+                hub.nudge_update(m.id);
+            } else if let Err(e) = retire(hub, m.id, None).await {
+                tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+            }
+            continue;
         }
         let on_machine: Vec<&Thread> = threads.iter().filter(|t| t.machine == Some(m.id)).collect();
         let running = on_machine
@@ -706,66 +715,45 @@ pub async fn orphans(hub: &Arc<Hub>) {
     }
 }
 
+async fn unused_old(hub: &Hub, m: &Machine, projects: &[Project]) -> Result<bool> {
+    let old = !m.ephemeral
+        && !matches!(
+            m.status,
+            MachineStatus::Destroyed | MachineStatus::Destroying
+        )
+        && hub
+            .providers()
+            .get(&m.provider)
+            .is_some_and(|x| x.creates_machines())
+        && m.project
+            .and_then(|id| projects.iter().find(|p| p.id == id))
+            .is_some_and(|p| !hub.providers().ours(p, m));
+    Ok(old
+        && !hub
+            .db()
+            .threads_on_machine(m.id)
+            .await?
+            .iter()
+            .any(Thread::is_open))
+}
+
 pub async fn retire_replaced(hub: &Arc<Hub>, project: ProjectId) {
-    let Ok(Some(p)) = hub.db().project(project).await else {
+    let (Ok(machines), Ok(projects)) = (hub.db().machines().await, hub.db().projects().await)
+    else {
         return;
     };
-    let current = hub.providers().disk_kind(&p.provider, p.kind.as_deref());
-    let old: Vec<Machine> = hub
-        .db()
-        .machines()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| {
-            m.project == Some(project)
-                && !matches!(
-                    m.status,
-                    MachineStatus::Destroyed | MachineStatus::Destroying
-                )
-                && hub
-                    .providers()
-                    .get(&m.provider)
-                    .is_some_and(|x| x.creates_machines())
-                && (m.provider != p.provider
-                    || hub.providers().disk_kind(&m.provider, m.kind.as_deref()) != current)
-        })
-        .collect();
-    for m in old {
+    for m in machines {
+        if m.project != Some(project)
+            || !unused_old(hub, &m, &projects).await.unwrap_or(false)
+            || hub.holds_files(&m)
+        {
+            continue;
+        }
         let hub = hub.clone();
-        let p = p.clone();
         tokio::spawn(async move {
-            if let Err(e) = leave(&hub, &p, &m).await {
+            if let Err(e) = retire(&hub, m.id, None).await {
                 tracing::warn!(machine = %m.name, "couldn't retire an old machine: {e:#}");
             }
         });
     }
-}
-
-async fn leave(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
-    for t in hub.db().threads_on_machine(m.id).await? {
-        if hub.runner_connected(m.id) {
-            hub.stop_session(m.id, t.id).await;
-        }
-        let cwd = Hub::project_cwd(p);
-        if let Some((t, ())) = hub
-            .db()
-            .rehome_thread(t.id, move |t| {
-                t.cwd = cwd;
-                t.machine = None;
-                if matches!(
-                    t.status,
-                    ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-                ) {
-                    t.status = ThreadStatus::Idle;
-                }
-                t.updated_at = now_ms();
-                Some(())
-            })
-            .await?
-        {
-            hub.publish_thread(&t);
-        }
-    }
-    retire(hub, m.id, None).await
 }
