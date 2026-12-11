@@ -325,6 +325,22 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
         "continued other than once"
     );
     assert_eq!(planned_continue(&hub, thread).await, None);
+    let kept: Vec<(corra_proto::app::LimitCause, Option<ThreadId>)> = hub
+        .db()
+        .usage_report(corra_proto::app::UsageRange::All, None, reset + 120_000)
+        .await
+        .unwrap()
+        .limits
+        .into_iter()
+        .map(|r| (r.cause, r.thread))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (corra_proto::app::LimitCause::Hit, Some(thread)),
+            (corra_proto::app::LimitCause::Resume, Some(thread))
+        ]
+    );
 
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Completed)).await;
@@ -592,6 +608,7 @@ async fn no_thread_compacts_while_claude_is_limited() {
     record_limit_hit(
         &hub,
         AgentKind::Claude,
+        thread,
         Some(minutes(90)),
         Some("You've hit your limit"),
     )
@@ -613,7 +630,7 @@ async fn no_thread_compacts_while_claude_is_limited() {
         .await
         .unwrap();
     note_cache_use(&hub, thread, 150_000, now_ms()).await;
-    record_limit_hit(&hub, AgentKind::Claude, Some(minutes(53)), None).await;
+    record_limit_hit(&hub, AgentKind::Claude, thread, Some(minutes(53)), None).await;
     compact_idle(&hub, minutes(52)).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,

@@ -362,8 +362,9 @@ OpenAI's `subscription_sharing_usage_limit_exceeded` marks a limit with no reset
 clears. A reading that lists every window replaces the last one; a Claude response names only the windows its request
 touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
 fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a window is kept in
-`limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage; the Usage report
-carries the readings of its range, the latest 2,000.
+`limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage. A turn that hits a
+limit is kept there too, with its thread, as is each continue after a reset; the Usage report carries the readings of
+its range, the latest 2,000.
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
 the thread header: tokens, the reasoning tokens among the output tokens, cache reads and writes, running time,

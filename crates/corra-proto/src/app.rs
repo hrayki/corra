@@ -672,6 +672,36 @@ pub struct LimitReading {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub resets_at: Option<i64>,
     pub blocked: bool,
+    pub cause: LimitCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thread: Option<ThreadId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum LimitCause {
+    Reading,
+    Hit,
+    Resume,
+}
+
+impl LimitCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LimitCause::Reading => "reading",
+            LimitCause::Hit => "hit",
+            LimitCause::Resume => "resume",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<LimitCause> {
+        [LimitCause::Reading, LimitCause::Hit, LimitCause::Resume]
+            .into_iter()
+            .find(|c| c.as_str() == s)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

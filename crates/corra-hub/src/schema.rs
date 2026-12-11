@@ -153,6 +153,7 @@ const MIGRATIONS: &[Migration] = &[
     reasoning_tokens,
     limit_history,
     model_prices,
+    limit_causes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1221,6 +1222,14 @@ fn model_prices(tx: &Transaction) -> Result<()> {
              PRIMARY KEY (provider, model)
          ) WITHOUT ROWID;
          ALTER TABLE hub ADD COLUMN prices_at INTEGER;",
+    )?;
+    Ok(())
+}
+
+fn limit_causes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE limit_readings ADD COLUMN cause TEXT NOT NULL DEFAULT 'reading';
+         ALTER TABLE limit_readings ADD COLUMN thread TEXT;",
     )?;
     Ok(())
 }

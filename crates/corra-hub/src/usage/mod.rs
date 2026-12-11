@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use corra_proto::app::HubToApp;
-use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
+use corra_proto::{AgentKind, AgentUsage, ThreadId, UsageWindow, now_ms};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
@@ -11,6 +11,7 @@ pub mod opencode;
 
 use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
+use crate::limit_history::Why;
 
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 pub(crate) const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
@@ -74,6 +75,7 @@ async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
 async fn change_stored(
     db: &Db,
     agent: AgentKind,
+    why: Why,
     change: impl FnOnce(&mut AgentUsage) -> bool + Send + 'static,
 ) -> Option<AgentUsage> {
     let changed = db
@@ -101,7 +103,7 @@ async fn change_stored(
             if !change(&mut u) {
                 return anyhow::Ok(None);
             }
-            crate::limit_history::keep(c, agent, &before, &u.windows, now_ms())?;
+            crate::limit_history::keep(c, agent, why, &before, &u.windows, now_ms())?;
             c.execute(
                 "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
                 [agent.as_str(), &serde_json::to_string(&u)?],
@@ -159,7 +161,7 @@ pub async fn publish_current(hub: &Hub, agent: AgentKind) {
 pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let agent = incoming.agent;
     let fallback = incoming.clone();
-    let changed = change_stored(hub.db(), agent, move |current| {
+    let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
         let now = now_ms();
         merge_windows(
             &mut current.windows,
@@ -202,7 +204,7 @@ pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Opti
     if incoming.is_empty() {
         return None;
     }
-    let changed = change_stored(hub.db(), agent, move |current| {
+    let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
         let now = now_ms();
         merge_windows(&mut current.windows, incoming, false, now);
         current.updated_at = now;
@@ -220,6 +222,7 @@ pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Opti
 pub async fn record_limit_hit(
     hub: &Hub,
     agent: AgentKind,
+    thread: ThreadId,
     resets_at: Option<i64>,
     error: Option<&str>,
 ) {
@@ -227,7 +230,7 @@ pub async fn record_limit_hit(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(s, 140));
-    let changed = change_stored(hub.db(), agent, move |current| {
+    let changed = change_stored(hub.db(), agent, Why::Hit(thread), move |current| {
         let now = now_ms();
         let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
         prune_expired(&mut current.windows, now);
@@ -263,7 +266,7 @@ pub async fn record_limit_hit(
 }
 
 pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
-    let changed = change_stored(hub.db(), agent, |current| {
+    let changed = change_stored(hub.db(), agent, Why::Reading, |current| {
         let before = current.windows.len();
         current.windows.retain(|w| {
             !((w.key == "quota" || w.key == "limit") && w.blocked && w.resets_at.is_none())

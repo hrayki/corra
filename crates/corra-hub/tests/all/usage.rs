@@ -3,7 +3,7 @@ use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_hub::usage;
-use corra_proto::app::HubToApp;
+use corra_proto::app::{HubToApp, LimitCause};
 use corra_proto::{
     AgentKind, AgentUsage, Event, Thread, ThreadStatus, TurnOutcome, UsageWindow, new_id, now_ms,
 };
@@ -349,7 +349,23 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         reading(vec![window("five_hour", "5-hour", 40.0, resets)]),
     )
     .await;
-    usage::record_limit_hit(&hub, AgentKind::Codex, None, Some("usage limit reached")).await;
+    let thread = new_id();
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Codex,
+        thread,
+        None,
+        Some("usage limit reached"),
+    )
+    .await;
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Codex,
+        thread,
+        None,
+        Some("usage limit reached"),
+    )
+    .await;
     usage::note_turn_completed(&hub, AgentKind::Codex).await;
     let report = hub
         .db()
@@ -361,6 +377,21 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         .iter()
         .map(|r| (r.agent, r.window.as_str(), r.used_pct, r.blocked))
         .collect();
+    let hits: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = report
+        .limits
+        .iter()
+        .filter(|r| r.agent == AgentKind::Codex)
+        .map(|r| (r.cause, r.thread))
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            (LimitCause::Hit, Some(thread)),
+            (LimitCause::Hit, Some(thread)),
+            (LimitCause::Reading, None)
+        ],
+        "each hit is kept with its thread, even when the limit was already hit"
+    );
     let of = |agent: AgentKind, window: &str| {
         kept.iter()
             .filter(|k| k.0 == agent && k.1 == window)
@@ -374,7 +405,7 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
     assert_eq!(of(AgentKind::Claude, "seven_day"), [(Some(50.0), false)]);
     assert_eq!(
         of(AgentKind::Codex, "limit"),
-        [(Some(100.0), true), (None, false)]
+        [(Some(100.0), true), (Some(100.0), true), (None, false)]
     );
     let one_thread = hub
         .db()

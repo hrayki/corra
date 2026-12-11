@@ -296,8 +296,14 @@ impl Hub {
                 ..
             } => {
                 if let Ok(Some(t)) = self.db.thread(thread).await {
-                    crate::usage::record_limit_hit(self, t.agent, Some(*at), error.as_deref())
-                        .await;
+                    crate::usage::record_limit_hit(
+                        self,
+                        t.agent,
+                        thread,
+                        Some(*at),
+                        error.as_deref(),
+                    )
+                    .await;
                 }
                 self.note_context(thread).await;
                 crate::schedule::plan_continue(self, thread, *at).await
@@ -311,7 +317,8 @@ impl Hub {
                 if crate::usage::is_quota_error(error.as_deref())
                     && let Ok(Some(t)) = self.db.thread(thread).await
                 {
-                    crate::usage::record_limit_hit(self, t.agent, None, error.as_deref()).await;
+                    crate::usage::record_limit_hit(self, t.agent, thread, None, error.as_deref())
+                        .await;
                 }
                 self.note_context(thread).await;
             }
