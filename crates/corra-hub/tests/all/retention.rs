@@ -26,13 +26,14 @@ async fn thread(
     hidden_days_ago: Option<i64>,
     now: i64,
 ) -> ThreadId {
+    let id = new_id();
     let t = Thread {
-        id: new_id(),
+        id,
         project,
         title: "t".into(),
         agent: AgentKind::Claude,
         machine: None,
-        session_id: Some("s".into()),
+        session_id: Some(format!("s-{id}")),
         cwd: "~".into(),
         settings: AgentSettings::default(),
         status: ThreadStatus::Idle,

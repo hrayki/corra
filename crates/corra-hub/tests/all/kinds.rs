@@ -379,13 +379,14 @@ async fn old_machine(hub: &HubRef, p: ProjectId, name: &str) -> MachineId {
 }
 
 async fn open_thread(hub: &HubRef, p: ProjectId, m: MachineId) -> Thread {
+    let id = new_id();
     let t = Thread {
-        id: new_id(),
+        id,
         project: p,
         title: "t".into(),
         agent: AgentKind::Claude,
         machine: Some(m),
-        session_id: Some("s-1".into()),
+        session_id: Some(format!("s-{id}")),
         cwd: "~/projects/p/api".into(),
         settings: AgentSettings::default(),
         status: ThreadStatus::Idle,
