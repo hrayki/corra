@@ -231,10 +231,9 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     );
 
     tokio::fs::write(&db_file, b"STALE000").await.unwrap();
-    assert_eq!(sync.restore(t_fast, dir.path(), false).await.unwrap(), 0);
+    assert_eq!(sync.restore(t_fast, dir.path()).await.unwrap(), 0);
     assert_eq!(tokio::fs::read(&db_file).await.unwrap(), b"STALE000");
-    assert_eq!(sync.restore(t_fast, dir.path(), true).await.unwrap(), 1);
-    assert_eq!(tokio::fs::read(&db_file).await.unwrap(), b"BBBB2222");
+    tokio::fs::write(&db_file, b"BBBB2222").await.unwrap();
 
     let slow_file = dir.path().join("slow.db");
     let fast2 = dir.path().join("other.db");
@@ -659,7 +658,6 @@ async fn read_file_streams_only_up_to_max_bytes() {
         "",
         "",
         "",
-        None,
     )
     .await
     .unwrap();
@@ -745,7 +743,6 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
         &hub_url,
         "tok",
         "tok",
-        None,
     )
     .await
     .unwrap();
@@ -771,7 +768,6 @@ async fn stream_file_uploads_raw_file_and_zipped_folder() {
         &hub_url,
         "tok",
         "tok",
-        None,
     )
     .await
     .unwrap();
@@ -839,7 +835,6 @@ async fn receive_upload_saves_outside_repos_and_sanitizes_filename() {
         &hub_url,
         "tok",
         "tok",
-        None,
     )
     .await
     .unwrap();
@@ -902,7 +897,7 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     tokio::fs::remove_file(&wal).await.unwrap();
     tokio::fs::remove_file(&shm).await.unwrap();
 
-    assert_eq!(sync.restore(tid, dir.path(), false).await.unwrap(), 0);
+    assert_eq!(sync.restore(tid, dir.path()).await.unwrap(), 0);
     assert_eq!(tokio::fs::read(&db).await.unwrap(), b"db-v2-checkpointed");
     assert!(!tokio::fs::try_exists(&wal).await.unwrap());
     assert!(!tokio::fs::try_exists(&shm).await.unwrap());
@@ -920,7 +915,7 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     );
 
     let fresh = tempfile::tempdir().unwrap();
-    assert_eq!(sync.restore(tid, fresh.path(), false).await.unwrap(), 1);
+    assert_eq!(sync.restore(tid, fresh.path()).await.unwrap(), 1);
     assert_eq!(
         tokio::fs::read(fresh.path().join("conversations/s1.db"))
             .await

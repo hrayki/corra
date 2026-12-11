@@ -175,7 +175,7 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
     let there = tempfile::tempdir().unwrap();
     std::fs::write(there.path().join("conv.db-wal"), b"stale").unwrap();
     let second = Syncer::new(&r.url, &r.second);
-    second.restore(r.thread, there.path(), true).await.unwrap();
+    second.restore(r.thread, there.path()).await.unwrap();
     same_files(base, there.path());
     assert!(!there.path().join("conv.db-wal").exists());
 
@@ -198,33 +198,6 @@ async fn a_restore_completes_a_partial_copy() {
     let there = tempfile::tempdir().unwrap();
     std::fs::write(there.path().join("s.jsonl"), &noise(400_000, 4)[..70_000]).unwrap();
     let second = Syncer::new(&r.url, &r.second);
-    assert_eq!(
-        second.restore(r.thread, there.path(), false).await.unwrap(),
-        1
-    );
+    assert_eq!(second.restore(r.thread, there.path()).await.unwrap(), 1);
     same_files(here.path(), there.path());
-}
-
-#[tokio::test]
-async fn a_bundle_saved_whole_comes_back_whole() {
-    let r = rig().await;
-    let first = Syncer::new(&r.url, &r.first);
-    let bundle = noise(150_000, 5);
-    first
-        .put_file(r.thread, "work/app.bundle", bundle.clone())
-        .await
-        .unwrap();
-    let second = Syncer::new(&r.url, &r.second);
-    assert_eq!(
-        second.list_prefix(r.thread, "work/").await.unwrap(),
-        ["work/app.bundle"]
-    );
-    assert_eq!(
-        second
-            .get_file(r.thread, "work/app.bundle")
-            .await
-            .unwrap()
-            .unwrap(),
-        bundle
-    );
 }

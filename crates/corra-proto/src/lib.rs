@@ -789,8 +789,6 @@ pub struct StartSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_env: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub moved_from: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_of: Option<ForkSource>,

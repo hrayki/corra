@@ -159,7 +159,7 @@ impl Hub {
             })
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
-        crate::lifecycle::retire_moved(self, p.id).await;
+        crate::lifecycle::retire_replaced(self, p.id).await;
         self.publish_project(&p);
         if self.machine_setup(&p).await != self.machine_setup(&before).await {
             self.reapply_setup(p.id).await;

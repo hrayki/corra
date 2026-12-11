@@ -338,7 +338,7 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
         .await
         .unwrap();
     assert_eq!(p.default_machine, Some(m.id));
-    corra_hub::lifecycle::retire_moved(&hub, p.id).await;
+    corra_hub::lifecycle::retire_replaced(&hub, p.id).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(
         hub.db().machine(m.id).await.unwrap().unwrap().status,
@@ -351,5 +351,96 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
     assert_eq!(
         (after.kind.as_deref(), after.size.as_str()),
         (Some("small"), "2x4")
+    );
+}
+
+#[tokio::test]
+async fn threads_leave_a_machine_of_the_old_kind_without_waking_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake) = setup(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fake".into()),
+            kind: Some("small".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let old = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "h".into(),
+            provider_ref: None,
+            status: MachineStatus::Asleep,
+            kind: Some("big".into()),
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(old.id, Some("snap"))
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(old.id),
+        session_id: Some("s-1".into()),
+        cwd: "~/projects/p/api".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Waiting,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+
+    let mut apps = hub.subscribe();
+    corra_hub::lifecycle::retire_replaced(&hub, p.id).await;
+    loop {
+        let out = tokio::time::timeout(std::time::Duration::from_secs(3), apps.recv())
+            .await
+            .expect("the old machine was never retired")
+            .unwrap();
+        if let corra_hub::hub::Outbound::All(app::HubToApp::Machine { machine }) = &*out
+            && machine.id == old.id
+            && machine.status == MachineStatus::Destroyed
+        {
+            break;
+        }
+    }
+    let after = hub.db().thread(t.id).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            after.machine,
+            after.cwd.as_str(),
+            after.session_id.as_deref(),
+            after.status
+        ),
+        (None, "~/projects/p", Some("s-1"), ThreadStatus::Idle)
+    );
+    assert!(
+        !fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("wake")),
+        "{:?}",
+        fake.calls.lock().unwrap()
     );
 }

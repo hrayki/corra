@@ -289,10 +289,6 @@ pub enum RunnerRequest {
         #[serde(default)]
         turns: Vec<String>,
     },
-    SaveWork {
-        cwd: String,
-        thread: ThreadId,
-    },
     TermOpen {
         term: String,
         cwd: String,

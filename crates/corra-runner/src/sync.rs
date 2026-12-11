@@ -453,21 +453,16 @@ impl Syncer {
         Ok(())
     }
 
-    pub async fn restore(
-        &self,
-        thread: ThreadId,
-        base: &Path,
-        force_mutable: bool,
-    ) -> Result<usize> {
+    pub async fn restore(&self, thread: ThreadId, base: &Path) -> Result<usize> {
         let lock = self.lock(thread);
         let _g = lock.lock().await;
         let remote = self.remote(thread).await?;
         let mut restored_dbs = HashSet::new();
         for rel in remote.keys() {
-            if rel.starts_with("work/") || !rel.ends_with(".db") {
+            if !rel.ends_with(".db") {
                 continue;
             }
-            if force_mutable || !tokio::fs::try_exists(base.join(rel)).await.unwrap_or(false) {
+            if !tokio::fs::try_exists(base.join(rel)).await.unwrap_or(false) {
                 restored_dbs.insert(rel.clone());
             }
         }
@@ -476,7 +471,7 @@ impl Syncer {
         let mut n = 0;
         for f in ordered {
             let rel = f.path.clone();
-            if rel.starts_with("work/") || is_sqlite_shm(&rel) {
+            if is_sqlite_shm(&rel) {
                 continue;
             }
             let path = base.join(&rel);
@@ -501,7 +496,7 @@ impl Syncer {
                 if !restored_dbs.contains(&rel) {
                     continue;
                 }
-            } else if !force_mutable && tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            } else if tokio::fs::try_exists(&path).await.unwrap_or(false) {
                 continue;
             }
             if rel.ends_with(".db") {
@@ -571,25 +566,6 @@ impl Syncer {
         })
     }
 
-    async fn fetch_chunks(
-        &self,
-        thread: ThreadId,
-        wanted: Vec<String>,
-    ) -> Result<HashMap<String, Vec<u8>>> {
-        let links = self.links(thread, &wanted).await?;
-        let gets: Vec<_> = wanted
-            .into_iter()
-            .map(|sha| {
-                let link = links.links.get(&sha).cloned();
-                self.get_named_chunk(thread, sha, link)
-            })
-            .collect();
-        futures_util::stream::iter(gets)
-            .buffer_unordered(PARALLEL)
-            .try_collect()
-            .await
-    }
-
     async fn links(&self, thread: ThreadId, wanted: &[String]) -> Result<Links> {
         if wanted.is_empty() {
             return Ok(Links::default());
@@ -607,16 +583,6 @@ impl Syncer {
             bail!("hub answered {} for chunk links", r.status());
         }
         Ok(r.json().await?)
-    }
-
-    async fn get_named_chunk(
-        &self,
-        thread: ThreadId,
-        sha: String,
-        link: Option<String>,
-    ) -> Result<(String, Vec<u8>)> {
-        let bytes = self.get_chunk(thread, &sha, link).await?;
-        Ok((sha, bytes))
     }
 
     async fn get_chunk(
@@ -643,48 +609,6 @@ impl Syncer {
             bail!("chunk {sha} came back damaged");
         }
         Ok(bytes)
-    }
-}
-
-impl Syncer {
-    pub async fn put_file(&self, thread: ThreadId, rel: &str, data: Vec<u8>) -> Result<()> {
-        let changed = [Changed {
-            rel: rel.to_string(),
-            hashed: hash_bytes(&data),
-            source: Source::Bytes(Arc::new(data)),
-        }];
-        self.push(thread, &changed).await
-    }
-
-    pub async fn get_file(&self, thread: ThreadId, rel: &str) -> Result<Option<Vec<u8>>> {
-        let Some(f) = self.remote(thread).await?.remove(rel) else {
-            return Ok(None);
-        };
-        let wanted: Vec<String> = f
-            .chunks
-            .iter()
-            .cloned()
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let fetched = self.fetch_chunks(thread, wanted).await?;
-        let mut out = Vec::with_capacity(f.size as usize);
-        for sha in &f.chunks {
-            out.extend_from_slice(&fetched[sha]);
-        }
-        if out.len() as u64 != f.size {
-            bail!("{rel} came back {} bytes, not {}", out.len(), f.size);
-        }
-        Ok(Some(out))
-    }
-
-    pub async fn list_prefix(&self, thread: ThreadId, prefix: &str) -> Result<Vec<String>> {
-        Ok(self
-            .remote(thread)
-            .await?
-            .into_keys()
-            .filter(|k| k.starts_with(prefix))
-            .collect())
     }
 }
 

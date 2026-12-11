@@ -373,7 +373,6 @@ impl Runner {
                 spec.next_seq = s.next_seq;
                 spec.fork_of = None;
                 spec.resume_at = None;
-                spec.moved_from = None;
                 spec
             }
         };

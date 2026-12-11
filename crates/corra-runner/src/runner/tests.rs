@@ -73,7 +73,6 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         tools: vec![],
         repos: vec![],
         agent_env: vec![],
-        moved_from: None,
         fork_of: None,
         resume_at: None,
         context: None,

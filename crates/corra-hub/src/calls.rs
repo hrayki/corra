@@ -151,7 +151,6 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::Respond { .. } => to(respond(hub, c), |r| r.respond),
         call @ AppCall::AnswerSecret { .. } => to(answer_secret(hub, call), |r| r.answer_secret),
         call @ AppCall::UpdateThread { .. } => to(update_thread(hub, call), |r| r.update_thread),
-        c @ AppCall::MoveThread { .. } => to(move_thread(hub, c), |r| r.move_thread),
         c @ AppCall::ForkThread { .. } => to(fork_thread(hub, c), |r| r.fork_thread),
         call @ AppCall::RewindThread { .. } => to(rewind_thread(hub, call), |r| r.rewind_thread),
         AppCall::ClaudeSessions { machine } => {
@@ -586,13 +585,6 @@ async fn update_thread(hub: &HubRef, call: AppCall) -> Result<()> {
     )
     .await?;
     Ok(())
-}
-
-async fn move_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
-    let AppCall::MoveThread { thread, machine } = call else {
-        return Err(misrouted());
-    };
-    hub.move_thread(thread, machine).await
 }
 
 async fn fork_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {

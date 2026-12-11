@@ -89,6 +89,11 @@ itself. Every ten minutes the hub deletes any machine on its providers that it d
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread and destroys it when idle or when the thread is deleted.
 
+A thread whose machine is gone, such as a fresh machine that was deleted or ran out of time, or the old machine after
+its project changes provider or kind, continues on its project's machine at its next message, in the project's folder,
+with its whole conversation. Its session files come from the hub; what it left uncommitted on the old machine is gone
+with it.
+
 A paired computer gets its own project, named after it, when it pairs (or, added from the hub's command line, when it
 first connects), running there with its folder at `~`; other projects can run on it too. Threads Desktop starts on it
 while the hub is away join its own project. Agents use that computer's own installs and logins unless "Use the hub's
@@ -189,22 +194,22 @@ The boundary is the machine: every agent on a machine runs as the same Unix user
 another can, including each session's MCP socket in `~/.corra/mcp/` and the git proxy's address and secret in a
 session's environment. A thread is open while it is neither settled nor in the trash, or while a turn of it still runs.
 On any machine but a paired computer, manager threads and other projects' threads never run together: the hub refuses to
-start, resume, reopen, move or place a thread on a machine that has an open thread of the other kind, and to flip a
-project's manager switch while that would put both kinds on one machine. A machine holds the hub's GitHub sign-in only
-while every open thread on it is a manager thread, so a manager thread on a paired computer that also runs another
-project's open thread gets none. Paired computers run as the user, with the user's own logins. So a thread of a project
-that isn't a manager can't start, message, stop, follow, settle or reopen a manager project's thread, or a thread that
-runs on a paired computer or on a manager machine (one that belongs to a manager project or holds the sign-in), and
-can't start a thread that lands on one, unless that machine is its own. It can still list and read every thread.
+start, resume, reopen or place a thread on a machine that has an open thread of the other kind, and to flip a project's
+manager switch while that would put both kinds on one machine. A machine holds the hub's GitHub sign-in only while every
+open thread on it is a manager thread, so a manager thread on a paired computer that also runs another project's open
+thread gets none. Paired computers run as the user, with the user's own logins. So a thread of a project that isn't a
+manager can't start, message, stop, follow, settle or reopen a manager project's thread, or a thread that runs on a
+paired computer or on a manager machine (one that belongs to a manager project or holds the sign-in), and can't start a
+thread that lands on one, unless that machine is its own. It can still list and read every thread.
 
-Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder, any
-extra folders, and the folder it had before a move. The hub's `StartSpec.context` follows: whether its project is a
-manager project, whether pushing to the default branch and merging wait for a yes, the names of the env vars corra
-sets, never their values, and the project's repos when it has more than one. The shared rules from Settings → Agents
-come next, then the project's rules; corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code
-gets them with `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
-`systemPrompt`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has
-no system prompt. A change to any of them restarts an idle thread's agent on the same session at its next message.
+Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
+any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
+the default branch and merging wait for a yes, the names of the env vars corra sets, never their values, and the
+project's repos when it has more than one. The shared rules from Settings → Agents come next, then the project's rules;
+corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
+`--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt`, and
+OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has no system prompt.
+A change to any of them restarts an idle thread's agent on the same session at its next message.
 
 The hub reaches GitHub only through its own GitHub sign-in, an OAuth App's device flow asking for the `repo`, `workflow`,
 `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes. A sign-in's access token can expire; the hub
@@ -214,15 +219,15 @@ does the same while the access token has run out and refreshes keep failing. A r
 doesn't sign the hub back in.
 
 The hub works out which machines hold its GitHub sign-in again on every change that can alter it: a thread created,
-started on a machine, moved, settled, reopened, put in the trash or deleted, a turn starting or ending, a project
-deleted, the manager switch, a machine retired, and the sign-in itself. A connected runner gets the result at once,
-before any work that changed it, and an offline one with its next welcome; only machines that hold the sign-in get a
-refreshed token. The runner writes the sign-in to `~/.corra/gh/hosts.yml`, never to the user's own `gh` config, or, when
-the machine doesn't hold it, deletes that file and writes why to `~/.corra/gh/withheld`. Manager threads' agents and
-terminals get `GH_CONFIG_DIR` pointing there, `gh auth git-credential` as git's credential helper for github.com, so a
-long session always uses the current token, and `~/.corra/gh/bin` first on `PATH`, where a small `gh` prints that reason
-and fails while the machine doesn't hold the sign-in. A manager project's setup installs `gh` with mise unless its tools
-already name it.
+started on a machine, settled, reopened, put in the trash or deleted, a turn starting or ending, a project deleted, the
+manager switch, a machine retired, and the sign-in itself. A connected runner gets the result at once, before any work
+that changed it, and an offline one with its next welcome; only machines that hold the sign-in get a refreshed token.
+The runner writes the sign-in to `~/.corra/gh/hosts.yml`, never to the user's own `gh` config, or, when the machine
+doesn't hold it, deletes that file and writes why to `~/.corra/gh/withheld`. Manager threads' agents and terminals get
+`GH_CONFIG_DIR` pointing there, `gh auth git-credential` as git's credential helper for github.com, so a long session
+always uses the current token, and `~/.corra/gh/bin` first on `PATH`, where a small `gh` prints that reason and fails
+while the machine doesn't hold the sign-in. A manager project's setup installs `gh` with mise unless its tools already
+name it.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
 frames, and connections only to its own address.
@@ -303,18 +308,18 @@ When both have a newer release, the Update button lets you update Desktop, the h
 ## Threads
 
 A thread is one harness session. The hub keeps its events and session files, so it survives a machine reset. A thread
-can move between machines with its uncommitted work, fork from any turn, or rewind to before one. Any Claude Code
-session already on a machine can come in as a thread. A new thread is named by Claude Haiku from its first message.
-The app starts it with the model, effort and permission mode last picked for its harness, in any project, on any
-device; the hub keeps one pick per harness and sends changes to every open app. A model or mode the harness doesn't
-offer falls back to the harness's default. A thread started by an agent gets the pick's model and effort but never its
-permission mode. The composer accepts arbitrary file attachments, and local images referenced by an agent render inline
-in thread markdown. Typing, or pasting with Ctrl+V, Cmd+V or Shift+Insert, while no field, terminal, menu or dialog has
-focus goes to the composer. Paste follows the shortcut rather than the paste event, because a middle click on Linux also
-pastes the selected text. Attachments, screenshots included, upload over HTTP to the thread's machine, waking it if
-needed, before the message goes; the message carries only their paths, and the runner turns an uploaded image back into
-an image for the agent, then deletes the uploaded file. Other attachments stay in `~/.corra/uploads/<thread>` until the
-thread is deleted. A paired computer's own threads, sent over its local socket, still carry images in the message.
+can fork from any turn or rewind to before one. Any Claude Code session already on a machine can come in as a thread. A
+new thread is named by Claude Haiku from its first message. The app starts it with the model, effort and permission mode
+last picked for its harness, in any project, on any device; the hub keeps one pick per harness and sends changes to
+every open app. A model or mode the harness doesn't offer falls back to the harness's default. A thread started by an
+agent gets the pick's model and effort but never its permission mode. The composer accepts arbitrary file attachments,
+and local images referenced by an agent render inline in thread markdown. Typing, or pasting with Ctrl+V, Cmd+V or
+Shift+Insert, while no field, terminal, menu or dialog has focus goes to the composer. Paste follows the shortcut rather
+than the paste event, because a middle click on Linux also pastes the selected text. Attachments, screenshots included,
+upload over HTTP to the thread's machine, waking it if needed, before the message goes; the message carries only their
+paths, and the runner turns an uploaded image back into an image for the agent, then deletes the uploaded file. Other
+attachments stay in `~/.corra/uploads/<thread>` until the thread is deleted. A paired computer's own threads, sent over
+its local socket, still carry images in the message.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:

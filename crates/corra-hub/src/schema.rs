@@ -147,6 +147,7 @@ const MIGRATIONS: &[Migration] = &[
     github_sign_in_only,
     key_registry,
     threads_under_threads,
+    no_moves,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1131,6 +1132,18 @@ DROP TABLE swarms;
 
 fn threads_under_threads(tx: &Transaction) -> Result<()> {
     tx.execute_batch(THREADS_UNDER_THREADS)?;
+    Ok(())
+}
+
+const NO_MOVES: &str = r#"
+ALTER TABLE threads DROP COLUMN moved_from;
+DELETE FROM session_chunks WHERE path >= 'work/' AND path < 'work0';
+DELETE FROM session_files WHERE path >= 'work/' AND path < 'work0';
+DELETE FROM thread_files WHERE path >= 'work/' AND path < 'work0';
+"#;
+
+fn no_moves(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(NO_MOVES)?;
     Ok(())
 }
 

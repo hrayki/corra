@@ -227,11 +227,6 @@ pub fn runtime_context(ctx: &SessionCtx) -> String {
             .collect();
         out.push_str(&format!(" You can also use {}.", dirs.join(", ")));
     }
-    if let Some(old) = &ctx.spec.moved_from {
-        out.push_str(&format!(
-            " This thread moved here from another machine; the project folder was {old} there."
-        ));
-    }
     if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
         out.push_str("\n\n");
         out.push_str(given.trim_end());
@@ -353,51 +348,8 @@ pub fn spawn(mut ctx: SessionCtx) {
 
 pub use crate::paths::on_path;
 
-fn notice(ctx: &SessionCtx, level: NoticeLevel, text: String) {
-    ctx.out.notice(level, text);
-}
-
-fn folders(r: &[String]) -> String {
-    r.iter()
-        .map(|x| {
-            if x == "." {
-                "the project folder".to_string()
-            } else {
-                x.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     let thread = ctx.spec.thread;
-    if ctx.spec.moved_from.is_some() {
-        match crate::git::restore_work_with_proxy(
-            sync,
-            thread,
-            &ctx.cwd,
-            &ctx.hub_url,
-            ctx.git_proxy.as_deref(),
-        )
-        .await
-        {
-            Ok(r) if !r.is_empty() => notice(
-                ctx,
-                NoticeLevel::Info,
-                format!(
-                    "Brought this thread's uncommitted work in {} along.",
-                    folders(&r)
-                ),
-            ),
-            Ok(_) => {}
-            Err(e) => notice(
-                ctx,
-                NoticeLevel::Warning,
-                format!("Couldn't bring the uncommitted work along: {e:#}"),
-            ),
-        }
-    }
     let base = harness(ctx.spec.agent).session_base(&ctx.cwd);
     let mut sources = vec![];
     if ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some() {
@@ -406,9 +358,8 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     if let Some(parent) = ctx.spec.fork_of.as_ref().and_then(|f| f.thread) {
         sources.push(parent);
     }
-    let force_mutable = ctx.spec.moved_from.is_some();
     for t in sources {
-        match sync.restore(t, &base, force_mutable).await {
+        match sync.restore(t, &base).await {
             Ok(n) if n > 0 => tracing::info!(%thread, "restored {n} session files from the hub"),
             Ok(_) => {}
             Err(e) => tracing::warn!(%thread, "couldn't restore session files: {e:#}"),

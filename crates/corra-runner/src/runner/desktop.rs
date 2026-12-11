@@ -284,7 +284,7 @@ impl Runner {
             AppCall::ResetMachine { .. } | AppCall::ListRepos => None,
             AppCall::ListEnv | AppCall::SetEnv { .. } | AppCall::DeleteEnv { .. } => None,
             AppCall::UpdateMachine { .. } | AppCall::CreatePairingCode { .. } => None,
-            AppCall::UpdateRunner { .. } | AppCall::MoveThread { .. } => None,
+            AppCall::UpdateRunner { .. } => None,
             AppCall::ForkThread { .. } | AppCall::RewindThread { .. } | AppCall::DbStats => None,
             AppCall::HubVersion { .. } | AppCall::SwitchHub { .. } | AppCall::Sessions => None,
             AppCall::RevokeSession { .. } | AppCall::SetSettings { .. } => None,
@@ -488,7 +488,6 @@ impl Runner {
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
-            moved_from: None,
             fork_of: None,
             resume_at: None,
             context: None,
@@ -571,9 +570,8 @@ impl Runner {
         let hub_url = self.hub_url.clone();
         let token = self.hub_token.clone();
         let git_token = self.git_token();
-        let sync = self.sync.clone();
         tokio::spawn(async move {
-            client.answer(files::handle(req, &hub_url, &token, &git_token, sync).await);
+            client.answer(files::handle(req, &hub_url, &token, &git_token).await);
         });
     }
 }

@@ -43,15 +43,12 @@ pub(super) async fn send_user(
     proc: &mut Proc,
     input: Vec<InputPart>,
 ) -> Result<()> {
-    let mut content = session::content(&input, |media_type, data| {
+    let content = session::content(&input, |media_type, data| {
         json!({
             "type": "image",
             "source": { "type": "base64", "media_type": media_type, "data": data }
         })
     });
-    if let Some(note) = st.moved_note.take() {
-        content.push(json!({ "type": "text", "text": note }));
-    }
     let turn = uuid::Uuid::now_v7().to_string();
     proc.write(&json!({
         "type": "user",

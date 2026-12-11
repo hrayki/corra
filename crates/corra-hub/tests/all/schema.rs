@@ -450,7 +450,6 @@ async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
     .await
     .unwrap();
     hub.note_sent(lead.id).await;
-    hub.set_moved_from(worker.id, "~/old").await.unwrap();
     hub.set_resume_at(worker.id, "msg-fixture").await.unwrap();
     hub.fork_thread(lead.id, None).await.unwrap();
     corra_hub::schedule::plan_continue(hub, lead.id, 4_102_444_800_000).await;
@@ -1187,7 +1186,6 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
         corra_proto::app::HubToApp::Sent { thread, at } if *thread == lead && *at == 1_764_000_002_000
     )));
     let notes = hub.launch_notes(lead).await.unwrap();
-    assert_eq!(notes.moved_from.as_deref(), Some("~/old"));
     assert_eq!(notes.resume_at.as_deref(), Some("msg-7"));
     assert_eq!(
         notes.fork_of,
@@ -1803,4 +1801,53 @@ async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
         )
         .unwrap();
     assert!(on);
+}
+
+#[tokio::test]
+async fn work_saved_for_a_move_is_dropped_and_the_session_stays() {
+    let dir = fixture_of("corra-v33.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let thread: String = c
+        .query_row(
+            "SELECT thread FROM session_files WHERE path = 's.jsonl'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let blob: String = c
+        .query_row("SELECT blob FROM session_chunks LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    for path in ["work/_root.bundle", "work/_root.json"] {
+        c.execute(
+            "INSERT INTO session_files (thread, path, size, updated_at) VALUES (?1, ?2, 3, 0)",
+            [&thread, path],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_chunks (thread, path, idx, blob) VALUES (?1, ?2, 0, ?3)",
+            [&thread, path, &blob],
+        )
+        .unwrap();
+    }
+    c.execute(
+        "UPDATE threads SET moved_from = '~/old' WHERE id = ?1",
+        [&thread],
+    )
+    .unwrap();
+    drop(c);
+    migrate(dir.path()).await;
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let files: Vec<String> = c
+        .prepare("SELECT path FROM session_files WHERE thread = ?1 ORDER BY path")
+        .unwrap()
+        .query_map([&thread], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(files, ["s.jsonl"]);
+    let chunks: i64 = c
+        .query_row("SELECT COUNT(*) FROM session_chunks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(chunks, 1);
 }

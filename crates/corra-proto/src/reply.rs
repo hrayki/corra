@@ -319,7 +319,6 @@ pub struct AppReplies {
     pub update_machine: (),
     pub create_pairing_code: PairingCode,
     pub update_runner: RunnerUpdateReply,
-    pub move_thread: Thread,
     pub fork_thread: Thread,
     pub rewind_thread: (),
     pub db_stats: DbStats,

@@ -16,7 +16,6 @@ fn spec_changed(cur: &StartSpec, next: &StartSpec) -> bool {
     cur.agent != next.agent
         || files::expand(&cur.cwd) != files::expand(&next.cwd)
         || next.resume_at.is_some()
-        || next.moved_from.is_some()
         || cur.context != next.context
         || cur.shared != next.shared
         || cur.rules != next.rules
@@ -112,7 +111,6 @@ impl Runner {
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
-            moved_from: None,
             fork_of: None,
             resume_at: None,
             context: None,

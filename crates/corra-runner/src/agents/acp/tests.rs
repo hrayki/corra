@@ -177,7 +177,6 @@ fn launch(
             tools: vec![],
             repos: vec![],
             agent_env: vec![],
-            moved_from: None,
             resume_at: None,
             fork_of: None,
             context: None,

@@ -355,7 +355,7 @@ pub async fn call_routed(
         .await?
         .ok_or_else(|| anyhow!("no such project"))?;
     if crate::manage::is_manage(action) && p.trusted {
-        return crate::manage::run(hub, &t, &p, action, input).await;
+        return crate::manage::run(hub, action, input).await;
     }
     if action.starts_with("threads.") {
         return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;

@@ -77,7 +77,6 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let all_providers: Vec<&str> = providers.iter().map(|p| p.name.as_str()).collect();
     let kind = json!({ "type": "string", "description": kinds_line(&providers) });
     let size = json!({ "type": "string", "description": size_line(&providers) });
-    let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
     let env_ref = json!({ "type": "string", "description": "A saved env var, by its label, or by its variable name when only one sets it." });
     let project_settings = |mut props: Value| {
         let more = json!({
@@ -96,12 +95,6 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         props
     };
     let all = vec![
-        tool(
-            "threads.move",
-            "Move an idle thread to another machine, with its conversation and uncommitted work.",
-            json!({ "thread": thread, "to": { "type": "string", "description": "A machine's name. Leave out for the project's own remote machine. A machine other than a paired computer never runs manager threads and other projects' open threads together." } }),
-            &["thread"],
-        ),
         tool(
             "projects.list",
             "List corra projects: name, where they run, size, repos, rules, tools, packages, setup script, env vars and access.",
@@ -233,7 +226,6 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
 }
 
 const MANAGE_ACTIONS: &[&str] = &[
-    "threads.move",
     "projects.list",
     "projects.create",
     "projects.update",
@@ -590,15 +582,8 @@ pub async fn run_thread_tool(
     }
 }
 
-pub async fn run(
-    hub: &HubRef,
-    caller: &Thread,
-    from: &Project,
-    action: &str,
-    input: Value,
-) -> Result<Value> {
+pub async fn run(hub: &HubRef, action: &str, input: Value) -> Result<Value> {
     match action {
-        "threads.move" => move_thread(hub, caller, from, &input).await,
         "projects.list" => list_projects(hub).await,
         "projects.create" => create_project(hub, &input).await,
         "projects.update" => {
@@ -737,27 +722,6 @@ pub(crate) async fn may_start(
         bail!("{why}, so only manager threads can start threads there from another machine");
     }
     Ok(())
-}
-
-async fn move_thread(
-    hub: &HubRef,
-    caller: &Thread,
-    from: &Project,
-    input: &Value,
-) -> Result<Value> {
-    let t = find_thread_scoped(hub, &text(input, "thread")?, from, Reach::Control(caller)).await?;
-    let machine = match input["to"].as_str() {
-        Some(n) => Some(find_machine(hub, n).await?.id),
-        None => None,
-    };
-    let moved = hub.move_thread(t.id, machine).await?;
-    let name = match moved.machine {
-        Some(m) => hub.db().machine(m).await.ok().flatten().map(|m| m.name),
-        None => None,
-    };
-    Ok(
-        json!({ "moved": moved.title, "to": name.unwrap_or_else(|| "the project's machine, made at its next message".into()) }),
-    )
 }
 
 async fn list_projects(hub: &HubRef) -> Result<Value> {

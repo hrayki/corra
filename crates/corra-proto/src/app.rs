@@ -147,12 +147,6 @@ pub enum AppCall {
     UpdateRunner {
         machine: MachineId,
     },
-    MoveThread {
-        thread: ThreadId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        machine: Option<MachineId>,
-    },
     ForkThread {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]

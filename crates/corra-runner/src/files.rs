@@ -14,9 +14,8 @@ pub async fn handle(
     hub_url: &str,
     token: &str,
     git_token: &str,
-    sync: Option<crate::sync::SyncRef>,
 ) -> Result<Value> {
-    handle_with_git_proxy(req, hub_url, token, git_token, None, sync).await
+    handle_with_git_proxy(req, hub_url, token, git_token, None).await
 }
 
 pub async fn handle_with_git_proxy(
@@ -25,7 +24,6 @@ pub async fn handle_with_git_proxy(
     token: &str,
     git_token: &str,
     git_proxy: Option<&str>,
-    sync: Option<crate::sync::SyncRef>,
 ) -> Result<Value> {
     match req {
         RunnerRequest::ListDir { path } => to_value(list_dir(&expand(&path)).await?),
@@ -65,12 +63,6 @@ pub async fn handle_with_git_proxy(
             let done = crate::git::rewind_all(&root, &thread.to_string(), &turn, &turns).await?;
             Ok(json!({ "repos": done }))
         }
-        RunnerRequest::SaveWork { cwd, thread } => match sync {
-            Some(s) => {
-                Ok(json!({ "repos": crate::git::save_current(&s, thread, &expand(&cwd)).await? }))
-            }
-            None => Ok(json!({ "repos": 0 })),
-        },
         RunnerRequest::Changes { cwd } => to_value(crate::git::uncommitted(&expand(&cwd)).await),
         RunnerRequest::WorktreeAdd { cwd, name, branch } => {
             crate::worktree::add(&expand(&cwd), &crate::paths::worktree(&name)?, &branch).await

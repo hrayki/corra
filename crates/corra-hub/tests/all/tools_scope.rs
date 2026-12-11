@@ -98,7 +98,7 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
     ] {
         assert!(actions.contains(&expected), "missing {expected}");
     }
-    for forbidden in ["threads.move", "projects.list", "machines.list", "env.list"] {
+    for forbidden in ["projects.list", "machines.list", "env.list"] {
         assert!(!actions.contains(&forbidden), "unexpected {forbidden}");
     }
 

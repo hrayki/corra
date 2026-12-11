@@ -706,7 +706,7 @@ pub async fn orphans(hub: &Arc<Hub>) {
     }
 }
 
-pub async fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
+pub async fn retire_replaced(hub: &Arc<Hub>, project: ProjectId) {
     let Ok(Some(p)) = hub.db().project(project).await else {
         return;
     };
@@ -735,56 +735,23 @@ pub async fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
         let hub = hub.clone();
         let p = p.clone();
         tokio::spawn(async move {
-            if let Err(e) = move_off(&hub, &p, &m).await {
-                tracing::warn!(machine = %m.name, "couldn't move the threads off an old machine: {e:#}");
+            if let Err(e) = leave(&hub, &p, &m).await {
+                tracing::warn!(machine = %m.name, "couldn't retire an old machine: {e:#}");
             }
         });
     }
 }
 
-async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
-    let provider = hub
-        .providers()
-        .get(&m.provider)
-        .ok_or_else(|| anyhow::anyhow!("unknown provider {}", m.provider))?;
-    let threads = hub.db().threads_on_machine(m.id).await?;
-    if !threads.is_empty() && !hub.runner_connected(m.id) {
-        let sleep_ref = hub.db().machine_sleep_ref(m.id).await?.ok_or_else(|| {
-            anyhow::anyhow!("the machine isn't running and has no sleep to wake from")
-        })?;
-        let req = crate::providers::CreateRequest {
-            name: m.name.clone(),
-            machine: m.id,
-            kind: hub.providers().kind_name(&m.provider, m.kind.as_deref()),
-            size: crate::providers::Size::parse(&m.size),
-            env: hub.providers().machine_env(hub, m.id).await?,
-        };
-        hub.db().move_machine(m.id, MachineStatus::Creating).await?;
-        hub.publish_machine(m.id).await;
-        let r = provider.wake(hub, &sleep_ref, req).await?;
-        hub.db().set_machine_provider_ref(m.id, &r).await?;
-        crate::providers::await_runner(hub, provider.as_ref(), m.id, &r)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))?;
-    }
-    for t in threads {
+async fn leave(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
+    for t in hub.db().threads_on_machine(m.id).await? {
         if hub.runner_connected(m.id) {
             hub.stop_session(m.id, t.id).await;
-            hub.runner_request_timeout(
-                m.id,
-                corra_proto::runner::RunnerRequest::SaveWork {
-                    cwd: t.cwd.clone(),
-                    thread: t.id,
-                },
-                Duration::from_secs(120),
-            )
-            .await?;
         }
-        let cwd = format!("~/projects/{}", p.name);
-        if let Some((t, from)) = hub
+        let cwd = Hub::project_cwd(p);
+        if let Some((t, ())) = hub
             .db()
             .rehome_thread(t.id, move |t| {
-                let from = std::mem::replace(&mut t.cwd, cwd);
+                t.cwd = cwd;
                 t.machine = None;
                 if matches!(
                     t.status,
@@ -793,14 +760,11 @@ async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
                     t.status = ThreadStatus::Idle;
                 }
                 t.updated_at = now_ms();
-                Some(from)
+                Some(())
             })
             .await?
         {
             hub.publish_thread(&t);
-            if from != t.cwd {
-                hub.set_moved_from(t.id, &from).await?;
-            }
         }
     }
     retire(hub, m.id, None).await

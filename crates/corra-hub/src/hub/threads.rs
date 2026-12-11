@@ -281,7 +281,7 @@ impl Hub {
                     .optional()?;
                 if let Some(thread) = thread {
                     tx.execute(
-                        "UPDATE threads SET moved_from = NULL, resume_at = NULL WHERE id = ?1",
+                        "UPDATE threads SET resume_at = NULL WHERE id = ?1",
                         [thread],
                     )?;
                 }
@@ -948,7 +948,6 @@ impl Hub {
             tools,
             repos: p.repos.clone(),
             agent_env,
-            moved_from: notes.moved_from,
             fork_of: notes.fork_of,
             resume_at: notes.resume_at,
             context: Some(context),
@@ -973,7 +972,7 @@ impl Hub {
 
     pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
         if let Some(m) = t.machine {
-            if self.is_ephemeral(m).await {
+            if self.fresh_and_alive(m).await {
                 let p = self
                     .db
                     .project(t.project)
@@ -1004,10 +1003,14 @@ impl Hub {
         }
         self.prepare_paired(p.id, m).await?;
         if t.machine != Some(m) {
+            let cwd = t.machine.map(|_| Self::project_cwd(&p));
             let moved = self
                 .db
                 .rehome_thread(t.id, move |row| {
                     row.machine = Some(m);
+                    if let Some(cwd) = cwd {
+                        row.cwd = cwd;
+                    }
                     Some(())
                 })
                 .await?
@@ -1017,6 +1020,19 @@ impl Hub {
             *t = moved;
         }
         Ok(m)
+    }
+
+    async fn fresh_and_alive(&self, m: MachineId) -> bool {
+        let Some(eph) = self.ephemeral_info(m).await else {
+            return false;
+        };
+        eph.expires_at > now_ms()
+            && !matches!(
+                self.db.machine(m).await.ok().flatten().map(|m| m.status),
+                None | Some(
+                    MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed
+                )
+            )
     }
 
     pub async fn machines_for_work(&self, t: &Thread, p: &Project) -> Result<Vec<MachineId>> {
@@ -1336,94 +1352,6 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn move_thread(
-        self: &Arc<Self>,
-        thread: ThreadId,
-        target: Option<MachineId>,
-    ) -> Result<Thread> {
-        let mut t = self
-            .db
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        if matches!(
-            t.status,
-            ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-        ) {
-            bail!("the agent is working; stop it or wait for it to finish, then move the thread");
-        }
-        if target.is_some() && target == t.machine {
-            return Ok(t);
-        }
-        let p = self
-            .db
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
-        if let Some(m) = target {
-            let tm = self
-                .db
-                .machine(m)
-                .await?
-                .ok_or_else(|| anyhow!("no such machine"))?;
-            if !self.runner_connected(m) {
-                bail!("{} is offline", tm.name);
-            }
-            self.keep_apart(p.id, p.trusted, m).await?;
-        } else {
-            let provider = self
-                .providers
-                .get(&p.provider)
-                .ok_or_else(|| anyhow!("unknown provider {}", p.provider))?;
-            if !provider.creates_machines() {
-                bail!(
-                    "project {} has no provider that makes machines; pick one in Settings, or choose a machine",
-                    p.name
-                );
-            }
-        }
-        let from_cwd = t.cwd.clone();
-        if let Some(m) = t.machine
-            && self.runner_connected(m)
-        {
-            self.stop_session(m, thread).await;
-            self.runner_request_timeout(
-                m,
-                RunnerRequest::SaveWork {
-                    cwd: t.cwd.clone(),
-                    thread,
-                },
-                Duration::from_secs(120),
-            )
-            .await
-            .map_err(|e| {
-                anyhow!("couldn't save the thread's work on its machine, so it stayed there: {e:#}")
-            })?;
-        }
-        let cwd = match target {
-            Some(m) if p.default_machine == Some(m) => Self::project_cwd(&p),
-            _ => format!("~/projects/{}", p.name),
-        };
-        t = self
-            .db
-            .rehome_thread(thread, move |t| {
-                t.machine = target;
-                t.status = ThreadStatus::Idle;
-                t.updated_at = now_ms();
-                t.cwd = cwd;
-                Some(())
-            })
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?
-            .0;
-        self.publish_thread(&t);
-        self.github_recheck().await;
-        if from_cwd != t.cwd {
-            self.set_moved_from(thread, &from_cwd).await?;
-        }
-        Ok(t)
-    }
-
     pub async fn fork_thread(
         self: &Arc<Self>,
         thread: ThreadId,
@@ -1681,7 +1609,6 @@ pub fn slim_events(events: &mut [StoredEvent]) {
 }
 
 pub struct LaunchNotes {
-    pub moved_from: Option<String>,
     pub fork_of: Option<ForkSource>,
     pub resume_at: Option<String>,
 }
@@ -1690,38 +1617,24 @@ impl Hub {
     pub async fn launch_notes(&self, thread: ThreadId) -> Result<LaunchNotes> {
         self.db.read(move |c| {
             c.query_row(
-                "SELECT moved_from, fork_session, fork_message, fork_thread, resume_at FROM threads WHERE id = ?1",
+                "SELECT fork_session, fork_message, fork_thread, resume_at FROM threads WHERE id = ?1",
                 [thread.to_string()],
                 |r| {
-                    let fork_of = match r.get::<_, Option<String>>(1)? {
+                    let fork_of = match r.get::<_, Option<String>>(0)? {
                         Some(session) => Some(ForkSource {
                             session,
-                            at_message: r.get(2)?,
-                            thread: opt_uuid(r.get(3)?),
+                            at_message: r.get(1)?,
+                            thread: opt_uuid(r.get(2)?),
                         }),
                         None => None,
                     };
                     Ok(LaunchNotes {
-                        moved_from: r.get(0)?,
                         fork_of,
-                        resume_at: r.get(4)?,
+                        resume_at: r.get(3)?,
                     })
                 },
             )
         }).await
-    }
-
-    pub async fn set_moved_from(&self, thread: ThreadId, from: &str) -> Result<()> {
-        let from = from.to_string();
-        self.db
-            .write(move |c| {
-                c.execute(
-                    "UPDATE threads SET moved_from = ?2 WHERE id = ?1",
-                    params![thread.to_string(), from],
-                )
-                .map(|_| ())
-            })
-            .await
     }
 
     pub async fn set_resume_at(&self, thread: ThreadId, message: &str) -> Result<()> {

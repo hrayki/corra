@@ -388,3 +388,183 @@ async fn a_removed_machine_keeps_no_token_sleep_or_temporary_state() {
     );
     assert_eq!(fake.destroyed.lock().unwrap().len(), 1);
 }
+
+struct Gone {
+    _dir: tempfile::TempDir,
+    hub: Arc<Hub>,
+    project: Project,
+    primary: MachineId,
+    rx: mpsc::UnboundedReceiver<HubMsg>,
+}
+
+async fn gone_setup() -> Gone {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let fake = Arc::new(FakeCloud::default());
+    *fake.hub.lock().unwrap() = Some(hub.clone());
+    hub.providers().add(fake);
+    let project = hub
+        .create_project(NewProject {
+            name: "cloudproj".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let primary = cloud_machine(&hub, project.id, "primary", MachineStatus::Connected).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.attach_runner(primary, tx, Default::default()).await;
+    hub.mark_prepared(primary, project.id);
+    Gone {
+        _dir: dir,
+        hub,
+        project,
+        primary,
+        rx,
+    }
+}
+
+async fn cloud_machine(
+    hub: &Hub,
+    project: ProjectId,
+    name: &str,
+    status: MachineStatus,
+) -> MachineId {
+    hub.db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: name.into(),
+            provider: "fakecloud".into(),
+            project: Some(project),
+            size: "4x8".into(),
+            token_hash: format!("h-{name}"),
+            provider_ref: Some(format!("ref-{name}")),
+            status,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+async fn on_fresh(g: &Gone, status: MachineStatus, expires_at: i64) -> (ThreadId, MachineId) {
+    let fresh = cloud_machine(&g.hub, g.project.id, &new_id().to_string(), status).await;
+    let t = owner(&g.hub, g.project.id, fresh).await;
+    g.hub
+        .db()
+        .modify_thread(t, |t| {
+            t.session_id = Some(format!("s-{}", t.id));
+            t.cwd = "~/elsewhere".into();
+            true
+        })
+        .await
+        .unwrap();
+    g.hub
+        .set_ephemeral(
+            fresh,
+            &EphemeralMachine {
+                thread: t,
+                expires_at,
+            },
+        )
+        .await
+        .unwrap();
+    (t, fresh)
+}
+
+#[tokio::test]
+async fn a_thread_whose_fresh_machine_is_gone_continues_on_its_projects_machine() {
+    let mut g = gone_setup().await;
+    let hour = 3_600_000;
+    let expired = on_fresh(&g, MachineStatus::Asleep, now_ms() - hour).await;
+    let failed = on_fresh(&g, MachineStatus::Failed, now_ms() + hour).await;
+    let deleted = on_fresh(&g, MachineStatus::Connected, now_ms() + hour).await;
+    corra_hub::lifecycle::retire(&g.hub, deleted.1, None)
+        .await
+        .unwrap();
+    for (t, _) in [expired, failed, deleted] {
+        g.hub
+            .send(
+                t,
+                vec![InputPart::Text {
+                    text: "go on".into(),
+                }],
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let msg = tokio::time::timeout(Duration::from_secs(2), g.rx.recv())
+            .await
+            .expect("nothing reached the project's machine")
+            .unwrap();
+        let HubMsg::Prompt { spec, .. } = msg else {
+            panic!("expected a prompt, got {msg:?}");
+        };
+        let cwd = Hub::project_cwd(&g.project);
+        assert_eq!(
+            (spec.thread, spec.resume_session, spec.cwd),
+            (t, Some(format!("s-{t}")), cwd.clone())
+        );
+        let now = g.hub.db().thread(t).await.unwrap().unwrap();
+        assert_eq!((now.machine, now.cwd), (Some(g.primary), cwd));
+    }
+}
+
+#[tokio::test]
+async fn a_thread_whose_fresh_machine_is_gone_keeps_apart_from_manager_threads() {
+    let g = gone_setup().await;
+    let ops = g
+        .hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("fakecloud".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    owner(&g.hub, ops.id, g.primary).await;
+    let (t, fresh) = on_fresh(&g, MachineStatus::Failed, now_ms() + 3_600_000).await;
+    let mut apps = g.hub.subscribe();
+    g.hub
+        .send(
+            t,
+            vec![InputPart::Text {
+                text: "go on".into(),
+            }],
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let said = loop {
+        let out = tokio::time::timeout(Duration::from_secs(3), apps.recv())
+            .await
+            .expect("the send never ended")
+            .unwrap();
+        if let corra_hub::hub::Outbound::Thread(_, app::HubToApp::Events { events, .. }) = &*out
+            && let Some(text) = events.iter().find_map(|e| {
+                if let Event::Notice { text, .. } = &e.event {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            })
+        {
+            break text;
+        }
+    };
+    assert!(said.contains("manager threads"), "{said}");
+    assert_eq!(
+        g.hub.db().thread(t).await.unwrap().unwrap().machine,
+        Some(fresh)
+    );
+}

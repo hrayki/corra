@@ -379,7 +379,6 @@ struct State {
     unclaimed_usage: Option<Usage>,
     deferred: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     anchor: Option<String>,
-    moved_note: Option<String>,
     permissions: Asks<PendingPermission>,
     mcp: mcp::Tools,
     tools: HashMap<String, ToolInfo>,
@@ -421,7 +420,6 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         context_window: None,
         deferred: None,
         anchor: None,
-        moved_note: None,
         permissions: Asks::default(),
         mcp: mcp::Tools::new(ctx.spec.thread, ctx.spec.tools.clone(), ctx.hub.clone()),
         tools: HashMap::new(),
@@ -451,12 +449,6 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         SessionRef::New(id) | SessionRef::Resume(id) => id.clone(),
         SessionRef::Fork(_) => String::new(),
     };
-    st.moved_note = ctx.spec.moved_from.as_ref().map(|old| {
-        format!(
-            "[corra: this thread moved to another machine. The project folder is now {}; it was {old}.]",
-            ctx.cwd.display()
-        )
-    });
     (st, session)
 }
 

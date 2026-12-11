@@ -454,7 +454,6 @@ impl Runner {
             | RunnerRequest::Git { .. }
             | RunnerRequest::Prepare { .. }
             | RunnerRequest::Rewind { .. }
-            | RunnerRequest::SaveWork { .. }
             | RunnerRequest::Secret { .. }
             | RunnerRequest::Changes { .. }
             | RunnerRequest::WorktreeAdd { .. }
@@ -518,12 +517,11 @@ impl Runner {
 
     fn handle_in_background(&self, id: u64, body: RunnerRequest, out: &OutTx) {
         let out = out.clone();
-        let (hub_url, token, git_token, git_proxy, sync) = (
+        let (hub_url, token, git_token, git_proxy) = (
             self.hub_url.clone(),
             self.hub_token.clone(),
             self.git_token(),
             self.git_proxy_url().map(str::to_string),
-            self.sync.clone(),
         );
         tokio::spawn(async move {
             let r = files::handle_with_git_proxy(
@@ -532,7 +530,6 @@ impl Runner {
                 &token,
                 &git_token,
                 git_proxy.as_deref(),
-                sync,
             )
             .await;
             reply(&out, id, r.map_err(|e| format!("{e:#}")));
