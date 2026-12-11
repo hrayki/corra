@@ -36,6 +36,9 @@ For a local hub:
     scripts/shots '#/' settings   # screenshots of app routes at 1440 and 390 wide, light and dark
     scripts/dev-hub down          # stops what up started
 
+`CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_API` point the hub's Sign in with ChatGPT at a stand-in for
+`https://auth.openai.com` and `https://api.openai.com/v1`; `scripts/dev-hub up` passes them on to its hub.
+
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
 whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.ts`, which speaks Claude Code's stream-json, titles
 threads through `--output-format json`, refuses flags Claude Code doesn't know, and answers by the keywords in

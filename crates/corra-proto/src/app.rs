@@ -296,6 +296,13 @@ pub enum AppCall {
     GithubSignIn,
     GithubCancelSignIn,
     GithubSignOut,
+    ChatgptAuth,
+    ChatgptSignIn,
+    ChatgptFinishSignIn {
+        url: String,
+    },
+    ChatgptCancelSignIn,
+    ChatgptSignOut,
     ListProviders,
     Presence {
         focused: bool,
@@ -807,6 +814,9 @@ pub enum HubToApp {
     TermExit {
         thread: ThreadId,
         term: String,
+    },
+    ChatgptAuth {
+        auth: crate::ChatgptSignIn,
     },
     GithubAuth {
         auth: crate::GithubSignIn,

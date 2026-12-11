@@ -94,15 +94,25 @@ impl AcpAgent for Codex {
     }
 
     fn env(&self, cmd: &mut Command, ctx: &SessionCtx) {
-        let Some(s) = &ctx.spec.shared else { return };
-        match with_shared(given_var(ctx, CONFIG).as_deref(), s) {
-            Some(config) => {
-                cmd.env(CONFIG, config);
+        let chatgpt = given_var(ctx, CHATGPT).map(|api| ChatgptPlan {
+            api,
+            command: std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "corra-runner".into()),
+            args: crate::agent_token::args(AgentKind::Codex),
+        });
+        let shared = ctx.spec.shared.as_ref();
+        if chatgpt.is_some() || shared.is_some() {
+            match with_config(given_var(ctx, CONFIG).as_deref(), shared, chatgpt.as_ref()) {
+                Some(config) => {
+                    cmd.env(CONFIG, config);
+                }
+                None => tracing::warn!(
+                    "{CONFIG} isn't a JSON object, so Codex runs without corra's sign-in and shared agent settings"
+                ),
             }
-            None => tracing::warn!(
-                "{CONFIG} isn't a JSON object, so Codex runs without the shared agent settings"
-            ),
         }
+        let Some(s) = shared else { return };
         if s.telemetry {
             return;
         }
@@ -120,6 +130,9 @@ impl AcpAgent for Codex {
     }
 
     fn auth_method(&self, ctx: &SessionCtx) -> Option<&'static str> {
+        if given_var(ctx, CHATGPT).is_some() {
+            return None;
+        }
         given(ctx, &KEYS).then_some("api-key")
     }
 
@@ -133,6 +146,8 @@ impl AcpAgent for Codex {
 }
 
 const CONFIG: &str = "CODEX_CONFIG";
+
+const CHATGPT: &str = "CORRA_CHATGPT_API";
 
 const PATH_VAR: &str = "CODEX_PATH";
 
@@ -151,17 +166,49 @@ fn given_var(ctx: &SessionCtx, name: &str) -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
-fn with_shared(existing: Option<&str>, s: &corra_proto::SharedSession) -> Option<String> {
+struct ChatgptPlan {
+    api: String,
+    command: String,
+    args: Vec<String>,
+}
+
+const PROVIDER: &str = "corra-chatgpt";
+
+fn with_config(
+    existing: Option<&str>,
+    shared: Option<&corra_proto::SharedSession>,
+    chatgpt: Option<&ChatgptPlan>,
+) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         None => serde_json::json!({}),
         Some(e) => serde_json::from_str::<serde_json::Value>(e)
             .ok()
             .filter(serde_json::Value::is_object)?,
     };
-    if !config["features"].is_object() {
-        config["features"] = serde_json::json!({});
+    if let Some(s) = shared {
+        if !config["features"].is_object() {
+            config["features"] = serde_json::json!({});
+        }
+        config["features"]["memories"] = s.memory.into();
     }
-    config["features"]["memories"] = s.memory.into();
+    if let Some(plan) = chatgpt {
+        if !config["model_providers"].is_object() {
+            config["model_providers"] = serde_json::json!({});
+        }
+        config["model_provider"] = PROVIDER.into();
+        config["model_providers"][PROVIDER] = serde_json::json!({
+            "name": "ChatGPT plan",
+            "base_url": plan.api,
+            "wire_api": "responses",
+            "supports_websockets": false,
+            "auth": {
+                "command": plan.command,
+                "args": plan.args,
+                "timeout_ms": 30_000,
+                "refresh_interval_ms": 300_000,
+            },
+        });
+    }
     Some(config.to_string())
 }
 
@@ -209,7 +256,8 @@ fn without_telemetry(
 
 pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex's ACP server yourself with `npm install -g @agentclientprotocol/codex-acp`.";
 
-const SIGN_IN: &str = "Codex needs a sign-in: add an OpenAI API key in Settings → Agents.";
+const SIGN_IN: &str =
+    "Codex needs a sign-in: continue with ChatGPT or add an OpenAI API key in Settings → Agents.";
 
 const REFUSED: &str =
     "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings → Agents.";
@@ -394,7 +442,7 @@ mod tests {
         let off = corra_proto::SharedSession::default();
         let theirs = r#"{"model":"gpt-5.5","features":{"web_search":true}}"#;
         let merged: Value =
-            serde_json::from_str(&with_shared(Some(theirs), &off).unwrap()).unwrap();
+            serde_json::from_str(&with_config(Some(theirs), Some(&off), None).unwrap()).unwrap();
         assert_eq!(merged["model"], "gpt-5.5");
         assert_eq!(
             merged["features"],
@@ -404,9 +452,39 @@ mod tests {
             memory: true,
             ..off
         };
-        let mine: Value = serde_json::from_str(&with_shared(None, &on).unwrap()).unwrap();
+        let mine: Value =
+            serde_json::from_str(&with_config(None, Some(&on), None).unwrap()).unwrap();
         assert_eq!(mine, json!({ "features": { "memories": true } }));
-        assert_eq!(with_shared(Some("[1]"), &on), None);
+        assert_eq!(with_config(Some("[1]"), Some(&on), None), None);
+    }
+
+    #[test]
+    fn a_hub_chatgpt_sign_in_runs_codex_on_a_provider_that_asks_the_runner_for_tokens() {
+        let plan = ChatgptPlan {
+            api: "https://api.openai.com/v1".into(),
+            command: "/usr/local/bin/corra-runner".into(),
+            args: vec![
+                "agent-token".into(),
+                "codex".into(),
+                "/run/agent-token.sock".into(),
+            ],
+        };
+        let theirs = r#"{"model_providers":{"other":{"name":"Other"}},"model":"gpt-6"}"#;
+        let config: Value =
+            serde_json::from_str(&with_config(Some(theirs), None, Some(&plan)).unwrap()).unwrap();
+        assert_eq!(config["model"], "gpt-6");
+        assert_eq!(config["model_provider"], PROVIDER);
+        assert_eq!(config["model_providers"]["other"]["name"], "Other");
+        let p = &config["model_providers"][PROVIDER];
+        assert_eq!(p["base_url"], "https://api.openai.com/v1");
+        assert_eq!(p["wire_api"], "responses");
+        assert_eq!(p["supports_websockets"], false);
+        assert!(p.get("env_key").is_none() && p.get("requires_openai_auth").is_none());
+        assert_eq!(p["auth"]["command"], "/usr/local/bin/corra-runner");
+        assert_eq!(
+            p["auth"]["args"],
+            json!(["agent-token", "codex", "/run/agent-token.sock"])
+        );
     }
 
     #[test]

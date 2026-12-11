@@ -1,13 +1,16 @@
-import { For, Show, createSignal, onMount, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, onMount, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
+import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import FolderUp from 'lucide-solid/icons/folder-up'
 import Sparkles from 'lucide-solid/icons/sparkles'
 import { call } from '../../lib/transport'
 import { state, setState } from '../../lib/state'
-import { updateSettings } from '../../lib/hub'
+import { chatgpt, finishChatgpt, updateSettings } from '../../lib/hub'
+import { now } from '../../lib/now'
 import { useAction } from '../../lib/action'
 import { MAX_BYTES, MAX_TOTAL_BYTES, readSkills, type SkillUpload } from '../../lib/skills'
 import type { AgentKind } from '../../proto/AgentKind'
+import type { ChatgptSignIn } from '../../proto/ChatgptSignIn'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { Reach } from '../../proto/Reach'
 import type { SharedReach } from '../../proto/SharedReach'
@@ -342,8 +345,12 @@ function AgentKeys(props: {
   status: { tone: Tone; text: string }
   detail: JSX.Element
   children: JSX.Element
+  startOpen?: boolean
 }) {
   const [open, setOpen] = createSignal(false)
+  createEffect(() => {
+    if (props.startOpen) setOpen(true)
+  })
   return (
     <>
       <Row
@@ -417,11 +424,35 @@ function ClaudeAgent() {
   )
 }
 
+type Waiting = Extract<ChatgptSignIn, { state: 'waiting' }>
+type SignedIn = Extract<ChatgptSignIn, { state: 'signed_in' }>
+
+function codexStatus(a: ChatgptSignIn | null, key: boolean): { tone: Tone; text: string } {
+  if (a?.state === 'signed_in' && a.plan) return { tone: 'ok', text: 'ChatGPT plan' }
+  if (a?.state === 'waiting') return { tone: 'accent', text: 'Waiting for ChatGPT' }
+  if (key) return { tone: 'ok', text: 'API key' }
+  if (a?.state === 'ended') return { tone: 'warn', text: 'Sign-in ended' }
+  if (a?.state === 'signed_in') return { tone: 'warn', text: 'Plan not allowed' }
+  return { tone: 'off', text: 'Not set' }
+}
+
 function CodexAgent() {
-  const status = (): { tone: Tone; text: string } =>
-    hasSecret('openai.api_key') ? { tone: 'ok', text: 'API key' } : { tone: 'off', text: 'Not set' }
+  const { run, error } = useAction()
+  createEffect(() => {
+    if (state.conn === 'open') void run(() => chatgpt('chatgpt_auth'))
+  })
   return (
-    <AgentKeys agent="codex" title="Codex" status={status()} detail="Runs Codex threads with an OpenAI API key.">
+    <AgentKeys
+      agent="codex"
+      title="Codex"
+      status={codexStatus(state.chatgpt, hasSecret('openai.api_key'))}
+      detail="Runs Codex threads on your ChatGPT plan, or with an OpenAI API key."
+      startOpen={state.chatgpt?.state === 'waiting'}
+    >
+      <ChatgptRow />
+      <Show when={error()}>
+        <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{error()}</p>
+      </Show>
       <KeyRow
         inset
         indent
@@ -429,12 +460,146 @@ function CodexAgent() {
         label="OpenAI API key"
         hint={
           <>
-            From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. OpenCode uses it too.
+            From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. Used when ChatGPT isn't signed in.
+            OpenCode uses it too.
           </>
         }
       />
     </AgentKeys>
   )
+}
+
+function ChatgptRow() {
+  const { run, busy, error } = useAction()
+  const [pasted, setPasted] = createSignal('')
+  const auth = () => state.chatgpt
+  const act = (op: Parameters<typeof chatgpt>[0]) => run(() => chatgpt(op))
+  const finish = () =>
+    run(async () => {
+      await finishChatgpt(pasted().trim())
+      setPasted('')
+    })
+  const shownError = () => {
+    const a = auth()
+    return error() || (a && a.state !== 'signed_in' ? (a.error ?? '') : '')
+  }
+  const detail = (): JSX.Element => {
+    const a = auth()
+    switch (a?.state) {
+      case 'signed_in':
+        return a.plan ? (
+          <>
+            {a.email} · Every machine uses this sign-in. <ExtLink href="https://chatgpt.com/settings/usage" label="Manage usage" />
+          </>
+        ) : (
+          `${a.email} · ChatGPT didn't allow Corra to use your plan.`
+        )
+      case 'ended':
+        return `The sign-in as ${a.email} ended. Continue with ChatGPT to use your plan again.`
+      default:
+        return 'One sign-in for every machine, used before an API key.'
+    }
+  }
+  const dot = (): { tone: Tone; text: string } => {
+    const a = auth()
+    switch (a?.state) {
+      case 'signed_in':
+        return a.plan ? { tone: 'ok', text: 'Signed in' } : { tone: 'warn', text: 'Plan not allowed' }
+      case 'ended':
+        return { tone: 'warn', text: 'Ended' }
+      case 'waiting':
+        return { tone: 'accent', text: 'Waiting' }
+      default:
+        return { tone: 'off', text: 'Not signed in' }
+    }
+  }
+  return (
+    <>
+      <Row inset indent title="ChatGPT plan" detail={detail()}>
+        <Dot tone={dot().tone} text={dot().text} />
+        <Switch>
+          <Match when={auth()?.state === 'signed_in' && (auth() as SignedIn)}>
+            {(a) => (
+              <>
+                <Show when={!a().plan}>
+                  <Btn small kind="primary" disabled={busy()} onClick={() => void act('chatgpt_sign_in')}>
+                    Allow plan use
+                  </Btn>
+                </Show>
+                <InlineConfirm
+                  label="Sign out"
+                  confirmLabel="Sign out"
+                  danger
+                  kind="plain"
+                  class="min-w-[4.5rem]"
+                  onConfirm={() => act('chatgpt_sign_out')}
+                />
+              </>
+            )}
+          </Match>
+          <Match when={auth()?.state === 'ended'}>
+            <Btn small kind="ghost" disabled={busy()} onClick={() => void act('chatgpt_sign_out')}>
+              Sign out
+            </Btn>
+            <Btn small kind="primary" disabled={busy()} onClick={() => void act('chatgpt_sign_in')}>
+              Continue with ChatGPT
+            </Btn>
+          </Match>
+          <Match when={auth()?.state === 'waiting'}>
+            <Btn small kind="ghost" disabled={busy()} onClick={() => void act('chatgpt_cancel_sign_in')}>
+              Cancel
+            </Btn>
+          </Match>
+          <Match when={true}>
+            <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={() => void act('chatgpt_sign_in')}>
+              Continue with ChatGPT
+            </Btn>
+          </Match>
+        </Switch>
+      </Row>
+      <Show when={auth()?.state === 'waiting' && (auth() as Waiting)}>
+        {(w) => (
+          <div class="flex flex-col gap-2 bg-panel px-4 py-3 sm:pl-[60px]">
+            <p class="text-[12.5px] text-mute">
+              Sign in on ChatGPT and allow Corra. Your browser then ends on a page that doesn't load: copy that page's address and paste it
+              here.
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <a
+                href={w().url}
+                target="_blank"
+                rel="noreferrer"
+                class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line bg-raised px-3 text-[13px] font-medium hover:bg-ink/[0.04] max-md:h-10"
+              >
+                Open ChatGPT
+                <ArrowUpRight size={13} />
+              </a>
+              <input
+                class={`${inputClass} min-w-48 flex-1`}
+                autocomplete="off"
+                spellcheck={false}
+                aria-label="The address your browser ended on"
+                placeholder="http://127.0.0.1:1455/auth/callback?code=…"
+                value={pasted()}
+                onInput={(e) => setPasted(e.currentTarget.value)}
+                onKeyDown={(e) => e.key === 'Enter' && pasted().trim() && void finish()}
+              />
+              <Btn kind="primary" disabled={!pasted().trim() || busy()} onClick={() => void finish()}>
+                {busy() ? 'Signing in…' : 'Finish'}
+              </Btn>
+            </div>
+            <p class="text-[12.5px] text-mute tabular-nums">{expiresIn(w().expires_at - now())}</p>
+          </div>
+        )}
+      </Show>
+      <Show when={shownError()}>{(e) => <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{e()}</p>}</Show>
+    </>
+  )
+}
+
+function expiresIn(ms: number): string {
+  if (ms <= 0) return 'This sign-in expired. Cancel and start again.'
+  return `Finish within ${Math.ceil(ms / 60000)} min`
 }
 
 function OpencodeAgent() {

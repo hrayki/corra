@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
-use crate::{calls, git_proxy, local, sync, term};
+use crate::{agent_token, calls, git_proxy, local, sync, term};
 use log::EventLog;
 use upgrade::{AgentWatch, Upgrade};
 
@@ -82,6 +82,7 @@ fn tell(cmds: &mpsc::UnboundedSender<SessionCmd>, cmd: SessionCmd) {
 struct Channels {
     agent: mpsc::UnboundedReceiver<(ThreadId, AgentOut)>,
     hub: mpsc::UnboundedReceiver<HubCall>,
+    tokens: mpsc::UnboundedReceiver<agent_token::Ask>,
     bg: mpsc::UnboundedReceiver<term::OutItem>,
     local: mpsc::UnboundedReceiver<LocalCommand>,
 }
@@ -90,6 +91,7 @@ enum Input {
     Agent(ThreadId, AgentOut),
     Local(LocalCommand),
     Call(HubCall),
+    Token(agent_token::Ask),
     Term(term::OutItem),
 }
 
@@ -99,6 +101,7 @@ impl Channels {
             Some((thread, out)) = self.agent.recv() => Input::Agent(thread, out),
             Some(cmd) = self.local.recv() => Input::Local(cmd),
             Some(call) = self.hub.recv() => Input::Call(call),
+            Some(ask) = self.tokens.recv() => Input::Token(ask),
             Some(item) = self.bg.recv() => Input::Term(item),
             else => std::future::pending().await,
         }
@@ -117,6 +120,7 @@ struct Runner {
     agent_tx: mpsc::UnboundedSender<(ThreadId, AgentOut)>,
     hub_tx: mpsc::UnboundedSender<HubCall>,
     calls: calls::Calls,
+    tokens: agent_token::Pending,
     sync: Option<sync::SyncRef>,
     hub_url: String,
     hub_token: String,
@@ -150,6 +154,14 @@ pub async fn run(cli: Options) -> Result<()> {
     let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
     let (local_cmd_tx, local_rx) = mpsc::unbounded_channel::<LocalCommand>();
+    let (token_tx, token_rx) = mpsc::unbounded_channel::<agent_token::Ask>();
+    let _token_server = if has_hub {
+        agent_token::serve(&crate::paths::agent_token_socket(), token_tx)
+            .inspect_err(|e| tracing::warn!("couldn't hand agents their hub sign-ins: {e:#}"))
+            .ok()
+    } else {
+        None
+    };
     let (local_push, _) = broadcast::channel::<HubToApp>(4096);
     let git_cred = git_proxy::Token::new(cli.token.clone().into());
     let git_proxy = if has_hub {
@@ -171,6 +183,7 @@ pub async fn run(cli: Options) -> Result<()> {
         agent_tx,
         hub_tx,
         calls: calls::Calls::default(),
+        tokens: agent_token::Pending::default(),
         sync: (cli.sync && has_hub).then(|| sync::Syncer::new(&cli.hub, &cli.token)),
         hub_url: cli.hub.clone(),
         hub_token: cli.token.clone(),
@@ -195,6 +208,7 @@ pub async fn run(cli: Options) -> Result<()> {
         channels: Channels {
             agent: agent_rx,
             hub: hub_rx,
+            tokens: token_rx,
             bg: bg_rx,
             local: local_rx,
         },
@@ -275,6 +289,20 @@ impl Runner {
                 }
             }
             Input::Call(call) => return Some(call),
+            Input::Token(ask) => match live {
+                Some(out) => {
+                    let id = self.tokens.add(ask.reply);
+                    out.send(RunnerMsg::AgentToken {
+                        id,
+                        agent: ask.agent,
+                    });
+                }
+                None => {
+                    if ask.reply.send(Err(calls::LOST.into())).is_err() {
+                        tracing::debug!("an agent stopped waiting for its token");
+                    }
+                }
+            },
         }
         None
     }

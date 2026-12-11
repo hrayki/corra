@@ -24,6 +24,18 @@ pub async fn from_runner(
             crate::usage::ingest_usage(hub, usage).await;
             Ok(())
         }
+        RunnerMsg::AgentToken { id, agent } => {
+            let hub = hub.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let (token, error) = match hub.agent_token(machine, agent).await {
+                    Ok(t) => (Some(t), None),
+                    Err(e) => (None, Some(format!("{e:#}"))),
+                };
+                crate::hub::tell(&tx, HubMsg::AgentToken { id, token, error });
+            });
+            Ok(())
+        }
         RunnerMsg::Titled { thread, title } => {
             if hub.owns(machine, thread).await {
                 hub.agent_titled(thread, title).await;
@@ -195,6 +207,11 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         AppCall::GithubSignIn => to(crate::github_auth::start(hub), |r| r.github_sign_in),
         AppCall::GithubCancelSignIn => to(github_cancel_sign_in(hub), |r| r.github_cancel_sign_in),
         AppCall::GithubSignOut => to(github_sign_out(hub), |r| r.github_sign_out),
+        c @ (AppCall::ChatgptAuth
+        | AppCall::ChatgptSignIn
+        | AppCall::ChatgptFinishSignIn { .. }
+        | AppCall::ChatgptCancelSignIn
+        | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
@@ -219,6 +236,23 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::PushTest
         | AppCall::Ping => Box::pin(ready(Err(misrouted()))),
     }
+}
+
+async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
+    let chatgpt = hub.chatgpt();
+    if let AppCall::ChatgptFinishSignIn { url } = &call {
+        return chatgpt.finish(url).await;
+    }
+    if matches!(call, AppCall::ChatgptSignIn) {
+        return chatgpt.start().await;
+    }
+    if matches!(call, AppCall::ChatgptSignOut) {
+        return chatgpt.sign_out().await;
+    }
+    if matches!(call, AppCall::ChatgptCancelSignIn) {
+        chatgpt.cancel().await;
+    }
+    Ok(chatgpt.status().await)
 }
 
 async fn github_auth(hub: &HubRef) -> Result<GithubSignIn> {

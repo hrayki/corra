@@ -1340,13 +1340,13 @@ impl Hub {
                 }
             }
             RunnerMsg::Reply { id, ok, err } => {
-                let answer = match err {
-                    Some(e) => Err(e),
-                    None => Ok(ok.unwrap_or(Value::Null)),
-                };
+                let answer = err.map_or_else(|| Ok(ok.unwrap_or(Value::Null)), Err);
                 self.resolve_pending(machine, id, answer);
             }
-            RunnerMsg::AgentUsage { .. } | RunnerMsg::Call { .. } | RunnerMsg::Titled { .. } => {}
+            RunnerMsg::AgentUsage { .. }
+            | RunnerMsg::AgentToken { .. }
+            | RunnerMsg::Call { .. }
+            | RunnerMsg::Titled { .. } => {}
         }
         Ok(())
     }

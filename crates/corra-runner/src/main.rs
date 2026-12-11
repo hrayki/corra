@@ -176,6 +176,17 @@ fn main() -> Result<()> {
             .build()?
             .block_on(corra_runner::agents::mcp::bridge(path));
     }
+    if args.get(1).map(String::as_str) == Some(corra_runner::agent_token::COMMAND) {
+        let (Some(agent), Some(path)) = (args.get(2), args.get(3)) else {
+            return Err(anyhow!("agent-token needs an agent and a socket path"));
+        };
+        let token = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(corra_runner::agent_token::fetch(agent, path))?;
+        println!("{token}");
+        return Ok(());
+    }
     let cli = Cli::parse();
     match cli.command {
         Some(Cmd::Pair(p)) => return pair(p),

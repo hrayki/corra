@@ -96,11 +96,12 @@ impl AgentKind {
         const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");
         const GEMINI: LoginKey = LoginKey::new("gemini.api_key", "GEMINI_API_KEY");
         const OPENAI: LoginKey = LoginKey::new("openai.api_key", "OPENAI_API_KEY");
+        const CHATGPT: LoginKey = LoginKey::on_hub("codex.chatgpt", "CORRA_CHATGPT_API");
         const OPENCODE: LoginKey = LoginKey::new("opencode.api_key", "OPENCODE_API_KEY");
         match self {
             AgentKind::Claude => &[&[CLAUDE_TOKEN, ANTHROPIC]],
             AgentKind::Antigravity => &[&[GEMINI]],
-            AgentKind::Codex => &[&[OPENAI]],
+            AgentKind::Codex => &[&[CHATGPT, OPENAI]],
             AgentKind::Opencode => &[&[OPENCODE], &[ANTHROPIC], &[OPENAI], &[GEMINI]],
         }
     }
@@ -110,11 +111,24 @@ impl AgentKind {
 pub struct LoginKey {
     pub key: &'static str,
     pub var: &'static str,
+    pub on_hub: bool,
 }
 
 impl LoginKey {
     const fn new(key: &'static str, var: &'static str) -> Self {
-        LoginKey { key, var }
+        LoginKey {
+            key,
+            var,
+            on_hub: false,
+        }
+    }
+
+    const fn on_hub(key: &'static str, var: &'static str) -> Self {
+        LoginKey {
+            key,
+            var,
+            on_hub: true,
+        }
     }
 }
 
@@ -841,6 +855,35 @@ pub enum GithubSignIn {
     },
     Expired {
         login: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum ChatgptSignIn {
+    SignedOut {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    Waiting {
+        url: String,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    SignedIn {
+        email: String,
+        plan: bool,
+    },
+    Ended {
+        email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
     },
 }
 

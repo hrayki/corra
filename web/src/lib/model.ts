@@ -2,6 +2,7 @@ import type { AgentKind } from '../proto/AgentKind'
 import type { AgentPick } from '../proto/AgentPick'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { BackgroundWork } from '../proto/BackgroundWork'
+import type { ChatgptSignIn } from '../proto/ChatgptSignIn'
 import type { GithubSignIn } from '../proto/GithubSignIn'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { HubSettings } from '../proto/HubSettings'
@@ -71,6 +72,7 @@ export type State = {
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   github: GithubSignIn | null
+  chatgpt: ChatgptSignIn | null
   settings: HubSettings | null
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
@@ -104,6 +106,7 @@ export function initialState(): State {
     sent: {},
     hubUpdate: null,
     github: null,
+    chatgpt: null,
     settings: null,
     picks: {},
     providers: [],
@@ -290,6 +293,9 @@ export function reduce(s: State, m: StateMessage, source: Source) {
       return
     case 'github_auth':
       s.github = m.auth
+      return
+    case 'chatgpt_auth':
+      s.chatgpt = m.auth
       return
     case 'queue':
       s.queues[m.thread] = m.items

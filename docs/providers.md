@@ -12,8 +12,10 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   into a raw model proxy, so corra only talks ACP to `agy` and never reads its credentials.
 
 - **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
-  with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It signs in with
-  `openai.api_key`, or on a paired computer that keeps its own logins, with the login Codex saved there.
+  with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It uses the
+  ChatGPT plan the hub signed in to with Sign in with ChatGPT (see `architecture.md`), else `openai.api_key`, or on a
+  paired computer that keeps its own logins, the login Codex saved there. Codex lists only sessions made with the model
+  provider it runs with, so on the hub's ChatGPT sign-in it brings in only sessions made the same way.
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
   Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own

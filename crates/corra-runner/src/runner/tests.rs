@@ -39,6 +39,7 @@ fn runner_with(log: EventLog) -> Runner {
         agent_tx,
         hub_tx,
         calls: calls::Calls::default(),
+        tokens: crate::agent_token::Pending::default(),
         sync: None,
         hub_url: String::new(),
         hub_token: String::new(),

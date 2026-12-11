@@ -113,6 +113,10 @@ pub enum RunnerMsg {
         action: String,
         input: Value,
     },
+    AgentToken {
+        id: u64,
+        agent: AgentKind,
+    },
     SyncLocalThread {
         thread: ThreadId,
         title: String,
@@ -240,6 +244,13 @@ pub enum HubMsg {
     },
     Github {
         sign_in: GhSignIn,
+    },
+    AgentToken {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
 }
 

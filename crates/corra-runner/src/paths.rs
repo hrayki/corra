@@ -62,6 +62,10 @@ pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
     home().join(".corra/uploads").join(thread.to_string())
 }
 
+pub fn agent_token_socket() -> PathBuf {
+    corra_dir().join("agent-token.sock")
+}
+
 pub fn corra_dir() -> PathBuf {
     corra_dir_in(&home())
 }

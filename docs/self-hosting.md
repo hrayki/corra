@@ -46,7 +46,9 @@ Open the address, sign in with the key, and in Settings add:
 
 - `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google. OpenCode uses it too.
-- `openai.api_key` for Codex. OpenCode uses it too.
+- Codex: press Continue with ChatGPT in Settings → Agents, sign in and allow Corra to use your ChatGPT plan. The browser
+  then ends on a `127.0.0.1` page that doesn't load; paste its address back into Corra. Or add `openai.api_key`, which
+  OpenCode uses too.
 - `opencode.api_key` (OpenCode Go and Zen), optional, for OpenCode. Without any key it runs free models.
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
 - GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo`,

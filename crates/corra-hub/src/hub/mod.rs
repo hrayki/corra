@@ -114,6 +114,7 @@ pub struct Hub {
     devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
+    chatgpt: crate::chatgpt::ChatgptAuth,
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
@@ -198,6 +199,17 @@ impl Hub {
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
+            chatgpt: {
+                let apps = apps.clone();
+                crate::chatgpt::ChatgptAuth::new(move |auth| {
+                    if apps
+                        .send(Arc::new(Outbound::All(HubToApp::ChatgptAuth { auth })))
+                        .is_err()
+                    {
+                        tracing::trace!("no app is listening for the ChatGPT sign-in");
+                    }
+                })
+            },
             exa: crate::exa::Exa::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
@@ -976,12 +988,16 @@ impl Hub {
         if include_keys {
             for group in agent.logins() {
                 for login in *group {
-                    let value = self
-                        .secrets
-                        .get(login.key)
-                        .await?
-                        .map(|s| s.split_whitespace().collect::<String>())
-                        .filter(|s| !s.is_empty());
+                    let value = if login.on_hub {
+                        let chatgpt = self.chatgpt();
+                        chatgpt.usable().await.then(|| chatgpt.api())
+                    } else {
+                        self.secrets
+                            .get(login.key)
+                            .await?
+                            .map(|s| s.split_whitespace().collect::<String>())
+                            .filter(|s| !s.is_empty())
+                    };
                     if let Some(v) = value {
                         env.push((login.var.to_string(), v));
                         break;
@@ -1003,13 +1019,36 @@ impl Hub {
         Ok(env)
     }
 
-    pub(crate) async fn agent_env_for_machine(
+    pub async fn agent_env_for_machine(
         &self,
         agent: AgentKind,
         machine: MachineId,
     ) -> Result<Vec<(String, String)>> {
         self.agent_env_with_keys(agent, self.machine_prefs(machine).await.use_hub_logins)
             .await
+    }
+
+    pub async fn agent_token(&self, machine: MachineId, agent: AgentKind) -> Result<String> {
+        if !agent
+            .logins()
+            .iter()
+            .flat_map(|group| group.iter())
+            .any(|l| l.on_hub)
+        {
+            anyhow::bail!("{} has no sign-in on the hub", agent.name());
+        }
+        if !self.machine_prefs(machine).await.use_hub_logins {
+            anyhow::bail!("this computer keeps its own agent logins");
+        }
+        self.chatgpt().token().await
+    }
+
+    pub fn chatgpt(&self) -> crate::chatgpt::Chatgpt<'_> {
+        self.chatgpt.with(&self.secrets, &self.http)
+    }
+
+    pub fn point_chatgpt_at(&self, issuer: &str, api: &str) {
+        self.chatgpt.point_at(issuer, api);
     }
 
     pub async fn note_sent(&self, thread: ThreadId) {

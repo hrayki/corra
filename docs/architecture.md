@@ -162,9 +162,23 @@ attached to the projects that use it.
 
 Every key the hub keeps has one kind in `crates/corra-hub/src/keys.rs`: an agent login (`AgentKind::logins` names each
 agent's, in order of preference, with the variable it sets), a cloud key (each provider declares its own), a hub service
-(Exa), or an internal key the hub writes itself (its GitHub sign-in, the Web Push key, machine tokens and env var
-values). Settings sets and lists only the first three, and changing an agent login rechecks that agent's usage. The hub
-keeps no key outside the registry.
+(Exa), or an internal key the hub writes itself (its GitHub and ChatGPT sign-ins, the Web Push key, machine tokens and
+env var values). Settings sets and lists only the first three, and changing an agent login rechecks that agent's usage.
+The hub keeps no key outside the registry.
+
+Codex signs in once for every machine with Sign in with ChatGPT, OpenAI's OAuth for open-source apps that lets Codex
+use the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the one agent host: it picks a
+`urn:uuid:` host ID before the first sign-in and keeps it, registers Corra with `dynamic_agent_client` and the name
+hint "Corra", and keeps the issued client ID for later sign-ins. The browser comes back to
+`http://127.0.0.1:1455/auth/callback`, which doesn't load; the user pastes that address into Settings → Agents, and
+the hub checks its state, exchanges the code with its PKCE verifier, checks the ID token's signature against OpenAI's
+keys, its issuer, audience, expiry and nonce, and that ChatGPT allowed the plan scope. The hub keeps the tokens, hands
+out access tokens with at least ten minutes left, refreshes one at a time and saves each rotated pair in one write;
+when a refresh token can't be used, Settings asks to continue with ChatGPT again. Signing out ends the session at
+OpenAI and keeps the host and client IDs. The refresh token never leaves the hub: a machine that uses the hub's logins
+gets `CORRA_CHATGPT_API` instead of a key, and the runner starts Codex on a model provider whose `auth.command` is
+`corra-runner agent-token codex`, which asks the runner over `~/.corra/agent-token.sock`, which asks the hub. The hub
+answers only a machine that uses the hub's logins, and only for an agent with a sign-in on the hub (`Hub::agent_token`).
 
 Machines reach GitHub only through the hub: the runner proxies local git HTTP traffic over its authenticated runner
 channel, and the hub forwards fetches and pushes with its own token for the project's repos only. Agents may push or

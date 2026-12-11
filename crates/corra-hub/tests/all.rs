@@ -63,6 +63,7 @@ mod all {
     mod approvals;
     mod blobs;
     mod bucket;
+    mod chatgpt;
     mod computers;
     mod deliveries;
     mod devices;
