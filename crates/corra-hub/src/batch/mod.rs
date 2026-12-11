@@ -50,14 +50,6 @@ pub fn leave(c: &Connection, thread: ThreadId, waiter: ThreadId) -> rusqlite::Re
     .map(|n| n > 0)
 }
 
-pub fn unstop(c: &Connection, thread: ThreadId) -> rusqlite::Result<()> {
-    c.execute(
-        "UPDATE waits SET outcome = NULL WHERE thread = ?1 AND outcome = 'stopped'",
-        [thread.to_string()],
-    )
-    .map(|_| ())
-}
-
 pub fn waiter(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option<ThreadId>> {
     c.query_row(
         "SELECT waiter FROM waits WHERE thread = ?1",

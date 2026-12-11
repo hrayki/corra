@@ -45,8 +45,13 @@ fn settings_for(caller: &Thread, one: &args::One, agent: AgentKind) -> AgentSett
     }
 }
 
-pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
-    let req = args::start(input)?;
+struct Placed {
+    project: Project,
+    on: Option<MachineId>,
+    shares_folder: bool,
+}
+
+async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start) -> Result<Placed> {
     let p = match &req.project {
         Some(name) => super::find_project(hub, name).await?,
         None => from.clone(),
@@ -72,11 +77,46 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             "a worktree is made from your folder on this machine, so its thread runs here too; leave on out, or pick the folder or fresh workspace"
         );
     }
-    let shares_folder = target == caller.machine && p.id == caller.project;
+    Ok(Placed {
+        shares_folder: target == caller.machine && p.id == caller.project,
+        project: p,
+        on,
+    })
+}
+
+async fn arrange_wake(hub: &HubRef, caller: &Thread, wake: Wake, ready: &[Thread]) -> Result<()> {
+    match wake {
+        Wake::Each => {
+            for t in ready {
+                hub.set_follower(t.id, Some(caller.id)).await;
+            }
+        }
+        Wake::All => {
+            let waited = hub
+                .wait_on(caller.id, ready.iter().map(|t| t.id).collect())
+                .await;
+            if let Err(e) = waited {
+                for t in ready {
+                    if let Err(gone) = hub.delete_with_nested(t).await {
+                        tracing::warn!(thread = %t.id, "couldn't remove a thread that didn't start: {gone:#}");
+                    }
+                }
+                return Err(e);
+            }
+        }
+        Wake::Never => {}
+    }
+    Ok(())
+}
+
+pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
+    let req = args::start(input)?;
+    let placed = place(hub, caller, from, &req).await?;
+    let p = &placed.project;
     let mut out = vec![];
     let mut ready = vec![];
     for one in &req.threads {
-        match start_one(hub, caller, &p, &req, on, shares_folder, one).await {
+        match start_one(hub, caller, p, &req, placed.on, placed.shares_folder, one).await {
             Ok((t, input)) => {
                 out.push(json!({
                     "thread": t.id,
@@ -96,27 +136,8 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         let why: Vec<&str> = out.iter().filter_map(|t| t["error"].as_str()).collect();
         bail!("{}", why.join("; "));
     }
-    match req.wake {
-        Wake::Each => {
-            for (t, _) in &ready {
-                hub.set_follower(t.id, Some(caller.id)).await;
-            }
-        }
-        Wake::All => {
-            let waited = hub
-                .wait_on(caller.id, ready.iter().map(|(t, _)| t.id).collect())
-                .await;
-            if let Err(e) = waited {
-                for (t, _) in &ready {
-                    if let Err(gone) = hub.delete_with_nested(t).await {
-                        tracing::warn!(thread = %t.id, "couldn't remove a thread that didn't start: {gone:#}");
-                    }
-                }
-                return Err(e);
-            }
-        }
-        Wake::Never => {}
-    }
+    let threads: Vec<Thread> = ready.iter().map(|(t, _)| t.clone()).collect();
+    arrange_wake(hub, caller, req.wake, &threads).await?;
     for (t, input) in ready {
         hub.start_thread(&t, input);
     }

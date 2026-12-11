@@ -3,7 +3,7 @@ use corra_proto::*;
 
 use super::Hub;
 use crate::batch::wake::{Change, Outcome};
-use crate::batch::{Named, change_of, message, step_in, unstop};
+use crate::batch::{Named, change_of, message, step_in};
 
 impl Hub {
     pub async fn wait_on(&self, waiter: ThreadId, threads: Vec<ThreadId>) -> Result<()> {
@@ -102,16 +102,13 @@ impl Hub {
     }
 
     pub async fn stop_failed(&self, thread: ThreadId) {
-        if let Err(e) = self.db.write(move |c| unstop(c, thread)).await {
-            tracing::warn!(%thread, "couldn't take back the thread's stop: {e:#}");
-        }
+        self.step_wait(thread, Change::StopFailed, None, None, false)
+            .await;
     }
 
-    pub(super) async fn member_deleted(&self, thread: ThreadId) {
+    pub(super) async fn member_deleted(&self, thread: ThreadId) -> Option<(ThreadId, String)> {
         let deleted = Change::Finished(Outcome::Deleted);
-        if let Some((waiter, text)) = self.step_wait(thread, deleted, None, None, true).await {
-            self.say_to(thread, waiter, text).await;
-        }
+        self.step_wait(thread, deleted, None, None, true).await
     }
 
     async fn step_wait(

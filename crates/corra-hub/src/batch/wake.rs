@@ -32,6 +32,7 @@ impl Outcome {
 pub enum Change {
     Started,
     Finished(Outcome),
+    StopFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,11 @@ pub fn step(batch: &[Member], thread: ThreadId, change: Change) -> Option<Step> 
         Change::Started => Some(Step {
             outcome: None,
             own_batch: reported && batch.len() > 1,
+            wake: None,
+        }),
+        Change::StopFailed => (me.outcome == Some(Outcome::Stopped)).then_some(Step {
+            outcome: None,
+            own_batch: false,
             wake: None,
         }),
         Change::Finished(_) if me.outcome.is_some() => None,
