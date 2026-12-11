@@ -122,17 +122,7 @@ async fn rig() -> Rig {
         .await
         .unwrap();
     let asked: Arc<Mutex<Vec<RunnerRequest>>> = Arc::default();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, Default::default()).await;
-    let (h, seen) = (hub.clone(), asked.clone());
-    tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if let HubMsg::Request { id, body } = msg {
-                h.resolve_pending(machine, id, Ok(answer(&body)));
-                seen.lock().unwrap().push(body);
-            }
-        }
-    });
+    attach(&hub, machine, asked.clone()).await;
     Rig {
         _dir: dir,
         hub,
@@ -140,6 +130,20 @@ async fn rig() -> Rig {
         machine,
         asked,
     }
+}
+
+async fn attach(hub: &HubRef, machine: MachineId, asked: Arc<Mutex<Vec<RunnerRequest>>>) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    let h = hub.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = msg {
+                h.resolve_pending(machine, id, Ok(answer(&body)));
+                asked.lock().unwrap().push(body);
+            }
+        }
+    });
 }
 
 async fn thread_on(hub: &HubRef, project: ProjectId, machine: MachineId, session: &str) {
@@ -282,4 +286,42 @@ async fn a_session_brought_in_twice_at_once_becomes_one_thread() {
         "{a:?} {b:?}"
     );
     assert_eq!(r.hub.db().threads().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_from_a_paired_computer_lands_in_its_project_in_its_own_folder() {
+    let r = rig().await;
+    let laptop = r
+        .hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "laptop-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    let home = r.hub.computer_project(laptop.id).await.unwrap();
+    attach(&r.hub, laptop.id, Arc::default()).await;
+    let before = r.hub.db().projects().await.unwrap().len();
+    let brought = corra_hub::import::session(
+        &r.hub,
+        Wanted {
+            machine: laptop.id,
+            ..wanted(&r, "recent")
+        },
+    )
+    .await
+    .unwrap();
+    let t = r.hub.db().thread(brought.thread).await.unwrap().unwrap();
+    assert_eq!(
+        (t.project, t.machine, t.cwd.as_str()),
+        (home.id, Some(laptop.id), "/home/corra/projects/app")
+    );
+    assert_eq!(r.hub.db().projects().await.unwrap().len(), before);
 }

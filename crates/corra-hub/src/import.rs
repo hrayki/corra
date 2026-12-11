@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use corra_proto::reply::{AgentSessions, Imported};
 use corra_proto::runner::{AgentEnv, RunnerRequest};
 use corra_proto::*;
 use serde::Deserialize;
 
-use crate::hub::{Hub, HubRef, NewProject};
+use crate::hub::{Hub, HubRef};
 
 const LISTED: usize = 300;
 const LISTING_FOR: Duration = Duration::from_secs(90);
@@ -27,7 +27,20 @@ fn project_at(projects: &[Project], machine: MachineId, cwd: &str) -> Option<Pro
         .cloned()
 }
 
+async fn awake(hub: &HubRef, machine: MachineId) -> Result<()> {
+    if hub.runner_connected(machine) {
+        return Ok(());
+    }
+    let name = hub
+        .db()
+        .machine(machine)
+        .await?
+        .map_or_else(|| "That machine".to_string(), |m| m.name);
+    bail!("{name} isn't running, so corra can't see its sessions; wake it or pick another machine")
+}
+
 pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<AgentSessions> {
+    awake(hub, machine).await?;
     let known: HashSet<(AgentKind, String)> = hub
         .db()
         .threads()
@@ -59,18 +72,6 @@ pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<AgentSessions>
         s.project = project_at(&projects, machine, &s.cwd).map(|p| p.id);
     }
     Ok(found)
-}
-
-fn folder_name(cwd: &str) -> String {
-    std::path::Path::new(cwd)
-        .file_name()
-        .map(|n| {
-            n.to_string_lossy().replace(
-                |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'),
-                "-",
-            )
-        })
-        .unwrap_or_else(|| "project".into())
 }
 
 #[derive(Deserialize)]
@@ -115,24 +116,21 @@ async fn landing(hub: &HubRef, w: &Wanted, cwd: &str) -> Result<Project> {
         .machine(w.machine)
         .await?
         .ok_or_else(|| anyhow!("no such machine"))?;
-    if !hub.paired(&m)
-        && let Some(p) = m
-            .project
-            .and_then(|id| projects.into_iter().find(|p| p.id == id))
-    {
-        return Ok(p);
+    if hub.paired(&m) {
+        return hub.computer_project(m.id).await;
     }
-    hub.create_project(NewProject {
-        name: folder_name(cwd),
-        path: Some(cwd.to_string()),
-        machine: Some(w.machine),
-        provider: Some("existing".into()),
-        ..Default::default()
-    })
-    .await
+    m.project
+        .and_then(|id| projects.into_iter().find(|p| p.id == id))
+        .ok_or_else(|| {
+            anyhow!(
+                "no project runs on {}; pick one to bring the session into",
+                m.name
+            )
+        })
 }
 
 pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
+    awake(hub, w.machine).await?;
     let chosen = chosen(hub, &w).await?;
     let v = hub
         .runner_request_timeout(
