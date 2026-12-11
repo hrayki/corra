@@ -16,6 +16,8 @@ use super::updates::{
 use super::{Brought, Env, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
+mod saved;
+
 pub struct Opencode;
 
 impl Harness for Opencode {
@@ -35,8 +37,29 @@ impl Harness for Opencode {
         store_dir()
     }
 
-    fn session_files(&self, _cwd: &Path, _session: &str) -> Vec<PathBuf> {
-        vec![]
+    fn session_files(&self, _cwd: &Path, session: &str) -> Vec<PathBuf> {
+        saved::export_path(&store_dir(), session)
+            .into_iter()
+            .collect()
+    }
+
+    fn exported_files(&self, session: &str) -> Vec<PathBuf> {
+        saved::export_path(&store_dir(), session)
+            .into_iter()
+            .collect()
+    }
+
+    fn export_session(
+        &'static self,
+        cwd: PathBuf,
+        session: String,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            let bin = installed().context("OpenCode isn't installed")?;
+            let to = saved::export_path(&store_dir(), &session)
+                .with_context(|| format!("{session} isn't an OpenCode session id"))?;
+            saved::export(&bin, &cwd, &session, &to).await
+        })
     }
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
@@ -88,6 +111,24 @@ impl AcpAgent for Opencode {
 
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
         Box::pin(install(ctx))
+    }
+
+    fn reopen<'a>(&'a self, ctx: &'a SessionCtx, bin: &'a Path) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let sessions = [
+                ctx.spec.resume_session.as_deref(),
+                ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
+            ];
+            for session in sessions.into_iter().flatten() {
+                let Some(from) = saved::export_path(&store_dir(), session).filter(|p| p.is_file())
+                else {
+                    continue;
+                };
+                if let Err(e) = saved::import(bin, &ctx.cwd, &from).await {
+                    tracing::warn!("{e:#}");
+                }
+            }
+        })
     }
 
     fn args(&self, cmd: &mut Command, _ctx: &SessionCtx, _bypass: bool) {
@@ -393,10 +434,10 @@ mod tests {
 
     #[test]
     fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
-        let file = "/home/me/.corra/opencode/context/t1.md";
+        let file = "/home/me/context/t1.md";
         assert_eq!(
             with_instructions(None, file, false).as_deref(),
-            Some(r#"{"instructions":["/home/me/.corra/opencode/context/t1.md"]}"#)
+            Some(r#"{"instructions":["/home/me/context/t1.md"]}"#)
         );
         let theirs =
             r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"]}"#;

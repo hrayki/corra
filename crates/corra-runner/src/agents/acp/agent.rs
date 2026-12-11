@@ -16,6 +16,10 @@ pub trait AcpAgent: Harness {
 
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>>;
 
+    fn reopen<'a>(&'a self, _ctx: &'a SessionCtx, _bin: &'a Path) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
     fn args(&self, cmd: &mut Command, ctx: &SessionCtx, bypass: bool);
 
     fn env(&self, _cmd: &mut Command, _ctx: &SessionCtx) {}

@@ -153,7 +153,6 @@
     "crates/corra-hub/tests/all/restart.rs": 2,
     "crates/corra-hub/tests/all/uploads.rs": 2,
     "crates/corra-runner/src/agents/mcp.rs": 1,
-    "crates/corra-runner/src/agents/opencode.rs": 2,
     "crates/corra-runner/src/agents/record.rs": 1,
     "crates/corra-runner/src/agents/updates.rs": 5,
     "crates/corra-runner/src/local/mod.rs": 1,

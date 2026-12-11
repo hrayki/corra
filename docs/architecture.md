@@ -92,7 +92,11 @@ for that thread and destroys it when idle or when the thread is deleted.
 A thread stays on the machine it was placed on: its next message wakes that machine, and never runs anywhere else while
 the machine exists. A thread whose machine is gone, such as a fresh machine that was deleted, failed or ran out of time,
 continues on its project's machine at its next message, in the project's folder, with its whole conversation. Its
-session files come from the hub; what it left uncommitted on the old machine is gone with it. When a project changes
+session files come from the hub; what it left uncommitted on the old machine is gone with it. OpenCode keeps its
+sessions in a database rather than files, so its session file is the session's export (`opencode session export`, or
+`opencode export` before OpenCode 2), written after each turn and read back before it replaces the last one; a failed
+export leaves the hub's copy as it was. Before reopening a session the runner takes the export from the hub again and
+imports it into the thread's folder, which adds what the machine's own copy lacks and removes nothing. When a project changes
 provider or kind, its new threads go to a machine of the new kind, and the old machine stays for the threads still open
 on it; the hub deletes it once they are all settled.
 

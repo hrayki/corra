@@ -585,6 +585,7 @@ impl State {
 
 async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()> {
     let bin = agent.install(ctx).await?;
+    agent.reopen(ctx, &bin).await;
     let turn = mcp::CurrentTurn::default();
     let server = if ctx.spec.tools.is_empty() {
         None

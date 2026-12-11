@@ -90,6 +90,18 @@ pub trait Harness: Sync {
 
     fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf>;
 
+    fn exported_files(&self, _session: &str) -> Vec<PathBuf> {
+        vec![]
+    }
+
+    fn export_session(
+        &'static self,
+        _cwd: PathBuf,
+        _session: String,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
 
     fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
@@ -423,6 +435,24 @@ pub fn spawn(mut ctx: SessionCtx) {
 
 pub use crate::paths::on_path;
 
+fn drop_exports(ctx: &SessionCtx) {
+    let sessions = [
+        ctx.spec.resume_session.as_deref(),
+        ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
+    ];
+    for f in sessions
+        .into_iter()
+        .flatten()
+        .flat_map(|s| harness(ctx.spec.agent).exported_files(s))
+    {
+        if let Err(e) = std::fs::remove_file(&f)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("couldn't remove the old {}: {e}", f.display());
+        }
+    }
+}
+
 async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     let thread = ctx.spec.thread;
     let base = harness(ctx.spec.agent).session_base(&ctx.cwd);
@@ -433,6 +463,7 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     if let Some(parent) = ctx.spec.fork_of.as_ref().and_then(|f| f.thread) {
         sources.push(parent);
     }
+    drop_exports(ctx);
     for t in sources {
         match sync.restore(t, &base).await {
             Ok(n) if n > 0 => tracing::info!(%thread, "restored {n} session files from the hub"),

@@ -171,8 +171,12 @@ impl Runner {
         }
         let sync = sync?;
         self.unsaved.lock().unwrap().insert(thread);
+        let (cwd, session) = (cwd.to_path_buf(), session_id.to_string());
         Some(tokio::spawn(async move {
-            let result = sync.upload(thread, &base, files).await;
+            let result = match harness.export_session(cwd, session).await {
+                Ok(()) => sync.upload(thread, &base, files).await,
+                Err(e) => Err(e),
+            };
             if let Err(e) = &result {
                 tracing::warn!(%thread, "couldn't save session files to the hub: {e:#}");
             }
