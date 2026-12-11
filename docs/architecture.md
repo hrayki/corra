@@ -356,7 +356,9 @@ continue, at most twice in a row. With Auto-resume after usage limit off in Sett
 drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a
 local proxy in the runner, Antigravity's `agy /usage` every five minutes while a thread works. A Claude response names
 only the windows its request touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
-fill the gaps: a `claude setup-token` token lacks the scope it needs.
+fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a window is kept in
+`limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage; the Usage report
+carries the readings of its range, the latest 2,000.
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
 the thread header: tokens, the reasoning tokens among the output tokens, cache reads and writes, running time,

@@ -140,9 +140,11 @@ async fn change_stored(
                 });
             u.error = None;
             u.refreshable = false;
+            let before = u.windows.clone();
             if !change(&mut u) {
                 return anyhow::Ok(None);
             }
+            crate::limit_history::keep(c, agent, &before, &u.windows, now_ms())?;
             c.execute(
                 "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
                 [agent.as_str(), &serde_json::to_string(&u)?],

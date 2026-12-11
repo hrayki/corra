@@ -654,6 +654,24 @@ pub struct UsageReport {
     pub projects: Vec<UsageGroup>,
     pub threads: Vec<ThreadUsage>,
     pub more_threads: u64,
+    pub limits: Vec<LimitReading>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct LimitReading {
+    pub agent: AgentKind,
+    pub window: String,
+    pub label: String,
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub used_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub resets_at: Option<i64>,
+    pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

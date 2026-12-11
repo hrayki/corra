@@ -174,6 +174,7 @@ pub fn report(
     now: i64,
 ) -> rusqlite::Result<UsageReport> {
     let since = range.span_ms().map(|span| now - span);
+    let only_thread = thread.is_some();
     let only = if thread.is_some() {
         "thread = ?2 AND"
     } else {
@@ -250,6 +251,11 @@ pub fn report(
         projects: groups(projects),
         threads,
         more_threads,
+        limits: if only_thread {
+            vec![]
+        } else {
+            crate::limit_history::since(c, since)?
+        },
     })
 }
 

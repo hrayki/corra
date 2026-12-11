@@ -328,3 +328,54 @@ async fn per_model_windows_leave_after_their_reset() {
         "a per-model window outlived its reset"
     );
 }
+
+#[tokio::test]
+async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
+    let (_dir, hub) = test_hub().await;
+    let resets = now_ms() + 3_600_000;
+    let week = now_ms() + 5 * 86_400_000;
+    let first = reading(vec![
+        window("five_hour", "5-hour", 30.0, resets),
+        window("seven_day", "Weekly", 50.0, week),
+    ]);
+    usage::ingest_usage(&hub, first.clone()).await;
+    usage::ingest_usage(&hub, first).await;
+    usage::ingest_usage(
+        &hub,
+        reading(vec![window("five_hour", "5-hour", 40.0, resets)]),
+    )
+    .await;
+    usage::record_limit_hit(&hub, AgentKind::Codex, None, Some("usage limit reached")).await;
+    usage::note_turn_completed(&hub, AgentKind::Codex).await;
+    let report = hub
+        .db()
+        .usage_report(corra_proto::app::UsageRange::All, None, now_ms())
+        .await
+        .unwrap();
+    let kept: Vec<(AgentKind, &str, Option<f64>, bool)> = report
+        .limits
+        .iter()
+        .map(|r| (r.agent, r.window.as_str(), r.used_pct, r.blocked))
+        .collect();
+    let of = |agent: AgentKind, window: &str| {
+        kept.iter()
+            .filter(|k| k.0 == agent && k.1 == window)
+            .map(|k| (k.2, k.3))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(AgentKind::Claude, "five_hour"),
+        [(Some(30.0), false), (Some(40.0), false)]
+    );
+    assert_eq!(of(AgentKind::Claude, "seven_day"), [(Some(50.0), false)]);
+    assert_eq!(
+        of(AgentKind::Codex, "quota"),
+        [(Some(100.0), true), (None, false)]
+    );
+    let one_thread = hub
+        .db()
+        .usage_report(corra_proto::app::UsageRange::All, Some(new_id()), now_ms())
+        .await
+        .unwrap();
+    assert!(one_thread.limits.is_empty());
+}

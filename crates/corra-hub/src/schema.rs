@@ -151,6 +151,7 @@ const MIGRATIONS: &[Migration] = &[
     tool_approvals,
     one_codex_and_opencode_key,
     reasoning_tokens,
+    limit_history,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1178,6 +1179,31 @@ fn reasoning_tokens(tx: &Transaction) -> Result<()> {
                AND json_type(e.data, '$.usage.reasoning_tokens') = 'integer'
              ORDER BY e.seq DESC LIMIT 1), 0)
          WHERE turns = 1;",
+    )?;
+    Ok(())
+}
+
+fn limit_history(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE limit_readings (
+             id INTEGER PRIMARY KEY,
+             agent TEXT NOT NULL,
+             window TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             label TEXT NOT NULL,
+             used_pct REAL,
+             resets_at INTEGER,
+             blocked INTEGER NOT NULL
+         );
+         CREATE INDEX limit_readings_by_at ON limit_readings(at);
+         INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked)
+           SELECT r.agent, json_extract(w.value, '$.key'), json_extract(r.reading, '$.updated_at'),
+             COALESCE(json_extract(w.value, '$.label'), json_extract(w.value, '$.key')),
+             json_extract(w.value, '$.used_pct'), json_extract(w.value, '$.resets_at'),
+             COALESCE(json_extract(w.value, '$.blocked'), 0)
+           FROM usage_readings r, json_each(r.reading, '$.windows') w
+           WHERE json_valid(r.reading) AND json_type(r.reading, '$.updated_at') = 'integer'
+             AND json_type(w.value, '$.key') = 'text';",
     )?;
     Ok(())
 }
