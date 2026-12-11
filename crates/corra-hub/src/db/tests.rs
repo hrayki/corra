@@ -9,6 +9,11 @@ async fn usage_fixture(db: &Db, path: &Path, now: i64) -> (ThreadId, ThreadId, T
     let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
     let conn = Connection::open(path).unwrap();
     conn.execute(
+        "INSERT INTO model_prices(provider, model, input, output, cache_read, cache_write) VALUES ('google', 'gemini-4-neon', 3.0, 15.0, 0.15, 3.0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
         [project.to_string()],
     )

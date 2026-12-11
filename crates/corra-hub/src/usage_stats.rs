@@ -4,7 +4,7 @@ use corra_proto::app::{ThreadUsage, UsageGroup, UsageRange, UsageReport, UsageTo
 use corra_proto::{AgentKind, Choice, Event, ModelUsage, ThreadId, Usage};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::prices::price_of;
+use crate::model_prices::Prices;
 
 const MAX_THREADS: usize = 500;
 
@@ -209,6 +209,7 @@ pub fn report(
             })
         },
     )?;
+    let prices = Prices::load(c)?;
     let mut totals = UsageTotals::default();
     let mut agents: HashMap<String, UsageTotals> = HashMap::new();
     let mut models: HashMap<String, UsageTotals> = HashMap::new();
@@ -216,7 +217,7 @@ pub fn report(
     let mut threads: HashMap<String, (String, String, UsageTotals)> = HashMap::new();
     for row in rows {
         let row = row?;
-        let part = row.totals();
+        let part = row.totals(&prices);
         add(&mut totals, &part);
         add(agents.entry(row.agent.clone()).or_default(), &part);
         add(models.entry(row.model.clone()).or_default(), &part);
@@ -277,7 +278,7 @@ struct Row {
 }
 
 impl Row {
-    fn totals(&self) -> UsageTotals {
+    fn totals(&self, prices: &Prices) -> UsageTotals {
         let mut t = UsageTotals {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
@@ -291,7 +292,7 @@ impl Row {
         };
         if self.reported {
             t.cost_usd = self.cost_usd;
-        } else if let Some(price) = price_of(&self.model) {
+        } else if let Some(price) = prices.of(&self.model) {
             t.estimated_usd = price.cost(
                 self.input_tokens,
                 self.output_tokens,

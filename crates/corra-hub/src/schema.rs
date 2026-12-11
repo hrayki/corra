@@ -152,6 +152,7 @@ const MIGRATIONS: &[Migration] = &[
     one_codex_and_opencode_key,
     reasoning_tokens,
     limit_history,
+    model_prices,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1204,6 +1205,22 @@ fn limit_history(tx: &Transaction) -> Result<()> {
            FROM usage_readings r, json_each(r.reading, '$.windows') w
            WHERE json_valid(r.reading) AND json_type(r.reading, '$.updated_at') = 'integer'
              AND json_type(w.value, '$.key') = 'text';",
+    )?;
+    Ok(())
+}
+
+fn model_prices(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE model_prices (
+             provider TEXT NOT NULL,
+             model TEXT NOT NULL,
+             input REAL NOT NULL,
+             output REAL NOT NULL,
+             cache_read REAL NOT NULL,
+             cache_write REAL NOT NULL,
+             PRIMARY KEY (provider, model)
+         ) WITHOUT ROWID;
+         ALTER TABLE hub ADD COLUMN prices_at INTEGER;",
     )?;
     Ok(())
 }

@@ -379,3 +379,34 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         .unwrap();
     assert!(one_thread.limits.is_empty());
 }
+
+#[tokio::test]
+async fn prices_listed_on_models_dev_price_turns_that_report_no_cost() {
+    let doc = r#"{"opencode":{"models":{"big-pickle":{"cost":{"input":0,"output":0}}}},
+        "google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},
+        "elsewhere":{"models":{"gemini-4-neon":{"cost":{"input":99,"output":99}}}}}"#;
+    let app =
+        axum::Router::new().route("/api.json", axum::routing::get(move || async move { doc }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api.json", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (dir, hub) = test_hub().await;
+    let listed = corra_hub::model_prices::fetch(hub.http(), &url)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    let now = now_ms();
+    corra_hub::model_prices::save(hub.db(), listed, now)
+        .await
+        .unwrap();
+    assert!(
+        !corra_hub::model_prices::refresh(hub.db(), hub.http(), now + 3_600_000)
+            .await
+            .unwrap(),
+        "fetched again within a day"
+    );
+    let prices = corra_hub::model_prices::Prices::load(&crate::db_file(dir.path())).unwrap();
+    let neon = prices.of("gemini-4-neon-high").unwrap();
+    assert_eq!(neon.cost(1_000_000, 0, 0, 1_000_000), 6.0);
+    assert_eq!(prices.of("opencode/big-pickle").unwrap().output, 0.0);
+}

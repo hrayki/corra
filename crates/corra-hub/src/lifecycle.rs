@@ -109,7 +109,16 @@ pub async fn spawn(hub: Arc<Hub>) {
             }
         },
     );
-    every(&hub, soon, Duration::from_secs(3600), |hub| async move {
+    hourly(&hub, soon);
+}
+
+fn hourly(hub: &Arc<Hub>, soon: Duration) {
+    every(hub, soon, Duration::from_secs(3600), |hub| async move {
+        if let Err(e) = crate::model_prices::refresh(hub.db(), hub.http(), now_ms()).await {
+            tracing::warn!("couldn't refresh model prices from models.dev: {e:#}");
+        }
+    });
+    every(hub, soon, Duration::from_secs(3600), |hub| async move {
         match hub.sweep_blobs(now_ms()).await {
             Ok(0) => {}
             Ok(n) => tracing::info!("deleted {n} blobs nothing has used for a week"),
