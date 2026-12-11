@@ -26,6 +26,7 @@ const connected = () =>
 export function ImportSession(props: { machine?: string }) {
   const machine = () => props.machine ?? connected()[0]?.id
   const [found] = createResource(machine, (m) => agentSessions(m))
+  const listed = () => (found.error ? undefined : found())
   const home = () => (machine() ? (state.machines[machine()!]?.info?.home ?? '') : '')
   const where = () => state.machines[machine() ?? '']?.name ?? 'this machine'
   const [q, setQ] = createSignal('')
@@ -40,7 +41,7 @@ export function ImportSession(props: { machine?: string }) {
   })
   const filtered = createMemo(() => {
     const needle = q().trim().toLowerCase()
-    return (found()?.sessions ?? []).filter(
+    return (listed()?.sessions ?? []).filter(
       (s) => !needle || s.title.toLowerCase().includes(needle) || s.cwd.toLowerCase().includes(needle),
     )
   })
@@ -74,37 +75,41 @@ export function ImportSession(props: { machine?: string }) {
           Sessions the agents on {where()} have. The thread keeps the whole history and carries on the same session.
         </p>
 
-        <div class="mb-3 flex flex-wrap items-center gap-2 text-[13px]">
-          <span class="text-mute">From</span>
-          <Menu
-            label="From which machine"
-            class={pill}
-            items={connected().map((m) => ({
-              label: m.name,
-              icon: <ProviderIcon provider={m.provider} mono size={14} />,
-              checked: machine() === m.id,
-              onSelect: () => {
-                setInto(null)
-                go({ kind: 'import', machine: m.id })
-              },
-            }))}
-          >
-            <span>{where()}</span>
-            <ChevronDown size={13} class="text-faint" />
-          </Menu>
-          <span class="ml-2 text-mute">Into</span>
-          <Menu
-            label="Into which project"
-            class={pill}
-            items={[
-              { label: 'Where it was', checked: into() === null, onSelect: () => setInto(null) },
-              ...(projects().length ? (['sep'] as const) : []),
-              ...projects().map((p) => ({ label: p.name, checked: into() === p.id, onSelect: () => setInto(p.id) })),
-            ]}
-          >
-            <span>{projects().find((p) => p.id === into())?.name ?? 'Where it was'}</span>
-            <ChevronDown size={13} class="text-faint" />
-          </Menu>
+        <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
+          <span class="inline-flex items-center gap-2">
+            <span class="text-mute">From</span>
+            <Menu
+              label="From which machine"
+              class={pill}
+              items={connected().map((m) => ({
+                label: m.name,
+                icon: <ProviderIcon provider={m.provider} mono size={14} />,
+                checked: machine() === m.id,
+                onSelect: () => {
+                  setInto(null)
+                  go({ kind: 'import', machine: m.id })
+                },
+              }))}
+            >
+              <span>{where()}</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+          </span>
+          <span class="inline-flex items-center gap-2">
+            <span class="text-mute">Into</span>
+            <Menu
+              label="Into which project"
+              class={pill}
+              items={[
+                { label: 'Where it was', checked: into() === null, onSelect: () => setInto(null) },
+                ...(projects().length ? (['sep'] as const) : []),
+                ...projects().map((p) => ({ label: p.name, checked: into() === p.id, onSelect: () => setInto(p.id) })),
+              ]}
+            >
+              <span>{projects().find((p) => p.id === into())?.name ?? 'Where it was'}</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+          </span>
         </div>
 
         <div class="overflow-hidden rounded-xl border border-line">
@@ -146,7 +151,7 @@ export function ImportSession(props: { machine?: string }) {
             </Show>
           </div>
         </div>
-        <For each={found()?.missed ?? []}>
+        <For each={listed()?.missed ?? []}>
           {(m) => (
             <p class="mt-2 flex items-start gap-2 text-[12.5px] text-mute">
               <AgentIcon agent={m.agent} size={13} class="mt-[2px]" />
