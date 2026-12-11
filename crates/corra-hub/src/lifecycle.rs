@@ -194,7 +194,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 None => hub.providers().reserved_for(hub, eph.thread).await?,
             };
             let done = owner.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some());
-            let expired = eph.expires_at <= now;
+            let expired = !eph.live();
             if done && !expired && hub.holds_files(&m) {
                 hub.nudge_update(m.id);
                 continue;

@@ -37,7 +37,21 @@ async fn serve(dir: &std::path::Path) -> (String, HubRef, ThreadId, MachineId) {
         })
         .await
         .unwrap();
-    let machine = new_id();
+    let machine = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "box-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
     let t = Thread {
         id: new_id(),
         project: p.id,

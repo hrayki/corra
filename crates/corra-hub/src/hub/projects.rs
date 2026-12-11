@@ -723,19 +723,6 @@ impl Hub {
         self.keep_apart(t.project, manager, machine).await
     }
 
-    pub async fn project_machine(&self, p: &Project) -> Result<Option<MachineId>> {
-        if p.default_machine.is_some() {
-            return Ok(p.default_machine);
-        }
-        Ok(self
-            .db
-            .machines()
-            .await?
-            .into_iter()
-            .find(|m| m.project == Some(p.id) && !m.ephemeral)
-            .map(|m| m.id))
-    }
-
     pub async fn machine_setup(&self, p: &Project) -> MachineSetup {
         let hub = self;
         MachineSetup {

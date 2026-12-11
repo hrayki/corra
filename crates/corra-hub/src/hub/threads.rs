@@ -14,7 +14,10 @@ use super::runner::Session;
 use super::{Delivery, Hub, Outbound, title_from};
 use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
+mod landing;
 mod titles;
+
+pub(crate) use landing::Landing;
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
@@ -886,82 +889,6 @@ impl Hub {
         )?;
         self.now_live(machine, thread);
         Ok(())
-    }
-
-    pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
-        if let Some(m) = t.machine {
-            if self.fresh_and_alive(m).await {
-                let p = self
-                    .db
-                    .project(t.project)
-                    .await?
-                    .ok_or_else(|| anyhow!("no such project"))?;
-                return self.providers.ensure_ephemeral(self, &p, m).await;
-            }
-            if self.runner_connected(m) && !self.providers.is_starting(m) {
-                self.prepare_paired(t.project, m).await?;
-                return Ok(m);
-            }
-            let machine = self.db.machine(m).await?;
-            if let Some(machine) = machine
-                && machine.provider == "existing"
-                && machine.status != MachineStatus::Destroyed
-            {
-                bail!("{} is offline", machine.name);
-            }
-        }
-        let p = self
-            .db
-            .project(t.project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
-        let m = self.providers.start_for_project(self, &p).await?;
-        if t.machine != Some(m) {
-            self.keep_apart(p.id, p.trusted, m).await?;
-        }
-        self.prepare_paired(p.id, m).await?;
-        if t.machine != Some(m) {
-            let cwd = t.machine.map(|_| Self::project_cwd(&p));
-            let moved = self
-                .db
-                .rehome_thread(t.id, move |row| {
-                    row.machine = Some(m);
-                    if let Some(cwd) = cwd {
-                        row.cwd = cwd;
-                    }
-                    Some(())
-                })
-                .await?
-                .ok_or_else(|| anyhow!("no such thread"))?
-                .0;
-            self.publish_thread(&moved);
-            *t = moved;
-        }
-        Ok(m)
-    }
-
-    async fn fresh_and_alive(&self, m: MachineId) -> bool {
-        let Some(eph) = self.ephemeral_info(m).await else {
-            return false;
-        };
-        eph.expires_at > now_ms()
-            && !matches!(
-                self.db.machine(m).await.ok().flatten().map(|m| m.status),
-                None | Some(
-                    MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed
-                )
-            )
-    }
-
-    pub async fn machines_for_work(&self, t: &Thread, p: &Project) -> Result<Vec<MachineId>> {
-        if let Some(m) = t.machine
-            && (self.runner_connected(m) || self.is_ephemeral(m).await)
-        {
-            return Ok(vec![m]);
-        }
-        let mut machines: Vec<MachineId> = t.machine.into_iter().collect();
-        machines.extend(self.project_machine(p).await?);
-        Ok(machines)
     }
 
     pub(crate) async fn prepare_paired(

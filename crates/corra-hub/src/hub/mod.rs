@@ -26,6 +26,7 @@ pub use approvals::Approval;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
+pub(crate) use threads::Landing;
 pub use threads::{Cwd, Fresh, NewThread};
 
 use crate::db::{Db, MachineAuth, Readable};
@@ -70,6 +71,12 @@ pub struct Background {
 pub struct EphemeralMachine {
     pub thread: ThreadId,
     pub expires_at: i64,
+}
+
+impl EphemeralMachine {
+    pub fn live(&self) -> bool {
+        self.expires_at > now_ms()
+    }
 }
 
 pub struct Hub {

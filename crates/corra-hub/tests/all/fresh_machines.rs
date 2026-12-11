@@ -16,6 +16,8 @@ struct FakeCloud {
     destroyed: Mutex<Vec<String>>,
     forgotten: Mutex<Vec<String>>,
     hub: Mutex<Option<Arc<Hub>>>,
+    prompted: Arc<Mutex<Vec<(MachineId, ThreadId)>>>,
+    prompt: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait]
@@ -50,6 +52,7 @@ impl Provider for FakeCloud {
         let (tx, mut rx) = mpsc::unbounded_channel();
         hub.attach_runner(id, tx, Default::default()).await;
         let _ = hub.db().move_machine(id, MachineStatus::Connected).await;
+        let (prompted, prompt) = (self.prompted.clone(), self.prompt.clone());
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 if let HubMsg::Request { id: req_id, .. } = msg {
@@ -58,6 +61,9 @@ impl Provider for FakeCloud {
                         req_id,
                         Ok(serde_json::json!({ "ok": true, "log": "" })),
                     );
+                } else if let HubMsg::Prompt { spec, .. } = msg {
+                    prompted.lock().unwrap().push((id, spec.thread));
+                    prompt.notify_one();
                 }
             }
         });
@@ -567,4 +573,199 @@ async fn a_thread_whose_fresh_machine_is_gone_keeps_apart_from_manager_threads()
         g.hub.db().thread(t).await.unwrap().unwrap().machine,
         Some(fresh)
     );
+}
+
+struct Reach {
+    _dir: tempfile::TempDir,
+    hub: Arc<Hub>,
+    fake: Arc<FakeCloud>,
+    caller: ThreadId,
+    caller_machine: MachineId,
+    home: Project,
+    laptop_rx: mpsc::UnboundedReceiver<HubMsg>,
+}
+
+async fn reach_setup() -> Reach {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let fake = Arc::new(FakeCloud::default());
+    *fake.hub.lock().unwrap() = Some(hub.clone());
+    hub.providers().add(fake.clone());
+    let alpha = hub
+        .create_project(NewProject {
+            name: "alpha".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let caller_machine = cloud_machine(&hub, alpha.id, "alpha-box", MachineStatus::Connected).await;
+    let caller = owner(&hub, alpha.id, caller_machine).await;
+    let laptop = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            status: MachineStatus::Connected,
+            project: None,
+            size: String::new(),
+            token_hash: "laptop-hash".into(),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    let (tx, laptop_rx) = mpsc::unbounded_channel();
+    hub.attach_runner(laptop.id, tx, Default::default()).await;
+    let home = hub.computer_project(laptop.id).await.unwrap();
+    hub.mark_prepared(laptop.id, home.id);
+    Reach {
+        _dir: dir,
+        hub,
+        fake,
+        caller,
+        caller_machine,
+        home,
+        laptop_rx,
+    }
+}
+
+#[tokio::test]
+async fn a_named_machine_is_woken_or_refused_never_swapped_for_the_projects_computer() {
+    let mut r = reach_setup().await;
+    let alpha = r.hub.db().project_by_name("alpha").await.unwrap().unwrap();
+    let sleepy = cloud_machine(&r.hub, alpha.id, "sleepy", MachineStatus::Asleep).await;
+    let dead = cloud_machine(&r.hub, alpha.id, "dead", MachineStatus::Failed).await;
+    let refused = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        r.caller,
+        "t1",
+        "threads.start",
+        serde_json::json!({ "on": "dead", "prompt": "hi", "wake": "never" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.to_string().contains("dead is gone"), "{refused}");
+    assert!(
+        r.hub
+            .db()
+            .threads()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.machine != Some(dead))
+    );
+
+    let started = corra_hub::tools::call(
+        &r.hub,
+        r.caller_machine,
+        r.caller,
+        "t1",
+        "threads.start",
+        serde_json::json!({ "project": r.home.name, "on": "sleepy", "prompt": "hi", "wake": "never" }),
+    )
+    .await
+    .unwrap();
+    let child: ThreadId = started["threads"][0]["thread"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let prompt = r.fake.prompt.clone();
+    let landed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                msg = r.laptop_rx.recv() => {
+                    if let Some(HubMsg::Prompt { spec, .. }) = msg {
+                        break ("laptop", spec.thread);
+                    }
+                }
+                _ = prompt.notified() => {
+                    if let Some(&(m, t)) = r.fake.prompted.lock().unwrap().last() {
+                        assert_eq!(m, sleepy);
+                        break ("sleepy", t);
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("the prompt went nowhere");
+    assert_eq!(landed, ("sleepy", child));
+    assert!(r.fake.created.lock().unwrap().contains(&sleepy));
+    assert_eq!(
+        r.hub.db().thread(child).await.unwrap().unwrap().machine,
+        Some(sleepy)
+    );
+}
+
+#[tokio::test]
+async fn work_for_a_thread_on_a_dead_fresh_machine_is_checked_where_it_will_run() {
+    let r = reach_setup().await;
+    let beta = r
+        .hub
+        .create_project(NewProject {
+            name: "beta".into(),
+            provider: Some("fakecloud".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ops = r
+        .hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("fakecloud".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let beta_box = cloud_machine(&r.hub, beta.id, "beta-box", MachineStatus::Connected).await;
+    owner(&r.hub, ops.id, beta_box).await;
+    assert!(r.hub.holds_github(beta_box).await.unwrap());
+    let hour = 3_600_000;
+    let mut on_fresh = vec![];
+    for (name, expires_at) in [("expired", now_ms() - hour), ("live", now_ms() + hour)] {
+        let fresh = cloud_machine(&r.hub, beta.id, name, MachineStatus::Asleep).await;
+        let t = owner(&r.hub, beta.id, fresh).await;
+        r.hub
+            .set_ephemeral(
+                fresh,
+                &EphemeralMachine {
+                    thread: t,
+                    expires_at,
+                },
+            )
+            .await
+            .unwrap();
+        on_fresh.push(t);
+    }
+    let send = |t: ThreadId| {
+        corra_hub::tools::call(
+            &r.hub,
+            r.caller_machine,
+            r.caller,
+            "t1",
+            "threads.send",
+            serde_json::json!({ "thread": t.to_string(), "message": "go on" }),
+        )
+    };
+    let refused = send(on_fresh[0]).await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("holding the hub's GitHub sign-in"),
+        "{refused}"
+    );
+    send(on_fresh[1]).await.unwrap();
 }

@@ -7,7 +7,7 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Cwd, Fresh, HubRef, NewThread};
+use crate::hub::{Cwd, Fresh, HubRef, Landing, NewThread};
 use args::{Wake, Workspace};
 
 fn short(id: ThreadId) -> String {
@@ -23,6 +23,17 @@ async fn ask_runner(
 ) -> Result<Value> {
     hub.runner_request_timeout(machine, body, Duration::from_secs(secs))
         .await
+}
+
+async fn named(hub: &HubRef, name: &str) -> Result<MachineId> {
+    let m = super::find_machine(hub, name).await?;
+    if matches!(hub.landing(Some(m.id)).await?, Landing::Project) {
+        bail!(
+            "{} is gone, so nothing can run on it; pick a machine that's still there",
+            m.name
+        );
+    }
+    Ok(m.id)
 }
 
 fn settings_for(caller: &Thread, one: &args::One, agent: AgentKind) -> AgentSettings {
@@ -41,27 +52,27 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         None => from.clone(),
     };
     let on = match &req.on {
-        Some(name) => Some(super::find_machine(hub, name).await?.id),
+        Some(name) => Some(named(hub, name).await?),
         None if p.id == caller.project => caller.machine,
         None => None,
     };
-    let lands_on = match (req.workspace, on) {
-        (Workspace::Fresh, _) => None,
-        (_, Some(m)) => Some(m),
-        (_, None) => hub.project_machine(&p).await?,
+    let target = on.or(p.default_machine);
+    let lands_on = match req.workspace {
+        Workspace::Fresh => vec![],
+        Workspace::Folder | Workspace::Worktree => hub.machines_for_work(target, &p).await?,
     };
-    super::may_start(hub, caller, from, &p, lands_on).await?;
+    super::may_start(hub, caller, from, &p, &lands_on).await?;
     if req.under_me && caller.nested {
         bail!(
             "this thread is nested under another, so it can't nest threads under itself; start them without under_me"
         );
     }
-    if req.workspace == Workspace::Worktree && (lands_on.is_none() || lands_on != caller.machine) {
+    if req.workspace == Workspace::Worktree && (target.is_none() || target != caller.machine) {
         bail!(
             "a worktree is made from your folder on this machine, so its thread runs here too; leave on out, or pick the folder or fresh workspace"
         );
     }
-    let shares_folder = lands_on == caller.machine && p.id == caller.project;
+    let shares_folder = target == caller.machine && p.id == caller.project;
     let mut out = vec![];
     let mut ready = vec![];
     for one in &req.threads {

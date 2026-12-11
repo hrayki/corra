@@ -279,7 +279,7 @@ pub async fn find_thread_scoped(
             t.title
         );
     }
-    for m in hub.machines_for_work(&t, &p).await? {
+    for m in hub.machines_for_work(t.machine, &p).await? {
         if Some(m) != caller.machine
             && let Some(why) = hub.guarded_machine(m).await?
         {
@@ -705,7 +705,7 @@ pub(crate) async fn may_start(
     caller: &Thread,
     from: &Project,
     target: &Project,
-    lands_on: Option<MachineId>,
+    lands_on: &[MachineId],
 ) -> Result<()> {
     if from.trusted {
         return Ok(());
@@ -716,10 +716,12 @@ pub(crate) async fn may_start(
             target.name
         );
     }
-    if let Some(m) = lands_on.filter(|m| Some(*m) != caller.machine)
-        && let Some(why) = hub.guarded_machine(m).await?
-    {
-        bail!("{why}, so only manager threads can start threads there from another machine");
+    for &m in lands_on {
+        if Some(m) != caller.machine
+            && let Some(why) = hub.guarded_machine(m).await?
+        {
+            bail!("{why}, so only manager threads can start threads there from another machine");
+        }
     }
     Ok(())
 }

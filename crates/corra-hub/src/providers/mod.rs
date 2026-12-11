@@ -577,6 +577,14 @@ impl Providers {
             .collect()
     }
 
+    pub fn ours(&self, p: &Project, m: &Machine) -> bool {
+        m.project == Some(p.id)
+            && !m.ephemeral
+            && m.provider == p.provider
+            && self.disk_kind(&m.provider, m.kind.as_deref())
+                == self.disk_kind(&p.provider, p.kind.as_deref())
+    }
+
     async fn ready(&self, hub: &Hub, p: &Project) -> Result<Option<MachineId>> {
         let up = |m: MachineId| hub.runner_connected(m) && !self.is_starting(m);
         if let Some(m) = p.default_machine
@@ -589,7 +597,7 @@ impl Providers {
             .machines()
             .await?
             .into_iter()
-            .find(|m| m.project == Some(p.id) && !m.ephemeral && up(m.id))
+            .find(|m| self.ours(p, m) && up(m.id))
             .map(|m| m.id))
     }
 
@@ -644,13 +652,7 @@ impl Providers {
             );
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
-        let disk = self.disk_kind(&p.provider, p.kind.as_deref());
-        let ours = |m: &Machine| {
-            m.project == Some(p.id)
-                && !m.ephemeral
-                && m.provider == p.provider
-                && self.disk_kind(&m.provider, m.kind.as_deref()) == disk
-        };
+        let ours = |m: &Machine| self.ours(p, m);
         if let Some(m) = hub.db().machines().await?.into_iter().find(|m| {
             ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
         }) && self.await_offline(hub, provider.as_ref(), p, m.id).await?
@@ -872,50 +874,77 @@ impl Providers {
                 self.temporary_starts.follow(machine, n).await;
                 up()?.ok_or_else(|| anyhow!("this thread's temporary machine didn't start"))
             }
-            Turn::Lead(_leading) => self.boot_or_wake_ephemeral(hub, p, machine).await,
+            Turn::Lead(_leading) => {
+                let Some(eph) = hub.ephemeral_info(machine).await else {
+                    bail!("this thread's temporary machine is no longer available");
+                };
+                if !eph.live() {
+                    bail!("this thread's temporary machine reached its time limit");
+                }
+                self.boot_or_wake(hub, p, machine, "temporary ").await
+            }
         }
     }
 
-    async fn boot_or_wake_ephemeral(
+    pub async fn wake_own(&self, hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<MachineId> {
+        let key = m
+            .project
+            .ok_or_else(|| anyhow!("{} belongs to no project, so corra can't wake it", m.name))?;
+        let up = || (hub.runner_connected(m.id) && !self.is_starting(m.id)).then_some(m.id);
+        for _ in 0..3 {
+            match self.project_starts.turn(key, async { Ok(up()) }).await? {
+                Turn::Ready(id) => return Ok(id),
+                Turn::Follow(n) => self.project_starts.follow(key, n).await,
+                Turn::Lead(_leading) => {
+                    if let Some(owner) = hub.db().project(key).await?
+                        && self.ours(&owner, m)
+                        && m.status == MachineStatus::Asleep
+                    {
+                        let kind = self.kind_name(&owner.provider, owner.kind.as_deref());
+                        hub.db()
+                            .set_machine_kind_size(m.id, &kind, &owner.size)
+                            .await?;
+                    }
+                    return self.boot_or_wake(hub, p, m.id, "").await;
+                }
+            }
+        }
+        up().ok_or_else(|| anyhow!("{} didn't wake", m.name))
+    }
+
+    async fn boot_or_wake(
         &self,
         hub: &Arc<Hub>,
         p: &Project,
         machine: MachineId,
+        what: &str,
     ) -> Result<MachineId> {
-        let Some(eph) = hub.ephemeral_info(machine).await else {
-            bail!("this thread's temporary machine is no longer available");
-        };
-        if eph.expires_at <= now_ms() {
-            bail!("this thread's temporary machine reached its time limit");
-        }
-        let m = hub
-            .db()
-            .machine(machine)
-            .await?
-            .ok_or_else(|| anyhow!("this thread's temporary machine is no longer available"))?;
-        let provider = self
-            .get(&m.provider)
-            .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
-        if hub.runner_connected(m.id) && !self.is_starting(m.id) {
-            return Ok(m.id);
-        }
-        match m.status {
-            MachineStatus::Connected => Ok(m.id),
-            MachineStatus::Offline => {
-                if self.await_offline(hub, provider.as_ref(), p, m.id).await? {
-                    Ok(m.id)
-                } else {
-                    bail!("this thread's temporary machine stopped")
+        let gone = || anyhow!("this thread's {what}machine is no longer available");
+        for _ in 0..2 {
+            let m = hub.db().machine(machine).await?.ok_or_else(gone)?;
+            let provider = self
+                .get(&m.provider)
+                .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
+            if hub.runner_connected(m.id) && !self.is_starting(m.id) {
+                return Ok(m.id);
+            }
+            match m.status {
+                MachineStatus::Connected | MachineStatus::Offline => {
+                    if self.await_offline(hub, provider.as_ref(), p, m.id).await? {
+                        return Ok(m.id);
+                    }
+                }
+                MachineStatus::Creating | MachineStatus::Asleep => {
+                    return self
+                        .start(hub, p, &m, m.status == MachineStatus::Asleep, what)
+                        .await;
+                }
+                MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
+                    return Err(gone());
                 }
             }
-            MachineStatus::Creating | MachineStatus::Asleep => {
-                self.start(hub, p, &m, m.status == MachineStatus::Asleep, "temporary ")
-                    .await
-            }
-            MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {
-                bail!("this thread's temporary machine is no longer available")
-            }
         }
+        bail!("this thread's {what}machine stopped")
     }
 
     async fn await_offline(

@@ -200,7 +200,10 @@ open thread on it is a manager thread, so a manager thread on a paired computer 
 thread gets none. Paired computers run as the user, with the user's own logins. So a thread of a project that isn't a
 manager can't start, message, stop, follow, settle or reopen a manager project's thread, or a thread that runs on a
 paired computer or on a manager machine (one that belongs to a manager project or holds the sign-in), and can't start a
-thread that lands on one, unless that machine is its own. It can still list and read every thread.
+thread that lands on one, unless that machine is its own. One rule in `crates/corra-hub/src/hub/threads/landing.rs`
+says where work lands, and both this check and the delivery use it: a thread's machine while it exists (a fresh one
+only until its time runs out), otherwise its project's machine. A project's own machine is checked together with the
+project's others, since a message that finds it dead goes on to them. It can still list and read every thread.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
 any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
