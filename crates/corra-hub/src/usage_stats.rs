@@ -104,6 +104,44 @@ pub fn record(
     Ok(())
 }
 
+pub fn record_aside(
+    c: &Connection,
+    thread: ThreadId,
+    ts: i64,
+    agent: AgentKind,
+    models: &[ModelUsage],
+) -> rusqlite::Result<()> {
+    let id = thread.to_string();
+    let Some(project) = c
+        .query_row("SELECT project FROM threads WHERE id = ?1", [&id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    else {
+        return Ok(());
+    };
+    for m in models {
+        c.execute(
+            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, 0)",
+            params![
+                format!("title:{id}"),
+                ts,
+                m.model,
+                id,
+                project,
+                agent.as_str(),
+                m.input_tokens as i64,
+                m.output_tokens as i64,
+                m.cache_read_tokens as i64,
+                m.cache_write_tokens as i64,
+                m.cost_usd,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn whole_turn(usage: &Usage, model: String) -> ModelUsage {
     ModelUsage {
         model,

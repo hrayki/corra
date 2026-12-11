@@ -17,7 +17,7 @@ use super::acp::{AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
-use super::{Brought, Env, Wanted};
+use super::{Brought, Env, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 pub struct Antigravity;
@@ -43,6 +43,27 @@ impl Harness for Antigravity {
         session_files(session)
     }
 
+    fn forget(&self, _cwd: &Path, session: &str) {
+        let base = store_dir();
+        let mut gone: Vec<PathBuf> = ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|s| base.join(format!("conversations/{session}.db{s}")))
+            .collect();
+        gone.push(base.join("brain").join(session));
+        for p in gone {
+            let removed = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            if let Err(e) = removed
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("couldn't remove {}: {e}", p.display());
+            }
+        }
+    }
+
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(super::acp::run(ctx, self))
     }
@@ -53,6 +74,10 @@ impl Harness for Antigravity {
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
         Box::pin(super::acp::found::load(self, wanted))
+    }
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+        Box::pin(super::acp::titled::title(self, prompt, env))
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {

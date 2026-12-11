@@ -122,6 +122,15 @@ if (arg("--output-format") === "json") {
       num_turns: 1,
       duration_ms: 5,
       total_cost_usd: 0,
+      modelUsage: {
+        [arg("--model") ?? "claude-haiku-5-5"]: {
+          inputTokens: 40,
+          outputTokens: 6,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          costUSD: 0,
+        },
+      },
     }) + "\n",
   );
   process.exit(0);

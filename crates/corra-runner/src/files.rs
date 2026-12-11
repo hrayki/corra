@@ -79,9 +79,13 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::Folders { path } => {
             to_value(tokio::task::spawn_blocking(move || folders(&path)).await?)
         }
-        RunnerRequest::Title { prompt, env } => Ok(json!({
-            "title": crate::agents::claude::title(&prompt, env).await?
-        })),
+        RunnerRequest::Title { agent, prompt, env } => {
+            let h = crate::agents::harness(agent);
+            if h.installed().is_none() {
+                bail!("{} isn't on this machine", agent.name());
+            }
+            to_value(h.title(prompt, env).await?)
+        }
         RunnerRequest::AgentSessions { agents } => {
             to_value(crate::agents::found_sessions(agents).await)
         }

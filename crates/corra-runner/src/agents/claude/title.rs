@@ -1,17 +1,37 @@
 use anyhow::{Result, anyhow};
+use corra_proto::{AgentKind, HarnessInfo};
 use serde_json::Value;
 use tokio::process::Command;
 
 use super::claude_bin;
+use super::files::session_base;
+use super::turns::model_usage;
+use crate::agents::title::clean_title;
+use crate::agents::{Env, Titled};
 
-pub async fn title(prompt: &str, env: Vec<(String, String)>) -> Result<String> {
-    let dir = std::env::temp_dir().join("corra-title");
+pub async fn title(prompt: &str, env: Env) -> Result<Titled> {
+    let dir = crate::agents::title::folder();
     std::fs::create_dir_all(&dir)?;
+    let asked = ask(&dir, prompt, env).await;
+    for gone in [session_base(&dir), dir] {
+        if let Err(e) = std::fs::remove_dir_all(&gone)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("couldn't remove {}: {e}", gone.display());
+        }
+    }
+    asked
+}
+
+async fn ask(dir: &std::path::Path, prompt: &str, env: Env) -> Result<Titled> {
+    let model = HarnessInfo::of(AgentKind::Claude)
+        .title_model
+        .unwrap_or_default();
     let mut cmd = Command::new(claude_bin());
     cmd.args([
         "-p",
         "--model",
-        "haiku",
+        model.as_str(),
         "--output-format",
         "json",
         "--tools",
@@ -23,7 +43,7 @@ pub async fn title(prompt: &str, env: Vec<(String, String)>) -> Result<String> {
         "--strict-mcp-config",
     ])
     .arg(prompt)
-    .current_dir(&dir)
+    .current_dir(dir)
     .envs(env)
     .stdin(std::process::Stdio::null())
     .kill_on_drop(true);
@@ -36,47 +56,11 @@ pub async fn title(prompt: &str, env: Vec<(String, String)>) -> Result<String> {
             String::from_utf8_lossy(&out.stderr).trim()
         )
     })?;
+    let models = model_usage(&v["modelUsage"]);
     if v["is_error"] == true {
         return Err(anyhow!("Claude couldn't title the thread: {}", v["result"]));
     }
-    clean_title(v["result"].as_str().unwrap_or_default())
-        .ok_or_else(|| anyhow!("Claude's title was empty"))
-}
-
-pub(super) fn clean_title(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let line = line
-        .trim_start_matches(|c: char| c == '#' || c.is_whitespace())
-        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”'))
-        .trim_end_matches('.')
-        .trim();
-    let line = line
-        .strip_prefix("Title:")
-        .or_else(|| line.strip_prefix("title:"))
-        .unwrap_or(line)
-        .trim();
-    (!line.is_empty() && line.chars().count() <= 80).then(|| line.to_string())
-}
-
-#[cfg(test)]
-mod title_tests {
-    use super::clean_title;
-
-    #[test]
-    fn a_title_comes_out_bare_however_the_model_wraps_it() {
-        assert_eq!(
-            clean_title("\"Split the session store\"\n").as_deref(),
-            Some("Split the session store")
-        );
-        assert_eq!(
-            clean_title("Title: Fix the flaky login test.").as_deref(),
-            Some("Fix the flaky login test")
-        );
-        assert_eq!(
-            clean_title("**Web Push on Android**").as_deref(),
-            Some("Web Push on Android")
-        );
-        assert_eq!(clean_title("\n\n  "), None);
-        assert_eq!(clean_title(&"x".repeat(81)), None);
-    }
+    let title = clean_title(v["result"].as_str().unwrap_or_default())
+        .ok_or_else(|| anyhow!("Claude's title was empty"))?;
+    Ok(Titled { title, models })
 }

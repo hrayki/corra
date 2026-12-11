@@ -45,6 +45,11 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             announce(ctx, st);
         }
         "subagent_update" => on_subagent_update(ctx, st, u),
+        "session_info_update" => {
+            if let Some(title) = u["title"].as_str().filter(|t| !st.agent.untitled(t)) {
+                ctx.out.title(title.trim());
+            }
+        }
         "state_update" => {
             if let Some(list) = u["background"].as_array() {
                 let work = list.iter().filter_map(|w| background_item(st, w)).collect();

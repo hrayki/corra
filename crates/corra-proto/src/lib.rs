@@ -167,6 +167,11 @@ pub struct HarnessInfo {
     pub installs_itself: bool,
     #[serde(default)]
     pub auto_mode_per_model: bool,
+    #[serde(default)]
+    pub titles_itself: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub title_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub default_model: Option<String>,
@@ -239,6 +244,8 @@ impl HarnessInfo {
             supports_images: true,
             installs_itself: false,
             auto_mode_per_model: false,
+            titles_itself: false,
+            title_model: None,
             default_model: None,
             models: vec![],
             modes: vec![],
@@ -257,6 +264,7 @@ impl HarnessInfo {
                 supports_usage: true,
                 supports_effort: true,
                 auto_mode_per_model: true,
+                title_model: Some("claude-haiku-5-5".into()),
                 default_model: Some("default".into()),
                 modes: vec![
                     mode("default", "Manual"),
@@ -269,6 +277,8 @@ impl HarnessInfo {
             },
             AgentKind::Antigravity => HarnessInfo {
                 vendor: "Google, Gemini".into(),
+                titles_itself: true,
+                title_model: Some("gemini-4-hydrogen".into()),
                 supports_fork: true,
                 supports_subagents: true,
                 supports_background_work: true,
@@ -286,6 +296,8 @@ impl HarnessInfo {
             },
             AgentKind::Codex => HarnessInfo {
                 vendor: "OpenAI".into(),
+                titles_itself: true,
+                title_model: Some("gpt-6-luna".into()),
                 supports_effort: true,
                 installs_itself: true,
                 shared: SharedReach::new(Files, Session, Account, Session),
@@ -300,6 +312,7 @@ impl HarnessInfo {
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
+                titles_itself: true,
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_effort: true,

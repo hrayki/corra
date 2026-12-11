@@ -9,6 +9,7 @@ mod record;
 #[cfg(test)]
 mod replay;
 pub mod session;
+pub mod title;
 pub mod updates;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +37,12 @@ pub struct Brought {
     pub title: String,
     pub updated_at: i64,
     pub history: Vec<(i64, Event)>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Titled {
+    pub title: String,
+    pub models: Vec<ModelUsage>,
 }
 
 const LISTING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
@@ -68,6 +75,7 @@ pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
             }),
         }
     }
+    out.sessions.retain(|s| !title::is_folder(&s.cwd));
     out.sessions
         .sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     out
@@ -87,6 +95,16 @@ pub trait Harness: Sync {
     fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>>;
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>>;
+
+    fn forget(&self, cwd: &Path, session: &str) {
+        for f in self.session_files(cwd, session) {
+            if let Err(e) = std::fs::remove_file(&f) {
+                tracing::warn!("couldn't remove {}: {e}", f.display());
+            }
+        }
+    }
 
     fn pinned(&self) -> bool {
         false
@@ -242,6 +260,7 @@ pub enum AgentOut {
     },
     Status(ThreadStatus),
     Usage(AgentUsage),
+    Title(String),
     Exited {
         error: Option<String>,
     },

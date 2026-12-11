@@ -90,6 +90,10 @@ pub enum RunnerMsg {
     Took {
         delivery: String,
     },
+    Titled {
+        thread: ThreadId,
+        title: String,
+    },
     Saved {
         thread: ThreadId,
         ok: bool,
@@ -353,6 +357,7 @@ pub enum RunnerRequest {
     },
     UpdateRunner,
     Title {
+        agent: AgentKind,
         prompt: String,
         #[serde(default)]
         env: Vec<(String, String)>,

@@ -116,7 +116,7 @@
     "crates/corra-hub/src/hub/approvals.rs": 1,
     "crates/corra-hub/src/hub/mod.rs": 2,
     "crates/corra-hub/src/hub/runner.rs": 2,
-    "crates/corra-hub/src/hub/threads.rs": 9,
+    "crates/corra-hub/src/hub/threads.rs": 8,
     "crates/corra-hub/src/lifecycle.rs": 1,
     "crates/corra-hub/src/manage.rs": 2,
     "crates/corra-hub/src/notify.rs": 2,
@@ -201,7 +201,7 @@
   "existing-literal": {
     "crates/corra-hub/src/hub/mod.rs": 2,
     "crates/corra-hub/src/hub/runner.rs": 1,
-    "crates/corra-hub/src/hub/threads.rs": 2,
+    "crates/corra-hub/src/hub/threads.rs": 1,
     "crates/corra-hub/src/import.rs": 1,
     "crates/corra-hub/src/main.rs": 2,
     "crates/corra-hub/src/schedule.rs": 2,

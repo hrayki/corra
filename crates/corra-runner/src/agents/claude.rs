@@ -12,7 +12,7 @@ use super::child::{JsonlChild, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Found, Places, Release};
-use super::{Brought, Env, Wanted};
+use super::{Brought, Env, Titled, Wanted};
 use super::{SessionCmd, SessionCtx};
 use corra_proto::reply::FoundSession;
 
@@ -33,7 +33,6 @@ use files::session_files;
 pub use files::{config_dir, session_base};
 use stream::{on_assistant, on_stream, on_user};
 use system::{drop_queued, models_of, on_lifecycle, on_system};
-pub use title::title;
 use turns::{
     apply_settings, close_running_tools, close_tools, finish_open_turn, next_or_idle, on_result,
     send_user,
@@ -74,6 +73,10 @@ impl Harness for Claude {
         Box::pin(
             async move { tokio::task::spawn_blocking(move || import::bring_in(wanted)).await? },
         )
+    }
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+        Box::pin(async move { title::title(&prompt, env).await })
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {

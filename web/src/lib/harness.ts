@@ -20,6 +20,7 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
     supports_images: false,
     installs_itself: false,
     auto_mode_per_model: false,
+    titles_itself: false,
     models: [],
     modes: [],
     shared: { skills: 'session', memory: 'session', attribution: 'session', telemetry: 'session' },

@@ -14,6 +14,8 @@ use super::runner::Session;
 use super::{Delivery, Hub, Outbound, title_from};
 use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
+mod titles;
+
 const STRAY_AFTER_MS: i64 = 60_000;
 
 pub enum Cwd {
@@ -529,11 +531,10 @@ impl Hub {
     pub fn start_thread(self: &Arc<Self>, t: &Thread, input: Vec<InputPart>) {
         let hub = self.clone();
         let id = t.id;
-        let seed = t.title.clone();
         tokio::spawn(async move {
             let first = input.clone();
             match hub.deliver(id, input, None).await {
-                Ok(()) => hub.name_thread(id, &seed, &first).await,
+                Ok(()) => hub.name_thread(id, &first).await,
                 Err(e) => {
                     hub.hub_notice(id, NoticeLevel::Error, format!("Couldn't start: {e:#}"))
                         .await;
@@ -544,89 +545,6 @@ impl Hub {
             }
         });
     }
-
-    async fn name_thread(self: &Arc<Self>, id: ThreadId, seed: &str, input: &[InputPart]) {
-        let text = input
-            .iter()
-            .filter_map(|p| match p {
-                InputPart::Text { text } => Some(text.trim()),
-                _ => None,
-            })
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if text.is_empty() || text.starts_with('/') {
-            return;
-        }
-        let Some(machine) = self
-            .db
-            .thread(id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|t| t.machine)
-        else {
-            return;
-        };
-        let local_claude = matches!(
-            self.db.machine(machine).await,
-            Ok(Some(m)) if m.provider == "existing" && !m.use_hub_logins
-        );
-        let env = match self.agent_env_for_machine(AgentKind::Claude, machine).await {
-            Ok(env) if !env.is_empty() || local_claude => env,
-            _ => return,
-        };
-        let text: String = text.chars().take(4000).collect();
-        let asked = self
-            .runner_request_timeout(
-                machine,
-                RunnerRequest::Title {
-                    prompt: title_prompt(&text),
-                    env,
-                },
-                std::time::Duration::from_secs(120),
-            )
-            .await;
-        let title = match asked {
-            Ok(v) => v["title"]
-                .as_str()
-                .map(str::trim)
-                .unwrap_or_default()
-                .to_string(),
-            Err(e) => {
-                tracing::info!(%id, "no title from Claude: {e:#}");
-                return;
-            }
-        };
-        if title.is_empty() || title.chars().count() > 80 {
-            return;
-        }
-        let seed = seed.to_string();
-        let named = self
-            .db
-            .modify_thread(id, move |t| {
-                if t.title != seed {
-                    return false;
-                }
-                t.title = title;
-                true
-            })
-            .await;
-        if let Ok(Some(t)) = named {
-            self.publish_thread(&t);
-        }
-    }
-}
-
-fn title_prompt(text: &str) -> String {
-    format!(
-        "Write a short title for a coding agent's thread, from the first message below, so its owner can find it again weeks later.\n\n\
-         - 3 to 7 words, under 40 characters, in sentence case.\n\
-         - Name what it's about and what the person wants, not how the agent should work.\n\
-         - Don't say the work is done, and don't copy the start of the message.\n\
-         - Reply with the title alone: no quotes, no full stop.\n\n\
-         <message>\n{text}\n</message>"
-    )
 }
 
 impl Hub {

@@ -239,3 +239,29 @@ async fn opencode_without_the_child_opt_in_still_nests_inline_child_updates() {
     assert!(tool_items(&evs, true).iter().any(|i| i.id == "call_sub"
         && matches!(&i.body, ItemBody::ToolCall { subagent: Some(s), .. } if !s.background && s.description == "Read a.txt file")));
 }
+
+#[tokio::test]
+async fn opencode_names_its_thread_and_its_placeholder_name_is_not_passed_on() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let p = oc.expect("session/prompt").await;
+    for title in ["New session - 2026-12-11T09:04:57.587Z", "Fix the build"] {
+        oc.send(up(
+            json!({ "sessionUpdate": "session_info_update", "title": title }),
+        ))
+        .await;
+    }
+    oc.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let titles: Vec<&str> = out
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Title(t) = o {
+                Some(t.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(titles, ["Fix the build"]);
+}

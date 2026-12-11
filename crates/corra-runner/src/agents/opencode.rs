@@ -13,7 +13,7 @@ use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
     npm_latest, try_binary, unpack_one,
 };
-use super::{Brought, Env, Wanted};
+use super::{Brought, Env, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
 pub struct Opencode;
@@ -49,6 +49,10 @@ impl Harness for Opencode {
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
         Box::pin(super::acp::found::load(self, wanted))
+    }
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+        Box::pin(super::acp::titled::title(self, prompt, env))
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {

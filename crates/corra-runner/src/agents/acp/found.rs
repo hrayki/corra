@@ -13,7 +13,7 @@ use crate::agents::{AgentOut, Brought, Env, SessionCtx, Wanted};
 
 const MOST: usize = 500;
 
-fn detached(
+pub(super) fn detached(
     agent: &'static dyn AcpAgent,
     cwd: PathBuf,
     env: Env,
@@ -56,7 +56,7 @@ fn detached(
     (ctx, seen)
 }
 
-async fn opened(agent: &'static dyn AcpAgent, ctx: &SessionCtx) -> Result<Acp> {
+pub(super) async fn opened(agent: &'static dyn AcpAgent, ctx: &SessionCtx) -> Result<Acp> {
     let bin = agent.install(ctx).await?;
     let mut acp = Acp::spawn(agent, &bin, ctx, false)?;
     let mut st = State::new(ctx, agent, &[]);

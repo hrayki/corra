@@ -18,6 +18,7 @@ pub mod found;
 mod open;
 mod settings;
 mod stream;
+pub mod titled;
 mod tools;
 mod turn;
 

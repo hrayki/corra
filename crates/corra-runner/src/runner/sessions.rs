@@ -255,6 +255,11 @@ impl Runner {
                     tx.send(RunnerMsg::AgentUsage { usage });
                 }
             }
+            AgentOut::Title(title) => {
+                if let Some(tx) = tx {
+                    tx.send(RunnerMsg::Titled { thread, title });
+                }
+            }
             AgentOut::Exited { error } => self.on_exit(thread, error, tx),
         }
     }

@@ -28,6 +28,10 @@ impl Out {
         self.send(AgentOut::Status(s));
     }
 
+    pub fn title(&self, title: &str) {
+        self.send(AgentOut::Title(title.to_string()));
+    }
+
     pub fn delta(&self, turn: String, item: String, parent: Option<String>, delta: Delta) {
         self.send(AgentOut::Delta {
             turn,

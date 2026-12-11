@@ -24,6 +24,12 @@ pub async fn from_runner(
             crate::usage::ingest_usage(hub, usage).await;
             Ok(())
         }
+        RunnerMsg::Titled { thread, title } => {
+            if hub.owns(machine, thread).await {
+                hub.agent_titled(thread, title).await;
+            }
+            Ok(())
+        }
         RunnerMsg::Call {
             id,
             thread,

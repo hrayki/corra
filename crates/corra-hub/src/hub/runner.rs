@@ -1052,7 +1052,7 @@ impl Hub {
         }
     }
 
-    async fn owns(&self, machine: MachineId, thread: ThreadId) -> bool {
+    pub(crate) async fn owns(&self, machine: MachineId, thread: ThreadId) -> bool {
         matches!(self.db.thread(thread).await, Ok(Some(t)) if t.machine == Some(machine))
     }
 
@@ -1346,7 +1346,7 @@ impl Hub {
                 };
                 self.resolve_pending(machine, id, answer);
             }
-            RunnerMsg::AgentUsage { .. } | RunnerMsg::Call { .. } => {}
+            RunnerMsg::AgentUsage { .. } | RunnerMsg::Call { .. } | RunnerMsg::Titled { .. } => {}
         }
         Ok(())
     }
