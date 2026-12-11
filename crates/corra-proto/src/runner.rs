@@ -252,6 +252,13 @@ pub struct GithubAccount {
     pub token: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentEnv {
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RunnerRequest {
@@ -327,11 +334,16 @@ pub enum RunnerRequest {
     Folders {
         path: String,
     },
-    ClaudeSessions,
+    AgentSessions {
+        agents: Vec<AgentEnv>,
+    },
     ImportSession {
+        agent: AgentKind,
         session: String,
         #[serde(default)]
         cwd: Option<String>,
+        #[serde(default)]
+        env: Vec<(String, String)>,
     },
     Stop {
         thread: ThreadId,

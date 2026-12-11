@@ -272,7 +272,6 @@ impl Runner {
             | AppCall::TermResize { .. }
             | AppCall::TermClose { .. }) => return self.term_call(&client, &store, call),
             call @ (AppCall::ListFolders { .. }
-            | AppCall::ClaudeSessions { .. }
             | AppCall::ListDir { .. }
             | AppCall::ReadFile { .. }
             | AppCall::Changes { .. }
@@ -300,6 +299,7 @@ impl Runner {
             AppCall::DestroyMachine { .. } | AppCall::RemoveMachine { .. } => None,
             AppCall::UpdateProject { .. } | AppCall::ThreadPr { .. } => None,
             AppCall::ImportSession { .. } | AppCall::PrepareDownload { .. } => None,
+            AppCall::AgentSessions { .. } => None,
         };
         let Some(call) = call else {
             return needs_hub(&client);
@@ -652,9 +652,6 @@ fn read_call(client: &Client, store: &LocalStore, subs: &Subs, call: AppCall) {
 fn file_request(store: &LocalStore, call: AppCall) -> Result<RunnerRequest, &'static str> {
     if let AppCall::ListFolders { path, .. } = call {
         return Ok(RunnerRequest::Folders { path });
-    }
-    if let AppCall::ClaudeSessions { .. } = call {
-        return Ok(RunnerRequest::ClaudeSessions);
     }
     let (AppCall::ListDir { thread, .. }
     | AppCall::ReadFile { thread, .. }

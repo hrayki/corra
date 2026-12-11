@@ -162,7 +162,7 @@ export function pickTransport(call: AppCall, ctx: RouteContext): 'local' | 'hub'
     }
     return 'hub'
   }
-  if ((call.op === 'list_folders' || call.op === 'claude_sessions') && ctx.localMachineId && call.machine === ctx.localMachineId) {
+  if (call.op === 'list_folders' && ctx.localMachineId && call.machine === ctx.localMachineId) {
     return 'local'
   }
   if (!ctx.hubConnected && LOCAL_FALLBACK_OPS.has(call.op)) {

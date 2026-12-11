@@ -14,6 +14,7 @@ use super::{SessionCmd, SessionCtx, mcp};
 mod agent;
 mod asks;
 mod children;
+pub mod found;
 mod open;
 mod settings;
 mod stream;

@@ -9,6 +9,7 @@ use crate::agents::antigravity::Antigravity;
 
 mod antigravity;
 mod codex;
+mod found;
 mod opencode;
 
 fn real_session() -> Value {

@@ -2,6 +2,7 @@ import { call } from './transport'
 import { state } from './state'
 import { paired } from './catalog'
 import { agoText } from './format'
+import type { AgentKind } from '../proto/AgentKind'
 import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
 import type { Project } from '../proto/Project'
@@ -69,10 +70,10 @@ export function projectMachine(p: Project): Machine | undefined {
 
 export const folders = (machine: string, path: string) => call({ op: 'list_folders', machine, path })
 
-export const claudeSessions = (machine: string) => call({ op: 'claude_sessions', machine })
+export const agentSessions = (machine: string) => call({ op: 'agent_sessions', machine })
 
-export const importSession = (machine: string, session: string, project?: string) =>
-  call({ op: 'import_session', machine, session, ...(project ? { project } : {}) })
+export const importSession = (machine: string, agent: AgentKind, session: string, project?: string) =>
+  call({ op: 'import_session', machine, agent, session, ...(project ? { project } : {}) })
 
 export const createPairingCode = (name?: string) => call({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
 

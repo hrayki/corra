@@ -3,7 +3,6 @@ pub mod antigravity;
 mod child;
 pub mod claude;
 pub mod codex;
-pub mod import;
 pub mod mcp;
 pub mod opencode;
 mod record;
@@ -19,7 +18,60 @@ use corra_proto::*;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
+use corra_proto::reply::{AgentSessions, FoundSession, Missed};
+use corra_proto::runner::AgentEnv;
 use updates::{Found, Places, Release};
+
+pub type Env = Vec<(String, String)>;
+
+pub struct Wanted {
+    pub session: String,
+    pub cwd: Option<String>,
+    pub env: Env,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Brought {
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub history: Vec<(i64, Event)>,
+}
+
+const LISTING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
+    let lists = futures_util::future::join_all(
+        agents
+            .into_iter()
+            .filter(|a| harness(a.agent).installed().is_some())
+            .map(|a| async move {
+                let listed = tokio::time::timeout(LISTING_FOR, harness(a.agent).sessions(a.env))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!(
+                            "{} took too long to list its sessions",
+                            a.agent.name()
+                        ))
+                    });
+                (a.agent, listed)
+            }),
+    )
+    .await;
+    let mut out = AgentSessions::default();
+    for (agent, listed) in lists {
+        match listed {
+            Ok(list) => out.sessions.extend(list),
+            Err(e) => out.missed.push(Missed {
+                agent,
+                error: format!("{e:#}"),
+            }),
+        }
+    }
+    out.sessions
+        .sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    out
+}
 
 pub trait Harness: Sync {
     fn kind(&self) -> AgentKind;
@@ -31,6 +83,10 @@ pub trait Harness: Sync {
     fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf>;
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>>;
 
     fn pinned(&self) -> bool {
         false

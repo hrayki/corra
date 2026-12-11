@@ -17,6 +17,8 @@ use super::acp::{AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
+use super::{Brought, Env, Wanted};
+use corra_proto::reply::FoundSession;
 
 pub struct Antigravity;
 
@@ -43,6 +45,14 @@ impl Harness for Antigravity {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(super::acp::run(ctx, self))
+    }
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(super::acp::found::list(self, env))
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(super::acp::found::load(self, wanted))
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {

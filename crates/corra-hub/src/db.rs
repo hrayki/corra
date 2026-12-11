@@ -1235,36 +1235,6 @@ impl Db {
         .await
     }
 
-    pub async fn upsert_imported_thread(&self, t: &Thread) -> Result<()> {
-        let t = t.clone();
-        self.write(move |c| {
-            c.execute(
-                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, ?13, ?14)
-                 ON CONFLICT(id) DO UPDATE SET project = excluded.project, title = excluded.title, machine = excluded.machine,
-                   session_id = excluded.session_id, cwd = excluded.cwd, settings = excluded.settings, status = excluded.status,
-                   updated_at = excluded.updated_at, pinned_at = excluded.pinned_at, settled_at = excluded.settled_at, hidden_at = excluded.hidden_at",
-                params![
-                    t.id.to_string(),
-                    t.project.to_string(),
-                    t.title,
-                    t.agent.as_str(),
-                    t.machine.map(|m| m.to_string()),
-                    t.session_id,
-                    t.cwd,
-                    json(&t.settings),
-                    t.status.as_str(),
-                    t.created_at,
-                    t.updated_at,
-                    t.pinned_at,
-                    t.settled_at,
-                    t.hidden_at
-                ],
-            )
-            .map(|_| ())
-        }).await
-    }
-
     pub async fn insert_imported_events(
         &self,
         thread: ThreadId,

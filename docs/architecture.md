@@ -308,7 +308,7 @@ When both have a newer release, the Update button lets you update Desktop, the h
 ## Threads
 
 A thread is one harness session. The hub keeps its events and session files, so it survives a machine reset. A thread
-can fork from any turn or rewind to before one. Any Claude Code session already on a machine can come in as a thread. A
+can fork from any turn or rewind to before one. Any agent's session already on a machine can come in as a thread with its whole history, and the thread's next message carries on that same session: Claude Code's are read from its session files, the other agents' through ACP's `session/list` and `session/load`. A session last used longer ago than the auto-settle setting arrives settled. Nothing comes in on its own; the app lists a machine's sessions and brings in the one picked. A
 new thread is named by Claude Haiku from its first message. The app starts it with the model, effort and permission mode
 last picked for its harness, in any project, on any device; the hub keeps one pick per harness and sends changes to
 every open app. A model or mode the harness doesn't offer falls back to the harness's default. A thread started by an

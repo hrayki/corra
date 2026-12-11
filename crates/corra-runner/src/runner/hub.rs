@@ -460,7 +460,7 @@ impl Runner {
             | RunnerRequest::WorktreeRemove { .. }
             | RunnerRequest::WorkSummary { .. }
             | RunnerRequest::Folders { .. }
-            | RunnerRequest::ClaudeSessions
+            | RunnerRequest::AgentSessions { .. }
             | RunnerRequest::ImportSession { .. }
             | RunnerRequest::AgentUsage { .. }
             | RunnerRequest::Title { .. }) => self.handle_in_background(id, other, out),

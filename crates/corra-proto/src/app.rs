@@ -376,11 +376,12 @@ pub enum AppCall {
         #[serde(default)]
         path: String,
     },
-    ClaudeSessions {
+    AgentSessions {
         machine: MachineId,
     },
     ImportSession {
         machine: MachineId,
+        agent: AgentKind,
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]

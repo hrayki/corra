@@ -75,6 +75,7 @@ mod all {
     mod github_signin;
     mod github_tools;
     mod history;
+    mod import;
     mod kinds;
     mod lease;
     mod local_sync;

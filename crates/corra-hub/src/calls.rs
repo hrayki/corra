@@ -153,8 +153,8 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::UpdateThread { .. } => to(update_thread(hub, call), |r| r.update_thread),
         c @ AppCall::ForkThread { .. } => to(fork_thread(hub, c), |r| r.fork_thread),
         call @ AppCall::RewindThread { .. } => to(rewind_thread(hub, call), |r| r.rewind_thread),
-        AppCall::ClaudeSessions { machine } => {
-            to(crate::import::sessions(hub, machine), |r| r.claude_sessions)
+        AppCall::AgentSessions { machine } => {
+            to(crate::import::sessions(hub, machine), |r| r.agent_sessions)
         }
         call @ AppCall::ImportSession { .. } => to(import_session(hub, call), |r| r.import_session),
         call @ AppCall::UpdateMachine { .. } => to(update_machine(hub, call), |r| r.update_machine),
@@ -605,13 +605,23 @@ async fn rewind_thread(hub: &HubRef, call: AppCall) -> Result<()> {
 async fn import_session(hub: &HubRef, call: AppCall) -> Result<Imported> {
     let AppCall::ImportSession {
         machine,
+        agent,
         session,
         project,
     } = call
     else {
         return Err(misrouted());
     };
-    crate::import::session(hub, machine, &session, project).await
+    crate::import::session(
+        hub,
+        crate::import::Wanted {
+            machine,
+            agent,
+            session,
+            project,
+        },
+    )
+    .await
 }
 
 async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {

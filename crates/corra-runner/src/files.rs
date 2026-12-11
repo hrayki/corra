@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
-use corra_proto::reply::{
-    DirEntry, DirListing, FileContent, FolderEntry, Folders, GitOutput, SessionFile,
-};
+use anyhow::{Context, Result, bail};
+use corra_proto::reply::{DirEntry, DirListing, FileContent, FolderEntry, Folders, GitOutput};
 use corra_proto::runner::RunnerRequest;
 use serde_json::{Value, json};
 
@@ -84,10 +82,19 @@ pub async fn handle_with_git_proxy(
         RunnerRequest::Title { prompt, env } => Ok(json!({
             "title": crate::agents::claude::title(&prompt, env).await?
         })),
-        RunnerRequest::ClaudeSessions => to_value(claude_sessions().await?),
-        RunnerRequest::ImportSession { session, cwd } => {
-            tokio::task::spawn_blocking(move || import_session(&session, &cwd)).await?
+        RunnerRequest::AgentSessions { agents } => {
+            to_value(crate::agents::found_sessions(agents).await)
         }
+        RunnerRequest::ImportSession {
+            agent,
+            session,
+            cwd,
+            env,
+        } => to_value(
+            crate::agents::harness(agent)
+                .bring_in(crate::agents::Wanted { session, cwd, env })
+                .await?,
+        ),
         RunnerRequest::Secret { name, value } => save_secret(&name, &value),
         RunnerRequest::AgentUsage { agent } => Ok(serde_json::to_value(
             crate::agents::harness(agent).usage().await?,
@@ -103,21 +110,6 @@ pub async fn handle_with_git_proxy(
 
 fn to_value<T: serde::Serialize>(v: T) -> Result<Value> {
     Ok(serde_json::to_value(v)?)
-}
-
-async fn claude_sessions() -> Result<Vec<SessionFile>> {
-    let list = tokio::task::spawn_blocking(crate::agents::import::list_sessions).await?;
-    Ok(list
-        .into_iter()
-        .map(|s| SessionFile {
-            id: s.id,
-            cwd: s.cwd,
-            title: s.title,
-            updated_at: s.updated_at,
-            size: s.size,
-            project: None,
-        })
-        .collect())
 }
 
 fn save_secret(name: &str, value: &str) -> Result<Value> {
@@ -173,23 +165,6 @@ pub(crate) fn folders(path: &str) -> Folders {
         home: home.to_string_lossy().into_owned(),
         entries,
     }
-}
-
-fn import_session(session: &str, cwd: &Option<String>) -> Result<Value> {
-    use crate::agents::import;
-    let found = import::find_session(session)
-        .ok_or_else(|| anyhow!("there's no Claude Code session {session} on this machine"))?;
-    let target = match cwd {
-        Some(c) => c.clone(),
-        None if !found.cwd.is_empty() && Path::new(&found.cwd).is_dir() => found.cwd.clone(),
-        None => bail!(
-            "the session's folder {} isn't on this machine; pick a project",
-            found.cwd
-        ),
-    };
-    import::copy_into(&found, &expand(&target))?;
-    let history = import::history(&found)?;
-    Ok(json!({ "cwd": target, "title": found.title, "history": history }))
 }
 
 async fn list_dir(path: &Path) -> Result<DirListing> {

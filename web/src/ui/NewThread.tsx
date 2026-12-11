@@ -17,7 +17,7 @@ import { UploadCancelled, imageBlob, type Outgoing } from '../lib/upload'
 import { AgentIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
-import { paired, providerLabel, providerOf } from '../lib/catalog'
+import { providerLabel, providerOf } from '../lib/catalog'
 import { folderBasename, folders, machineLook, projectFolder, projectMachine, recentFolders } from '../lib/machines'
 import type { AgentSettings } from '../proto/AgentSettings'
 import type { AgentKind } from '../proto/AgentKind'
@@ -166,7 +166,7 @@ export function NewThread(props: { project?: string }) {
     }
   }
 
-  const hasPaired = createMemo(() => Object.values(state.machines).some((m) => paired(m.provider) && m.status === 'connected'))
+  const awake = createMemo(() => Object.values(state.machines).filter((m) => m.status === 'connected' && !m.ephemeral))
   const projectItems = createMemo<MenuItem[]>(() => {
     const items: MenuItem[] = projects().map((p) => ({
       label: p.name,
@@ -174,10 +174,13 @@ export function NewThread(props: { project?: string }) {
       checked: project()?.id === p.id,
       onSelect: () => setName(p.name),
     }))
-    if (hasPaired())
+    if (awake().length)
       items.push(...(items.length ? (['sep'] as MenuItem[]) : []), {
-        label: 'Bring in a Claude Code session…',
-        onSelect: () => go({ kind: 'import' }),
+        label: 'Bring in a session…',
+        onSelect: () => {
+          const m = machine()
+          go({ kind: 'import', machine: m && m.status === 'connected' ? m.id : undefined })
+        },
       })
     items.push({ label: 'New project…', onSelect: () => go({ kind: 'new-project' }) })
     return items

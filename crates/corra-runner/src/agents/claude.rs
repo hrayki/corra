@@ -12,10 +12,13 @@ use super::child::{JsonlChild, with_output};
 use super::mcp::{self};
 use super::session::{Asks, Turns};
 use super::updates::{Found, Places, Release};
+use super::{Brought, Env, Wanted};
 use super::{SessionCmd, SessionCtx};
+use corra_proto::reply::FoundSession;
 
 mod control;
 mod files;
+mod import;
 mod install;
 mod proxy;
 mod stream;
@@ -61,6 +64,16 @@ impl Harness for Claude {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(run(ctx))
+    }
+
+    fn sessions(&'static self, _env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(async { Ok(tokio::task::spawn_blocking(import::found).await?) })
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(
+            async move { tokio::task::spawn_blocking(move || import::bring_in(wanted)).await? },
+        )
     }
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {

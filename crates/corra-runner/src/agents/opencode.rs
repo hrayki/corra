@@ -13,6 +13,8 @@ use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
     npm_latest, try_binary, unpack_one,
 };
+use super::{Brought, Env, Wanted};
+use corra_proto::reply::FoundSession;
 
 pub struct Opencode;
 
@@ -39,6 +41,14 @@ impl Harness for Opencode {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(super::acp::run(ctx, self))
+    }
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(super::acp::found::list(self, env))
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(super::acp::found::load(self, wanted))
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {
@@ -116,6 +126,11 @@ impl AcpAgent for Opencode {
 
     fn client_meta(&self) -> Option<Value> {
         Some(json!({ "opencode/child-session-updates": true }))
+    }
+
+    fn untitled(&self, title: &str) -> bool {
+        let t = title.trim();
+        t.is_empty() || t.starts_with("New session - ")
     }
 }
 

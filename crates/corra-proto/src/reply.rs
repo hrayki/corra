@@ -4,8 +4,8 @@ use ts_rs::TS;
 
 use crate::app::{Found, HubSettings, UsageReport};
 use crate::{
-    AgentPick, AgentUsage, EnvSecret, GithubSignIn, HubVersion, MachineId, Project, ProjectId,
-    ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId,
+    AgentKind, AgentPick, AgentUsage, EnvSecret, GithubSignIn, HubVersion, MachineId, Project,
+    ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -96,14 +96,31 @@ pub struct BranchPr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
-pub struct SessionFile {
+pub struct FoundSession {
+    pub agent: AgentKind,
     pub id: String,
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
-    pub size: u64,
     #[serde(default)]
     pub project: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Missed {
+    pub agent: AgentKind,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AgentSessions {
+    pub sessions: Vec<FoundSession>,
+    #[serde(default)]
+    pub missed: Vec<Missed>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,7 +384,7 @@ pub struct AppReplies {
     pub changes: Vec<RepoChanges>,
     pub thread_pr: Option<BranchPr>,
     pub list_folders: Folders,
-    pub claude_sessions: Vec<SessionFile>,
+    pub agent_sessions: AgentSessions,
     pub import_session: Imported,
     pub term_open: TermOpened,
     pub term_attach: TermScreen,

@@ -2,12 +2,12 @@ import { For, Show, createMemo, createResource, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from 'lucide-solid/icons/search'
-import { state } from '../lib/state'
-import { claudeSessions, importSession } from '../lib/machines'
-import type { SessionFile } from '../proto/SessionFile'
-import { ago, bytes } from '../lib/format'
+import { harnessOf, state } from '../lib/state'
+import { agentSessions, importSession } from '../lib/machines'
+import type { FoundSession } from '../proto/FoundSession'
+import { ago } from '../lib/format'
 import { Menu } from './menus'
-import { paired } from '../lib/catalog'
+import { AgentIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { errorText } from '../lib/action'
@@ -18,29 +18,37 @@ function folder(path: string, home: string) {
   return home && path.startsWith(home) ? '~' + path.slice(home.length) : path
 }
 
+const connected = () =>
+  Object.values(state.machines)
+    .filter((m) => m.status === 'connected' && !m.ephemeral)
+    .sort((a, b) => a.name.localeCompare(b.name))
+
 export function ImportSession(props: { machine?: string }) {
-  const machine = () => props.machine ?? Object.values(state.machines).find((m) => paired(m.provider) && m.status === 'connected')?.id
-  const [sessions] = createResource(machine, (m) => claudeSessions(m))
+  const machine = () => props.machine ?? connected()[0]?.id
+  const [found] = createResource(machine, (m) => agentSessions(m))
   const home = () => (machine() ? (state.machines[machine()!]?.info?.home ?? '') : '')
-  const where = () => state.machines[machine() ?? '']?.name ?? 'the machine'
+  const where = () => state.machines[machine() ?? '']?.name ?? 'this machine'
   const [q, setQ] = createSignal('')
   const [into, setInto] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal('')
-  const projects = createMemo(() =>
-    Object.values(state.projects)
-      .filter((p) => p.default_machine === machine() && p.path)
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  )
+  const projects = createMemo(() => {
+    const m = state.machines[machine() ?? '']
+    return Object.values(state.projects)
+      .filter((p) => p.default_machine === machine() || m?.project === p.id)
+      .sort((a, b) => a.name.localeCompare(b.name))
+  })
   const filtered = createMemo(() => {
     const needle = q().trim().toLowerCase()
-    return (sessions() ?? []).filter((s) => !needle || s.title.toLowerCase().includes(needle) || s.cwd.toLowerCase().includes(needle))
+    return (found()?.sessions ?? []).filter(
+      (s) => !needle || s.title.toLowerCase().includes(needle) || s.cwd.toLowerCase().includes(needle),
+    )
   })
-  const bring = async (s: SessionFile) => {
+  const bring = async (s: FoundSession) => {
     setError('')
     setBusy(s.id)
     try {
-      const r = await importSession(machine()!, s.id, into() ?? undefined)
+      const r = await importSession(machine()!, s.agent, s.id, into() ?? undefined)
       go({ kind: 'thread', id: r.thread })
     } catch (e) {
       setError(errorText(e))
@@ -60,24 +68,41 @@ export function ImportSession(props: { machine?: string }) {
           >
             <ArrowLeft size={18} />
           </a>
-          <h1 class="text-[20px] font-semibold tracking-tight">Bring in a Claude Code session</h1>
+          <h1 class="text-[20px] font-semibold tracking-tight">Bring in a session</h1>
         </div>
         <p class="mb-6 text-[13.5px] text-mute">
-          Sessions Claude Code has on {where()}. The thread keeps its history and carries on the same conversation.
+          Sessions the agents on {where()} have. The thread keeps the whole history and carries on the same session.
         </p>
 
         <div class="mb-3 flex flex-wrap items-center gap-2 text-[13px]">
-          <span class="text-mute">Into</span>
+          <span class="text-mute">From</span>
+          <Menu
+            label="From which machine"
+            class={pill}
+            items={connected().map((m) => ({
+              label: m.name,
+              icon: <ProviderIcon provider={m.provider} mono size={14} />,
+              checked: machine() === m.id,
+              onSelect: () => {
+                setInto(null)
+                go({ kind: 'import', machine: m.id })
+              },
+            }))}
+          >
+            <span>{where()}</span>
+            <ChevronDown size={13} class="text-faint" />
+          </Menu>
+          <span class="ml-2 text-mute">Into</span>
           <Menu
             label="Into which project"
             class={pill}
             items={[
-              { label: 'Its own folder', checked: into() === null, onSelect: () => setInto(null) },
+              { label: 'Where it was', checked: into() === null, onSelect: () => setInto(null) },
               ...(projects().length ? (['sep'] as const) : []),
               ...projects().map((p) => ({ label: p.name, checked: into() === p.id, onSelect: () => setInto(p.id) })),
             ]}
           >
-            <span>{projects().find((p) => p.id === into())?.name ?? 'Its own folder'}</span>
+            <span>{projects().find((p) => p.id === into())?.name ?? 'Where it was'}</span>
             <ChevronDown size={13} class="text-faint" />
           </Menu>
         </div>
@@ -94,30 +119,41 @@ export function ImportSession(props: { machine?: string }) {
             />
           </label>
           <div class="max-h-[60vh] overflow-y-auto">
-            <Show when={!sessions.loading} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
-              <Show when={!sessions.error} fallback={<p class="px-3 py-3 text-[13px] text-bad">{errorText(sessions.error)}</p>}>
-                <For each={filtered()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No sessions to bring in.</p>}>
-                  {(s) => (
-                    <button
-                      type="button"
-                      class="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-ink/[0.03] disabled:opacity-60"
-                      disabled={!!busy()}
-                      onClick={() => void bring(s)}
-                    >
-                      <span class="min-w-0 flex-1">
-                        <span class="block truncate text-[13.5px]">{s.title}</span>
-                        <span class="block truncate font-mono text-[11.5px] text-mute">{folder(s.cwd, home() ?? '')}</span>
-                      </span>
-                      <span class="num shrink-0 text-right text-[11.5px] text-faint">
-                        {busy() === s.id ? 'Bringing in…' : `${ago(s.updated_at)} · ${bytes(s.size)}`}
-                      </span>
-                    </button>
-                  )}
-                </For>
+            <Show when={machine()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No machine is awake to look on.</p>}>
+              <Show when={!found.loading} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
+                <Show when={!found.error} fallback={<p class="px-3 py-3 text-[13px] text-bad">{errorText(found.error)}</p>}>
+                  <For each={filtered()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No sessions to bring in.</p>}>
+                    {(s) => (
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-ink/[0.03] disabled:opacity-60"
+                        disabled={!!busy()}
+                        onClick={() => void bring(s)}
+                      >
+                        <AgentIcon agent={s.agent} size={15} title={harnessOf(s.agent).name} />
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate text-[13.5px]">{s.title || 'Untitled session'}</span>
+                          <span class="block truncate font-mono text-[11.5px] text-mute">{folder(s.cwd, home())}</span>
+                        </span>
+                        <span class="num shrink-0 text-right text-[11.5px] text-faint">
+                          {busy() === s.id ? 'Bringing in…' : ago(s.updated_at)}
+                        </span>
+                      </button>
+                    )}
+                  </For>
+                </Show>
               </Show>
             </Show>
           </div>
         </div>
+        <For each={found()?.missed ?? []}>
+          {(m) => (
+            <p class="mt-2 flex items-start gap-2 text-[12.5px] text-mute">
+              <AgentIcon agent={m.agent} size={13} class="mt-[2px]" />
+              <span>{m.error}</span>
+            </p>
+          )}
+        </For>
         <p class="mt-3 text-[12.5px] text-bad">{error()}</p>
       </div>
     </div>

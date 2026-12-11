@@ -100,6 +100,10 @@ pub trait AcpAgent: Harness {
     fn asks_question(&self, _tool_call: &str) -> bool {
         false
     }
+
+    fn untitled(&self, title: &str) -> bool {
+        title.trim().is_empty()
+    }
 }
 
 #[derive(Debug, PartialEq)]

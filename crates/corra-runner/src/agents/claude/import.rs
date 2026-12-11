@@ -2,15 +2,17 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
+use corra_proto::reply::FoundSession;
 use corra_proto::*;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::claude::{config_dir, session_base};
+use super::files::{config_dir, session_base};
+use crate::agents::{Brought, Wanted};
 
 #[derive(Debug, Clone, Serialize)]
-pub struct FoundSession {
+pub struct ClaudeSession {
     pub id: String,
     pub cwd: String,
     pub title: String,
@@ -74,7 +76,7 @@ fn short(s: &str) -> String {
     }
 }
 
-fn describe(path: &Path) -> Option<FoundSession> {
+fn describe(path: &Path) -> Option<ClaudeSession> {
     let id = path.file_stem()?.to_string_lossy().to_string();
     uuid::Uuid::parse_str(&id).ok()?;
     let meta = std::fs::metadata(path).ok()?;
@@ -113,7 +115,7 @@ fn describe(path: &Path) -> Option<FoundSession> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    Some(FoundSession {
+    Some(ClaudeSession {
         id,
         cwd,
         title,
@@ -123,7 +125,7 @@ fn describe(path: &Path) -> Option<FoundSession> {
     })
 }
 
-pub fn list_sessions() -> Vec<FoundSession> {
+pub fn list_sessions() -> Vec<ClaudeSession> {
     let mut out = vec![];
     let Ok(dirs) = std::fs::read_dir(config_dir().join("projects")) else {
         return out;
@@ -145,11 +147,49 @@ pub fn list_sessions() -> Vec<FoundSession> {
     out
 }
 
-pub fn find_session(id: &str) -> Option<FoundSession> {
+pub fn find_session(id: &str) -> Option<ClaudeSession> {
     list_sessions().into_iter().find(|s| s.id == id)
 }
 
-pub fn copy_into(s: &FoundSession, cwd: &Path) -> Result<()> {
+pub fn found() -> Vec<FoundSession> {
+    list_sessions()
+        .into_iter()
+        .map(|s| FoundSession {
+            agent: AgentKind::Claude,
+            id: s.id,
+            cwd: s.cwd,
+            title: s.title,
+            updated_at: s.updated_at,
+            project: None,
+        })
+        .collect()
+}
+
+pub fn bring_in(wanted: Wanted) -> Result<Brought> {
+    let found = find_session(&wanted.session).ok_or_else(|| {
+        anyhow!(
+            "there's no Claude Code session {} on this machine",
+            wanted.session
+        )
+    })?;
+    let cwd = match wanted.cwd {
+        Some(c) => c,
+        None if !found.cwd.is_empty() && Path::new(&found.cwd).is_dir() => found.cwd.clone(),
+        None => bail!(
+            "the session's folder {} isn't on this machine; pick a project",
+            found.cwd
+        ),
+    };
+    copy_into(&found, &crate::files::expand(&cwd))?;
+    Ok(Brought {
+        history: history(&found)?,
+        cwd,
+        title: found.title,
+        updated_at: found.updated_at,
+    })
+}
+
+pub fn copy_into(s: &ClaudeSession, cwd: &Path) -> Result<()> {
     let from = s.path.parent().context("no session folder")?;
     let to = session_base(cwd);
     if from == to {
@@ -197,7 +237,7 @@ fn utc_ms(t: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
-pub fn history(s: &FoundSession) -> Result<Vec<(i64, Event)>> {
+pub fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
     let text = std::fs::read_to_string(&s.path)?;
     let lines: Vec<Value> = text
         .lines()

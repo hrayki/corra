@@ -12,6 +12,8 @@ use super::updates::{
     Found, NPM_WAIT, PART, Places, RUN_WAIT, Release, discard, expose, installed_version,
     npm_latest, parse_version, point, prune_dirs,
 };
+use super::{Brought, Env, Wanted};
+use corra_proto::reply::FoundSession;
 
 pub struct Codex;
 
@@ -38,6 +40,14 @@ impl Harness for Codex {
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
         Box::pin(super::acp::run(ctx, self))
+    }
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(super::acp::found::list(self, env))
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(super::acp::found::load(self, wanted))
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {
