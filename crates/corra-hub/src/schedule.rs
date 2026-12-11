@@ -550,10 +550,6 @@ mod tests {
             .await
             .unwrap();
         hub.secrets().set("gemini.api_key", "gem").await.unwrap();
-        hub.secrets()
-            .set("openrouter.api_key", "sk-or")
-            .await
-            .unwrap();
         hub.secrets().set("opencode.api_key", "").await.unwrap();
         assert_eq!(
             env(AgentKind::Codex).await,
@@ -565,7 +561,6 @@ mod tests {
                 pair("ANTHROPIC_API_KEY", "sk-ant"),
                 pair("GEMINI_API_KEY", "gem"),
                 pair("OPENAI_API_KEY", "sk-openai"),
-                pair("OPENROUTER_API_KEY", "sk-or"),
             ]
         );
         assert_eq!(
@@ -573,15 +568,7 @@ mod tests {
             [pair("ANTHROPIC_API_KEY", "sk-ant")]
         );
 
-        hub.secrets()
-            .set("codex.access_token", "cat")
-            .await
-            .unwrap();
         hub.secrets().set("opencode.api_key", "zen").await.unwrap();
-        assert_eq!(
-            env(AgentKind::Codex).await,
-            [pair("CODEX_ACCESS_TOKEN", "cat")]
-        );
         assert!(
             env(AgentKind::Opencode)
                 .await

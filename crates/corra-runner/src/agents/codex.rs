@@ -120,9 +120,6 @@ impl AcpAgent for Codex {
     }
 
     fn auth_method(&self, ctx: &SessionCtx) -> Option<&'static str> {
-        if given(ctx, &[TOKEN]) {
-            return None;
-        }
         given(ctx, &KEYS).then_some("api-key")
     }
 
@@ -212,13 +209,12 @@ fn without_telemetry(
 
 pub const NO_NPM: &str = "Codex installs with npm, and npm isn't on this machine. Install Node.js there, or install Codex's ACP server yourself with `npm install -g @agentclientprotocol/codex-acp`.";
 
-const SIGN_IN: &str = "Codex needs a sign-in on this machine: add an OpenAI API key or a Codex access token in Settings › Keys, or run `codex login --device-auth` there.";
+const SIGN_IN: &str = "Codex needs a sign-in: add an OpenAI API key in Settings → Agents.";
 
-const REFUSED: &str = "Codex couldn't sign in to OpenAI: check the OpenAI API key or Codex access token in Settings › Keys, or run `codex login --device-auth` on this machine.";
+const REFUSED: &str =
+    "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings → Agents.";
 
 const KEYS: [&str; 2] = ["CODEX_API_KEY", "OPENAI_API_KEY"];
-
-const TOKEN: &str = "CODEX_ACCESS_TOKEN";
 
 pub fn installed() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORRA_CODEX_ACP_BIN") {

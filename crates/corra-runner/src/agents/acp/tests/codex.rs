@@ -177,8 +177,8 @@ async fn codex_without_a_key_skips_authenticate_and_explains_a_missing_sign_in()
     let Some(AgentOut::Exited { error: Some(e) }) = out.last() else {
         panic!("the session should end with an error")
     };
-    assert!(e.contains("codex login"), "{e}");
-    assert!(e.contains("Settings › Keys"), "{e}");
+    assert!(e.contains("Settings → Agents"), "{e}");
+    assert!(!e.contains("login"), "{e}");
     assert!(events(&out).iter().any(|ev| matches!(ev,
         Event::TurnCompleted { outcome: TurnOutcome::Failed, error: Some(t), .. } if t == e)));
     assert!(
@@ -190,7 +190,6 @@ async fn codex_without_a_key_skips_authenticate_and_explains_a_missing_sign_in()
 #[tokio::test]
 async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() {
     let (mut cx, mut rx, cmd) = launch(&Codex, vec![], |spec| {
-        spec.agent_env = vec![("CODEX_ACCESS_TOKEN".into(), "token".into())];
         spec.settings.permission_mode = Some("plan".into());
     });
     let init = cx.expect("initialize").await;
@@ -221,7 +220,7 @@ async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() 
             .any(|e| matches!(e, Event::Session { permission_mode: Some(m), .. } if m == "plan"))
     );
     assert!(evs.iter().any(|e| matches!(e, Event::TurnCompleted { error: Some(t), .. }
-        if t.starts_with("Codex couldn't sign in to OpenAI") && t.contains("Settings › Keys") && t.contains("Authentication required"))));
+        if t.starts_with("Codex couldn't sign in to OpenAI") && t.contains("Settings → Agents") && t.contains("Authentication required"))));
 
     cmd.send(SessionCmd::Settings(AgentSettings {
         permission_mode: Some(BYPASS.into()),

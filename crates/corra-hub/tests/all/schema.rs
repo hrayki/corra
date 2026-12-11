@@ -1746,9 +1746,7 @@ async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
         "anthropic.api_key",
         "gemini.api_key",
         "openai.api_key",
-        "codex.access_token",
         "opencode.api_key",
-        "openrouter.api_key",
         "exa.api_key",
         "modal.token_id",
         "modal.token_secret",
@@ -1768,6 +1766,8 @@ async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
         "push.other",
         "envy",
         "railway.token",
+        "codex.access_token",
+        "openrouter.api_key",
     ];
     let c = rusqlite::Connection::open(&path).unwrap();
     for n in kept.iter().chain(&unread) {

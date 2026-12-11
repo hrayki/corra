@@ -149,6 +149,7 @@ const MIGRATIONS: &[Migration] = &[
     threads_under_threads,
     no_moves,
     tool_approvals,
+    one_codex_and_opencode_key,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1155,6 +1156,14 @@ ALTER TABLE deliveries ADD COLUMN approved TEXT;
 
 fn tool_approvals(tx: &Transaction) -> Result<()> {
     tx.execute_batch(TOOL_APPROVALS)?;
+    Ok(())
+}
+
+fn one_codex_and_opencode_key(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "DELETE FROM secrets WHERE name IN ('codex.access_token', 'openrouter.api_key')",
+        [],
+    )?;
     Ok(())
 }
 

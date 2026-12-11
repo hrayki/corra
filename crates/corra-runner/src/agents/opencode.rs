@@ -138,9 +138,9 @@ impl AcpAgent for Opencode {
     }
 }
 
-const SIGN_IN: &str = "OpenCode needs a provider sign-in on this machine: add a provider's API key in Settings › Keys, or run `opencode auth login` there.";
+const SIGN_IN: &str = "OpenCode has no key for this model's provider: add an OpenCode, Anthropic, OpenAI or Gemini API key in Settings → Agents, or pick a free model.";
 
-const REFUSED: &str = "OpenCode couldn't sign in to this model's provider: add or check its key in Settings › Keys, run `opencode auth login` on this machine, or pick a free model.";
+const REFUSED: &str = "OpenCode couldn't sign in to this model's provider: check its key in Settings → Agents, or pick a free model.";
 
 const CHILD: &str = "opencode/child-session";
 

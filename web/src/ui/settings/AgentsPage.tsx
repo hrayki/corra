@@ -330,8 +330,7 @@ function Switches() {
 }
 
 const OPENCODE_KEYS: [string, string][] = [
-  ['opencode.api_key', 'Zen'],
-  ['openrouter.api_key', 'OpenRouter'],
+  ['opencode.api_key', 'OpenCode'],
   ['anthropic.api_key', 'Anthropic'],
   ['openai.api_key', 'OpenAI'],
   ['gemini.api_key', 'Gemini'],
@@ -420,23 +419,9 @@ function ClaudeAgent() {
 
 function CodexAgent() {
   const status = (): { tone: Tone; text: string } =>
-    hasSecret('codex.access_token')
-      ? { tone: 'ok', text: 'Access token' }
-      : hasSecret('openai.api_key')
-        ? { tone: 'ok', text: 'API key' }
-        : { tone: 'off', text: 'Machine sign-in' }
+    hasSecret('openai.api_key') ? { tone: 'ok', text: 'API key' } : { tone: 'off', text: 'Not set' }
   return (
-    <AgentKeys
-      agent="codex"
-      title="Codex"
-      status={status()}
-      detail={
-        <>
-          Uses an OpenAI API key or a Codex access token. Without either, each machine signs in with{' '}
-          <code class={code}>codex login --device-auth</code>.
-        </>
-      }
-    >
+    <AgentKeys agent="codex" title="Codex" status={status()} detail="Runs Codex threads with an OpenAI API key.">
       <KeyRow
         inset
         indent
@@ -445,18 +430,6 @@ function CodexAgent() {
         hint={
           <>
             From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. OpenCode uses it too.
-          </>
-        }
-      />
-      <KeyRow
-        inset
-        indent
-        name="codex.access_token"
-        label="Codex access token"
-        hint={
-          <>
-            For ChatGPT Business and Enterprise plans, from{' '}
-            <ExtLink href="https://learn.chatgpt.com/docs/enterprise/access-tokens" label="Access tokens" />. Used before an API key.
           </>
         }
       />
@@ -474,32 +447,16 @@ function OpencodeAgent() {
       agent="opencode"
       title="OpenCode"
       status={status()}
-      detail={
-        <>
-          Uses the Anthropic, OpenAI and Gemini keys here, and its own. With none, it runs free models, or each machine signs in with{' '}
-          <code class={code}>opencode auth login</code>.
-        </>
-      }
+      detail="Uses its own key, and the Anthropic, OpenAI and Gemini keys here. With none, it runs OpenCode's free models."
     >
       <KeyRow
         inset
         indent
         name="opencode.api_key"
-        label="OpenCode Zen API key"
+        label="OpenCode API key"
         hint={
           <>
-            From <ExtLink href="https://opencode.ai/auth" label="OpenCode Zen" />, for its paid models.
-          </>
-        }
-      />
-      <KeyRow
-        inset
-        indent
-        name="openrouter.api_key"
-        label="OpenRouter API key"
-        hint={
-          <>
-            From <ExtLink href="https://openrouter.ai/settings/keys" label="OpenRouter" />.
+            For OpenCode Go and Zen, from <ExtLink href="https://opencode.ai/auth" label="OpenCode" />.
           </>
         }
       />

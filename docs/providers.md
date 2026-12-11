@@ -13,17 +13,16 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 
 - **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
   with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It signs in with
-  `codex.access_token` (a ChatGPT Business or Enterprise access token) or `openai.api_key`, or with a login saved by
-  `codex login --device-auth` on the machine.
+  `openai.api_key`, or on a paired computer that keeps its own logins, with the login Codex saved there.
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
-  Zen), `openrouter.api_key`, `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and any provider
-  `opencode auth login` set up on the machine. With none of these it runs OpenCode's free models.
+  Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
+  logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models.
 
 The runner keeps Antigravity, Codex and OpenCode up to date when it installed them itself, under `~/.corra/`, and Claude
 Code on machines the hub made. One you installed yourself is used instead and left alone; the project page says when
-it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so their
-login commands work in the machine's terminal.
+it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so they
+work in the machine's terminal.
 
 Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each
 one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.

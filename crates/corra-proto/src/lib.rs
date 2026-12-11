@@ -95,21 +95,13 @@ impl AgentKind {
         const CLAUDE_TOKEN: LoginKey = LoginKey::new("claude.token", "CLAUDE_CODE_OAUTH_TOKEN");
         const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");
         const GEMINI: LoginKey = LoginKey::new("gemini.api_key", "GEMINI_API_KEY");
-        const CODEX_TOKEN: LoginKey = LoginKey::new("codex.access_token", "CODEX_ACCESS_TOKEN");
         const OPENAI: LoginKey = LoginKey::new("openai.api_key", "OPENAI_API_KEY");
         const OPENCODE: LoginKey = LoginKey::new("opencode.api_key", "OPENCODE_API_KEY");
-        const OPENROUTER: LoginKey = LoginKey::new("openrouter.api_key", "OPENROUTER_API_KEY");
         match self {
             AgentKind::Claude => &[&[CLAUDE_TOKEN, ANTHROPIC]],
             AgentKind::Antigravity => &[&[GEMINI]],
-            AgentKind::Codex => &[&[CODEX_TOKEN, OPENAI]],
-            AgentKind::Opencode => &[
-                &[OPENCODE],
-                &[OPENROUTER],
-                &[ANTHROPIC],
-                &[OPENAI],
-                &[GEMINI],
-            ],
+            AgentKind::Codex => &[&[OPENAI]],
+            AgentKind::Opencode => &[&[OPENCODE], &[ANTHROPIC], &[OPENAI], &[GEMINI]],
         }
     }
 }
