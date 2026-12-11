@@ -618,6 +618,8 @@ pub struct AgentUsage {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
     pub refreshable: bool,
+    #[serde(default)]
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

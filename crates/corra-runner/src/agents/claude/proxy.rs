@@ -120,6 +120,7 @@ async fn forward(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
             windows,
             error: None,
             refreshable: false,
+            complete: false,
         });
     }
     let status =

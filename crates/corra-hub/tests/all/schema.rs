@@ -550,6 +550,7 @@ async fn fixture_hub_records(hub: &HubRef) {
             windows: vec![],
             error: None,
             refreshable: false,
+            complete: false,
         },
     )
     .await;

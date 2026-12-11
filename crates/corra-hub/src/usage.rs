@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use corra_proto::app::HubToApp;
-use corra_proto::runner::RunnerRequest;
-use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, UsageWindow, now_ms};
+use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
@@ -11,8 +10,23 @@ use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
 
 const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
-const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
-const ON_OPEN_MS: i64 = 60 * 1000;
+pub(crate) const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
+pub(crate) const ON_OPEN_MS: i64 = 60 * 1000;
+
+type Poll = fn(&HubRef, bool) -> futures_util::future::BoxFuture<'_, ()>;
+
+const POLLS: [(AgentKind, Poll); 2] = [
+    (AgentKind::Antigravity, crate::antigravity_usage::check),
+    (AgentKind::Opencode, crate::opencode_usage::check),
+];
+
+pub async fn poll(hub: &HubRef, agent: Option<AgentKind>, during_turns: bool) {
+    for (polled, check) in POLLS {
+        if agent.is_none_or(|a| a == polled) {
+            check(hub, during_turns).await;
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct UsageTracker {
@@ -32,67 +46,6 @@ impl UsageTracker {
         checked.insert(agent, now);
         true
     }
-}
-
-async fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
-    let mut threads: Vec<_> = hub
-        .db()
-        .threads()
-        .await
-        .ok()?
-        .into_iter()
-        .filter(|t| {
-            t.agent == AgentKind::Antigravity
-                && t.hidden_at.is_none()
-                && t.machine.is_some_and(|m| hub.runner_connected(m))
-        })
-        .collect();
-    let working = |s: ThreadStatus| matches!(s, ThreadStatus::Running | ThreadStatus::Waiting);
-    if working_only {
-        threads.retain(|t| working(t.status));
-    }
-    threads.sort_by_key(|t| (!working(t.status), -t.updated_at));
-    threads.first().and_then(|t| t.machine)
-}
-
-pub async fn check_antigravity(hub: &HubRef, during_turns: bool) {
-    let api_key = hub
-        .secrets()
-        .get("gemini.api_key")
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|k| !k.trim().is_empty());
-    if api_key {
-        return;
-    }
-    let Some(machine) = antigravity_machine(hub, during_turns).await else {
-        return;
-    };
-    let gap = if during_turns {
-        DURING_TURNS_MS
-    } else {
-        ON_OPEN_MS
-    };
-    if !hub.claim_usage_check(AgentKind::Antigravity, now_ms(), gap) {
-        return;
-    }
-    let hub = hub.clone();
-    tokio::spawn(async move {
-        let asked = RunnerRequest::AgentUsage {
-            agent: AgentKind::Antigravity,
-        };
-        match hub
-            .runner_request(machine, asked)
-            .await
-            .and_then(|v| serde_json::from_value::<AgentUsage>(v).map_err(anyhow::Error::from))
-        {
-            Ok(u) => {
-                ingest_usage(&hub, u).await;
-            }
-            Err(e) => tracing::debug!("checking Antigravity's usage failed: {e:#}"),
-        }
-    });
 }
 
 async fn load_stored(hub: &Hub, agent: AgentKind) -> Option<AgentUsage> {
@@ -137,6 +90,7 @@ async fn change_stored(
                     windows: vec![],
                     error: None,
                     refreshable: false,
+                    complete: false,
                 });
             u.error = None;
             u.refreshable = false;
@@ -194,6 +148,7 @@ pub async fn publish_current(hub: &Hub, agent: AgentKind) {
         windows: vec![],
         error: None,
         refreshable: false,
+        complete: false,
     });
     hub.publish(Outbound::All(HubToApp::Usage { usage }));
 }
@@ -203,8 +158,12 @@ pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let fallback = incoming.clone();
     let changed = change_stored(hub.db(), agent, move |current| {
         let now = now_ms();
-        let full_list = agent == AgentKind::Antigravity;
-        merge_windows(&mut current.windows, incoming.windows, full_list, now);
+        merge_windows(
+            &mut current.windows,
+            incoming.windows,
+            incoming.complete,
+            now,
+        );
         current.updated_at = if incoming.updated_at > 0 {
             incoming.updated_at
         } else {
@@ -222,11 +181,20 @@ pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
 }
 
 pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Option<AgentUsage> {
-    let incoming = match agent {
-        AgentKind::Claude => parse_claude_rate_limit_event(raw),
-        AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => {
-            parse_generic_rate_limit(raw)
-        }
+    let claude_shaped = [
+        "rate_limit_info",
+        "unifiedWindows",
+        "rateLimitType",
+        "utilization",
+        "resetsAt",
+        "status",
+    ]
+    .iter()
+    .any(|k| raw.get(k).is_some());
+    let incoming = if claude_shaped {
+        parse_claude_rate_limit_event(raw)
+    } else {
+        parse_generic_rate_limit(raw)
     };
     if incoming.is_empty() {
         return None;
@@ -260,22 +228,16 @@ pub async fn record_limit_hit(
         let now = now_ms();
         let resets_at = resets_at.map(normalize_epoch_ms).filter(|r| *r > now);
         prune_expired(&mut current.windows, now);
-        let key = match agent {
-            AgentKind::Claude => {
-                if let Some(r) = resets_at
-                    && let Some(matched) = current.windows.iter().find(|w| {
-                        w.resets_at
-                            .is_some_and(|wr| (wr - r).abs() <= SAME_WINDOW_TOLERANCE_MS)
-                    })
-                {
-                    matched.key.clone()
-                } else if current.windows.iter().any(|w| w.key == "five_hour") {
-                    "five_hour".to_string()
-                } else {
-                    "limit".to_string()
-                }
-            }
-            AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => "quota".to_string(),
+        let key = if let Some(r) = resets_at
+            && let Some(matched) = current.windows.iter().find(|w| {
+                w.resets_at
+                    .is_some_and(|wr| (wr - r).abs() <= SAME_WINDOW_TOLERANCE_MS)
+            }) {
+            matched.key.clone()
+        } else if current.windows.iter().any(|w| w.key == "five_hour") {
+            "five_hour".to_string()
+        } else {
+            "limit".to_string()
         };
         let incoming = vec![UsageWindow {
             label: window_label(&key),
@@ -329,6 +291,7 @@ pub fn is_quota_error(error: Option<&str>) -> bool {
         "resource_exhausted",
         "too many requests",
         "usage limit",
+        "usage_limit",
         "hit your limit",
         "429",
     ]
@@ -340,9 +303,7 @@ pub async fn refresh_for(
     hub: &HubRef,
     agent: Option<AgentKind>,
 ) -> anyhow::Result<Vec<AgentUsage>> {
-    if agent.is_none_or(|a| a == AgentKind::Antigravity) {
-        check_antigravity(hub, false).await;
-    }
+    poll(hub, agent, false).await;
     let now = now_ms();
     match agent {
         Some(a) => Ok(vec![refresh(hub, a, true).await?]),
@@ -366,6 +327,7 @@ pub async fn refresh(hub: &HubRef, agent: AgentKind, _manual: bool) -> anyhow::R
         windows: vec![],
         error: None,
         refreshable: false,
+        complete: false,
     }))
 }
 

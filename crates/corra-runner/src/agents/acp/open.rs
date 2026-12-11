@@ -34,6 +34,7 @@ pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> 
     );
     st.harness = HarnessInfo::of(st.agent.kind()).with_acp_capabilities(&init);
     st.inject = inject_of(&init);
+    st.quota = super::quota::offered(&init);
     Ok(())
 }
 

@@ -63,7 +63,7 @@ pub async fn spawn(hub: Arc<Hub>) {
         }
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
-        crate::usage::check_antigravity(&hub, true).await;
+        crate::usage::poll(&hub, None, true).await;
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
         crate::github_auth::keep_fresh(&hub).await;

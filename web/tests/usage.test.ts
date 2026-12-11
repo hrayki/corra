@@ -13,6 +13,7 @@ const sample = (overrides: Partial<AgentUsage> = {}): AgentUsage => ({
     { key: 'seven_day', label: 'Weekly', used_pct: 18, resets_at: now + 3 * 86_400_000, blocked: false },
   ],
   refreshable: true,
+  complete: false,
   ...overrides,
 })
 

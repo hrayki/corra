@@ -336,6 +336,7 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
         windows,
         error: None,
         refreshable: false,
+        complete: true,
     })
 }
 

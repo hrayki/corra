@@ -333,3 +333,54 @@ async fn each_turn_costs_what_opencode_says_the_session_spent_since_the_last() {
     let known = spend(&mut oc, &mut rx, 3.5).await;
     assert_eq!(turn_cost(&known).0, Some(0.5));
 }
+
+#[tokio::test]
+async fn an_agent_offering_quota_reports_its_limits_and_a_quota_error_names_the_reset() {
+    let (mut oc, mut rx, _cmd) = launch(&Opencode, corra_server(), |_| {});
+    let init = oc.expect("initialize").await;
+    let mut offered: Value = serde_json::from_str(OPENCODE_INIT).unwrap();
+    offered["agentCapabilities"]["quota"] = json!({});
+    oc.answer(&init, offered).await;
+    let new = oc.next().await;
+    oc.answer(&new, opencode_session()).await;
+    let asked = oc.expect("quota/status").await;
+    oc.answer(&asked, json!({ "pools": [{ "poolId": "go", "label": "Go", "meters": [
+        { "meterId": "rolling", "label": "5-hour", "usedPercent": 30, "resetsAt": "2026-12-11T18:00:00Z" } ] }] }))
+        .await;
+    let p = oc.expect("session/prompt").await;
+    oc.send(json!({ "jsonrpc": "2.0", "method": "quota/status_update", "params": { "pools": [{ "poolId": "go", "label": "Go", "state": "exhausted", "meters": [
+        { "meterId": "rolling", "label": "5-hour", "usedPercent": 100, "resetsAt": "2026-12-11T18:00:00Z", "status": "exceeded" } ] }] } }))
+        .await;
+    oc.send(json!({ "jsonrpc": "2.0", "id": p["id"], "error": { "code": -32003, "message": "Quota exceeded", "data": { "poolId": "go", "meterId": "rolling", "resetsAt": "2026-12-11T18:00:00Z" } } }))
+        .await;
+    let out = drain(&mut rx, ended).await;
+    let readings: Vec<(String, Option<f64>, bool, bool)> = out
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Usage(u) = o {
+                let w = &u.windows[0];
+                Some((w.key.clone(), w.used_pct, w.blocked, u.complete))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            ("go.rolling".into(), Some(30.0), false, true),
+            ("go.rolling".into(), Some(100.0), true, true)
+        ]
+    );
+    let failed = events(&out).into_iter().find_map(|e| {
+        if let Event::TurnCompleted {
+            outcome, resets_at, ..
+        } = e
+        {
+            Some((*outcome, *resets_at))
+        } else {
+            None
+        }
+    });
+    assert_eq!(failed, Some((TurnOutcome::Failed, Some(1_797_012_000_000))));
+}

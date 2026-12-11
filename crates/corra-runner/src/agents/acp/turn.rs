@@ -124,7 +124,14 @@ pub(super) fn finish_turn(
         .filter(|_| outcome == TurnOutcome::Completed);
     let (outcome, error, resets_at) = match limit {
         Some((text, resets_at)) => (TurnOutcome::Failed, Some(text), resets_at),
-        None => (outcome, error, None),
+        None => {
+            let resets = st.limit_resets.take();
+            (
+                outcome,
+                error,
+                resets.filter(|_| outcome == TurnOutcome::Failed),
+            )
+        }
     };
     let usage = turn_usage(st);
     st.reply_open = false;

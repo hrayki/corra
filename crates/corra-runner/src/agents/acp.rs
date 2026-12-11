@@ -16,6 +16,7 @@ mod asks;
 mod children;
 pub mod found;
 mod open;
+mod quota;
 mod settings;
 mod stream;
 pub mod titled;
@@ -514,6 +515,8 @@ struct State {
     reply_open: bool,
     turn_usage: Option<Usage>,
     session_cost: Option<f64>,
+    quota: bool,
+    limit_resets: Option<i64>,
     agent: &'static dyn AcpAgent,
     harness: HarnessInfo,
     inject: Inject,
@@ -559,6 +562,8 @@ impl State {
             reply_open: false,
             turn_usage: None,
             session_cost: None,
+            quota: false,
+            limit_resets: None,
             agent,
             harness: HarnessInfo::of(agent.kind()),
             inject: Inject::None,
@@ -671,6 +676,7 @@ async fn talk(
     connect(ctx, acp, bin, &servers, &mut st).await?;
     st.watch = agent.watch(&st.session);
     apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await?;
+    quota::ask(ctx, acp, &st).await;
     announce(ctx, &st);
     while let Some(msg) = acp.early.pop_front() {
         on_message(ctx, acp, bin, &servers, &mut st, msg).await?;
@@ -900,6 +906,7 @@ async fn on_message(
     let method = msg["method"].as_str().map(String::from);
     match (method.as_deref(), msg.get("id").filter(|v| !v.is_null())) {
         (Some("session/update"), _) => on_session_update(ctx, st, &msg["params"]),
+        (Some("quota/status_update"), None) if st.quota => quota::show(ctx, st, &msg["params"]),
         (Some("session/request_permission"), Some(id)) => {
             on_permission(ctx, acp, st, id.clone(), &msg["params"]).await?;
         }
@@ -990,6 +997,7 @@ async fn on_prompt_reply(
 }
 
 fn prompt_failed(ctx: &SessionCtx, st: &mut State, e: &Value, steer: Option<String>) {
+    st.limit_resets = quota::resets_at(e).or(st.limit_resets);
     let text = e["message"]
         .as_str()
         .unwrap_or("the prompt failed")

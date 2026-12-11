@@ -42,6 +42,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
             windows: vec![],
             error: Some("Claude token wasn't accepted by the usage endpoint".into()),
             refreshable: true,
+            complete: false,
         },
     );
     assert!(usage::load(&hub, AgentKind::Claude, now).await.is_none());
@@ -72,6 +73,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
             ],
             error: None,
             refreshable: false,
+            complete: false,
         },
     )
     .await;
@@ -106,6 +108,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
             }],
             error: Some("machine did not answer in time".into()),
             refreshable: true,
+            complete: false,
         },
     );
     let agy_loaded = usage::load(&hub, AgentKind::Antigravity, now)
@@ -247,6 +250,7 @@ fn reading(windows: Vec<UsageWindow>) -> AgentUsage {
         windows,
         error: None,
         refreshable: false,
+        complete: false,
     }
 }
 
@@ -369,7 +373,7 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
     );
     assert_eq!(of(AgentKind::Claude, "seven_day"), [(Some(50.0), false)]);
     assert_eq!(
-        of(AgentKind::Codex, "quota"),
+        of(AgentKind::Codex, "limit"),
         [(Some(100.0), true), (None, false)]
     );
     let one_thread = hub
@@ -409,4 +413,66 @@ async fn prices_listed_on_models_dev_price_turns_that_report_no_cost() {
     let neon = prices.of("gemini-4-neon-high").unwrap();
     assert_eq!(neon.cost(1_000_000, 0, 0, 1_000_000), 6.0);
     assert_eq!(prices.of("opencode/big-pickle").unwrap().output, 0.0);
+}
+
+#[tokio::test]
+async fn opencode_go_usage_is_read_with_the_key_and_replaces_the_last_reading() {
+    let app = axum::Router::new().route(
+        "/usage",
+        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer go-key") => (
+                    axum::http::StatusCode::OK,
+                    r#"{"usage":{"rolling":{"status":"ok","percent":12,"resetsAt":"2099-01-01T00:00:00Z"},"weekly":{"status":"ok","percent":40,"resetsAt":"2099-01-05T00:00:00Z"}}}"#,
+                ),
+                Some("Bearer zen-only") => (
+                    axum::http::StatusCode::FORBIDDEN,
+                    r#"{"type":"error","error":{"type":"EntitlementError","message":"No subscription"}}"#,
+                ),
+                _ => (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    r#"{"type":"error","error":{"type":"AuthError","message":"Unauthorized"}}"#,
+                ),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/usage", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (_dir, hub) = test_hub().await;
+    let fetch = |key: &'static str| corra_hub::opencode_usage::fetch(hub.http(), &url, key);
+    assert_eq!(fetch("zen-only").await.unwrap(), None);
+    let refused = fetch("wrong").await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("Unauthorized"),
+        "{refused:#}"
+    );
+    let windows = fetch("go-key").await.unwrap().unwrap();
+
+    let mut old = reading(vec![window(
+        "monthly",
+        "Go · Monthly",
+        90.0,
+        now_ms() + 86_400_000,
+    )]);
+    old.agent = AgentKind::Opencode;
+    usage::ingest_usage(&hub, old).await;
+    let mut now = reading(windows);
+    now.agent = AgentKind::Opencode;
+    now.complete = true;
+    usage::ingest_usage(&hub, now).await;
+    let shown: Vec<(String, Option<f64>)> = usage::load(&hub, AgentKind::Opencode, now_ms())
+        .await
+        .unwrap()
+        .windows
+        .into_iter()
+        .map(|w| (w.key, w.used_pct))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("five_hour".into(), Some(12.0)),
+            ("seven_day".into(), Some(40.0))
+        ]
+    );
 }

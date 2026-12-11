@@ -354,8 +354,13 @@ as stopped.
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row. With Auto-resume after usage limit off in Settings, the hub plans no continues and
 drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a
-local proxy in the runner, Antigravity's `agy /usage` every five minutes while a thread works. A Claude response names
-only the windows its request touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
+local proxy in the runner, Antigravity's `agy /usage` and OpenCode Go's `https://opencode.ai/zen/go/v1/usage` (with the
+OpenCode key) every five minutes while a thread of theirs works and when the Usage page opens, and the ACP quota
+extension from any agent that offers it: the runner asks `quota/status` when a session opens, shows each
+`quota/status_update`, and takes the reset time from a `-32003` error. Codex on a ChatGPT plan has no usage it can read:
+OpenAI's `subscription_sharing_usage_limit_exceeded` marks a limit with no reset time, which the next finished turn
+clears. A reading that lists every window replaces the last one; a Claude response names only the windows its request
+touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
 fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a window is kept in
 `limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage; the Usage report
 carries the readings of its range, the latest 2,000.
