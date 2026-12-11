@@ -116,6 +116,9 @@ impl Hub {
             Some(e) => Some(self.resolve_env(&e, c.env_by_name).await?),
             None => None,
         };
+        if let Some(manager) = c.trusted {
+            self.keep_apart_as(project, manager).await?;
+        }
         let hub = self.clone();
         let (p, before) = self
             .db
@@ -629,11 +632,7 @@ impl Hub {
         let Some(m) = self.db.machine(machine).await? else {
             return Ok(None);
         };
-        let what = if self
-            .providers
-            .get(&m.provider)
-            .is_none_or(|p| !p.creates_machines())
-        {
+        let what = if self.paired(&m) {
             "a paired computer"
         } else if self.holds_github(machine).await? {
             "a machine holding the hub's GitHub sign-in"
@@ -648,6 +647,81 @@ impl Hub {
             return Ok(None);
         };
         Ok(Some(format!("{} is {what}", m.name)))
+    }
+
+    pub fn paired(&self, m: &Machine) -> bool {
+        self.providers
+            .get(&m.provider)
+            .is_none_or(|p| !p.creates_machines())
+    }
+
+    pub async fn keep_apart(
+        &self,
+        project: ProjectId,
+        manager: bool,
+        machine: MachineId,
+    ) -> Result<()> {
+        let Some(m) = self.db.machine(machine).await? else {
+            return Ok(());
+        };
+        if self.paired(&m) {
+            return Ok(());
+        }
+        let managers: std::collections::HashSet<ProjectId> = self
+            .db
+            .projects()
+            .await?
+            .into_iter()
+            .filter(|p| p.trusted)
+            .map(|p| p.id)
+            .collect();
+        let clash = self.db.threads().await?.into_iter().any(|t| {
+            t.machine == Some(machine)
+                && t.project != project
+                && t.is_open()
+                && managers.contains(&t.project) != manager
+        });
+        if !clash {
+            return Ok(());
+        }
+        if manager {
+            bail!(
+                "{} has open threads of projects that aren't managers, and a manager thread never shares a cloud machine with them; settle those threads and let their turns end, or use another machine",
+                m.name
+            );
+        }
+        bail!(
+            "{} has open manager threads, and a thread of a project that isn't a manager never shares a cloud machine with them; settle those threads and let their turns end, or use another machine",
+            m.name
+        );
+    }
+
+    async fn keep_apart_as(&self, project: ProjectId, manager: bool) -> Result<()> {
+        if self
+            .db
+            .project(project)
+            .await?
+            .is_none_or(|p| p.trusted == manager)
+        {
+            return Ok(());
+        }
+        let machines: std::collections::HashSet<MachineId> = self
+            .db
+            .threads_in_project(project)
+            .await?
+            .into_iter()
+            .filter(|t| t.is_open())
+            .filter_map(|t| t.machine)
+            .collect();
+        for m in machines {
+            self.keep_apart(project, manager, m).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn keep_thread_apart(&self, t: &Thread, machine: MachineId) -> Result<()> {
+        let manager = self.db.project(t.project).await?.is_some_and(|p| p.trusted);
+        self.keep_apart(t.project, manager, machine).await
     }
 
     pub async fn project_machine(&self, p: &Project) -> Result<Option<MachineId>> {

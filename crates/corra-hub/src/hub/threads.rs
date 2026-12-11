@@ -488,6 +488,9 @@ impl Hub {
         };
         s.merge(&settings);
         let id = new_id();
+        if !fresh && let Some(m) = machine.or(p.default_machine) {
+            self.keep_apart(p.id, p.trusted, m).await?;
+        }
         let (resolved_machine, _reserving) = if fresh {
             let (m, reserving) = self
                 .providers
@@ -863,6 +866,42 @@ impl Hub {
         r
     }
 
+    async fn reopen_to_deliver(
+        &self,
+        thread: ThreadId,
+        settings: Option<AgentSettings>,
+    ) -> Result<Thread> {
+        let before = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        if let Some(m) = before.machine {
+            self.keep_thread_apart(&before, m).await?;
+        }
+        let changed = self
+            .db
+            .modify_thread(thread, move |t| {
+                let unsettled = t.settled_at.take().is_some();
+                if let Some(s) = &settings {
+                    t.settings.merge(s);
+                }
+                unsettled || settings.is_some()
+            })
+            .await?;
+        match changed {
+            Some(t) => {
+                self.publish_thread(&t);
+                Ok(t)
+            }
+            None => self
+                .db
+                .thread(thread)
+                .await?
+                .ok_or_else(|| anyhow!("no such thread")),
+        }
+    }
+
     async fn deliver_now(
         self: &Arc<Self>,
         thread: ThreadId,
@@ -870,28 +909,7 @@ impl Hub {
         settings: Option<AgentSettings>,
         delivery: Option<String>,
     ) -> Result<()> {
-        let merged = settings.clone();
-        let changed = self
-            .db
-            .modify_thread(thread, move |t| {
-                let unsettled = t.settled_at.take().is_some();
-                if let Some(s) = &merged {
-                    t.settings.merge(s);
-                }
-                unsettled || merged.is_some()
-            })
-            .await?;
-        let mut t = match changed {
-            Some(t) => {
-                self.publish_thread(&t);
-                t
-            }
-            None => self
-                .db
-                .thread(thread)
-                .await?
-                .ok_or_else(|| anyhow!("no such thread"))?,
-        };
+        let mut t = self.reopen_to_deliver(thread, settings.clone()).await?;
         if let Some(m) = t.machine
             && self.going_to_sleep(m)
         {
@@ -994,6 +1012,9 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let m = self.providers.start_for_project(self, &p).await?;
+        if t.machine != Some(m) {
+            self.keep_apart(p.id, p.trusted, m).await?;
+        }
         self.prepare_paired(p.id, m).await?;
         if t.machine != Some(m) {
             let moved = self
@@ -1045,6 +1066,16 @@ impl Hub {
         thread: ThreadId,
         c: super::ThreadChange,
     ) -> Result<()> {
+        if c.settled == Some(false) || c.hidden == Some(false) {
+            let t = self
+                .db
+                .thread(thread)
+                .await?
+                .ok_or_else(|| anyhow!("no such thread"))?;
+            if let Some(m) = t.machine {
+                self.keep_thread_apart(&t, m).await?;
+            }
+        }
         let now = now_ms();
         let t = self
             .db
@@ -1299,6 +1330,7 @@ impl Hub {
             if !self.runner_connected(m) {
                 bail!("{} is offline", tm.name);
             }
+            self.keep_apart(p.id, p.trusted, m).await?;
         } else {
             let provider = self
                 .providers

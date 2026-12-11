@@ -97,7 +97,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         tool(
             "threads.move",
             "Move an idle thread to another machine, with its conversation and uncommitted work.",
-            json!({ "thread": thread, "to": { "type": "string", "description": "A machine's name. Leave out for the project's own remote machine." } }),
+            json!({ "thread": thread, "to": { "type": "string", "description": "A machine's name. Leave out for the project's own remote machine. A machine other than a paired computer never runs manager threads and other projects' open threads together." } }),
             &["thread"],
         ),
         tool(

@@ -92,7 +92,7 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
                 "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
                 "prompt": { "type": "string", "description": "The task for the new agent." },
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
-                "on": { "type": "string", "description": "A machine's name. Leave out for this machine in this project, or the project's usual machine in another." },
+                "on": { "type": "string", "description": "A machine's name. Leave out for this machine in this project, or the project's usual machine in another. A machine other than a paired computer never runs manager threads and other projects' open threads together." },
                 "model": { "type": "string", "description": "Optional model id." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
                 "follow": { "type": "boolean", "description": "False to start it without following it." },

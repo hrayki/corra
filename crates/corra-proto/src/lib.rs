@@ -748,6 +748,16 @@ pub struct Thread {
     pub worker: Option<SwarmWorker>,
 }
 
+impl Thread {
+    pub fn is_open(&self) -> bool {
+        (self.settled_at.is_none() && self.hidden_at.is_none())
+            || matches!(
+                self.status,
+                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+            )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]

@@ -82,6 +82,7 @@ pub struct Hub {
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
     github_out: tokio::sync::Mutex<()>,
+    github_due: std::sync::atomic::AtomicBool,
     apps: broadcast::Sender<Arc<Outbound>>,
     providers: Providers,
     secrets: crate::secrets::Secrets,
@@ -182,6 +183,7 @@ impl Hub {
             quiet_stops: Mutex::new(HashMap::new()),
             connecting: tokio::sync::Mutex::new(()),
             github_out: tokio::sync::Mutex::new(()),
+            github_due: std::sync::atomic::AtomicBool::new(false),
             delivering: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
@@ -334,6 +336,23 @@ impl Hub {
 
     pub fn publish_thread(&self, t: &Thread) {
         self.publish(Outbound::All(HubToApp::Thread { thread: t.clone() }));
+        self.github_soon();
+    }
+
+    fn github_soon(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Some(hub) = self.me() else {
+            return;
+        };
+        if self.github_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        runtime.spawn(async move {
+            hub.github_due.store(false, Ordering::SeqCst);
+            hub.github_recheck().await;
+        });
     }
 
     pub fn machine_update_pending(m: &Machine, want: Option<&str>) -> bool {
