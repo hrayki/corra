@@ -1574,6 +1574,19 @@ impl Db {
         .then_some(turn))
     }
 
+    pub async fn prices_due(&self, now: i64) -> Result<bool> {
+        self.read(move |c| crate::model_prices::due(c, now)).await
+    }
+
+    pub async fn save_prices(
+        &self,
+        listed: Vec<crate::model_prices::Listed>,
+        now: i64,
+    ) -> Result<()> {
+        self.write(move |c| crate::model_prices::save(c, &listed, now))
+            .await
+    }
+
     pub async fn usage_report(
         &self,
         range: app::UsageRange,

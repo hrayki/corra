@@ -760,12 +760,12 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
     t.status = ThreadStatus::Running;
     hub.db().insert_thread(&t).await.unwrap();
     let (mut ws, _) = connect(&rig, &url, vec![]).await;
-    corra_hub::antigravity_usage::check(&hub, true).await;
+    corra_hub::usage::antigravity::check(&hub, true).await;
     hub.set_thread_status(t.id, ThreadStatus::Running)
         .await
         .unwrap();
 
-    corra_hub::antigravity_usage::check(&hub, true).await;
+    corra_hub::usage::antigravity::check(&hub, true).await;
     let id = loop {
         if let HubMsg::Request {
             id,
@@ -806,7 +806,7 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
         .unwrap();
     assert_eq!(stored.windows[0].used_pct, Some(42.0));
 
-    corra_hub::antigravity_usage::check(&hub, true).await;
+    corra_hub::usage::antigravity::check(&hub, true).await;
     corra_hub::usage::refresh_for(&hub, None).await.unwrap();
     let again = tokio::time::timeout(Duration::from_millis(500), async {
         loop {

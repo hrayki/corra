@@ -6,6 +6,9 @@ use corra_proto::{AgentKind, AgentUsage, UsageWindow, now_ms};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
+pub mod antigravity;
+pub mod opencode;
+
 use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
 
@@ -16,8 +19,8 @@ pub(crate) const ON_OPEN_MS: i64 = 60 * 1000;
 type Poll = fn(&HubRef, bool) -> futures_util::future::BoxFuture<'_, ()>;
 
 const POLLS: [(AgentKind, Poll); 2] = [
-    (AgentKind::Antigravity, crate::antigravity_usage::check),
-    (AgentKind::Opencode, crate::opencode_usage::check),
+    (AgentKind::Antigravity, antigravity::check),
+    (AgentKind::Opencode, opencode::check),
 ];
 
 pub async fn poll(hub: &HubRef, agent: Option<AgentKind>, during_turns: bool) {

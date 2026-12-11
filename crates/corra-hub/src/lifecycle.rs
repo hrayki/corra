@@ -114,7 +114,7 @@ pub async fn spawn(hub: Arc<Hub>) {
 
 fn hourly(hub: &Arc<Hub>, soon: Duration) {
     every(hub, soon, Duration::from_secs(3600), |hub| async move {
-        if let Err(e) = crate::model_prices::refresh(hub.db(), hub.http(), now_ms()).await {
+        if let Err(e) = refresh_prices(&hub, now_ms()).await {
             tracing::warn!("couldn't refresh model prices from models.dev: {e:#}");
         }
     });
@@ -125,6 +125,15 @@ fn hourly(hub: &Arc<Hub>, soon: Duration) {
             Err(e) => tracing::warn!("couldn't sweep unused blobs: {e:#}"),
         }
     });
+}
+
+async fn refresh_prices(hub: &Hub, now: i64) -> Result<()> {
+    if hub.db().prices_due(now).await? {
+        let listed =
+            crate::model_prices::fetch(hub.http(), crate::model_prices::MODELS_DEV).await?;
+        hub.db().save_prices(listed, now).await?;
+    }
+    Ok(())
 }
 
 fn every<F, Job>(hub: &Arc<Hub>, first: Duration, period: Duration, job: F)

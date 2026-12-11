@@ -2,8 +2,8 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, now_ms};
 use futures_util::future::BoxFuture;
 
+use super::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage};
 use crate::hub::{Hub, HubRef};
-use crate::usage::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage};
 
 async fn antigravity_machine(hub: &Hub, working_only: bool) -> Option<MachineId> {
     let mut threads: Vec<_> = hub

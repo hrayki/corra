@@ -400,15 +400,13 @@ async fn prices_listed_on_models_dev_price_turns_that_report_no_cost() {
         .unwrap();
     assert_eq!(listed.len(), 2);
     let now = now_ms();
-    corra_hub::model_prices::save(hub.db(), listed, now)
-        .await
-        .unwrap();
+    assert!(hub.db().prices_due(now).await.unwrap());
+    hub.db().save_prices(listed, now).await.unwrap();
     assert!(
-        !corra_hub::model_prices::refresh(hub.db(), hub.http(), now + 3_600_000)
-            .await
-            .unwrap(),
+        !hub.db().prices_due(now + 3_600_000).await.unwrap(),
         "fetched again within a day"
     );
+    assert!(hub.db().prices_due(now + 86_400_000).await.unwrap());
     let prices = corra_hub::model_prices::Prices::load(&crate::db_file(dir.path())).unwrap();
     let neon = prices.of("gemini-4-neon-high").unwrap();
     assert_eq!(neon.cost(1_000_000, 0, 0, 1_000_000), 6.0);
@@ -440,7 +438,7 @@ async fn opencode_go_usage_is_read_with_the_key_and_replaces_the_last_reading() 
     let url = format!("http://{}/usage", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
     let (_dir, hub) = test_hub().await;
-    let fetch = |key: &'static str| corra_hub::opencode_usage::fetch(hub.http(), &url, key);
+    let fetch = |key: &'static str| corra_hub::usage::opencode::fetch(hub.http(), &url, key);
     assert_eq!(fetch("zen-only").await.unwrap(), None);
     let refused = fetch("wrong").await.unwrap_err();
     assert!(

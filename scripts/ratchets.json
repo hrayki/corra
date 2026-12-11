@@ -3,7 +3,6 @@
     "crates/corra-hub/src/hub/mod.rs": 1,
     "crates/corra-hub/src/hub/threads.rs": 1,
     "crates/corra-hub/src/schedule.rs": 1,
-    "crates/corra-hub/src/usage.rs": 11,
     "crates/corra-proto/src/lib.rs": 4
   },
   "cfg-test-hook": {

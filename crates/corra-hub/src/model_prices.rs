@@ -7,8 +7,6 @@ use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 
-use crate::db::Db;
-
 pub const MODELS_DEV: &str = "https://models.dev/api.json";
 const PROVIDERS: [&str; 5] = ["anthropic", "openai", "google", "opencode", "opencode-go"];
 const MAX_BYTES: u64 = 64 << 20;
@@ -107,16 +105,9 @@ fn names(model: &str, id: &str) -> bool {
     dated || first.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
-pub async fn refresh(db: &Db, http: &reqwest::Client, now: i64) -> Result<bool> {
-    let at: Option<i64> = db
-        .read(|c| c.query_row("SELECT prices_at FROM hub", [], |r| r.get(0)))
-        .await?;
-    if at.is_some_and(|at| now - at < DAY_MS) {
-        return Ok(false);
-    }
-    let listed = fetch(http, MODELS_DEV).await?;
-    save(db, listed, now).await?;
-    Ok(true)
+pub fn due(c: &Connection, now: i64) -> rusqlite::Result<bool> {
+    let at: Option<i64> = c.query_row("SELECT prices_at FROM hub", [], |r| r.get(0))?;
+    Ok(at.is_none_or(|at| now - at >= DAY_MS))
 }
 
 pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<Listed>> {
@@ -136,41 +127,37 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<Listed>> {
         }
         file.write_all(&chunk)?;
     }
-    tokio::task::spawn_blocking(move || {
+    let listed = tokio::task::spawn_blocking(move || {
         file.rewind()?;
         let mut de = serde_json::Deserializer::from_reader(BufReader::new(file));
         let listed = serde::Deserializer::deserialize_map(&mut de, Wanted)?;
         anyhow::Ok(listed)
     })
-    .await?
+    .await??;
+    if listed.is_empty() {
+        bail!("{url} listed no prices for {}", PROVIDERS.join(", "));
+    }
+    Ok(listed)
 }
 
-pub async fn save(db: &Db, listed: Vec<Listed>, now: i64) -> Result<()> {
-    if listed.is_empty() {
-        bail!("models.dev listed no prices for {}", PROVIDERS.join(", "));
+pub fn save(c: &Connection, listed: &[Listed], now: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM model_prices", [])?;
+    let mut put = c.prepare(
+        "INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for l in listed {
+        put.execute(params![
+            l.provider,
+            l.model,
+            l.price.input,
+            l.price.output,
+            l.price.cache_read,
+            l.price.cache_write
+        ])?;
     }
-    db.write(move |c| {
-        c.execute("DELETE FROM model_prices", [])?;
-        {
-            let mut put = c.prepare(
-                "INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for l in &listed {
-                put.execute(params![
-                    l.provider,
-                    l.model,
-                    l.price.input,
-                    l.price.output,
-                    l.price.cache_read,
-                    l.price.cache_write
-                ])?;
-            }
-        }
-        c.execute("UPDATE hub SET prices_at = ?1", [now])?;
-        anyhow::Ok(())
-    })
-    .await
+    c.execute("UPDATE hub SET prices_at = ?1", [now])?;
+    Ok(())
 }
 
 struct Wanted;

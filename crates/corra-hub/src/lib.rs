@@ -1,4 +1,3 @@
-pub mod antigravity_usage;
 pub mod auth;
 pub mod batch;
 pub mod blobs;
@@ -22,7 +21,6 @@ pub mod limit_history;
 pub mod manage;
 pub mod model_prices;
 pub mod notify;
-pub mod opencode_usage;
 pub mod providers;
 pub mod reminders;
 pub mod schedule;
