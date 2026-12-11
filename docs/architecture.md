@@ -176,10 +176,14 @@ use the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the 
 hint "Corra", and keeps the issued client ID for later sign-ins. The browser comes back to
 `http://127.0.0.1:1455/auth/callback`, which doesn't load; the user pastes that address into Settings → Agents, and
 the hub checks its state, exchanges the code with its PKCE verifier, checks the ID token's signature against OpenAI's
-keys, its issuer, audience, expiry and nonce, and that ChatGPT allowed the plan scope. The hub keeps the tokens, hands
-out access tokens with at least ten minutes left, refreshes one at a time and saves each rotated pair in one write;
-when a refresh token can't be used, Settings asks to continue with ChatGPT again. Signing out ends the session at
-OpenAI and keeps the host and client IDs. The refresh token never leaves the hub: a machine that uses the hub's logins
+keys, its issuer, audience, expiry and nonce, and that the token response's scopes include the plan scope. The hub
+keeps the tokens and hands out access tokens with at least ten minutes left; below that it refreshes, one refresh at a
+time under a 15-second timeout, and saves each rotated pair in one write, while other callers get the stored token if
+it has a minute left. A refresh answered with 401, or with a code that says the refresh token is dead (read from
+`error`, `error.code` or a top-level `code`, as Codex does), ends the sign-in, and Settings asks to continue with
+ChatGPT again. A later sign-in sends the last ID token as `id_token_hint` and the saved email as `login_hint`. If it
+comes back as another account, the working sign-in stays and the next attempt registers anew, replacing it only once
+the new ID token checks out. Signing out ends the session at OpenAI and keeps the host and client IDs. The refresh token never leaves the hub: a machine that uses the hub's logins
 gets `CORRA_CHATGPT_API` instead of a key, and the runner starts Codex on a model provider whose `auth.command` is
 `corra-runner agent-token codex`, which asks the runner over `~/.corra/agent-token.sock`, which asks the hub. The hub
 answers only a machine that uses the hub's logins, and only for an agent with a sign-in on the hub (`Hub::agent_token`).

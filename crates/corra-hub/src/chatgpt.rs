@@ -1,9 +1,11 @@
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use corra_proto::{ChatgptSignIn, now_ms};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,6 +21,8 @@ const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt
 const ATTEMPT_MS: i64 = 15 * 60 * 1000;
 const FRESH_FOR_MS: i64 = 10 * 60 * 1000;
 const KEEP_ALIVE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const STILL_GOOD_MS: i64 = 60 * 1000;
+const TIMEOUT: Duration = Duration::from_secs(15);
 const UNUSABLE: [&str; 6] = [
     "invalid_grant",
     "invalid_refresh_token",
@@ -80,9 +84,13 @@ pub struct ChatgptAuth {
     api: Mutex<String>,
     attempt: Mutex<Option<Attempt>>,
     error: Mutex<Option<String>>,
+    switching: Mutex<bool>,
+    warned: Mutex<Option<String>>,
     writing: tokio::sync::Mutex<()>,
     publish: Publish,
 }
+
+type Writing<'a> = tokio::sync::MutexGuard<'a, ()>;
 
 pub struct Chatgpt<'a> {
     auth: &'a ChatgptAuth,
@@ -104,6 +112,8 @@ impl ChatgptAuth {
             api: Mutex::new(from("CORRA_CHATGPT_API", API)),
             attempt: Mutex::new(None),
             error: Mutex::new(None),
+            switching: Mutex::new(false),
+            warned: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
             publish: Box::new(publish),
         }
@@ -230,8 +240,11 @@ impl Chatgpt<'_> {
             let state = random(32);
             let nonce = random(32);
             let verifier = random(64);
-            let registering = record.client_id.is_none();
-            let client = record.client_id.clone().unwrap_or_else(|| REGISTER.into());
+            let registering = record.client_id.is_none() || *self.auth.switching.lock().unwrap();
+            let client = match &record.client_id {
+                Some(id) if !registering => id.clone(),
+                _ => REGISTER.into(),
+            };
             let mut params = vec![
                 ("response_type", "code".to_string()),
                 ("client_id", client),
@@ -246,8 +259,13 @@ impl Chatgpt<'_> {
             ];
             if registering {
                 params.push(("agent_name_hint", NAME.into()));
-            } else if let Some(email) = record.email.clone().filter(|e| !e.is_empty()) {
-                params.push(("login_hint", email));
+            } else {
+                if let Some(t) = &record.tokens {
+                    params.push(("id_token_hint", t.id_token.clone()));
+                }
+                if let Some(email) = record.email.clone().filter(|e| !e.is_empty()) {
+                    params.push(("login_hint", email));
+                }
             }
             if record.tokens.as_ref().is_some_and(|t| !t.plan()) {
                 params.push(("prompt", "consent".into()));
@@ -260,7 +278,7 @@ impl Chatgpt<'_> {
                 state,
                 nonce,
                 verifier,
-                client_id: record.client_id,
+                client_id: record.client_id.filter(|_| !registering),
                 url,
                 expires_at: now_ms() + ATTEMPT_MS,
             });
@@ -322,14 +340,18 @@ impl Chatgpt<'_> {
         }
         let code = get("code").ok_or_else(|| anyhow!("that address has no sign-in code"))?;
         let mut record = self.stored().await.unwrap_or_default();
+        let registering = attempt.client_id.is_none();
+        let working = record.tokens.as_ref().is_some_and(|t| !t.ended);
         let client_id = match (&attempt.client_id, get("client_id")) {
             (Some(saved), Some(given)) if *saved != given => {
                 bail!("ChatGPT answered for another registration; continue with ChatGPT again")
             }
             (Some(saved), _) => saved.clone(),
             (None, Some(issued)) if issued != REGISTER => {
-                record.client_id = Some(issued.clone());
-                self.save(&record).await?;
+                if !working {
+                    record.client_id = Some(issued.clone());
+                    self.save(&record).await?;
+                }
                 issued
             }
             (None, _) => {
@@ -337,7 +359,7 @@ impl Chatgpt<'_> {
             }
         };
         let api = self.auth.api();
-        let answer = self
+        let (status, answer) = self
             .post_form(
                 "/api/accounts/oauth/token",
                 &[
@@ -350,49 +372,47 @@ impl Chatgpt<'_> {
                 ],
             )
             .await?;
-        if let Some(e) = answer["error"].as_str() {
-            if e == "invalid_grant" {
+        if let Some(code) = refused(status, &answer) {
+            if code == "invalid_grant" {
                 bail!("that sign-in code expired; continue with ChatGPT again");
             }
             bail!("ChatGPT didn't finish the sign-in: {}", reason(&answer));
         }
-        let now = now_ms();
-        let granted = grant(&answer, now, get("scope").as_deref())
-            .ok_or_else(|| anyhow!("ChatGPT's answer had no tokens"))?;
+        let granted =
+            grant(&answer, now_ms()).ok_or_else(|| anyhow!("ChatGPT's answer had no tokens"))?;
         let claims = self
             .verified(&granted.id_token, &client_id, &attempt.nonce)
             .await?;
-        if record
-            .subject
-            .as_ref()
-            .is_some_and(|s| *s != claims.subject)
+        if !registering
+            && record
+                .subject
+                .as_ref()
+                .is_some_and(|s| *s != claims.subject)
         {
-            record.client_id = None;
-            record.subject = None;
-            record.email = None;
-            record.tokens = None;
-            self.save(&record).await?;
+            *self.auth.switching.lock().unwrap() = true;
             bail!("that's another ChatGPT account; continue with ChatGPT again to connect it");
         }
+        record.client_id = Some(client_id);
+        record.email = if registering {
+            claims.email
+        } else {
+            claims.email.or(record.email)
+        };
         record.subject = Some(claims.subject);
-        record.email = claims.email.or(record.email);
         record.tokens = Some(granted);
         self.save(&record).await?;
+        *self.auth.switching.lock().unwrap() = false;
         Ok(())
     }
 
-    async fn post_form(&self, path: &str, fields: &[(&str, &str)]) -> Result<Value> {
-        self.post_to(&format!("{}{path}", self.auth.issuer()), fields)
-            .await
-    }
-
-    async fn post_to(&self, url: &str, fields: &[(&str, &str)]) -> Result<Value> {
+    async fn post_form(&self, path: &str, fields: &[(&str, &str)]) -> Result<(StatusCode, Value)> {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(fields)
             .finish();
         let resp = self
             .http
-            .post(url)
+            .post(format!("{}{path}", self.auth.issuer()))
+            .timeout(TIMEOUT)
             .header("accept", "application/json")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(body)
@@ -401,20 +421,25 @@ impl Chatgpt<'_> {
         let status = resp.status();
         let text = resp.text().await?;
         if text.trim().is_empty() && status.is_success() {
-            return Ok(Value::Null);
+            return Ok((status, Value::Null));
         }
-        serde_json::from_str(&text).or_else(|_| {
-        if status.is_server_error() {
-            bail!("ChatGPT's sign-in service answered {status}")
+        match serde_json::from_str(&text) {
+            Ok(v) => Ok((status, v)),
+            Err(_) if status.is_server_error() => {
+                bail!("ChatGPT's sign-in service answered {status}")
+            }
+            Err(_) => Ok((
+                status,
+                serde_json::json!({ "error_description": text.chars().take(200).collect::<String>() }),
+            )),
         }
-        Ok(serde_json::json!({ "error": status.as_str(), "error_description": text.chars().take(200).collect::<String>() }))
-    })
     }
 
     async fn get_json(&self, url: &str) -> Result<Value> {
         Ok(self
             .http
             .get(url)
+            .timeout(TIMEOUT)
             .header("accept", "application/json")
             .send()
             .await?
@@ -504,10 +529,19 @@ impl Chatgpt<'_> {
 
     pub async fn token(&self) -> Result<String> {
         let t = self.current().await?;
-        if t.expires_at - now_ms() > FRESH_FOR_MS {
+        let left = t.expires_at - now_ms();
+        if left > FRESH_FOR_MS {
             return Ok(t.access_token);
         }
-        self.refresh(false).await
+        let one = if left > STILL_GOOD_MS {
+            match self.auth.writing.try_lock() {
+                Ok(one) => one,
+                Err(_) => return Ok(t.access_token),
+            }
+        } else {
+            self.auth.writing.lock().await
+        };
+        self.refresh(one, false).await
     }
 
     async fn current(&self) -> Result<Tokens> {
@@ -525,15 +559,26 @@ impl Chatgpt<'_> {
 
     pub async fn keep_fresh(&self) {
         let due = self.stored().await.and_then(|r| r.tokens).is_some_and(|t| {
-            !t.ended && (now_ms() - t.saved_at > KEEP_ALIVE_MS || t.expires_at - now_ms() < 0)
+            !t.ended
+                && t.plan()
+                && (now_ms() - t.saved_at > KEEP_ALIVE_MS || t.expires_at - now_ms() < 0)
         });
-        if due && let Err(e) = self.refresh(true).await {
-            tracing::warn!("couldn't refresh the ChatGPT sign-in: {e:#}");
+        let Some(one) = due.then(|| self.auth.writing.try_lock().ok()).flatten() else {
+            return;
+        };
+        let failed = self
+            .refresh(one, true)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"));
+        let mut warned = self.auth.warned.lock().unwrap();
+        if let Some(e) = failed.as_ref().filter(|e| warned.as_ref() != Some(*e)) {
+            tracing::warn!("couldn't refresh the ChatGPT sign-in: {e}");
         }
+        *warned = failed;
     }
 
-    async fn refresh(&self, keep_alive: bool) -> Result<String> {
-        let one = self.auth.writing.lock().await;
+    async fn refresh(&self, one: Writing<'_>, keep_alive: bool) -> Result<String> {
         let mut record = self.stored().await.ok_or_else(|| anyhow!(SIGNED_OUT))?;
         let t = self.current().await?;
         let now = now_ms();
@@ -558,48 +603,22 @@ impl Chatgpt<'_> {
                 ],
             )
             .await;
-        let answer = match answer {
-            Ok(a) => a,
-            Err(e) if t.expires_at > now + 60_000 => {
-                tracing::warn!("couldn't reach ChatGPT to refresh its sign-in: {e:#}");
-                return Ok(t.access_token);
-            }
-            Err(e) => return Err(e),
-        };
-        if let Some(code) = answer["error"].as_str() {
-            if UNUSABLE.contains(&code) || code == "invalid_client" {
+        let next = match refreshed(answer, &t, now) {
+            Refreshed::Got(next) => next,
+            Refreshed::Dead(why) => {
+                tracing::warn!("ChatGPT ended its sign-in on refresh: {why}");
                 record.tokens = Some(Tokens { ended: true, ..t });
                 self.save(&record).await?;
                 drop(one);
                 self.publish().await;
                 bail!(EXPIRED);
             }
-            if t.expires_at > now + 60_000 {
-                tracing::warn!("ChatGPT didn't refresh its sign-in: {}", reason(&answer));
+            Refreshed::Failed(e) if t.expires_at > now + STILL_GOOD_MS => {
+                tracing::warn!("{e:#}");
                 return Ok(t.access_token);
             }
-            bail!("ChatGPT didn't refresh its sign-in: {}", reason(&answer));
-        }
-        let mut next = grant(&answer, now, None)
-            .or_else(|| {
-                let access = answer["access_token"].as_str()?;
-                Some(Tokens {
-                    access_token: access.into(),
-                    refresh_token: answer["refresh_token"]
-                        .as_str()
-                        .unwrap_or(&t.refresh_token)
-                        .into(),
-                    id_token: t.id_token.clone(),
-                    expires_at: now + answer["expires_in"].as_i64().unwrap_or(3600) * 1000,
-                    scopes: vec![],
-                    saved_at: now,
-                    ended: false,
-                })
-            })
-            .ok_or_else(|| anyhow!("ChatGPT's refresh had no access token"))?;
-        if next.scopes.is_empty() {
-            next.scopes = t.scopes.clone();
-        }
+            Refreshed::Failed(e) => return Err(e),
+        };
         let access = next.access_token.clone();
         record.tokens = Some(next);
         self.save(&record).await?;
@@ -648,6 +667,7 @@ impl Chatgpt<'_> {
             let sent = self
                 .http
                 .post(&endpoint)
+                .timeout(TIMEOUT)
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(body.clone())
                 .send()
@@ -679,15 +699,14 @@ fn callback_query(pasted: &str) -> Result<Vec<(String, String)>> {
     Ok(pairs)
 }
 
-pub fn grant(v: &Value, now: i64, fallback_scope: Option<&str>) -> Option<Tokens> {
+pub fn grant(v: &Value, now: i64) -> Option<Tokens> {
     let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-    let scope = text("scope").or_else(|| fallback_scope.map(String::from));
     Some(Tokens {
         access_token: text("access_token")?,
         refresh_token: text("refresh_token")?,
         id_token: text("id_token")?,
         expires_at: now + v["expires_in"].as_i64().unwrap_or(3600) * 1000,
-        scopes: scope
+        scopes: text("scope")
             .unwrap_or_default()
             .split_whitespace()
             .map(String::from)
@@ -697,12 +716,86 @@ pub fn grant(v: &Value, now: i64, fallback_scope: Option<&str>) -> Option<Tokens
     })
 }
 
+enum Refreshed {
+    Got(Tokens),
+    Dead(String),
+    Failed(anyhow::Error),
+}
+
+fn refreshed(answer: Result<(StatusCode, Value)>, old: &Tokens, now: i64) -> Refreshed {
+    let (status, v) = match answer {
+        Ok(a) => a,
+        Err(e) => {
+            return Refreshed::Failed(e.context("couldn't reach ChatGPT to refresh its sign-in"));
+        }
+    };
+    match refused(status, &v) {
+        Some(code) if dead(status, &code) => Refreshed::Dead(format!("{status} {code}")),
+        Some(_) => Refreshed::Failed(anyhow!(
+            "ChatGPT didn't refresh its sign-in: {}",
+            reason(&v)
+        )),
+        None => renewed(&v, old, now).map_or_else(
+            || Refreshed::Failed(anyhow!("ChatGPT's refresh had no access token")),
+            Refreshed::Got,
+        ),
+    }
+}
+
+fn renewed(v: &Value, old: &Tokens, now: i64) -> Option<Tokens> {
+    let mut next = grant(v, now).or_else(|| {
+        Some(Tokens {
+            access_token: v["access_token"].as_str()?.into(),
+            refresh_token: v["refresh_token"]
+                .as_str()
+                .unwrap_or(&old.refresh_token)
+                .into(),
+            id_token: old.id_token.clone(),
+            expires_at: now + v["expires_in"].as_i64().unwrap_or(3600) * 1000,
+            scopes: vec![],
+            saved_at: now,
+            ended: false,
+        })
+    })?;
+    if next.scopes.is_empty() {
+        next.scopes = old.scopes.clone();
+    }
+    Some(next)
+}
+
+fn dead(status: StatusCode, code: &str) -> bool {
+    status == StatusCode::UNAUTHORIZED || UNUSABLE.contains(&code) || code == "invalid_client"
+}
+
+fn error_code(v: &Value) -> Option<String> {
+    let text = |x: &Value| {
+        x.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+    };
+    text(&v["error"])
+        .or_else(|| text(&v["error"]["code"]))
+        .or_else(|| text(&v["code"]))
+}
+
+fn refused(status: StatusCode, v: &Value) -> Option<String> {
+    let code = error_code(v);
+    (code.is_some() || !status.is_success())
+        .then(|| code.unwrap_or_else(|| status.as_str().to_string()))
+}
+
 fn reason(v: &Value) -> String {
-    v["error_description"]
-        .as_str()
-        .or(v["error"].as_str())
-        .unwrap_or("no reason given")
-        .to_string()
+    [
+        &v["error_description"],
+        &v["error"]["message"],
+        &v["message"],
+    ]
+    .into_iter()
+    .find_map(|x| x.as_str().filter(|s| !s.trim().is_empty()))
+    .map(|s| s.chars().take(200).collect())
+    .or_else(|| error_code(v))
+    .unwrap_or_else(|| "no reason given".into())
 }
 
 pub struct Claims {
@@ -734,7 +827,6 @@ mod tests {
         let g = grant(
             &json!({ "access_token": "a", "refresh_token": "r", "id_token": "i", "expires_in": 3600, "scope": "openid chatgpt.tokens.use.direct" }),
             1_000,
-            None,
         )
         .unwrap();
         assert_eq!(g.expires_at, 1_000 + 3_600_000);
@@ -742,10 +834,9 @@ mod tests {
         let without = grant(
             &json!({ "access_token": "a", "refresh_token": "r", "id_token": "i" }),
             0,
-            Some("openid email"),
         )
         .unwrap();
         assert!(!without.plan());
-        assert!(grant(&json!({ "access_token": "a", "id_token": "i" }), 0, None).is_none());
+        assert!(grant(&json!({ "access_token": "a", "id_token": "i" }), 0).is_none());
     }
 }
