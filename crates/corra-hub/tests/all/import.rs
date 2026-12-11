@@ -267,3 +267,19 @@ async fn a_session_isnt_brought_in_beside_manager_threads() {
     assert!(err.to_string().contains("manager threads"), "{err}");
     assert_eq!(r.hub.db().threads().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_session_brought_in_twice_at_once_becomes_one_thread() {
+    let r = rig().await;
+    let (a, b) = tokio::join!(
+        corra_hub::import::session(&r.hub, wanted(&r, "recent")),
+        corra_hub::import::session(&r.hub, wanted(&r, "recent")),
+    );
+    let refused = a.as_ref().err().or(b.as_ref().err()).map(|e| e.to_string());
+    assert!(a.is_ok() != b.is_ok(), "{refused:?}");
+    assert!(
+        refused.is_some_and(|e| e.contains("already carries on this OpenCode session")),
+        "{a:?} {b:?}"
+    );
+    assert_eq!(r.hub.db().threads().await.unwrap().len(), 1);
+}

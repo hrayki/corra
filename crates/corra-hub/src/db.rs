@@ -1038,9 +1038,10 @@ impl Db {
 
     pub async fn insert_thread(&self, t: &Thread) -> Result<()> {
         let t = t.clone();
-        self.write(move |c| {
+        let agent = t.agent;
+        let added = self.write(move |c| {
             c.execute(
-                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
                 params![
                     t.id.to_string(),
                     t.project.to_string(),
@@ -1061,8 +1062,14 @@ impl Db {
                     t.settled_at,
                 ],
             )
-            .map(|_| ())
-        }).await
+        }).await?;
+        if added == 0 {
+            anyhow::bail!(
+                "another thread already carries on this {} session",
+                agent.name()
+            );
+        }
+        Ok(())
     }
 
     pub async fn set_started_by(&self, thread: ThreadId, parent: ThreadId) -> Result<()> {
