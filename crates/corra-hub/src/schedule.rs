@@ -227,10 +227,9 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
 pub const COMPACT: &str = "/compact";
 const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-pub async fn cache_ttl(hub: &Hub, agent: AgentKind) -> Option<i64> {
+fn cache_ttl(agent: AgentKind, saved: &[String]) -> Option<i64> {
     let c = agent.harness().compaction;
     c.command.as_ref()?;
-    let saved = hub.secrets().names().await.unwrap_or_default();
     let has = |k: &str| saved.iter().any(|n| n == k);
     let first = agent.logins().first().copied().unwrap_or_default();
     let key_only = first.first().is_some_and(|plan| !has(plan.key))
@@ -241,6 +240,15 @@ pub async fn cache_ttl(hub: &Hub, agent: AgentKind) -> Option<i64> {
         c.cache_minutes?
     };
     Some(i64::from(minutes) * 60 * 1000)
+}
+
+fn due_to_compact(used_at: i64, ttl: i64, now: i64) -> bool {
+    let (lead, min_left) = if ttl <= 10 * 60 * 1000 {
+        (90_000, 15_000)
+    } else {
+        (12 * 60 * 1000, 30_000)
+    };
+    now >= used_at + ttl - lead && now <= used_at + ttl - min_left
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -338,34 +346,32 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
         return Ok(());
     }
     let over = settings.compact_over;
-    let cached: Vec<(ThreadId, CacheUse)> = hub.db().read(move |c| {
+    let cached: Vec<(ThreadId, String, CacheUse)> = hub.db().read(move |c| {
         c.prepare(
-            "SELECT cache_tokens, cache_at, cache_tried, id FROM threads WHERE cache_tokens IS NOT NULL",
+            "SELECT cache_tokens, cache_at, cache_tried, id, agent FROM threads WHERE cache_tokens IS NOT NULL AND NOT cache_tried AND cache_tokens >= ?1",
         )?
-        .query_map([], |r| Ok((uuid(r.get(3)?), row_cache_use(r)?)))?
+        .query_map([over as i64], |r| Ok((uuid(r.get(3)?), r.get(4)?, row_cache_use(r)?)))?
         .collect()
     }).await?;
-    for (thread, mut c) in cached {
-        if c.tried || c.tokens < over {
+    if cached.is_empty() {
+        return Ok(());
+    }
+    let saved = hub.secrets().names().await.unwrap_or_default();
+    for (thread, agent, mut c) in cached {
+        let Some(agent) = AgentKind::parse(&agent) else {
+            continue;
+        };
+        let (Some(command), Some(ttl)) =
+            (agent.harness().compaction.command, cache_ttl(agent, &saved))
+        else {
+            continue;
+        };
+        if !due_to_compact(c.at, ttl, now) {
             continue;
         }
         let Some(t) = hub.db().thread(thread).await? else {
             continue;
         };
-        let (Some(command), Some(ttl)) = (
-            t.agent.harness().compaction.command,
-            cache_ttl(hub, t.agent).await,
-        ) else {
-            continue;
-        };
-        let (lead, min_left) = if ttl <= 10 * 60 * 1000 {
-            (90_000, 15_000)
-        } else {
-            (12 * 60 * 1000, 30_000)
-        };
-        if now < c.at + ttl - lead || now > c.at + ttl - min_left {
-            continue;
-        }
         if t.hidden_at.is_some()
             || crate::usage::blocked(hub, t.agent, now).await
             || t.status != ThreadStatus::Idle
