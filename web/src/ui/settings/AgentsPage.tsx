@@ -346,6 +346,7 @@ function AgentKeys(props: {
   detail: JSX.Element
   children: JSX.Element
   startOpen?: boolean
+  action?: JSX.Element
 }) {
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
@@ -368,6 +369,7 @@ function AgentKeys(props: {
         }
         detail={props.detail}
       >
+        {props.action}
         <Btn
           small
           kind={open() ? 'ghost' : 'plain'}
@@ -437,10 +439,11 @@ function codexStatus(a: ChatgptSignIn | null, key: boolean): { tone: Tone; text:
 }
 
 function CodexAgent() {
-  const { run, error } = useAction()
+  const { run, busy, error } = useAction()
   createEffect(() => {
     if (state.conn === 'open') void run(() => chatgpt('chatgpt_auth'))
   })
+  const unset = () => state.chatgpt?.state === 'signed_out' && !hasSecret('openai.api_key')
   return (
     <AgentKeys
       agent="codex"
@@ -448,6 +451,13 @@ function CodexAgent() {
       status={codexStatus(state.chatgpt, hasSecret('openai.api_key'))}
       detail="Runs Codex threads on your ChatGPT plan, or with an OpenAI API key."
       startOpen={state.chatgpt?.state === 'waiting'}
+      action={
+        <Show when={unset()}>
+          <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={() => void run(() => chatgpt('chatgpt_sign_in'))}>
+            Continue with ChatGPT
+          </Btn>
+        </Show>
+      }
     >
       <ChatgptRow />
       <Show when={error()}>
