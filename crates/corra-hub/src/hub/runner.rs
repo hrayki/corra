@@ -1533,7 +1533,7 @@ enum Standing {
 #[derive(Default)]
 pub(super) struct Unsaved {
     threads: std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>,
-    failing: std::sync::Mutex<HashSet<ThreadId>>,
+    failing: std::sync::Mutex<HashSet<(MachineId, ThreadId)>>,
 }
 
 impl Hub {
@@ -1754,9 +1754,9 @@ impl Hub {
         let first = {
             let mut failing = self.unsaved.failing.lock().unwrap();
             match &error {
-                Some(_) => failing.insert(thread),
+                Some(_) => failing.insert((machine, thread)),
                 None => {
-                    failing.remove(&thread);
+                    failing.remove(&(machine, thread));
                     false
                 }
             }
