@@ -23,6 +23,7 @@ pub(super) async fn ask(ctx: &SessionCtx, acp: &mut Acp, st: &State) {
 
 pub(super) fn show(ctx: &SessionCtx, st: &State, snapshot: &Value) {
     ctx.out.usage(AgentUsage {
+        source: Some("acp-quota".into()),
         agent: st.agent.kind(),
         updated_at: now_ms(),
         windows: windows(snapshot),
@@ -71,6 +72,7 @@ pub(super) fn windows(snapshot: &Value) -> Vec<UsageWindow> {
                 (None, None) => format!("{pool_id} · {meter_id}"),
             };
             out.push(UsageWindow {
+                source: None,
                 key: format!("{pool_id}.{meter_id}"),
                 label,
                 used_pct,

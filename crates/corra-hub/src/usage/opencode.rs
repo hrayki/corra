@@ -16,9 +16,6 @@ const WINDOWS: [(&str, &str, &str); 3] = [
 
 pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
     Box::pin(async move {
-        if during_turns && !working(hub).await {
-            return;
-        }
         let Some(key) = hub
             .secrets()
             .get(KEY)
@@ -29,6 +26,9 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
         else {
             return;
         };
+        if during_turns && !working(hub).await {
+            return;
+        }
         let gap = if during_turns {
             DURING_TURNS_MS
         } else {
@@ -44,6 +44,7 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
                     ingest_usage(
                         &hub,
                         AgentUsage {
+                            source: Some("opencode-go".into()),
                             agent: AgentKind::Opencode,
                             updated_at: now_ms(),
                             windows,
@@ -110,6 +111,7 @@ pub fn windows_of(body: &Value) -> Vec<UsageWindow> {
             let used = w["percent"].as_f64().filter(|p| p.is_finite())?;
             let limited = w["status"].as_str().is_some_and(|s| s != "ok");
             Some(UsageWindow {
+                source: None,
                 key: (*key).into(),
                 label: (*label).into(),
                 used_pct: Some(used.clamp(0.0, 100.0)),

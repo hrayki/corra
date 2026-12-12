@@ -90,6 +90,7 @@ async fn change_stored(
                 .optional()?
                 .and_then(|raw| serde_json::from_str::<AgentUsage>(&raw).ok())
                 .unwrap_or(AgentUsage {
+                    source: None,
                     agent,
                     updated_at: now,
                     windows: vec![],
@@ -148,6 +149,7 @@ pub async fn all_messages(hub: &Hub) -> Vec<HubToApp> {
 pub async fn publish_current(hub: &Hub, agent: AgentKind) {
     let now = now_ms();
     let usage = load(hub, agent, now).await.unwrap_or(AgentUsage {
+        source: None,
         agent,
         updated_at: 0,
         windows: vec![],
@@ -163,12 +165,13 @@ pub async fn ingest_usage(hub: &Hub, incoming: AgentUsage) -> AgentUsage {
     let fallback = incoming.clone();
     let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
         let now = now_ms();
-        merge_windows(
-            &mut current.windows,
-            incoming.windows,
-            incoming.complete,
-            now,
-        );
+        let source = incoming.source.as_deref().unwrap_or("reading");
+        let reading = if incoming.complete {
+            Reading::Complete(source)
+        } else {
+            Reading::Partial(source)
+        };
+        merge_windows(&mut current.windows, incoming.windows, reading, now);
         current.updated_at = if incoming.updated_at > 0 {
             incoming.updated_at
         } else {
@@ -206,7 +209,12 @@ pub async fn ingest_rate_limit(hub: &Hub, agent: AgentKind, raw: &Value) -> Opti
     }
     let changed = change_stored(hub.db(), agent, Why::Reading, move |current| {
         let now = now_ms();
-        merge_windows(&mut current.windows, incoming, false, now);
+        merge_windows(
+            &mut current.windows,
+            incoming,
+            Reading::Partial("rate-limit"),
+            now,
+        );
         current.updated_at = now;
         true
     })
@@ -246,6 +254,7 @@ pub async fn record_limit_hit(
             "limit".to_string()
         };
         let incoming = vec![UsageWindow {
+            source: None,
             label: window_label(&key),
             key,
             used_pct: Some(100.0),
@@ -253,7 +262,7 @@ pub async fn record_limit_hit(
             blocked: true,
             detail,
         }];
-        merge_windows(&mut current.windows, incoming, false, now);
+        merge_windows(&mut current.windows, incoming, Reading::Partial("hit"), now);
         current.updated_at = now;
         true
     })
@@ -328,6 +337,7 @@ pub async fn refresh_for(
 pub async fn refresh(hub: &HubRef, agent: AgentKind, _manual: bool) -> anyhow::Result<AgentUsage> {
     let now = now_ms();
     Ok(load(hub, agent, now).await.unwrap_or(AgentUsage {
+        source: None,
         agent,
         updated_at: 0,
         windows: vec![],
@@ -388,6 +398,7 @@ fn parse_claude_event_window(key: &str, v: &Value) -> Option<UsageWindow> {
         return None;
     }
     Some(UsageWindow {
+        source: None,
         key: key.to_string(),
         label: window_label(key),
         used_pct,
@@ -428,6 +439,7 @@ fn parse_generic_rate_limit(raw: &Value) -> Vec<UsageWindow> {
         return vec![];
     }
     vec![UsageWindow {
+        source: None,
         key,
         label,
         used_pct,
@@ -458,23 +470,39 @@ pub fn prune_expired(windows: &mut Vec<UsageWindow>, now: i64) {
     });
 }
 
+#[derive(Clone, Copy)]
+pub enum Reading<'a> {
+    Partial(&'a str),
+    Complete(&'a str),
+}
+
+impl Reading<'_> {
+    fn source(self) -> String {
+        match self {
+            Reading::Partial(s) | Reading::Complete(s) => s.to_string(),
+        }
+    }
+}
+
 pub fn merge_windows(
     existing: &mut Vec<UsageWindow>,
     incoming: Vec<UsageWindow>,
-    authoritative: bool,
+    reading: Reading<'_>,
     now: i64,
 ) {
     prune_expired(existing, now);
-    if authoritative {
-        let mut next = incoming;
-        prune_expired(&mut next, now);
-        sort_windows(&mut next);
-        *existing = next;
-        return;
+    let complete = matches!(reading, Reading::Complete(_));
+    if let Reading::Complete(source) = reading {
+        existing.retain(|w| {
+            w.source.as_deref().is_some_and(|s| s != source)
+                || incoming.iter().any(|i| i.key == w.key)
+                || (w.blocked && w.resets_at.is_some_and(|r| r > now))
+        });
     }
-    let has_named_allowed = incoming
-        .iter()
-        .any(|w| w.key != "limit" && w.key != "quota" && !w.blocked);
+    let has_named_allowed = !complete
+        && incoming
+            .iter()
+            .any(|w| w.key != "limit" && w.key != "quota" && !w.blocked);
     for mut w in incoming {
         if w.resets_at.is_some_and(|r| r <= now) {
             continue;
@@ -482,30 +510,12 @@ pub fn merge_windows(
         if w.blocked && w.used_pct.is_none_or(|p| p == 0.0) {
             w.used_pct = Some(100.0);
         }
-        if let Some(cur) = existing.iter_mut().find(|e| e.key == w.key) {
-            let same_period = match (cur.resets_at, w.resets_at) {
-                (Some(a), Some(b)) => (a - b).abs() <= SAME_WINDOW_TOLERANCE_MS,
-                _ => true,
-            };
-            let preserve_pct = !w.blocked
-                && w.used_pct == Some(0.0)
-                && same_period
-                && cur.used_pct.is_some_and(|p| p > 0.0);
-            cur.label = w.label;
-            if !preserve_pct && w.used_pct.is_some() {
-                cur.used_pct = w.used_pct;
+        match existing.iter_mut().find(|e| e.key == w.key) {
+            Some(cur) => update_window(cur, w, reading),
+            None => {
+                w.source = Some(reading.source());
+                existing.push(w);
             }
-            if w.resets_at.is_some() {
-                cur.resets_at = w.resets_at;
-            }
-            cur.blocked = w.blocked;
-            if w.detail.is_some() {
-                cur.detail = w.detail;
-            } else if !w.blocked {
-                cur.detail = None;
-            }
-        } else {
-            existing.push(w);
         }
     }
     if has_named_allowed {
@@ -513,6 +523,41 @@ pub fn merge_windows(
     }
     prune_expired(existing, now);
     sort_windows(existing);
+}
+
+fn update_window(cur: &mut UsageWindow, w: UsageWindow, reading: Reading<'_>) {
+    let same_period = match (cur.resets_at, w.resets_at) {
+        (Some(a), Some(b)) => (a - b).abs() <= SAME_WINDOW_TOLERANCE_MS,
+        _ => true,
+    };
+    let preserve_pct = !w.blocked
+        && w.used_pct == Some(0.0)
+        && same_period
+        && cur.used_pct.is_some_and(|p| p > 0.0);
+    let still_hit = matches!(reading, Reading::Complete(_))
+        && cur.blocked
+        && !w.blocked
+        && same_period
+        && w.used_pct.is_none_or(|p| p >= 100.0);
+    cur.label = w.label;
+    if !preserve_pct && w.used_pct.is_some() {
+        cur.used_pct = w.used_pct;
+    }
+    if w.resets_at.is_some() {
+        cur.resets_at = w.resets_at;
+    }
+    if still_hit {
+        return;
+    }
+    cur.blocked = w.blocked;
+    if w.detail.is_some() {
+        cur.detail = w.detail;
+    } else if !w.blocked {
+        cur.detail = None;
+    }
+    if matches!(reading, Reading::Complete(_)) || cur.source.is_none() {
+        cur.source = Some(reading.source());
+    }
 }
 
 fn sort_windows(windows: &mut [UsageWindow]) {
@@ -718,6 +763,7 @@ mod tests {
         let reset_7d = 1_776_400_000_000;
         let mut windows = vec![
             UsageWindow {
+                source: None,
                 key: "five_hour".into(),
                 label: "5-hour".into(),
                 used_pct: Some(42.0),
@@ -726,6 +772,7 @@ mod tests {
                 detail: None,
             },
             UsageWindow {
+                source: None,
                 key: "seven_day".into(),
                 label: "Weekly".into(),
                 used_pct: Some(19.0),
@@ -745,7 +792,7 @@ mod tests {
             }
         });
         let incoming = parse_claude_rate_limit_event(&event);
-        merge_windows(&mut windows, incoming, false, now);
+        merge_windows(&mut windows, incoming, Reading::Partial("rate-limit"), now);
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].key, "five_hour");
         assert_eq!(windows[0].used_pct, Some(42.0));
@@ -770,7 +817,7 @@ mod tests {
             }
         });
         let incoming = parse_claude_rate_limit_event(&event);
-        merge_windows(&mut windows, incoming, false, now);
+        merge_windows(&mut windows, incoming, Reading::Partial("rate-limit"), now);
         assert_eq!(windows[0].key, "five_hour");
         assert!(windows[0].blocked);
         assert_eq!(windows[0].used_pct, Some(100.0));
@@ -785,6 +832,7 @@ mod tests {
         let now = past + 60_000;
         let mut windows = vec![
             UsageWindow {
+                source: None,
                 key: "five_hour".into(),
                 label: "5-hour".into(),
                 used_pct: Some(100.0),
@@ -793,6 +841,7 @@ mod tests {
                 detail: None,
             },
             UsageWindow {
+                source: None,
                 key: "quota".into(),
                 label: "Quota".into(),
                 used_pct: Some(100.0),

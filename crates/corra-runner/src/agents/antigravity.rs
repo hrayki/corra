@@ -285,6 +285,7 @@ pub fn parse_agy_usage(raw: &Value) -> Vec<UsageWindow> {
                 continue;
             }
             out.push(UsageWindow {
+                source: None,
                 key: id.to_string(),
                 label: agy_window_label(id, group_name, bucket["window"].as_str()),
                 used_pct: Some(used_pct),
@@ -331,6 +332,7 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
         bail!("Antigravity returned no usage windows");
     }
     Ok(AgentUsage {
+        source: Some("antigravity".into()),
         agent: AgentKind::Antigravity,
         updated_at: now_ms(),
         windows,

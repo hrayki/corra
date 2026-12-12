@@ -655,6 +655,8 @@ pub struct UsageReport {
     pub threads: Vec<ThreadUsage>,
     pub more_threads: u64,
     pub limits: Vec<LimitReading>,
+    #[serde(default)]
+    pub limits_thinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

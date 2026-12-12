@@ -777,9 +777,11 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
         }
     };
     let usage = AgentUsage {
+        source: None,
         agent: AgentKind::Antigravity,
         updated_at: now_ms(),
         windows: vec![UsageWindow {
+            source: None,
             key: "gemini-5h".into(),
             label: "Gemini 5-hour".into(),
             used_pct: Some(42.0),

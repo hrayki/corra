@@ -37,6 +37,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     store(
         &dir,
         &AgentUsage {
+            source: None,
             agent: AgentKind::Claude,
             updated_at: now - 60_000,
             windows: vec![],
@@ -51,10 +52,12 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     let ingested = usage::ingest_usage(
         &hub,
         AgentUsage {
+            source: None,
             agent: AgentKind::Claude,
             updated_at: now,
             windows: vec![
                 UsageWindow {
+                    source: None,
                     key: "five_hour".into(),
                     label: "5-hour".into(),
                     used_pct: Some(34.0),
@@ -63,6 +66,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
                     detail: None,
                 },
                 UsageWindow {
+                    source: None,
                     key: "seven_day".into(),
                     label: "Weekly".into(),
                     used_pct: Some(77.0),
@@ -96,9 +100,11 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
     store(
         &dir,
         &AgentUsage {
+            source: None,
             agent: AgentKind::Antigravity,
             updated_at: now - 30_000,
             windows: vec![UsageWindow {
+                source: None,
                 key: "gemini-5h".into(),
                 label: "Gemini · 5-hour".into(),
                 used_pct: Some(63.0),
@@ -234,6 +240,7 @@ fn store(dir: &tempfile::TempDir, u: &AgentUsage) {
 
 fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
     UsageWindow {
+        source: None,
         key: key.into(),
         label: label.into(),
         used_pct: Some(used),
@@ -245,6 +252,7 @@ fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
 
 fn reading(windows: Vec<UsageWindow>) -> AgentUsage {
     AgentUsage {
+        source: None,
         agent: AgentKind::Claude,
         updated_at: now_ms(),
         windows,
@@ -349,7 +357,7 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         reading(vec![window("five_hour", "5-hour", 40.0, resets)]),
     )
     .await;
-    let thread = new_id();
+    let thread = opencode_thread(&hub).await;
     usage::record_limit_hit(
         &hub,
         AgentKind::Codex,
@@ -413,6 +421,25 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         .await
         .unwrap();
     assert!(one_thread.limits.is_empty());
+
+    hub.db().delete_thread(thread).await.unwrap();
+    let after = hub
+        .db()
+        .usage_report(corra_proto::app::UsageRange::All, None, now_ms())
+        .await
+        .unwrap();
+    let left: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = after
+        .limits
+        .iter()
+        .filter(|r| r.agent == AgentKind::Codex)
+        .map(|r| (r.cause, r.thread))
+        .collect();
+    assert_eq!(
+        left,
+        [(LimitCause::Reading, None)],
+        "a deleted thread takes its hits with it"
+    );
+    assert!(!after.limits_thinned);
 }
 
 #[tokio::test]
@@ -503,5 +530,166 @@ async fn opencode_go_usage_is_read_with_the_key_and_replaces_the_last_reading() 
             ("five_hour".into(), Some(12.0)),
             ("seven_day".into(), Some(40.0))
         ]
+    );
+}
+
+async fn opencode_thread(hub: &HubRef) -> corra_proto::ThreadId {
+    let p = hub
+        .create_project(NewProject {
+            name: "oc".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "oc thread".into(),
+        agent: AgentKind::Opencode,
+        machine: None,
+        session_id: None,
+        cwd: "/tmp".into(),
+        settings: Default::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    t.id
+}
+
+fn complete(source: &str, windows: Vec<UsageWindow>) -> AgentUsage {
+    AgentUsage {
+        source: Some(source.into()),
+        agent: AgentKind::Opencode,
+        complete: true,
+        ..reading(windows)
+    }
+}
+
+async fn opencode_limits(hub: &HubRef) -> Vec<(String, Option<f64>, bool)> {
+    usage::load(hub, AgentKind::Opencode, now_ms())
+        .await
+        .map(|u| u.windows)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| (w.key, w.used_pct, w.blocked))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_it_clears() {
+    let (_dir, hub) = test_hub().await;
+    let thread = opencode_thread(&hub).await;
+    let five = now_ms() + 3_600_000;
+    let week = now_ms() + 5 * 86_400_000;
+    let go = |used: f64| {
+        complete(
+            "opencode-go",
+            vec![
+                window("five_hour", "Go · 5-hour", used, five),
+                window("seven_day", "Go · Weekly", 40.0, week),
+            ],
+        )
+    };
+    usage::ingest_usage(&hub, go(70.0)).await;
+    usage::ingest_usage(
+        &hub,
+        complete(
+            "acp-quota",
+            vec![window("plan.credits", "Plan · Credits", 10.0, week)],
+        ),
+    )
+    .await;
+    usage::ingest_usage(&hub, go(75.0)).await;
+    assert_eq!(
+        opencode_limits(&hub).await,
+        [
+            ("five_hour".into(), Some(75.0), false),
+            ("seven_day".into(), Some(40.0), false),
+            ("plan.credits".into(), Some(10.0), false),
+        ]
+    );
+
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Opencode,
+        thread,
+        Some(five),
+        Some("rate limited"),
+    )
+    .await;
+    usage::ingest_usage(&hub, go(100.0)).await;
+    usage::ingest_usage(&hub, complete("acp-quota", vec![])).await;
+    assert_eq!(
+        opencode_limits(&hub).await,
+        [
+            ("five_hour".into(), Some(100.0), true),
+            ("seven_day".into(), Some(40.0), false),
+        ],
+        "a reading at 100% doesn't clear the hit, and the quota's empty set leaves Go's windows"
+    );
+    assert!(usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
+    usage::ingest_usage(&hub, go(20.0)).await;
+    assert!(!usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
+
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Opencode,
+        thread,
+        None,
+        Some("429 Too Many Requests"),
+    )
+    .await;
+    usage::ingest_usage(
+        &hub,
+        complete(
+            "opencode-go",
+            vec![window("seven_day", "Go · Weekly", 41.0, week)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        opencode_limits(&hub).await,
+        [
+            ("five_hour".into(), Some(100.0), true),
+            ("seven_day".into(), Some(41.0), false),
+        ],
+        "a hit stays when its source's next reading leaves its window out"
+    );
+
+    usage::record_limit_hit(&hub, AgentKind::Antigravity, thread, None, Some("quota")).await;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            agent: AgentKind::Antigravity,
+            ..complete(
+                "antigravity",
+                vec![window("gemini-5h", "Gemini · 5-hour", 30.0, five)],
+            )
+        },
+    )
+    .await;
+    let agy: Vec<(String, bool)> = usage::load(&hub, AgentKind::Antigravity, now_ms())
+        .await
+        .unwrap()
+        .windows
+        .into_iter()
+        .map(|w| (w.key, w.blocked))
+        .collect();
+    assert_eq!(
+        agy,
+        [("gemini-5h".into(), false), ("limit".into(), true)],
+        "a hit with no window of its own stays through a full reading"
     );
 }

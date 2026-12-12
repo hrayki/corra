@@ -545,6 +545,7 @@ async fn fixture_hub_records(hub: &HubRef) {
     corra_hub::usage::ingest_usage(
         hub,
         AgentUsage {
+            source: None,
             agent: AgentKind::Claude,
             updated_at: 1_764_000_000_000,
             windows: vec![],

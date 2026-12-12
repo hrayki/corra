@@ -243,6 +243,11 @@ pub fn report(
     threads.sort_by(|a, b| heavier(&a.totals, &b.totals).then(a.thread.cmp(&b.thread)));
     let more_threads = threads.len().saturating_sub(MAX_THREADS) as u64;
     threads.truncate(MAX_THREADS);
+    let (limits, limits_thinned) = if only_thread {
+        (vec![], false)
+    } else {
+        crate::limit_history::since(c, since)?
+    };
     Ok(UsageReport {
         range,
         since,
@@ -252,11 +257,8 @@ pub fn report(
         projects: groups(projects),
         threads,
         more_threads,
-        limits: if only_thread {
-            vec![]
-        } else {
-            crate::limit_history::since(c, since)?
-        },
+        limits,
+        limits_thinned,
     })
 }
 

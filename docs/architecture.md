@@ -372,12 +372,16 @@ OpenCode key) every five minutes while a thread of theirs works and when the Usa
 extension from any agent that offers it: the runner asks `quota/status` when a session opens, shows each
 `quota/status_update`, and takes the reset time from a `-32003` error. Codex on a ChatGPT plan has no usage it can read:
 OpenAI's `subscription_sharing_usage_limit_exceeded` marks a limit with no reset time, which the next finished turn
-clears. A reading that lists every window replaces the last one; a Claude response names only the windows its request
-touched, so each reading updates those and keeps the rest. Claude Code's `get_usage` can't
-fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a window is kept in
-`limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage. A turn that hits a
-limit is kept there too, with its thread, as is each continue after a reset; the Usage report carries the readings of
-its range, the latest 2,000.
+clears. Each window remembers which source it came from. A source that lists every window it has (the OpenCode Go and
+Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude response names only the windows its
+request touched, so each reading updates those and keeps the rest. A limit a turn hit stays blocked until its reset, or
+until a reading of that window shows room left (under 100%); a full reading that leaves the window out doesn't clear it.
+Claude Code's `get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a
+window is kept in `limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage. A
+turn that hits a limit is kept there too, with its thread, as is each continue after a reset; those rows go when their
+thread is deleted, as when the trash is emptied. The Usage report carries every reading of its range; past 2,000 it
+keeps every hit, continue and blocked reading, thins the rest to each window's highest reading per stretch of time, and
+says it did (`limits_thinned`).
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
 the thread header: tokens, the reasoning tokens among the output tokens, cache reads and writes, running time,

@@ -115,6 +115,7 @@ async fn forward(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
     let windows = parse_rate_limit_headers(resp.headers());
     if !windows.is_empty() {
         st.out.usage(AgentUsage {
+            source: None,
             agent: AgentKind::Claude,
             updated_at: now_ms(),
             windows,
@@ -257,6 +258,7 @@ pub fn parse_rate_limit_headers(headers: &HeaderMap) -> Vec<UsageWindow> {
             continue;
         }
         out.push(UsageWindow {
+            source: None,
             key: key.to_string(),
             label: label.to_string(),
             used_pct,
@@ -303,6 +305,7 @@ pub fn parse_rate_limit_headers(headers: &HeaderMap) -> Vec<UsageWindow> {
             continue;
         }
         out.push(UsageWindow {
+            source: None,
             key,
             label,
             used_pct,

@@ -67,6 +67,7 @@ pub fn keep(
         .filter(|b| after.iter().all(|w| w.key != b.key))
     {
         let cleared = UsageWindow {
+            source: None,
             used_pct: None,
             resets_at: None,
             blocked: false,
@@ -85,6 +86,7 @@ pub fn resumed(
     at: i64,
 ) -> rusqlite::Result<()> {
     let resumed = UsageWindow {
+        source: None,
         key: String::new(),
         label: String::new(),
         used_pct: None,
@@ -101,41 +103,141 @@ pub fn resumed(
     )
 }
 
-pub fn since(c: &Connection, since: Option<i64>) -> rusqlite::Result<Vec<LimitReading>> {
-    let mut st = c.prepare(
-        "SELECT agent, window, at, label, used_pct, resets_at, blocked, cause, thread FROM limit_readings
-         WHERE at >= ?1 ORDER BY at DESC, id DESC LIMIT ?2",
+const COLUMNS: &str = "agent, window, at, label, used_pct, resets_at, blocked, cause, thread";
+
+pub fn since(c: &Connection, since: Option<i64>) -> rusqlite::Result<(Vec<LimitReading>, bool)> {
+    let since = since.unwrap_or(i64::MIN);
+    let (n, first, last, windows): (i64, Option<i64>, Option<i64>, i64) = c.query_row(
+        "SELECT COUNT(*), MIN(at), MAX(at), COUNT(DISTINCT agent || ' ' || window) FROM limit_readings WHERE at >= ?1",
+        [since],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
-    let mut out: Vec<LimitReading> = st
-        .query_map(
-            params![since.unwrap_or(i64::MIN), MAX_READINGS as i64],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                    LimitReading {
-                        agent: AgentKind::Claude,
-                        window: r.get(1)?,
-                        at: r.get(2)?,
-                        label: r.get(3)?,
-                        used_pct: r.get(4)?,
-                        resets_at: r.get(5)?,
-                        blocked: r.get(6)?,
-                        cause: LimitCause::Reading,
-                        thread: None,
-                    },
-                ))
-            },
-        )?
-        .filter_map(|row| {
-            let (agent, cause, thread, mut reading) = row.ok()?;
-            reading.agent = AgentKind::parse(&agent)?;
-            reading.cause = LimitCause::parse(&cause)?;
-            reading.thread = thread.and_then(|t| t.parse().ok());
-            Some(reading)
-        })
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok((vec![], false));
+    };
+    if n <= MAX_READINGS as i64 {
+        let mut st = c.prepare(&format!(
+            "SELECT {COLUMNS} FROM limit_readings WHERE at >= ?1 ORDER BY at, id"
+        ))?;
+        let all = st.query_map([since], row)?.flatten().flatten().collect();
+        return Ok((all, false));
+    }
+    let buckets = (MAX_READINGS as i64 / windows.max(1)).max(1);
+    let width = (last - first) / buckets + 1;
+    let mut st = c.prepare(&format!(
+        "SELECT {COLUMNS} FROM (
+             SELECT {COLUMNS}, id FROM limit_readings
+              WHERE at >= ?1 AND (cause != 'reading' OR blocked = 1)
+             UNION ALL
+             SELECT agent, window, at, label, MAX(used_pct) AS used_pct, resets_at, blocked, cause, thread, id
+               FROM limit_readings
+              WHERE at >= ?1 AND cause = 'reading' AND blocked = 0
+              GROUP BY agent, window, (at - ?2) / ?3
+         ) ORDER BY at, id"
+    ))?;
+    let thinned = st
+        .query_map(params![since, first, width], row)?
+        .flatten()
+        .flatten()
         .collect();
-    out.reverse();
-    Ok(out)
+    Ok((thinned, true))
+}
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Option<LimitReading>> {
+    let agent: String = r.get(0)?;
+    let cause: String = r.get(7)?;
+    let thread: Option<String> = r.get(8)?;
+    let (Some(agent), Some(cause)) = (AgentKind::parse(&agent), LimitCause::parse(&cause)) else {
+        return Ok(None);
+    };
+    Ok(Some(LimitReading {
+        agent,
+        window: r.get(1)?,
+        at: r.get(2)?,
+        label: r.get(3)?,
+        used_pct: r.get(4)?,
+        resets_at: r.get(5)?,
+        blocked: r.get(6)?,
+        cause,
+        thread: thread.and_then(|t| t.parse().ok()),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(key: &str, used: f64, blocked: bool) -> UsageWindow {
+        UsageWindow {
+            key: key.into(),
+            label: key.into(),
+            used_pct: Some(used),
+            resets_at: None,
+            blocked,
+            detail: None,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn a_long_history_is_thinned_to_its_peaks_and_keeps_every_hit() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE limit_readings (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, window TEXT NOT NULL,
+             at INTEGER NOT NULL, label TEXT NOT NULL, used_pct REAL, resets_at INTEGER, blocked INTEGER NOT NULL,
+             cause TEXT NOT NULL DEFAULT 'reading', thread TEXT)",
+        )
+        .unwrap();
+        let reading = (LimitCause::Reading, None);
+        for i in 0..3000i64 {
+            let spike = if i == 1777 { 99.0 } else { (i % 50) as f64 };
+            put(
+                &c,
+                AgentKind::Claude,
+                &reading,
+                &window("five_hour", spike, false),
+                i * 1000,
+            )
+            .unwrap();
+            put(
+                &c,
+                AgentKind::Claude,
+                &reading,
+                &window("seven_day", 20.0, false),
+                i * 1000,
+            )
+            .unwrap();
+        }
+        let thread = corra_proto::new_id();
+        let hit = (LimitCause::Hit, Some(thread.to_string()));
+        put(
+            &c,
+            AgentKind::Claude,
+            &hit,
+            &window("five_hour", 100.0, true),
+            1_500_500,
+        )
+        .unwrap();
+
+        let (all, thinned) = since(&c, None).unwrap();
+        assert!(thinned);
+        assert!(all.len() <= MAX_READINGS + 1, "{}", all.len());
+        assert!(all.windows(2).all(|p| p[0].at <= p[1].at));
+        assert!(
+            all.iter()
+                .any(|r| r.cause == LimitCause::Hit && r.thread == Some(thread))
+        );
+        assert!(
+            all.iter().any(|r| r.used_pct == Some(99.0)),
+            "a peak survives"
+        );
+        assert!(
+            all.iter()
+                .any(|r| r.window == "seven_day" && r.at > 2_900_000)
+        );
+
+        let (recent, thinned) = since(&c, Some(2_900_000)).unwrap();
+        assert!(!thinned);
+        assert_eq!(recent.len(), 200);
+    }
 }

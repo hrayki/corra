@@ -5,4 +5,4 @@ import type { UsageGroup } from "./UsageGroup";
 import type { UsageRange } from "./UsageRange";
 import type { UsageTotals } from "./UsageTotals";
 
-export type UsageReport = { range: UsageRange, since?: number, totals: UsageTotals, agents: Array<UsageGroup>, models: Array<UsageGroup>, projects: Array<UsageGroup>, threads: Array<ThreadUsage>, more_threads: number, limits: Array<LimitReading>, };
+export type UsageReport = { range: UsageRange, since?: number, totals: UsageTotals, agents: Array<UsageGroup>, models: Array<UsageGroup>, projects: Array<UsageGroup>, threads: Array<ThreadUsage>, more_threads: number, limits: Array<LimitReading>, limits_thinned: boolean, };

@@ -154,6 +154,7 @@ const MIGRATIONS: &[Migration] = &[
     limit_history,
     model_prices,
     limit_causes,
+    limit_threads,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1230,6 +1231,32 @@ fn limit_causes(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE limit_readings ADD COLUMN cause TEXT NOT NULL DEFAULT 'reading';
          ALTER TABLE limit_readings ADD COLUMN thread TEXT;",
+    )?;
+    Ok(())
+}
+
+fn limit_threads(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE limit_readings_new (
+             id INTEGER PRIMARY KEY,
+             agent TEXT NOT NULL,
+             window TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             label TEXT NOT NULL,
+             used_pct REAL,
+             resets_at INTEGER,
+             blocked INTEGER NOT NULL,
+             cause TEXT NOT NULL DEFAULT 'reading',
+             thread TEXT REFERENCES threads(id) ON DELETE CASCADE
+         );
+         INSERT INTO limit_readings_new
+           SELECT id, agent, window, at, label, used_pct, resets_at, blocked, cause, thread
+             FROM limit_readings
+            WHERE thread IS NULL OR thread IN (SELECT id FROM threads);
+         DROP TABLE limit_readings;
+         ALTER TABLE limit_readings_new RENAME TO limit_readings;
+         CREATE INDEX limit_readings_by_at ON limit_readings(at);
+         CREATE INDEX limit_readings_by_thread ON limit_readings(thread);",
     )?;
     Ok(())
 }
