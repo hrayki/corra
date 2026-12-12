@@ -566,11 +566,12 @@ impl Chatgpt<'_> {
         let Some(one) = due.then(|| self.auth.writing.try_lock().ok()).flatten() else {
             return;
         };
-        let failed = self
-            .refresh(one, true)
-            .await
-            .err()
-            .map(|e| format!("{e:#}"));
+        if let Err(e) = self.refresh(one, true).await {
+            self.warn_once(Some(format!("{e:#}")));
+        }
+    }
+
+    fn warn_once(&self, failed: Option<String>) {
         let mut warned = self.auth.warned.lock().unwrap();
         if let Some(e) = failed.as_ref().filter(|e| warned.as_ref() != Some(*e)) {
             tracing::warn!("couldn't refresh the ChatGPT sign-in: {e}");
@@ -613,8 +614,8 @@ impl Chatgpt<'_> {
                 self.publish().await;
                 bail!(EXPIRED);
             }
-            Refreshed::Failed(e) if t.expires_at > now + STILL_GOOD_MS => {
-                tracing::warn!("{e:#}");
+            Refreshed::Failed(e) if !keep_alive && t.expires_at > now + STILL_GOOD_MS => {
+                self.warn_once(Some(format!("{e:#}")));
                 return Ok(t.access_token);
             }
             Refreshed::Failed(e) => return Err(e),
@@ -622,6 +623,7 @@ impl Chatgpt<'_> {
         let access = next.access_token.clone();
         record.tokens = Some(next);
         self.save(&record).await?;
+        self.warn_once(None);
         Ok(access)
     }
 
