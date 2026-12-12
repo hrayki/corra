@@ -78,11 +78,12 @@ pub fn record(
             m.input_tokens + m.output_tokens + m.cache_read_tokens + m.cache_write_tokens
         })
         .map_or(0, |(i, _)| i);
+    let prices = Prices::load(c)?;
     for (i, m) in parts.iter().enumerate() {
         let is_main = i == main;
         c.execute(
-            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 turn,
                 ts,
@@ -99,6 +100,7 @@ pub fn record(
                 if is_main { usage.duration_ms.unwrap_or(0) as i64 } else { 0 },
                 if is_main { compactions } else { 0 },
                 m.reasoning_tokens.unwrap_or(0) as i64,
+                estimate(&prices, m),
             ],
         )?;
     }
@@ -121,10 +123,11 @@ pub fn record_aside(
     else {
         return Ok(());
     };
+    let prices = Prices::load(c)?;
     for m in models {
         c.execute(
-            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, 0, ?12)",
+            "INSERT OR IGNORE INTO usage_turns(turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, 0, ?12, ?13)",
             params![
                 format!("title:{id}"),
                 ts,
@@ -138,10 +141,24 @@ pub fn record_aside(
                 m.cache_write_tokens as i64,
                 m.cost_usd,
                 m.reasoning_tokens.unwrap_or(0) as i64,
+                estimate(&prices, m),
             ],
         )?;
     }
     Ok(())
+}
+
+fn estimate(prices: &Prices, m: &ModelUsage) -> Option<f64> {
+    if m.cost_usd.is_some() {
+        return None;
+    }
+    let p = prices.of(&m.model)?;
+    Some(p.cost(
+        m.input_tokens,
+        m.output_tokens,
+        m.cache_read_tokens,
+        m.cache_write_tokens,
+    ))
 }
 
 fn whole_turn(usage: &Usage, model: String) -> ModelUsage {
@@ -181,12 +198,13 @@ pub fn report(
         "?2 IS NULL AND"
     };
     let mut st = c.prepare(&format!(
-        "SELECT thread, project, agent, model, cost_usd IS NOT NULL,
+        "SELECT thread, project, agent, model,
+                CASE WHEN cost_usd IS NOT NULL THEN 0 WHEN estimate_usd IS NOT NULL THEN 1 ELSE 2 END AS priced,
                 SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                SUM(COALESCE(cost_usd, 0)), SUM(turns), SUM(duration_ms), SUM(compactions), SUM(reasoning_tokens)
+                SUM(COALESCE(cost_usd, estimate_usd, 0)), SUM(turns), SUM(duration_ms), SUM(compactions), SUM(reasoning_tokens)
          FROM usage_turns
          WHERE {only} ts >= ?1
-         GROUP BY thread, project, agent, model, cost_usd IS NOT NULL"
+         GROUP BY thread, project, agent, model, priced"
     ))?;
     let rows = st.query_map(
         params![since.unwrap_or(i64::MIN), thread.map(|t| t.to_string())],
@@ -196,7 +214,7 @@ pub fn report(
                 project: r.get(1)?,
                 agent: r.get(2)?,
                 model: r.get(3)?,
-                reported: r.get(4)?,
+                priced: r.get(4)?,
                 input_tokens: r.get::<_, i64>(5)? as u64,
                 output_tokens: r.get::<_, i64>(6)? as u64,
                 cache_read_tokens: r.get::<_, i64>(7)? as u64,
@@ -209,7 +227,6 @@ pub fn report(
             })
         },
     )?;
-    let prices = Prices::load(c)?;
     let mut totals = UsageTotals::default();
     let mut agents: HashMap<String, UsageTotals> = HashMap::new();
     let mut models: HashMap<String, UsageTotals> = HashMap::new();
@@ -217,7 +234,7 @@ pub fn report(
     let mut threads: HashMap<String, (String, String, UsageTotals)> = HashMap::new();
     for row in rows {
         let row = row?;
-        let part = row.totals(&prices);
+        let part = row.totals();
         add(&mut totals, &part);
         add(agents.entry(row.agent.clone()).or_default(), &part);
         add(models.entry(row.model.clone()).or_default(), &part);
@@ -267,7 +284,7 @@ struct Row {
     project: String,
     agent: String,
     model: String,
-    reported: bool,
+    priced: u8,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
@@ -280,7 +297,7 @@ struct Row {
 }
 
 impl Row {
-    fn totals(&self, prices: &Prices) -> UsageTotals {
+    fn totals(&self) -> UsageTotals {
         let mut t = UsageTotals {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
@@ -292,21 +309,18 @@ impl Row {
             compactions: self.compactions,
             ..Default::default()
         };
-        if self.reported {
-            t.cost_usd = self.cost_usd;
-        } else if let Some(price) = prices.of(&self.model) {
-            t.estimated_usd = price.cost(
-                self.input_tokens,
-                self.output_tokens,
-                self.cache_read_tokens,
-                self.cache_write_tokens,
-            );
-            t.cost_usd = t.estimated_usd;
-        } else {
-            t.unpriced_tokens = self.input_tokens
-                + self.output_tokens
-                + self.cache_read_tokens
-                + self.cache_write_tokens;
+        match self.priced {
+            0 => t.cost_usd = self.cost_usd,
+            1 => {
+                t.estimated_usd = self.cost_usd;
+                t.cost_usd = self.cost_usd;
+            }
+            _ => {
+                t.unpriced_tokens = self.input_tokens
+                    + self.output_tokens
+                    + self.cache_read_tokens
+                    + self.cache_write_tokens;
+            }
         }
         t
     }

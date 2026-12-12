@@ -155,6 +155,7 @@ const MIGRATIONS: &[Migration] = &[
     model_prices,
     limit_causes,
     limit_threads,
+    price_estimates,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1258,6 +1259,40 @@ fn limit_threads(tx: &Transaction) -> Result<()> {
          CREATE INDEX limit_readings_by_at ON limit_readings(at);
          CREATE INDEX limit_readings_by_thread ON limit_readings(thread);",
     )?;
+    Ok(())
+}
+
+fn price_estimates(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE usage_turns ADD COLUMN estimate_usd REAL;
+         INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write) VALUES
+           ('corra-seed', 'claude-fable-5-2', 8.0, 40.0, 0.20, 10.0),
+           ('corra-seed', 'claude-mythos-5-2', 8.0, 40.0, 0.20, 10.0),
+           ('corra-seed', 'claude-fable-5-1', 10.0, 50.0, 0.25, 12.5),
+           ('corra-seed', 'claude-mythos-5-1', 10.0, 50.0, 0.25, 12.5),
+           ('corra-seed', 'claude-fable-5', 10.0, 50.0, 1.0, 12.5),
+           ('corra-seed', 'claude-mythos-5', 10.0, 50.0, 1.0, 12.5),
+           ('corra-seed', 'claude-opus-5-5', 4.0, 20.0, 0.20, 5.0),
+           ('corra-seed', 'claude-opus-5', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-8', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-7', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-6', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-5', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-sonnet-5-5', 2.0, 10.0, 0.10, 2.5),
+           ('corra-seed', 'claude-sonnet-5', 2.0, 10.0, 0.20, 2.5),
+           ('corra-seed', 'claude-sonnet-4-6', 3.0, 15.0, 0.30, 3.75),
+           ('corra-seed', 'claude-sonnet-4-5', 3.0, 15.0, 0.30, 3.75),
+           ('corra-seed', 'claude-haiku-5-5', 0.10, 0.50, 0.01, 0.125),
+           ('corra-seed', 'claude-haiku-4-5', 1.0, 5.0, 0.10, 1.25),
+           ('corra-seed', 'gemini-4-carbon', 4.0, 20.0, 0.20, 4.0),
+           ('corra-seed', 'gemini-4-argon', 4.0, 20.0, 0.20, 4.0),
+           ('corra-seed', 'gemini-4-neon', 3.0, 15.0, 0.15, 3.0),
+           ('corra-seed', 'gemini-4-hydrogen', 1.5, 7.5, 0.075, 1.5),
+           ('corra-seed', 'gemini-3.8-flash', 0.75, 3.75, 0.075, 0.75),
+           ('corra-seed', 'gemini-3.6-flash', 0.75, 3.75, 0.075, 0.75),
+           ('corra-seed', 'gemini-3.1-pro', 2.0, 12.0, 0.20, 2.0);",
+    )?;
+    crate::model_prices::estimate_unpriced(tx)?;
     Ok(())
 }
 

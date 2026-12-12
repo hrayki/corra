@@ -9,6 +9,7 @@ use serde::de::{IgnoredAny, MapAccess, Visitor};
 
 pub const MODELS_DEV: &str = "https://models.dev/api.json";
 const PROVIDERS: [&str; 5] = ["anthropic", "openai", "google", "opencode", "opencode-go"];
+pub const SEED: &str = "corra-seed";
 const MAX_BYTES: u64 = 64 << 20;
 const DAY_MS: i64 = 24 * 3600 * 1000;
 
@@ -80,6 +81,7 @@ impl Prices {
         }
         PROVIDERS
             .iter()
+            .chain([&SEED])
             .filter_map(|p| self.by_provider.get(*p))
             .find_map(|listed| best(listed, model))
     }
@@ -141,7 +143,7 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<Listed>> {
 }
 
 pub fn save(c: &Connection, listed: &[Listed], now: i64) -> rusqlite::Result<()> {
-    c.execute("DELETE FROM model_prices", [])?;
+    c.execute("DELETE FROM model_prices WHERE provider != ?1", [SEED])?;
     let mut put = c.prepare(
         "INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -157,7 +159,34 @@ pub fn save(c: &Connection, listed: &[Listed], now: i64) -> rusqlite::Result<()>
         ])?;
     }
     c.execute("UPDATE hub SET prices_at = ?1", [now])?;
+    estimate_unpriced(c)?;
     Ok(())
+}
+
+pub fn estimate_unpriced(c: &Connection) -> rusqlite::Result<usize> {
+    let prices = Prices::load(c)?;
+    let models: Vec<String> = c
+        .prepare("SELECT DISTINCT model FROM usage_turns WHERE cost_usd IS NULL AND estimate_usd IS NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut put = c.prepare(
+        "UPDATE usage_turns
+            SET estimate_usd = (input_tokens * ?1 + output_tokens * ?2 + cache_read_tokens * ?3 + cache_write_tokens * ?4) / 1000000.0
+          WHERE model = ?5 AND cost_usd IS NULL AND estimate_usd IS NULL",
+    )?;
+    let mut n = 0;
+    for model in models {
+        if let Some(p) = prices.of(&model) {
+            n += put.execute(params![
+                p.input,
+                p.output,
+                p.cache_read,
+                p.cache_write,
+                model
+            ])?;
+        }
+    }
+    Ok(n)
 }
 
 struct Wanted;

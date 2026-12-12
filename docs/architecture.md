@@ -388,9 +388,12 @@ the thread header: tokens, the reasoning tokens among the output tokens, cache r
 compactions and cost. Claude Code reports each turn's cost per model at API list prices. OpenCode reports what its
 session has spent so far, so a turn costs the difference from the last report; the first turn after the runner reopens
 a session has no earlier report and is estimated. A turn with no reported cost, such as an Antigravity turn, is priced from the
-list prices of models.dev, and the app marks that part as an estimate. Once a day the hub downloads
+list prices of models.dev when it's recorded, and keeps that estimate (`usage_turns.estimate_usd`) when the prices
+change or a model leaves the list; the app marks that part as an estimate. Once a day the hub downloads
 `https://models.dev/api.json` into a temporary file, capped at 64 MB, and keeps only the base prices of the Anthropic,
-OpenAI, Google, OpenCode and OpenCode Go models in `model_prices`; prices for longer contexts aren't applied. A model
+OpenAI, Google, OpenCode and OpenCode Go models in `model_prices`; prices for longer contexts aren't applied. Beside
+them sit the prices Corra shipped with before (provider `corra-seed`), which price a model models.dev doesn't list and
+every turn before the first download. Each download also prices the turns whose model had no price until then. A model
 named `provider/model`, as OpenCode names them, is priced from that provider, and a missing cache price is the input
 price. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.

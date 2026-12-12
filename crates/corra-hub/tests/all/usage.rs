@@ -442,10 +442,59 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
     assert!(!after.limits_thinned);
 }
 
+async fn turn(hub: &HubRef, thread: corra_proto::ThreadId, id: &str, model: &str) {
+    hub.append(
+        thread,
+        None,
+        now_ms(),
+        Event::TurnCompleted {
+            turn: id.into(),
+            outcome: TurnOutcome::Completed,
+            usage: Some(corra_proto::Usage {
+                input_tokens: 1_000_000,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                duration_ms: None,
+                reasoning_tokens: None,
+                models: vec![corra_proto::ModelUsage {
+                    model: model.into(),
+                    input_tokens: 1_000_000,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cost_usd: None,
+                    reasoning_tokens: None,
+                }],
+            }),
+            error: None,
+            anchor: None,
+            resets_at: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn priced(hub: &HubRef) -> Vec<(String, f64, u64)> {
+    let mut models: Vec<(String, f64, u64)> = hub
+        .db()
+        .usage_report(corra_proto::app::UsageRange::All, None, now_ms())
+        .await
+        .unwrap()
+        .models
+        .into_iter()
+        .map(|g| (g.key, g.totals.estimated_usd, g.totals.unpriced_tokens))
+        .collect();
+    models.sort_by(|a, b| a.0.cmp(&b.0));
+    models
+}
+
 #[tokio::test]
-async fn prices_listed_on_models_dev_price_turns_that_report_no_cost() {
+async fn a_turn_keeps_the_price_it_was_given_and_unknown_models_are_priced_once_listed() {
     let doc = r#"{"opencode":{"models":{"big-pickle":{"cost":{"input":0,"output":0}}}},
-        "google":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},
+        "google":{"models":{"gemini-4-neon":{"cost":{"input":4,"output":16,"cache_read":0.2}}}},
         "elsewhere":{"models":{"gemini-4-neon":{"cost":{"input":99,"output":99}}}}}"#;
     let app =
         axum::Router::new().route("/api.json", axum::routing::get(move || async move { doc }));
@@ -453,6 +502,19 @@ async fn prices_listed_on_models_dev_price_turns_that_report_no_cost() {
     let url = format!("http://{}/api.json", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
     let (dir, hub) = test_hub().await;
+    let thread = opencode_thread(&hub).await;
+
+    turn(&hub, thread, "t1", "claude-mythos-5-20261001").await;
+    turn(&hub, thread, "t2", "mystery-1").await;
+    assert_eq!(
+        priced(&hub).await,
+        [
+            ("claude-mythos-5-20261001".into(), 10.0, 0),
+            ("mystery-1".into(), 0.0, 1_000_000)
+        ],
+        "before any fetch, the seeded prices price a model models.dev doesn't list"
+    );
+
     let listed = corra_hub::model_prices::fetch(hub.http(), &url)
         .await
         .unwrap();
@@ -466,9 +528,33 @@ async fn prices_listed_on_models_dev_price_turns_that_report_no_cost() {
     );
     assert!(hub.db().prices_due(now + 86_400_000).await.unwrap());
     let prices = corra_hub::model_prices::Prices::load(&crate::db_file(dir.path())).unwrap();
-    let neon = prices.of("gemini-4-neon-high").unwrap();
-    assert_eq!(neon.cost(1_000_000, 0, 0, 1_000_000), 6.0);
+    assert_eq!(prices.of("gemini-4-neon-high").unwrap().input, 4.0);
     assert_eq!(prices.of("opencode/big-pickle").unwrap().output, 0.0);
+    assert_eq!(prices.of("claude-mythos-5").unwrap().input, 10.0);
+    turn(&hub, thread, "t3", "gemini-4-neon-high").await;
+
+    let gone = vec![corra_hub::model_prices::Listed {
+        provider: "opencode".into(),
+        model: "mystery-1".into(),
+        price: corra_hub::model_prices::Price {
+            input: 2.0,
+            output: 2.0,
+            cache_read: 2.0,
+            cache_write: 2.0,
+        },
+    }];
+    hub.db().save_prices(gone, now + 86_400_000).await.unwrap();
+    turn(&hub, thread, "t4", "gemini-4-neon").await;
+    assert_eq!(
+        priced(&hub).await,
+        [
+            ("claude-mythos-5-20261001".into(), 10.0, 0),
+            ("gemini-4-neon".into(), 3.0, 0),
+            ("gemini-4-neon-high".into(), 4.0, 0),
+            ("mystery-1".into(), 2.0, 0),
+        ],
+        "a turn keeps its price when models.dev drops the model, and a newly listed model prices its old turns"
+    );
 }
 
 #[tokio::test]

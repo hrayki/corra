@@ -122,6 +122,17 @@ async fn computers_without_a_project(path: &Path) -> i64 {
     .unwrap()
 }
 
+fn seeded_prices(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM model_prices WHERE provider = ?1",
+            [corra_hub::model_prices::SEED],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 fn secret_names(path: &Path) -> Vec<String> {
     let c = rusqlite::Connection::open(path).unwrap();
     let sql = if table_exists(&c, "secrets") {
@@ -204,6 +215,11 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
         *before.get_mut("projects").unwrap() += computers_alone;
+        if version < 42
+            && let Some(prices) = before.get_mut("model_prices")
+        {
+            *prices += seeded_prices(&path);
+        }
         for (table, n) in &before {
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }
