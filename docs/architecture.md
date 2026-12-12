@@ -376,7 +376,8 @@ OpenAI's `subscription_sharing_usage_limit_exceeded` marks a limit with no reset
 clears. Each window remembers which source it came from. A source that lists every window it has (the OpenCode Go and
 Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude response names only the windows its
 request touched, so each reading updates those and keeps the rest. A limit a turn hit stays blocked until its reset, or
-until a reading of that window shows room left (under 100%); a full reading that leaves the window out doesn't clear it.
+until a reading of that window shows room left (under 100%); a full reading that leaves the window out doesn't clear it,
+and a block with no reset time clears when a turn of that agent finishes.
 Claude Code's `get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. Every change to a
 window is kept in `limit_readings`, and a window an agent stops reporting is kept as a reading with no percentage. A
 turn that hits a limit is kept there too, with its thread, as is each continue after a reset; those rows go when their

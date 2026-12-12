@@ -674,6 +674,44 @@ async fn opencode_limits(hub: &HubRef) -> Vec<(String, Option<f64>, bool)> {
 }
 
 #[tokio::test]
+async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
+    let (_dir, hub) = test_hub().await;
+    let meter = |used: f64, blocked: bool| UsageWindow {
+        resets_at: None,
+        blocked,
+        ..window("plan.meter", "Plan · Meter", used, 0)
+    };
+    usage::ingest_usage(&hub, complete("acp-quota", vec![meter(60.0, false)])).await;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            source: Some("hit".into()),
+            agent: AgentKind::Opencode,
+            ..reading(vec![meter(100.0, true)])
+        },
+    )
+    .await;
+    usage::ingest_usage(&hub, complete("acp-quota", vec![])).await;
+    let meter_now = |limits: Vec<(String, Option<f64>, bool)>| {
+        limits
+            .into_iter()
+            .find(|w| w.0 == "plan.meter")
+            .map(|w| w.2)
+    };
+    assert_eq!(
+        meter_now(opencode_limits(&hub).await),
+        Some(true),
+        "a blocked window with no reset stays through its source's reading that leaves it out"
+    );
+    usage::note_turn_completed(&hub, AgentKind::Opencode).await;
+    assert_eq!(
+        meter_now(opencode_limits(&hub).await),
+        Some(false),
+        "a finished turn clears a block that had no reset"
+    );
+}
+
+#[tokio::test]
 async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_it_clears() {
     let (_dir, hub) = test_hub().await;
     let thread = opencode_thread(&hub).await;

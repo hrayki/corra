@@ -276,12 +276,16 @@ pub async fn record_limit_hit(
 
 pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
     let changed = change_stored(hub.db(), agent, Why::Reading, |current| {
-        let before = current.windows.len();
-        current.windows.retain(|w| {
-            !((w.key == "quota" || w.key == "limit") && w.blocked && w.resets_at.is_none())
-        });
-        if current.windows.len() == before {
+        let stuck = |w: &UsageWindow| w.blocked && w.resets_at.is_none();
+        if !current.windows.iter().any(stuck) {
             return false;
+        }
+        current
+            .windows
+            .retain(|w| !(stuck(w) && (w.key == "quota" || w.key == "limit")));
+        for w in current.windows.iter_mut().filter(|w| stuck(w)) {
+            w.blocked = false;
+            w.detail = None;
         }
         current.updated_at = now_ms();
         true
@@ -496,7 +500,7 @@ pub fn merge_windows(
         existing.retain(|w| {
             w.source.as_deref().is_some_and(|s| s != source)
                 || incoming.iter().any(|i| i.key == w.key)
-                || (w.blocked && w.resets_at.is_some_and(|r| r > now))
+                || w.blocked
         });
     }
     let has_named_allowed = !complete

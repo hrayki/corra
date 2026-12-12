@@ -26,7 +26,7 @@ fn put(
 ) -> rusqlite::Result<()> {
     c.prepare_cached(
         "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT id FROM threads WHERE id = ?9))",
     )?
     .execute(params![
         agent.as_str(),
@@ -127,11 +127,11 @@ pub fn since(c: &Connection, since: Option<i64>) -> rusqlite::Result<(Vec<LimitR
     let mut st = c.prepare(&format!(
         "SELECT {COLUMNS} FROM (
              SELECT {COLUMNS}, id FROM limit_readings
-              WHERE at >= ?1 AND (cause != 'reading' OR blocked = 1)
+              WHERE at >= ?1 AND (cause != 'reading' OR blocked = 1 OR used_pct IS NULL)
              UNION ALL
              SELECT agent, window, at, label, MAX(used_pct) AS used_pct, resets_at, blocked, cause, thread, id
                FROM limit_readings
-              WHERE at >= ?1 AND cause = 'reading' AND blocked = 0
+              WHERE at >= ?1 AND cause = 'reading' AND blocked = 0 AND used_pct IS NOT NULL
               GROUP BY agent, window, (at - ?2) / ?3
          ) ORDER BY at, id"
     ))?;
@@ -185,7 +185,8 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE limit_readings (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, window TEXT NOT NULL,
              at INTEGER NOT NULL, label TEXT NOT NULL, used_pct REAL, resets_at INTEGER, blocked INTEGER NOT NULL,
-             cause TEXT NOT NULL DEFAULT 'reading', thread TEXT)",
+             cause TEXT NOT NULL DEFAULT 'reading', thread TEXT);
+             CREATE TABLE threads (id TEXT PRIMARY KEY);",
         )
         .unwrap();
         let reading = (LimitCause::Reading, None);
@@ -209,6 +210,22 @@ mod tests {
             .unwrap();
         }
         let thread = corra_proto::new_id();
+        c.execute("INSERT INTO threads (id) VALUES (?1)", [thread.to_string()])
+            .unwrap();
+        let gone = UsageWindow {
+            used_pct: None,
+            ..window("seven_day", 0.0, false)
+        };
+        put(&c, AgentKind::Claude, &reading, &gone, 2_000_400).unwrap();
+        let elsewhere = (LimitCause::Hit, Some(corra_proto::new_id().to_string()));
+        put(
+            &c,
+            AgentKind::Claude,
+            &elsewhere,
+            &window("five_hour", 100.0, true),
+            1_600_000,
+        )
+        .unwrap();
         let hit = (LimitCause::Hit, Some(thread.to_string()));
         put(
             &c,
@@ -221,7 +238,7 @@ mod tests {
 
         let (all, thinned) = since(&c, None).unwrap();
         assert!(thinned);
-        assert!(all.len() <= MAX_READINGS + 1, "{}", all.len());
+        assert!(all.len() <= MAX_READINGS + 3, "{}", all.len());
         assert!(all.windows(2).all(|p| p[0].at <= p[1].at));
         assert!(
             all.iter()
@@ -230,6 +247,15 @@ mod tests {
         assert!(
             all.iter().any(|r| r.used_pct == Some(99.0)),
             "a peak survives"
+        );
+        assert!(
+            all.iter()
+                .any(|r| r.window == "seven_day" && r.at == 2_000_400 && r.used_pct.is_none()),
+            "a window that stopped stays stopped"
+        );
+        assert!(
+            all.iter().any(|r| r.at == 1_600_000 && r.thread.is_none()),
+            "a hit for a thread that's gone is kept without it"
         );
         assert!(
             all.iter()
