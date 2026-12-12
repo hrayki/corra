@@ -1334,7 +1334,7 @@ impl Hub {
             RunnerMsg::TermOutput { term, data } => self.term_output(machine, term, data),
             RunnerMsg::TermExit { term } => self.term_exit(machine, term),
             RunnerMsg::Took { delivery } => self.took(&delivery).await,
-            RunnerMsg::Saved { thread, ok } => self.session_saved(machine, thread, ok),
+            RunnerMsg::Saved { thread, ok, error } => self.saved(machine, thread, ok, error).await,
             RunnerMsg::ThreadEnded { thread, error } => {
                 self.no_longer_live(machine, thread);
                 if owned {
@@ -1531,7 +1531,10 @@ enum Standing {
 }
 
 #[derive(Default)]
-pub(super) struct Unsaved(std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>);
+pub(super) struct Unsaved {
+    threads: std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>,
+    failing: std::sync::Mutex<HashSet<ThreadId>>,
+}
 
 impl Hub {
     async fn github_standing(&self) -> Result<HashMap<MachineId, Standing>> {
@@ -1730,14 +1733,14 @@ impl Hub {
 
     pub(crate) fn hello_unsaved(&self, machine: MachineId, threads: Vec<ThreadId>) {
         self.unsaved
-            .0
+            .threads
             .lock()
             .unwrap()
             .insert(machine, threads.into_iter().collect());
     }
 
     pub(crate) fn session_saved(&self, machine: MachineId, thread: ThreadId, ok: bool) {
-        let mut unsaved = self.unsaved.0.lock().unwrap();
+        let mut unsaved = self.unsaved.threads.lock().unwrap();
         let threads = unsaved.entry(machine).or_default();
         if ok {
             threads.remove(&thread);
@@ -1746,12 +1749,36 @@ impl Hub {
         }
     }
 
+    async fn saved(&self, machine: MachineId, thread: ThreadId, ok: bool, error: Option<String>) {
+        self.session_saved(machine, thread, ok);
+        let first = {
+            let mut failing = self.unsaved.failing.lock().unwrap();
+            match &error {
+                Some(_) => failing.insert(thread),
+                None => {
+                    failing.remove(&thread);
+                    false
+                }
+            }
+        };
+        if let Some(e) = error.filter(|_| first) {
+            self.hub_notice(
+                thread,
+                NoticeLevel::Warning,
+                format!(
+                    "Couldn't save this session to the hub, so its machine stays on until it can: {e}"
+                ),
+            )
+            .await;
+        }
+    }
+
     pub fn holds_files(&self, m: &Machine) -> bool {
         if m.info.as_ref().is_some_and(|i| i.api() != RUNNER_API) {
             return true;
         }
         self.unsaved
-            .0
+            .threads
             .lock()
             .unwrap()
             .get(&m.id)

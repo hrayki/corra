@@ -257,6 +257,64 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
 }
 
 #[tokio::test]
+async fn an_export_and_its_upload_run_alone_for_their_thread() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let shelf: ShelfRef = Default::default();
+    let (url, server) = fake_hub(shelf.clone(), None).await;
+    let sync = corra_runner::sync::Syncer::new(&url, "tok");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ses.json");
+    let thread = new_id();
+    let inside = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let second_in = Arc::new(AtomicBool::new(false));
+
+    let first = {
+        let (sync, base, file) = (sync.clone(), dir.path().to_path_buf(), file.clone());
+        let (inside, gate) = (inside.clone(), gate.clone());
+        tokio::spawn(async move {
+            sync.upload_after(thread, &base, async {
+                inside.notify_one();
+                gate.notified().await;
+                tokio::fs::write(&file, b"first").await?;
+                Ok(vec![file.clone()])
+            })
+            .await
+        })
+    };
+    inside.notified().await;
+    let mut second = {
+        let (sync, base, file) = (sync.clone(), dir.path().to_path_buf(), file.clone());
+        let second_in = second_in.clone();
+        tokio::spawn(async move {
+            sync.upload_after(thread, &base, async {
+                second_in.store(true, Ordering::SeqCst);
+                tokio::fs::write(&file, b"second").await?;
+                Ok(vec![file.clone()])
+            })
+            .await
+        })
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut second)
+            .await
+            .is_err()
+    );
+    assert!(
+        !second_in.load(Ordering::SeqCst),
+        "a second export started while the first was still running"
+    );
+    gate.notify_one();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(
+        shelf.lock().unwrap().file(thread, "ses.json").unwrap(),
+        b"second"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn fast_exiting_terminal_flushes_all_output_and_cleans_up_its_entry() {
     let dir = tempfile::tempdir().unwrap();
     let terms = corra_runner::term::Terms::default();

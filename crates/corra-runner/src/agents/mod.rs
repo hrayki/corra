@@ -90,16 +90,17 @@ pub trait Harness: Sync {
 
     fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf>;
 
-    fn exported_files(&self, _session: &str) -> Vec<PathBuf> {
-        vec![]
+    fn export_dir(&self, _session: &str) -> Option<PathBuf> {
+        None
     }
 
     fn export_session(
         &'static self,
         _cwd: PathBuf,
         _session: String,
-    ) -> BoxFuture<'static, Result<()>> {
-        Box::pin(async { Ok(()) })
+        files: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Result<Vec<PathBuf>>> {
+        Box::pin(async { Ok(files) })
     }
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
@@ -440,15 +441,15 @@ fn drop_exports(ctx: &SessionCtx) {
         ctx.spec.resume_session.as_deref(),
         ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
     ];
-    for f in sessions
+    for dir in sessions
         .into_iter()
         .flatten()
-        .flat_map(|s| harness(ctx.spec.agent).exported_files(s))
+        .filter_map(|s| harness(ctx.spec.agent).export_dir(s))
     {
-        if let Err(e) = std::fs::remove_file(&f)
+        if let Err(e) = std::fs::remove_dir_all(&dir)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!("couldn't remove the old {}: {e}", f.display());
+            tracing::warn!("couldn't remove the old {}: {e}", dir.display());
         }
     }
 }

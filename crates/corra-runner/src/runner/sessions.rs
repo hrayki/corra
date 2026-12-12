@@ -151,7 +151,8 @@ impl Runner {
         let out = OutTx(self.bg_tx.clone());
         let unsaved = self.unsaved.clone();
         let counted = self.hub_counts_saves.clone();
-        let saved = move |ok: bool| {
+        let saved = move |error: Option<String>| {
+            let ok = error.is_none();
             let mut unsaved = unsaved.lock().unwrap();
             if ok {
                 unsaved.remove(&thread);
@@ -159,13 +160,13 @@ impl Runner {
                 unsaved.insert(thread);
             }
             if counted.load(std::sync::atomic::Ordering::Relaxed) {
-                out.send(RunnerMsg::Saved { thread, ok });
+                out.send(RunnerMsg::Saved { thread, ok, error });
             }
         };
         let sync = self.sync.clone();
         if files.is_empty() || sync.is_none() {
             if asked {
-                saved(true);
+                saved(None);
             }
             return None;
         }
@@ -173,14 +174,12 @@ impl Runner {
         self.unsaved.lock().unwrap().insert(thread);
         let (cwd, session) = (cwd.to_path_buf(), session_id.to_string());
         Some(tokio::spawn(async move {
-            let result = match harness.export_session(cwd, session).await {
-                Ok(()) => sync.upload(thread, &base, files).await,
-                Err(e) => Err(e),
-            };
+            let exported = harness.export_session(cwd, session, files);
+            let result = sync.upload_after(thread, &base, exported).await;
             if let Err(e) = &result {
                 tracing::warn!(%thread, "couldn't save session files to the hub: {e:#}");
             }
-            saved(result.is_ok());
+            saved(result.err().map(|e| format!("{e:#}")));
         }))
     }
 

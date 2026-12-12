@@ -337,11 +337,47 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
             &RunnerMsg::Saved {
                 thread: rig.thread,
                 ok,
+                error: None,
             },
         )
         .await;
         until("the save to count", || async { kept(&rig).await == held }).await;
     }
+
+    for (error, told) in [
+        (Some("OpenCode took too long"), 1),
+        (Some("OpenCode took too long"), 1),
+        (None, 1),
+        (Some("disk full"), 2),
+    ] {
+        send(
+            &mut new,
+            &RunnerMsg::Saved {
+                thread: rig.thread,
+                ok: error.is_none(),
+                error: error.map(String::from),
+            },
+        )
+        .await;
+        until("the save to count", || async {
+            kept(&rig).await == error.is_some() && save_notices(&rig).await == told
+        })
+        .await;
+    }
+}
+
+async fn save_notices(rig: &Rig) -> usize {
+    rig.hub
+        .db()
+        .events_after(rig.thread, 0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            matches!(&e.event, Event::Notice { text, .. }
+                if text.starts_with("Couldn't save this session to the hub, so its machine stays on"))
+        })
+        .count()
 }
 
 #[tokio::test]

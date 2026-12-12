@@ -38,27 +38,28 @@ impl Harness for Opencode {
     }
 
     fn session_files(&self, _cwd: &Path, session: &str) -> Vec<PathBuf> {
-        saved::export_path(&store_dir(), session)
+        saved::export_dir(&store_dir(), session)
+            .map(|dir| saved::export_file(&dir, session))
             .into_iter()
             .collect()
     }
 
-    fn exported_files(&self, session: &str) -> Vec<PathBuf> {
-        saved::export_path(&store_dir(), session)
-            .into_iter()
-            .collect()
+    fn export_dir(&self, session: &str) -> Option<PathBuf> {
+        saved::export_dir(&store_dir(), session)
     }
 
     fn export_session(
         &'static self,
         cwd: PathBuf,
         session: String,
-    ) -> BoxFuture<'static, Result<()>> {
+        _files: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Result<Vec<PathBuf>>> {
         Box::pin(async move {
-            let bin = installed().context("OpenCode isn't installed")?;
-            let to = saved::export_path(&store_dir(), &session)
-                .with_context(|| format!("{session} isn't an OpenCode session id"))?;
-            saved::export(&bin, &cwd, &session, &to).await
+            let (Some(bin), Some(dir)) = (installed(), saved::export_dir(&store_dir(), &session))
+            else {
+                return Ok(vec![]);
+            };
+            saved::export(&bin, &cwd, &session, &dir, saved::WAIT).await
         })
     }
 
@@ -120,11 +121,10 @@ impl AcpAgent for Opencode {
                 ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
             ];
             for session in sessions.into_iter().flatten() {
-                let Some(from) = saved::export_path(&store_dir(), session).filter(|p| p.is_file())
-                else {
+                let Some(dir) = saved::export_dir(&store_dir(), session) else {
                     continue;
                 };
-                if let Err(e) = saved::import(bin, &ctx.cwd, &from).await {
+                if let Err(e) = saved::import(bin, &ctx.cwd, &dir, session).await {
                     tracing::warn!("{e:#}");
                 }
             }

@@ -278,8 +278,18 @@ impl Syncer {
     }
 
     pub async fn upload(&self, thread: ThreadId, base: &Path, files: Vec<PathBuf>) -> Result<()> {
+        self.upload_after(thread, base, async { Ok(files) }).await
+    }
+
+    pub async fn upload_after(
+        &self,
+        thread: ThreadId,
+        base: &Path,
+        files: impl Future<Output = Result<Vec<PathBuf>>>,
+    ) -> Result<()> {
         let lock = self.lock(thread);
         let _g = lock.lock().await;
+        let files = files.await?;
         let mut items: Vec<(String, PathBuf)> = files
             .into_iter()
             .filter_map(|file| {

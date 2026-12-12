@@ -97,6 +97,8 @@ pub enum RunnerMsg {
     Saved {
         thread: ThreadId,
         ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Reply {
         id: u64,
