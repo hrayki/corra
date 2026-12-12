@@ -44,12 +44,18 @@ pub(super) async fn export(
     wait: Duration,
 ) -> Result<Vec<PathBuf>> {
     tokio::fs::create_dir_all(dir).await?;
+    let deadline = tokio::time::Instant::now() + wait * 3;
     let mut files = vec![];
     let mut seen = HashSet::from([session.to_string()]);
     let mut queue = VecDeque::from([(session.to_string(), None::<String>)]);
     while let Some((id, parent)) = queue.pop_front() {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            bail!("OpenCode took too long to export the session and its subagents");
+        }
         let to = export_file(dir, &id);
-        let Some(children) = export_one(bin, cwd, (&id, parent.as_deref()), &to, wait).await?
+        let Some(children) =
+            export_one(bin, cwd, (&id, parent.as_deref()), &to, wait.min(left)).await?
         else {
             if parent.is_none() {
                 return Ok(vec![]);
@@ -120,24 +126,42 @@ async fn export_as(
     wait: Duration,
 ) -> Result<()> {
     let out = std::fs::File::create(part)?;
+    run(bin, &existing(cwd), args, out.into(), wait)
+        .await
+        .context("exporting the session")
+}
+
+async fn run<S: AsRef<std::ffi::OsStr>>(
+    bin: &Path,
+    dir: &Path,
+    args: &[S],
+    out: Stdio,
+    wait: Duration,
+) -> Result<()> {
     let mut child = Command::new(bin)
         .args(args)
-        .current_dir(existing(cwd))
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("starting {}", bin.display()))?;
+    let group = child.id().and_then(|id| i32::try_from(id).ok());
     let said = drain(child.stderr.take());
-    let status = match tokio::time::timeout(wait, child.wait()).await {
+    let finished = tokio::time::timeout(wait, child.wait()).await;
+    if let Some(group) = group {
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let status = match finished {
         Ok(status) => status?,
         Err(_) => {
             said.abort();
             if let Err(e) = child.kill().await {
-                tracing::debug!("couldn't stop OpenCode's export: {e}");
+                tracing::debug!("couldn't stop OpenCode: {e}");
             }
-            bail!("OpenCode took too long to export the session");
+            bail!("OpenCode took longer than {} seconds", wait.as_secs());
         }
     };
     let said = heard(said).await;
@@ -356,25 +380,10 @@ async fn import_one(bin: &Path, cwd: &Path, from: &Path) -> Result<()> {
     ];
     let v1 = ["import".as_ref(), from.as_os_str()];
     for form in [&v2[..], &v1[..]] {
-        let out = tokio::time::timeout(
-            WAIT,
-            Command::new(bin)
-                .args(form)
-                .current_dir(&dir)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .context("OpenCode took too long to import the session")??;
-        if out.status.success() {
-            return Ok(());
+        match run(bin, &dir, form, Stdio::null(), WAIT).await {
+            Ok(()) => return Ok(()),
+            Err(e) => said = format!("{e:#}"),
         }
-        said = format!(
-            "{}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
     }
     bail!("OpenCode couldn't import {} ({said})", from.display())
 }
@@ -498,10 +507,14 @@ esac"#,
         let tmp = tempfile::tempdir().unwrap();
         let dir = export_dir(tmp.path(), "ses_1").unwrap();
         let pid = tmp.path().join("pid");
-        for body in [
-            format!("echo $$ > {pid:?}; exec sleep 600"),
-            format!(
-                r#"sleep 600 & echo $! > {pid:?}; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#
+        for (body, hangs) in [
+            (format!("echo $$ > {pid:?}; exec sleep 600"), true),
+            (format!("sleep 600 & echo $! > {pid:?}; wait"), true),
+            (
+                format!(
+                    r#"sleep 600 & echo $! > {pid:?}; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#
+                ),
+                false,
             ),
         ] {
             let bin = fake(tmp.path(), &body);
@@ -512,21 +525,16 @@ esac"#,
             .await
             .expect("a hung export is stopped");
             let pid = std::fs::read_to_string(&pid).unwrap();
-            if body.starts_with("echo") {
+            let pid = pid.trim();
+            let gone = !Path::new(&format!("/proc/{pid}")).exists()
+                || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .unwrap_or_default()
+                    .contains(") Z ");
+            assert!(gone, "{body}: nothing the export started is left running");
+            if hangs {
                 assert!(done.is_err(), "{body}");
-                assert!(
-                    !Path::new(&format!("/proc/{}", pid.trim())).exists()
-                        || std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
-                            .unwrap_or_default()
-                            .contains(") Z "),
-                    "the hung export was stopped"
-                );
             } else {
                 assert_eq!(done.unwrap(), [dir.join("ses_1.json")], "{body}");
-                std::process::Command::new("kill")
-                    .arg(pid.trim())
-                    .status()
-                    .unwrap();
             }
             assert!(ids(&dir).iter().all(|n| !n.ends_with(".part")), "{body}");
         }

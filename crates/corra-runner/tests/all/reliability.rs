@@ -315,6 +315,59 @@ async fn an_export_and_its_upload_run_alone_for_their_thread() {
 }
 
 #[tokio::test]
+async fn a_restore_clears_old_exports_only_once_a_running_save_is_done() {
+    let shelf: ShelfRef = Default::default();
+    let (url, server) = fake_hub(shelf.clone(), None).await;
+    let sync = corra_runner::sync::Syncer::new(&url, "tok");
+    let dir = tempfile::tempdir().unwrap();
+    let exports = dir.path().join("corra").join("ses_1");
+    std::fs::create_dir_all(&exports).unwrap();
+    let file = exports.join("ses_1.json");
+    let thread = new_id();
+    let inside = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let saving = {
+        let (sync, base, file) = (sync.clone(), dir.path().to_path_buf(), file.clone());
+        let (inside, gate) = (inside.clone(), gate.clone());
+        tokio::spawn(async move {
+            sync.upload_after(thread, &base, async {
+                inside.notify_one();
+                gate.notified().await;
+                tokio::fs::write(&file, b"saved").await?;
+                Ok(vec![file.clone()])
+            })
+            .await
+        })
+    };
+    inside.notified().await;
+    let mut restoring = {
+        let (sync, base, stale) = (sync.clone(), dir.path().to_path_buf(), exports.clone());
+        tokio::spawn(async move { sync.restore_replacing(thread, &base, &[stale]).await })
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut restoring)
+            .await
+            .is_err()
+    );
+    assert!(
+        exports.is_dir(),
+        "the folder went while a save was writing to it"
+    );
+    gate.notify_one();
+    saving.await.unwrap().unwrap();
+    restoring.await.unwrap().unwrap();
+    assert_eq!(
+        shelf
+            .lock()
+            .unwrap()
+            .file(thread, "corra/ses_1/ses_1.json")
+            .unwrap(),
+        b"saved"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn fast_exiting_terminal_flushes_all_output_and_cleans_up_its_entry() {
     let dir = tempfile::tempdir().unwrap();
     let terms = corra_runner::term::Terms::default();

@@ -96,8 +96,9 @@ session files come from the hub; what it left uncommitted on the old machine is 
 sessions in a database rather than files, so its session files are exports (`opencode session export`, or
 `opencode export` before OpenCode 2): the session's own, and one for each subagent session it started, found by the
 child session IDs in its messages and checked against the child's parent ID. Each export goes to its own temporary
-file, must finish within two minutes or is stopped, and replaces the last one only once it reads back; a thread's
-exports and their upload run one at a time. A session OpenCode doesn't have, or OpenCode not being installed, leaves
+file and replaces the last one only once it reads back. Each OpenCode command gets two minutes and a whole save six;
+past that it fails, and everything the command started is stopped. A thread's exports, their upload and the runner
+clearing them before a restore run one at a time. A session OpenCode doesn't have, or OpenCode not being installed, leaves
 nothing to save. A failed export leaves the hub's copy as it was and keeps the machine, and the thread gets a notice the
 first time it fails. Before reopening a session the runner takes the exports from the hub again and imports them into
 the thread's folder, the session first and each subagent after its parent, which adds what the machine's own copy

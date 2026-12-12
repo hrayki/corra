@@ -218,6 +218,16 @@ where
     Ok(out)
 }
 
+async fn remove_dirs(dirs: &[PathBuf]) {
+    for dir in dirs {
+        if let Err(e) = tokio::fs::remove_dir_all(dir).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("couldn't remove the old {}: {e}", dir.display());
+        }
+    }
+}
+
 impl Syncer {
     pub fn new(hub: &str, token: &str) -> SyncRef {
         Arc::new(Syncer {
@@ -464,8 +474,18 @@ impl Syncer {
     }
 
     pub async fn restore(&self, thread: ThreadId, base: &Path) -> Result<usize> {
+        self.restore_replacing(thread, base, &[]).await
+    }
+
+    pub async fn restore_replacing(
+        &self,
+        thread: ThreadId,
+        base: &Path,
+        stale: &[PathBuf],
+    ) -> Result<usize> {
         let lock = self.lock(thread);
         let _g = lock.lock().await;
+        remove_dirs(stale).await;
         let remote = self.remote(thread).await?;
         let mut restored_dbs = HashSet::new();
         for rel in remote.keys() {

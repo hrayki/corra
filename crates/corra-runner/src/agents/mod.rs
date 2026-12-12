@@ -436,37 +436,31 @@ pub fn spawn(mut ctx: SessionCtx) {
 
 pub use crate::paths::on_path;
 
-fn drop_exports(ctx: &SessionCtx) {
-    let sessions = [
-        ctx.spec.resume_session.as_deref(),
-        ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
-    ];
-    for dir in sessions
-        .into_iter()
-        .flatten()
-        .filter_map(|s| harness(ctx.spec.agent).export_dir(s))
-    {
-        if let Err(e) = std::fs::remove_dir_all(&dir)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!("couldn't remove the old {}: {e}", dir.display());
-        }
-    }
-}
-
 async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     let thread = ctx.spec.thread;
-    let base = harness(ctx.spec.agent).session_base(&ctx.cwd);
+    let h = harness(ctx.spec.agent);
+    let base = h.session_base(&ctx.cwd);
+    let dir = |s: &str| h.export_dir(s).into_iter().collect::<Vec<_>>();
     let mut sources = vec![];
-    if ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some() {
-        sources.push(thread);
+    let own = ctx
+        .spec
+        .resume_session
+        .as_deref()
+        .map(dir)
+        .unwrap_or_default();
+    match &ctx.spec.fork_of {
+        Some(f) => match f.thread {
+            Some(parent) => {
+                sources.push((thread, own));
+                sources.push((parent, dir(&f.session)));
+            }
+            None => sources.push((thread, [own, dir(&f.session)].concat())),
+        },
+        None if ctx.spec.resume_session.is_some() => sources.push((thread, own)),
+        None => {}
     }
-    if let Some(parent) = ctx.spec.fork_of.as_ref().and_then(|f| f.thread) {
-        sources.push(parent);
-    }
-    drop_exports(ctx);
-    for t in sources {
-        match sync.restore(t, &base).await {
+    for (t, stale) in sources {
+        match sync.restore_replacing(t, &base, &stale).await {
             Ok(n) if n > 0 => tracing::info!(%thread, "restored {n} session files from the hub"),
             Ok(_) => {}
             Err(e) => tracing::warn!(%thread, "couldn't restore session files: {e:#}"),
