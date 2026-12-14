@@ -257,9 +257,9 @@ async fn a_follower_hears_nothing_of_a_compact_turn() {
         .db()
         .insert_machine(NewMachine {
             name: "box".into(),
-            provider: "existing".into(),
+            provider: EXISTING_PROVIDER.into(),
             project: None,
-            size: "existing".into(),
+            size: EXISTING_PROVIDER.into(),
             token_hash: hash_token(&new_token("cm")),
             provider_ref: None,
             status: MachineStatus::Connected,
@@ -272,7 +272,7 @@ async fn a_follower_hears_nothing_of_a_compact_turn() {
     let p = hub
         .create_project(NewProject {
             name: "app".into(),
-            provider: Some("existing".into()),
+            provider: Some(EXISTING_PROVIDER.into()),
             machine: Some(m.id),
             ..Default::default()
         })

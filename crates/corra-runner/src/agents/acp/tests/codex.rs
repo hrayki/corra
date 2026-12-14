@@ -314,9 +314,11 @@ async fn an_image_a_corra_tool_fetched_rides_on_its_tool_call_where_the_hub_coun
     let images = |id: &str| {
         done.iter()
             .find(|i| i.id == id)
-            .and_then(|i| match &i.body {
-                ItemBody::ToolCall { output, .. } => output.as_ref().map(|o| o.images.clone()),
-                _ => None,
+            .and_then(|i| {
+                let ItemBody::ToolCall { output, .. } = &i.body else {
+                    return None;
+                };
+                output.as_ref().map(|o| o.images.clone())
             })
             .unwrap()
     };

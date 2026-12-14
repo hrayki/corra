@@ -840,6 +840,17 @@ async fn tool(
         .unwrap()
 }
 
+fn on_m(
+    hub: &HubRef,
+    caller: (ThreadId, MachineId),
+    action: &'static str,
+) -> tokio::task::JoinHandle<serde_json::Value> {
+    let hub = hub.clone();
+    tokio::spawn(
+        async move { tool(&hub, caller, action, serde_json::json!({ "machine": "m" })).await },
+    )
+}
+
 async fn listed(hub: &HubRef, caller: (ThreadId, MachineId)) -> serde_json::Value {
     let all = tool(hub, caller, "machines.list", serde_json::json!({})).await;
     all.as_array()
@@ -905,29 +916,12 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
     assert!(refused.to_string().contains("old machine"), "{refused}");
     assert_eq!(status(&hub, m).await, MachineStatus::Connected);
 
-    let sleeping = {
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            tool(
-                &hub,
-                caller,
-                "machines.sleep",
-                serde_json::json!({ "machine": "m" }),
-            )
-            .await
-        })
-    };
+    let sleeping = on_m(&hub, caller, "machines.sleep");
     until("going to sleep", async || {
         listed(&hub, caller).await["status"] == "going to sleep"
     })
     .await;
-    let again = tool(
-        &hub,
-        caller,
-        "machines.sleep",
-        serde_json::json!({ "machine": "m" }),
-    )
-    .await;
+    let again = on_m(&hub, caller, "machines.sleep").await.unwrap();
     assert_eq!(again["status"], "going to sleep");
     fake.nap.notify_one();
     let slept = sleeping.await.unwrap();
@@ -941,18 +935,7 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
     until("the runner stopping", async || !hub.runner_connected(m)).await;
 
     fake.release.notify_one();
-    let waking = {
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            tool(
-                &hub,
-                caller,
-                "machines.wake",
-                serde_json::json!({ "machine": "m" }),
-            )
-            .await
-        })
-    };
+    let waking = on_m(&hub, caller, "machines.wake");
     until("the wake", async || fake.token.lock().unwrap().is_some()).await;
     let token = fake.token.lock().unwrap().clone().unwrap();
     let mut ws = fresh_runner(&url, &token).await;

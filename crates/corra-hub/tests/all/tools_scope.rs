@@ -724,9 +724,10 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
             .await
             .is_err()
     );
-    let paired = call(json!({ "project": "laptop", "create": true, "provider": "existing" }))
-        .await
-        .unwrap_err();
+    let paired =
+        call(json!({ "project": "laptop", "create": true, "provider": EXISTING_PROVIDER }))
+            .await
+            .unwrap_err();
     assert!(paired.to_string().contains("use one of: "), "{paired}");
     assert!(hub.db().project_by_name("laptop").await.unwrap().is_none());
 }
