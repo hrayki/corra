@@ -117,6 +117,37 @@ fn save_held_images(
     Ok(())
 }
 
+fn recount_held_images(tx: &rusqlite::Transaction, thread: ThreadId) -> rusqlite::Result<()> {
+    let Some(agent) = tx
+        .query_row(
+            "SELECT agent FROM threads WHERE id = ?1",
+            [thread.to_string()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let limits = HarnessInfo::of(AgentKind::parse(&agent).unwrap_or(AgentKind::Claude))
+        .images
+        .limits;
+    let mut held = images::HeldImages::default();
+    let mut stmt = tx.prepare(
+        "SELECT data FROM events WHERE thread = ?1 AND kind = 'item_completed'
+         AND (data LIKE '%\"stored_image\"%' OR data LIKE '%\"type\":\"compaction\"%'
+              OR data LIKE '%\"type\":\"user_message\"%') ORDER BY seq",
+    )?;
+    let mut rows = stmt.query([thread.to_string()])?;
+    while let Some(row) = rows.next()? {
+        if let Ok(event) = serde_json::from_str::<Event>(&row.get::<_, String>(0)?) {
+            event.hold_images(&mut held, &limits);
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    save_held_images(tx, thread, held)
+}
+
 fn held_images_of(c: &Connection, thread: ThreadId) -> rusqlite::Result<images::HeldImages> {
     let tally = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<images::ImageTally> {
         Ok(images::ImageTally {
@@ -1405,34 +1436,17 @@ impl Db {
     }
 
     pub async fn recount_held_images(&self, thread: ThreadId) -> Result<()> {
-        self.write(move |tx| {
-            let Some(agent) = tx
-                .query_row(
-                    "SELECT agent FROM threads WHERE id = ?1",
-                    [thread.to_string()],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-            else {
-                return Ok(());
-            };
-            let limits = HarnessInfo::of(AgentKind::parse(&agent).unwrap_or(AgentKind::Claude))
-                .images
-                .limits;
-            let mut held = images::HeldImages::default();
-            let mut stmt = tx.prepare(
-                "SELECT data FROM events WHERE thread = ?1 AND kind = 'item_completed'
-                 AND (data LIKE '%\"stored_image\"%' OR data LIKE '%\"type\":\"compaction\"%') ORDER BY seq",
-            )?;
-            let mut rows = stmt.query([thread.to_string()])?;
-            while let Some(row) = rows.next()? {
-                if let Ok(event) = serde_json::from_str::<Event>(&row.get::<_, String>(0)?) {
-                    event.hold_images(&mut held, &limits);
-                }
-            }
-            drop(rows);
-            drop(stmt);
-            save_held_images(tx, thread, held)
+        self.write(move |tx| recount_held_images(tx, thread)).await
+    }
+
+    pub async fn uncounted_threads(&self) -> Result<Vec<ThreadId>> {
+        self.read(|c| {
+            c.prepare(
+                "SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM held_images)
+                 AND id NOT IN (SELECT thread FROM moving)",
+            )?
+            .query_map([], |r| Ok(uuid(r.get(0)?)))?
+            .collect()
         })
         .await
     }
@@ -1491,10 +1505,7 @@ impl Db {
                 "INSERT INTO event_blobs(thread, seq, blob) SELECT ?2, seq, blob FROM event_blobs WHERE thread = ?1 AND seq <= ?3",
                 params![from.to_string(), to.to_string(), up_to],
             )?;
-            c.execute(
-                "INSERT OR REPLACE INTO held_images(thread, count, bytes, tokens, newest_count, newest_bytes, newest_tokens) SELECT ?2, count, bytes, tokens, newest_count, newest_bytes, newest_tokens FROM held_images WHERE thread = ?1",
-                params![from.to_string(), to.to_string()],
-            )?;
+            recount_held_images(c, to)?;
             let n: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1", [to.to_string()], |r| r.get(0))?;
             c.execute("UPDATE threads SET last_seq = ?2 WHERE id = ?1", params![to.to_string(), n])?;
             Ok(n)

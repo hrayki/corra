@@ -714,3 +714,134 @@ async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads
         "another thread's chunk came back through this one"
     );
 }
+
+fn lead_thread(db: &Path) -> String {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM threads WHERE title = 'lead the fixture work'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn stored(bytes: &[u8]) -> InputPart {
+    InputPart::StoredImage(corra_proto::images::ImageRef {
+        media_type: "image/png".into(),
+        sha256: sha256_hex(bytes),
+        size: bytes.len() as u64,
+        name: None,
+        width: None,
+        height: None,
+        path: None,
+        thumb: None,
+    })
+}
+
+fn said(id: &str, text: &str) -> serde_json::Value {
+    json!({
+        "kind": "item_completed",
+        "turn": "t9",
+        "item": { "id": id, "type": "user_message", "content": [{ "type": "text", "text": text }] },
+    })
+}
+
+#[tokio::test]
+async fn images_kept_inline_after_the_first_move_move_after_the_update_and_every_thread_is_counted() {
+    let dir = fixture_of("corra-v43.db");
+    let db = dir.path().join("corra.db");
+    let id = lead_thread(&db);
+    let thread: ThreadId = id.parse().unwrap();
+    let picture = noise(20_000, 5);
+    let unreadable = b"not base64!".to_vec();
+    put_old_rows(
+        &db,
+        &id,
+        &[],
+        &[
+            said_with("t9:a", &base64::engine::general_purpose::STANDARD.encode(&picture)),
+            said_with("t9:b", "not base64!"),
+            said("t9:c", "and that's all"),
+        ],
+    );
+    let hub = migrate(dir.path()).await;
+    let threads = hub.db().threads().await.unwrap().len() as i64;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM moving WHERE ?1 = ?1", ""), threads);
+
+    assert!(hub.move_old_data().await.unwrap());
+    let events = hub.db().events_after(thread, 0, i64::MAX).await.unwrap();
+    let parts: Vec<Option<&InputPart>> = events[events.len() - 3..events.len() - 1]
+        .iter()
+        .map(|e| second_part(&e.event))
+        .collect();
+    assert_eq!(parts, [Some(&stored(&picture)), Some(&stored(&unreadable))]);
+    assert_eq!(
+        hub.blob(&sha256_hex(&unreadable)).await.unwrap(),
+        unreadable,
+        "data that isn't base64 is kept as it was"
+    );
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM held_images WHERE ?1 = ?1", ""),
+        threads
+    );
+    let held = hub.db().held_images(thread).await.unwrap();
+    assert_eq!(held.all.count, 3, "the fixture's own image and the two moved");
+    assert_eq!(
+        held.newest.count, 0,
+        "the newest message has no images, so none count as newest"
+    );
+
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM held_images WHERE thread = ?1", [&id])
+        .unwrap();
+    assert!(hub.move_old_data().await.unwrap());
+    assert_eq!(hub.db().held_images(thread).await.unwrap(), held);
+}
+
+#[tokio::test]
+async fn a_fork_of_a_thread_not_yet_moved_gets_its_images_and_counts_only_its_own() {
+    let dir = fixture_of("corra-v43.db");
+    let db = dir.path().join("corra.db");
+    let id = lead_thread(&db);
+    let thread: ThreadId = id.parse().unwrap();
+    let picture = noise(20_000, 6);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&picture);
+    let ended = |turn: &str| {
+        serde_json::to_value(Event::TurnCompleted {
+            turn: turn.into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            resets_at: None,
+            anchor: Some(format!("m-{turn}")),
+        })
+        .unwrap()
+    };
+    let mut first = said_with("t8:a", &encoded);
+    first["turn"] = "t8".into();
+    put_old_rows(
+        &db,
+        &id,
+        &[],
+        &[
+            first,
+            ended("t8"),
+            said_with("t9:a", &encoded),
+            said_with("t9:b", &encoded),
+            ended("t9"),
+        ],
+    );
+    let hub = migrate(dir.path()).await;
+    let fork = hub.fork_thread(thread, Some("t8".into())).await.unwrap().id;
+    let events = hub.db().events_after(fork, 0, i64::MAX).await.unwrap();
+    let images: Vec<&InputPart> = events.iter().filter_map(|e| second_part(&e.event)).collect();
+    assert_eq!(images, [&stored(&picture)]);
+    assert_eq!(
+        hub.db().held_images(fork).await.unwrap().all.count,
+        2,
+        "the fixture's own image and the one before the fork"
+    );
+    assert_eq!(hub.db().held_images(thread).await.unwrap().all.count, 4);
+}
