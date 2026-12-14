@@ -2,6 +2,7 @@ pub mod app;
 pub mod event;
 pub mod files;
 pub mod images;
+pub mod inline;
 pub mod launcher;
 pub mod reply;
 pub mod runner;

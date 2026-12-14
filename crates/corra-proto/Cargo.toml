@@ -7,6 +7,7 @@ repository.workspace = true
 description = "The types corra's hub, runner and app share"
 
 [dependencies]
+base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ts-rs = { workspace = true, optional = true }

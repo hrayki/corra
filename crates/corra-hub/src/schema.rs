@@ -1315,7 +1315,9 @@ fn held_images(tx: &Transaction) -> Result<()> {
              newest_count INTEGER NOT NULL DEFAULT 0,
              newest_bytes INTEGER NOT NULL DEFAULT 0,
              newest_tokens INTEGER NOT NULL DEFAULT 0
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         INSERT INTO moving (thread)
+           SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM moving);",
     )?;
     Ok(())
 }

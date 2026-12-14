@@ -160,7 +160,7 @@ async fn handle_client(
         if line.is_empty() {
             continue;
         }
-        let req: AppRequest = match serde_json::from_str(line) {
+        let req: AppRequest = match read_request(line) {
             Ok(r) => r,
             Err(e) => {
                 let id = serde_json::from_str::<serde_json::Value>(line)
@@ -194,6 +194,24 @@ async fn handle_client(
     pusher.abort();
     writer.abort();
     Ok(())
+}
+
+fn read_request(line: &str) -> serde_json::Result<AppRequest> {
+    let first = match serde_json::from_str(line) {
+        Ok(r) => return Ok(r),
+        Err(e) => e,
+    };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {
+        return Err(first);
+    };
+    match crate::files::keep_sent_inline(&mut v) {
+        Ok(0) => Err(first),
+        Ok(_) => serde_json::from_value(v),
+        Err(e) => {
+            tracing::warn!("couldn't save an old inline image as an upload: {e:#}");
+            Err(first)
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -110,10 +110,10 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
                 Message::Close(_) => break,
                 _ => continue,
             };
-            let msg: RunnerMsg = match serde_json::from_str(&text) {
+            let msg: RunnerMsg = match hub.read_seen(&text).await {
                 Ok(m) => m,
                 Err(e) => {
-                    tracing::warn!("bad runner message: {e}");
+                    tracing::warn!("bad runner message: {e:#}");
                     continue;
                 }
             };
@@ -326,10 +326,10 @@ async fn app_loop(
                 Message::Close(_) => break,
                 _ => continue,
             };
-            let req: AppRequest = match serde_json::from_str(&text) {
+            let req: AppRequest = match hub.read_sent(&text).await {
                 Ok(r) => r,
                 Err(e) => {
-                    tracing::warn!("bad app message: {e}");
+                    tracing::warn!("bad app message: {e:#}");
                     if let Some(id) = serde_json::from_str::<Value>(&text)
                         .ok()
                         .and_then(|v| v["id"].as_u64())

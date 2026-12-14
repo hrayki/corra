@@ -339,6 +339,38 @@ pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {
     }
 }
 
+pub fn keep_sent_inline(v: &mut Value) -> Result<usize> {
+    let Some(thread) = v["thread"].as_str().and_then(|t| t.parse().ok()) else {
+        return Ok(0);
+    };
+    let dir = upload_dir(thread);
+    let mut n = 0;
+    for slot in corra_proto::inline::inline_images(v) {
+        let Some(found) = corra_proto::inline::read(slot) else {
+            continue;
+        };
+        n += 1;
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let name = found.name(n);
+        let id = corra_proto::new_id().simple().to_string();
+        let dest = dir.join(format!("{}-{name}", &id[id.len() - 8..]));
+        std::fs::write(&dest, &found.bytes)?;
+        *slot = serde_json::to_value(corra_proto::InputPart::File {
+            name,
+            path: dest.to_string_lossy().into_owned(),
+            size: found.bytes.len() as u64,
+            media_type: Some(found.media_type),
+            hub_copy: None,
+        })?;
+    }
+    Ok(n)
+}
+
 async fn receive_upload(
     hub_url: &str,
     token: &str,

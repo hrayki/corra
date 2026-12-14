@@ -173,3 +173,62 @@ fn a_store_from_before_versions_keeps_its_threads_and_gets_canonical_tool_names(
         ]
     );
 }
+
+#[tokio::test]
+async fn a_local_thread_with_old_inline_images_keeps_them_on_the_shelf() {
+    use base64::Engine;
+    let home = tempfile::tempdir().unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("HOME", home.path());
+    let path = home.path().join("local.db");
+    let id = new_id();
+    {
+        let store = LocalStore::open(&path).unwrap();
+        store
+            .upsert_thread(&thread(id, ThreadStatus::Idle))
+            .unwrap();
+        let said = Event::TurnStarted {
+            turn: "t1".into(),
+            input: vec![InputPart::Text {
+                text: "look".into(),
+            }],
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        store.append_event(id, 1, 1, &said).unwrap();
+    }
+    let picture = b"an old picture".to_vec();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let row: String = c
+        .query_row("SELECT event FROM events WHERE seq = 1", [], |r| r.get(0))
+        .unwrap();
+    let mut event: serde_json::Value = serde_json::from_str(&row).unwrap();
+    event["input"].as_array_mut().unwrap().push(serde_json::json!({
+        "type": "image",
+        "media_type": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+    }));
+    c.execute(
+        "UPDATE events SET event = ?1 WHERE seq = 1",
+        [event.to_string()],
+    )
+    .unwrap();
+    c.pragma_update(None, "user_version", 1).unwrap();
+    drop(c);
+
+    let store = LocalStore::open(&path).unwrap();
+    let events = store.events_after(id, 0).unwrap();
+    let Event::TurnStarted { input, .. } = &events[0].event else {
+        panic!("{:?}", events[0].event);
+    };
+    let InputPart::StoredImage(image) = &input[1] else {
+        panic!("{:?}", input[1]);
+    };
+    assert_eq!(
+        (image.media_type.as_str(), image.size),
+        ("image/png", picture.len() as u64)
+    );
+    let shelf = corra_runner::images::Shelf::here();
+    let kept = std::fs::read(shelf.path(&image.sha256).unwrap()).unwrap();
+    assert_eq!(kept, picture);
+}

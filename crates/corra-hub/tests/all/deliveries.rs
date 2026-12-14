@@ -218,3 +218,49 @@ async fn an_unreadable_message_on_its_way_leaves_the_others() {
         .collect();
     assert_eq!(ids, ["good"]);
 }
+
+#[tokio::test]
+async fn messages_waiting_with_an_old_inline_image_read_back_after_the_update() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, thread, _) = setup(dir.path()).await;
+    let picture = b"\xff\xd8\xffan old picture".to_vec();
+    let old = serde_json::json!([
+        { "type": "text", "text": "look" },
+        {
+            "type": "image",
+            "media_type": "image/jpeg",
+            "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+        },
+    ])
+    .to_string();
+    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    c.execute(
+        "INSERT INTO queue (thread, id, input, at) VALUES (?1, 'q1', ?2, 1)",
+        rusqlite::params![thread.to_string(), old],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO deliveries (id, thread, input, at) VALUES ('d1', ?1, ?2, 1)",
+        rusqlite::params![thread.to_string(), old],
+    )
+    .unwrap();
+    drop(c);
+
+    let hub = open(dir.path()).await;
+    let sha = corra_hub::blobs::sha256_hex(&picture);
+    let kept = InputPart::File {
+        name: "image-1.jpg".into(),
+        path: corra_proto::files::hub_copy_path(thread, "image-1.jpg", &sha),
+        size: picture.len() as u64,
+        media_type: Some("image/jpeg".into()),
+        hub_copy: Some(sha.clone()),
+    };
+    let queued = hub.queued(thread).await;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].input[1], kept);
+    let waiting = hub.deliveries().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1.input[1], kept);
+    assert_eq!(hub.blob(&sha).await.unwrap(), picture);
+}

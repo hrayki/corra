@@ -97,7 +97,7 @@ CREATE TABLE folders (
 ";
 
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[upgrade_tool_calls];
+const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, keep_inline_images];
 
 fn migrate(conn: &mut Connection) -> Result<()> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -168,6 +168,47 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
             && let Some(sub) = Subagent::of_agent_call(&to, &v["item"]["input"])
         {
             add_subagent.execute(params![thread, seq, serde_json::to_string(&sub)?])?;
+        }
+    }
+    Ok(())
+}
+
+fn keep_inline_images(tx: &Transaction) -> Result<()> {
+    let shelf = crate::images::Shelf::here();
+    let rows: Vec<(String, i64)> = tx
+        .prepare("SELECT thread_id, seq FROM events WHERE event LIKE '%\"type\":\"image\"%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (thread, seq) in rows {
+        let event: String = tx.query_row(
+            "SELECT event FROM events WHERE thread_id = ?1 AND seq = ?2",
+            params![thread, seq],
+            |r| r.get(0),
+        )?;
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&event) else {
+            continue;
+        };
+        let mut kept = 0;
+        for slot in corra_proto::inline::inline_images(&mut v) {
+            let Some(found) = corra_proto::inline::read(slot) else {
+                continue;
+            };
+            if !found.readable {
+                tracing::warn!(
+                    thread,
+                    seq,
+                    "an old inline image isn't base64, so its blob keeps the text exactly as it was"
+                );
+            }
+            let image = crate::images::keep(&found.bytes, &found.media_type, &shelf)?;
+            *slot = serde_json::to_value(InputPart::StoredImage(image))?;
+            kept += 1;
+        }
+        if kept > 0 {
+            tx.execute(
+                "UPDATE events SET event = ?3 WHERE thread_id = ?1 AND seq = ?2",
+                params![thread, seq, v.to_string()],
+            )?;
         }
     }
     Ok(())

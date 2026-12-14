@@ -420,3 +420,104 @@ async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connectio
     let stored = hub.db().events_after(thread, 0, 10).await.unwrap();
     assert_eq!(stored.len(), 2);
 }
+
+#[tokio::test]
+async fn an_older_runners_inline_image_arrives_as_a_stored_image() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, built.router)
+            .await
+            .expect("the hub serves");
+    });
+    let token = new_token("cm");
+    hub.db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let mut ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let thread = new_id();
+    let now = now_ms();
+    let sync = RunnerMsg::SyncLocalThread {
+        thread,
+        title: "Screenshot".into(),
+        agent: AgentKind::Claude,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        session_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+    ws.send(Message::Text(serde_json::to_string(&sync).unwrap().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_ack(&mut ws).await, (thread, 0));
+
+    let picture = b"\x89PNG\r\n\x1a\nan old picture".to_vec();
+    let mut said = serde_json::to_value(RunnerMsg::Event {
+        thread,
+        seq: 1,
+        ts: now + 1,
+        event: Event::TurnStarted {
+            turn: "t1".into(),
+            input: vec![InputPart::Text {
+                text: "look".into(),
+            }],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    })
+    .unwrap();
+    said["event"]["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "type": "image",
+            "media_type": "image/png",
+            "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+        }));
+    ws.send(Message::Text(said.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_ack(&mut ws).await, (thread, 1));
+
+    let stored = hub.db().events_after(thread, 0, 10).await.unwrap();
+    let Event::TurnStarted { input, .. } = &stored[0].event else {
+        panic!("{:?}", stored[0].event);
+    };
+    let sha = corra_hub::blobs::sha256_hex(&picture);
+    assert_eq!(
+        input[1],
+        InputPart::StoredImage(corra_proto::images::ImageRef {
+            media_type: "image/png".into(),
+            sha256: sha.clone(),
+            size: picture.len() as u64,
+            name: None,
+            width: None,
+            height: None,
+            path: None,
+            thumb: None,
+        })
+    );
+    assert_eq!(hub.blob(&sha).await.unwrap(), picture);
+}

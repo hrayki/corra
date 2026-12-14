@@ -1,6 +1,7 @@
 mod approvals;
 mod blobs;
 mod env;
+mod inline;
 mod moving;
 mod projects;
 mod requests;

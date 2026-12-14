@@ -1311,6 +1311,7 @@ impl Hub {
             worktree: None,
             ..t.clone()
         };
+        self.images_ready(thread).await?;
         let n = self.admit_thread(n, None).await?;
         self.db.copy_events(thread, n.id, seq).await?;
         self.db.write(move |c| {
