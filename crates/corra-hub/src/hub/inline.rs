@@ -84,9 +84,10 @@ impl Hub {
             Err(e) => e,
         };
         let mut v: Value = serde_json::from_str(text)?;
-        let Some(thread) = v["thread"].as_str().and_then(|t| t.parse().ok()) else {
-            return Err(first.into());
-        };
+        let thread = v["thread"]
+            .as_str()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or_else(ThreadId::nil);
         if self.keep_sent_images(thread, &mut v).await? == 0 {
             return Err(first.into());
         }
@@ -118,7 +119,9 @@ impl Hub {
                 self.db
                     .write(move |c| {
                         c.execute(
-                            &format!("UPDATE {table} SET input = ?3 WHERE rowid = ?1 AND input = ?2"),
+                            &format!(
+                                "UPDATE {table} SET input = ?3 WHERE rowid = ?1 AND input = ?2"
+                            ),
                             params![row, was, now],
                         )
                     })

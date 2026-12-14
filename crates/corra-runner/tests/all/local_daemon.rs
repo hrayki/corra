@@ -423,25 +423,46 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
     let HubToApp::Snapshot { projects, .. } = next_app(&mut reader).await else {
         panic!("expected immediate Snapshot on connect");
     };
-    let (made, _) = call_app(
-        &mut reader,
-        &mut wh,
-        1,
-        AppCall::CreateThread {
+    let picture = b"\x89PNG\r\n\x1a\nan old picture".to_vec();
+    let inline = serde_json::json!({
+        "type": "image",
+        "media_type": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+    });
+    let mut create = serde_json::to_value(AppRequest {
+        id: 1,
+        body: AppCall::CreateThread {
             project: projects[0].id,
             agent: AgentKind::Claude,
             machine: None,
             cwd: Some(dir.path().to_string_lossy().into()),
             settings: AgentSettings::default(),
-            input: vec![],
+            input: vec![InputPart::Text {
+                text: "what's this".into(),
+            }],
             fresh: None,
             max_hours: None,
         },
-    )
-    .await;
-    let made: Thread = serde_json::from_value(made).unwrap();
+    })
+    .unwrap();
+    create["input"].as_array_mut().unwrap().push(inline.clone());
+    wh.write_all(format!("{create}\n").as_bytes())
+        .await
+        .unwrap();
+    let made = loop {
+        if let HubToApp::Reply { id: 1, ok, err } = next_app(&mut reader).await {
+            assert_eq!(err, None);
+            break serde_json::from_value::<Thread>(ok.unwrap()).unwrap();
+        }
+    };
+    let uploads = corra_runner::paths::corra_dir().join("uploads");
+    let first: Vec<Vec<u8>> = std::fs::read_dir(&uploads)
+        .unwrap()
+        .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
+        .map(|f| std::fs::read(f.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(first, [picture.clone()]);
 
-    let picture = b"\x89PNG\r\n\x1a\nan old picture".to_vec();
     let mut line = serde_json::to_value(AppRequest {
         id: 2,
         body: AppCall::Send {
@@ -455,14 +476,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
         },
     })
     .unwrap();
-    line["input"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "type": "image",
-            "media_type": "image/png",
-            "data": base64::engine::general_purpose::STANDARD.encode(&picture),
-        }));
+    line["input"].as_array_mut().unwrap().push(inline);
     wh.write_all(format!("{line}\n").as_bytes()).await.unwrap();
     loop {
         if let HubToApp::Reply { id: 2, err, .. } = next_app(&mut reader).await {
@@ -470,10 +484,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
             break;
         }
     }
-    let uploads = corra_runner::paths::corra_dir()
-        .join("uploads")
-        .join(made.id.to_string());
-    let kept: Vec<Vec<u8>> = std::fs::read_dir(&uploads)
+    let kept: Vec<Vec<u8>> = std::fs::read_dir(uploads.join(made.id.to_string()))
         .unwrap()
         .map(|f| std::fs::read(f.unwrap().path()).unwrap())
         .collect();

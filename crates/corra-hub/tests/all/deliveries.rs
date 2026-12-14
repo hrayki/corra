@@ -264,3 +264,44 @@ async fn messages_waiting_with_an_old_inline_image_read_back_after_the_update() 
     assert_eq!(waiting[0].1.input[1], kept);
     assert_eq!(hub.blob(&sha).await.unwrap(), picture);
 }
+
+#[tokio::test]
+async fn an_older_apps_new_thread_with_an_inline_image_keeps_it_on_the_hub() {
+    use base64::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _) = setup(dir.path()).await;
+    let project = hub.db().thread(thread).await.unwrap().unwrap().project;
+    let picture = b"an old picture".to_vec();
+    let mut create = serde_json::to_value(corra_proto::app::AppRequest {
+        id: 1,
+        body: corra_proto::app::AppCall::CreateThread {
+            project,
+            agent: AgentKind::Claude,
+            machine: None,
+            cwd: None,
+            settings: AgentSettings::default(),
+            input: text("look"),
+            fresh: None,
+            max_hours: None,
+        },
+    })
+    .unwrap();
+    create["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "type": "image",
+            "media_type": "image/png",
+            "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+        }));
+    let read: corra_proto::app::AppRequest = hub.read_sent(&create.to_string()).await.unwrap();
+    let corra_proto::app::AppCall::CreateThread { input, .. } = read.body else {
+        panic!("{:?}", read.body);
+    };
+    let sha = corra_hub::blobs::sha256_hex(&picture);
+    assert!(
+        matches!(&input[1], InputPart::File { hub_copy: Some(s), media_type: Some(m), .. } if *s == sha && m == "image/png"),
+        "{input:?}"
+    );
+    assert_eq!(hub.blob(&sha).await.unwrap(), picture);
+}

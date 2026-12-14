@@ -340,9 +340,10 @@ pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {
 }
 
 pub fn keep_sent_inline(v: &mut Value) -> Result<usize> {
-    let Some(thread) = v["thread"].as_str().and_then(|t| t.parse().ok()) else {
-        return Ok(0);
-    };
+    let thread = v["thread"]
+        .as_str()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(corra_proto::new_id);
     let dir = upload_dir(thread);
     let mut n = 0;
     for slot in corra_proto::inline::inline_images(v) {
