@@ -3,10 +3,12 @@ import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
 import { loaded, state } from '../lib/state'
 import { refreshUsage } from '../lib/hub'
-import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
+import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace, windowPct, windowTone, windowValue } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './icons'
 import { escapeCloses } from '../lib/keymap'
+
+export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
 
 const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
   state.harnesses.filter((h) => h.supports_usage).map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
@@ -44,11 +46,7 @@ export function UsageMeter() {
     }
   }
 
-  const barTone = (pct: number, isBlocked: boolean) => {
-    if (isBlocked || pct >= 90) return 'bg-bad'
-    if (pct >= 70) return 'bg-warn'
-    return 'bg-ink/75'
-  }
+  const barTone = { bad: 'bg-bad', warn: 'bg-warn', plain: 'bg-ink/75' }
 
   return (
     <Show when={loaded()}>
@@ -102,26 +100,17 @@ export function UsageMeter() {
                         <div class="mt-2.5 space-y-3">
                           <For each={windows()}>
                             {(w) => {
-                              const pct = () => (w.blocked ? 100 : Math.min(100, Math.max(0, Math.round(w.used_pct ?? 0))))
+                              const pct = () => windowPct(w)
                               const pace = () => windowPace(w, now())
                               return (
                                 <div>
                                   <div class="flex items-baseline justify-between gap-2">
                                     <span class="text-[13px] font-medium text-ink/90">{w.label}</span>
-                                    <span
-                                      class="num text-[12.5px] font-medium"
-                                      classList={{
-                                        'text-bad': w.blocked || pct() >= 90,
-                                        'text-warn': !w.blocked && pct() >= 70 && pct() < 90,
-                                        'text-ink': !w.blocked && pct() < 70,
-                                      }}
-                                    >
-                                      {w.blocked ? 'Limited' : w.used_pct !== undefined ? `${pct()}%` : '—'}
-                                    </span>
+                                    <span class={`num text-[12.5px] font-medium ${TEXT_TONE[windowTone(w)]}`}>{windowValue(w)}</span>
                                   </div>
                                   <div class="relative mt-1.5 h-1.5 w-full rounded-full bg-ink/[0.09]">
                                     <div
-                                      class={`h-full rounded-full transition-[width] duration-200 ${barTone(pct(), w.blocked)}`}
+                                      class={`h-full rounded-full transition-[width] duration-200 ${barTone[windowTone(w)]}`}
                                       style={{ width: `${pct()}%` }}
                                     />
                                     <Show when={pace()}>

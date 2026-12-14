@@ -400,6 +400,14 @@ named `provider/model`, as OpenCode names them, is priced from that provider, an
 price. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.
 
+The Usage page asks for a range in the app's time zone: the last 24 hours by hour, the last 7 or 30 days by day from
+local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in
+SQL, so the hub's memory doesn't grow with the history: totals, each agent's cost and tokens per hour, day, week or
+month, the agents, models and projects, and the 50 most expensive threads. A filter by agent, model or project narrows
+all of it but its own list, which still offers the others, and narrows the usage limits to the agents it leaves; each
+limit window starts from its last reading before the range. Cost an agent reported, cost estimated from list prices and
+tokens of a model with no price stay apart, so tokens with no price never show as free.
+
 A thread used after its prompt cache expires reads its whole history again at full price. Each agent's `HarnessInfo`
 records its compact command and how long its cache lasts: Claude's about an hour on a subscription and five minutes
 with an API key, Codex's at least 30 minutes (OpenAI's default for GPT-5.6 and later). OpenCode's depends on the

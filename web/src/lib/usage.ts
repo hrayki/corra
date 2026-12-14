@@ -56,6 +56,19 @@ export function activeWindows(usage: AgentUsage | undefined, now = Date.now()): 
   return out
 }
 
+export type WindowTone = 'bad' | 'warn' | 'plain'
+
+export const windowPct = (w: { used_pct?: number; blocked: boolean }) =>
+  w.blocked ? 100 : Math.min(100, Math.max(0, Math.round(w.used_pct ?? 0)))
+
+export function windowTone(w: { used_pct?: number; blocked: boolean }): WindowTone {
+  const pct = windowPct(w)
+  return w.blocked || pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : 'plain'
+}
+
+export const windowValue = (w: { used_pct?: number; blocked: boolean }) =>
+  w.blocked ? 'Limited' : w.used_pct !== undefined ? `${windowPct(w)}%` : '—'
+
 export function limitedNow(usage: AgentUsage | undefined, now = Date.now()): boolean {
   return activeWindows(usage, now).some((w) => w.blocked)
 }

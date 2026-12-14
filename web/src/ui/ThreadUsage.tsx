@@ -2,14 +2,14 @@ import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-
 import { Portal } from 'solid-js/web'
 import { state } from '../lib/state'
 import { tokens } from '../lib/format'
-import { allTokens, modelName, money } from '../lib/usageStats'
-import { Breakdown, UsageFigures, usageReport } from './UsageStats'
+import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
+import { Breakdown, UsageFigures, usageReport } from './usage/parts'
 import { escapeCloses } from '../lib/keymap'
 
 export function ThreadUsage(props: { thread: string }) {
   const finished = createMemo(() => state.views[props.thread]?.turns.filter((t) => t.outcome).length ?? 0)
   const ask = createMemo(() => (state.conn === 'open' ? { thread: props.thread, turns: finished() } : null))
-  const [data] = createResource(ask, (a) => usageReport('all', a.thread))
+  const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
   const report = () => (data.state === 'errored' ? undefined : data.latest)
   const totals = () => report()?.totals
   const [open, setOpen] = createSignal(false)
@@ -36,7 +36,7 @@ export function ThreadUsage(props: { thread: string }) {
   }
   const label = () => {
     const t = totals()
-    return t ? (t.cost_usd > 0 ? money(t.cost_usd) : `${tokens(allTokens(t))} tokens`) : ''
+    return t ? (cost(t) > 0 ? priceText(t) : priceOf(t).kind === 'unpriced' ? `${tokens(allTokens(t))} tokens` : '$0') : ''
   }
   return (
     <Show when={totals() && totals()!.turns > 0}>
@@ -66,7 +66,7 @@ export function ThreadUsage(props: { thread: string }) {
             >
               <UsageFigures totals={r().totals} compact />
               <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">
-                <Breakdown groups={r().models} name={modelName} narrow />
+                <Breakdown groups={r().models} name={modelName} />
               </div>
             </div>
           </Portal>

@@ -341,6 +341,73 @@ async fn per_model_windows_leave_after_their_reset() {
     );
 }
 
+async fn everything(
+    hub: &HubRef,
+    thread: Option<corra_proto::ThreadId>,
+) -> corra_proto::app::UsageReport {
+    hub.db()
+        .usage_report(
+            corra_proto::app::UsageRange::All,
+            Default::default(),
+            thread,
+            None,
+            now_ms(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_filter_keeps_only_that_agents_limits() {
+    let (_dir, hub) = test_hub().await;
+    let resets = now_ms() + 3_600_000;
+    usage::ingest_usage(
+        &hub,
+        reading(vec![window("five_hour", "5-hour", 30.0, resets)]),
+    )
+    .await;
+    let thread = opencode_thread(&hub).await;
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Codex,
+        thread,
+        None,
+        Some("usage limit reached"),
+    )
+    .await;
+    let only = |agent| {
+        let hub = hub.clone();
+        async move {
+            hub.db()
+                .usage_report(
+                    corra_proto::app::UsageRange::All,
+                    corra_proto::app::UsageFilter {
+                        agent: Some(agent),
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    now_ms(),
+                )
+                .await
+                .unwrap()
+                .limits
+                .into_iter()
+                .map(|r| (r.agent, r.cause))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        only(AgentKind::Codex).await,
+        [(AgentKind::Codex, LimitCause::Hit)]
+    );
+    assert_eq!(
+        only(AgentKind::Claude).await,
+        [(AgentKind::Claude, LimitCause::Reading)]
+    );
+    assert!(only(AgentKind::Antigravity).await.is_empty());
+}
+
 #[tokio::test]
 async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
     let (_dir, hub) = test_hub().await;
@@ -375,11 +442,7 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
     )
     .await;
     usage::note_turn_completed(&hub, AgentKind::Codex).await;
-    let report = hub
-        .db()
-        .usage_report(corra_proto::app::UsageRange::All, None, now_ms())
-        .await
-        .unwrap();
+    let report = everything(&hub, None).await;
     let kept: Vec<(AgentKind, &str, Option<f64>, bool)> = report
         .limits
         .iter()
@@ -415,19 +478,11 @@ async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
         of(AgentKind::Codex, "limit"),
         [(Some(100.0), true), (Some(100.0), true), (None, false)]
     );
-    let one_thread = hub
-        .db()
-        .usage_report(corra_proto::app::UsageRange::All, Some(new_id()), now_ms())
-        .await
-        .unwrap();
+    let one_thread = everything(&hub, Some(new_id())).await;
     assert!(one_thread.limits.is_empty());
 
     hub.db().delete_thread(thread).await.unwrap();
-    let after = hub
-        .db()
-        .usage_report(corra_proto::app::UsageRange::All, None, now_ms())
-        .await
-        .unwrap();
+    let after = everything(&hub, None).await;
     let left: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = after
         .limits
         .iter()
@@ -478,11 +533,8 @@ async fn turn(hub: &HubRef, thread: corra_proto::ThreadId, id: &str, model: &str
 }
 
 async fn priced(hub: &HubRef) -> Vec<(String, f64, u64)> {
-    let mut models: Vec<(String, f64, u64)> = hub
-        .db()
-        .usage_report(corra_proto::app::UsageRange::All, None, now_ms())
+    let mut models: Vec<(String, f64, u64)> = everything(hub, None)
         .await
-        .unwrap()
         .models
         .into_iter()
         .map(|g| (g.key, g.totals.estimated_usd, g.totals.unpriced_tokens))

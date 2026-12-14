@@ -327,7 +327,13 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
     assert_eq!(planned_continue(&hub, thread).await, None);
     let kept: Vec<(corra_proto::app::LimitCause, Option<ThreadId>)> = hub
         .db()
-        .usage_report(corra_proto::app::UsageRange::All, None, reset + 120_000)
+        .usage_report(
+            corra_proto::app::UsageRange::All,
+            Default::default(),
+            None,
+            None,
+            reset + 120_000,
+        )
         .await
         .unwrap()
         .limits

@@ -3,7 +3,7 @@ import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
 import { Settings } from './ui/Settings'
-import { UsageStats } from './ui/UsageStats'
+import { UsagePage } from './ui/usage/UsagePage'
 import { Gate } from './ui/Gate'
 import { DesktopSetup } from './ui/DesktopSetup'
 import { ContextMenuHost } from './ui/menus'
@@ -174,7 +174,7 @@ function Main() {
             <Settings />
           </Match>
           <Match when={r().kind === 'usage'}>
-            <UsageStats />
+            <UsagePage />
           </Match>
           <Match when={r().kind === 'new-project'}>
             <NewProject />

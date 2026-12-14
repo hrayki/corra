@@ -1914,7 +1914,13 @@ async fn the_last_limit_reading_of_each_agent_starts_its_history() {
     let hub = migrate(dir.path()).await;
     let report = hub
         .db()
-        .usage_report(corra_proto::app::UsageRange::All, None, 1_764_000_000_001)
+        .usage_report(
+            corra_proto::app::UsageRange::All,
+            Default::default(),
+            None,
+            None,
+            1_764_000_000_001,
+        )
         .await
         .unwrap();
     let kept: Vec<String> = report

@@ -21,6 +21,7 @@ corra-sign = { workspace = true }
 flate2 = { workspace = true }
 futures-util = { workspace = true }
 hkdf = { workspace = true }
+jiff = { workspace = true }
 mime_guess = { workspace = true }
 p256 = { workspace = true }
 rand = { workspace = true }

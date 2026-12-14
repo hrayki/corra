@@ -191,9 +191,14 @@ pub enum AppCall {
     },
     UsageStats {
         range: UsageRange,
+        #[serde(default)]
+        filter: UsageFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         thread: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        zone: Option<String>,
     },
     CreateThread {
         project: ProjectId,
@@ -592,16 +597,30 @@ pub enum UsageRange {
     All,
 }
 
-impl UsageRange {
-    pub fn span_ms(self) -> Option<i64> {
-        const DAY: i64 = 24 * 60 * 60 * 1000;
-        match self {
-            UsageRange::Day => Some(DAY),
-            UsageRange::Week => Some(7 * DAY),
-            UsageRange::Month => Some(30 * DAY),
-            UsageRange::All => None,
-        }
-    }
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct UsageFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent: Option<AgentKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum UsageStep {
+    Hour,
+    Day,
+    Week,
+    Month,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -613,11 +632,11 @@ pub struct UsageTotals {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
-    pub cache_hit: f64,
-    pub cost_usd: f64,
+    pub reported_usd: f64,
     pub estimated_usd: f64,
     pub unpriced_tokens: u64,
     pub turns: u64,
+    pub timed_turns: u64,
     pub duration_ms: u64,
     pub compactions: u64,
 }
@@ -628,6 +647,15 @@ pub struct UsageTotals {
 pub struct UsageGroup {
     pub key: String,
     pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct UsageBucket {
+    pub start: i64,
+    pub end: i64,
+    pub agents: Vec<UsageGroup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -645,9 +673,13 @@ pub struct ThreadUsage {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageReport {
     pub range: UsageRange,
+    pub filter: UsageFilter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub since: Option<i64>,
+    pub until: i64,
+    pub step: UsageStep,
+    pub buckets: Vec<UsageBucket>,
     pub totals: UsageTotals,
     pub agents: Vec<UsageGroup>,
     pub models: Vec<UsageGroup>,
@@ -655,7 +687,6 @@ pub struct UsageReport {
     pub threads: Vec<ThreadUsage>,
     pub more_threads: u64,
     pub limits: Vec<LimitReading>,
-    #[serde(default)]
     pub limits_thinned: bool,
 }
 

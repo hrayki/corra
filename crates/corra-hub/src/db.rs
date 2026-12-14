@@ -1595,11 +1595,24 @@ impl Db {
     pub async fn usage_report(
         &self,
         range: app::UsageRange,
+        filter: app::UsageFilter,
         thread: Option<ThreadId>,
+        zone: Option<String>,
         now: i64,
     ) -> Result<app::UsageReport> {
-        self.read(move |c| crate::usage_stats::report(c, range, thread, now))
-            .await
+        self.read(move |c| {
+            crate::usage_stats::report(
+                c,
+                crate::usage_stats::Ask {
+                    range,
+                    filter: &filter,
+                    thread,
+                    zone: zone.as_deref(),
+                    now,
+                },
+            )
+        })
+        .await
     }
 
     pub async fn last_outcome(&self, thread: ThreadId) -> Result<Option<TurnOutcome>> {

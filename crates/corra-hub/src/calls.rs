@@ -954,10 +954,18 @@ async fn set_pick(hub: &HubRef, call: AppCall) -> Result<Vec<AgentPick>> {
 }
 
 async fn usage_stats(hub: &HubRef, call: AppCall) -> Result<UsageReport> {
-    let AppCall::UsageStats { range, thread } = call else {
+    let AppCall::UsageStats {
+        range,
+        filter,
+        thread,
+        zone,
+    } = call
+    else {
         return Err(misrouted());
     };
-    hub.db().usage_report(range, thread, now_ms()).await
+    hub.db()
+        .usage_report(range, filter, thread, zone, now_ms())
+        .await
 }
 
 fn resolve(cwd: &str, path: &str) -> String {

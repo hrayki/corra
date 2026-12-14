@@ -105,42 +105,73 @@ pub fn resumed(
 
 const COLUMNS: &str = "agent, window, at, label, used_pct, resets_at, blocked, cause, thread";
 
-pub fn since(c: &Connection, since: Option<i64>) -> rusqlite::Result<(Vec<LimitReading>, bool)> {
+const AGENTS: &str = "(?2 IS NULL OR agent IN (SELECT value FROM json_each(?2)))";
+
+pub fn since(
+    c: &Connection,
+    since: Option<i64>,
+    agents: Option<&[AgentKind]>,
+) -> rusqlite::Result<(Vec<LimitReading>, bool)> {
+    let agents = agents.map(|a| {
+        serde_json::to_string(&a.iter().map(|a| a.as_str()).collect::<Vec<_>>()).unwrap_or_default()
+    });
+    let mut before: Vec<LimitReading> = match since {
+        Some(since) => c
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM limit_readings WHERE id IN (
+                     SELECT id FROM (
+                         SELECT id, MAX(at) FROM limit_readings
+                          WHERE at < ?1 AND cause != 'resume' AND {AGENTS}
+                          GROUP BY agent, window))
+                 ORDER BY at, id"
+            ))?
+            .query_map(params![since, agents], row)?
+            .flatten()
+            .flatten()
+            .collect(),
+        None => vec![],
+    };
     let since = since.unwrap_or(i64::MIN);
     let (n, first, last, windows): (i64, Option<i64>, Option<i64>, i64) = c.query_row(
-        "SELECT COUNT(*), MIN(at), MAX(at), COUNT(DISTINCT agent || ' ' || window) FROM limit_readings WHERE at >= ?1",
-        [since],
+        &format!(
+            "SELECT COUNT(*), MIN(at), MAX(at), COUNT(DISTINCT agent || ' ' || window) FROM limit_readings WHERE at >= ?1 AND {AGENTS}"
+        ),
+        params![since, agents],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let (Some(first), Some(last)) = (first, last) else {
-        return Ok((vec![], false));
+        return Ok((before, false));
     };
     if n <= MAX_READINGS as i64 {
         let mut st = c.prepare(&format!(
-            "SELECT {COLUMNS} FROM limit_readings WHERE at >= ?1 ORDER BY at, id"
+            "SELECT {COLUMNS} FROM limit_readings WHERE at >= ?1 AND {AGENTS} ORDER BY at, id"
         ))?;
-        let all = st.query_map([since], row)?.flatten().flatten().collect();
-        return Ok((all, false));
+        before.extend(
+            st.query_map(params![since, agents], row)?
+                .flatten()
+                .flatten(),
+        );
+        return Ok((before, false));
     }
     let buckets = (MAX_READINGS as i64 / windows.max(1)).max(1);
     let width = (last - first) / buckets + 1;
     let mut st = c.prepare(&format!(
         "SELECT {COLUMNS} FROM (
              SELECT {COLUMNS}, id FROM limit_readings
-              WHERE at >= ?1 AND (cause != 'reading' OR blocked = 1 OR used_pct IS NULL)
+              WHERE at >= ?1 AND {AGENTS} AND (cause != 'reading' OR blocked = 1 OR used_pct IS NULL)
              UNION ALL
              SELECT agent, window, at, label, MAX(used_pct) AS used_pct, resets_at, blocked, cause, thread, id
                FROM limit_readings
-              WHERE at >= ?1 AND cause = 'reading' AND blocked = 0 AND used_pct IS NOT NULL
-              GROUP BY agent, window, (at - ?2) / ?3
+              WHERE at >= ?1 AND {AGENTS} AND cause = 'reading' AND blocked = 0 AND used_pct IS NOT NULL
+              GROUP BY agent, window, (at - ?3) / ?4
          ) ORDER BY at, id"
     ))?;
-    let thinned = st
-        .query_map(params![since, first, width], row)?
-        .flatten()
-        .flatten()
-        .collect();
-    Ok((thinned, true))
+    before.extend(
+        st.query_map(params![since, agents, first, width], row)?
+            .flatten()
+            .flatten(),
+    );
+    Ok((before, true))
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Option<LimitReading>> {
@@ -236,7 +267,7 @@ mod tests {
         )
         .unwrap();
 
-        let (all, thinned) = since(&c, None).unwrap();
+        let (all, thinned) = since(&c, None, None).unwrap();
         assert!(thinned);
         assert!(all.len() <= MAX_READINGS + 3, "{}", all.len());
         assert!(all.windows(2).all(|p| p[0].at <= p[1].at));
@@ -262,8 +293,8 @@ mod tests {
                 .any(|r| r.window == "seven_day" && r.at > 2_900_000)
         );
 
-        let (recent, thinned) = since(&c, Some(2_900_000)).unwrap();
+        let (recent, thinned) = since(&c, Some(2_900_000), None).unwrap();
         assert!(!thinned);
-        assert_eq!(recent.len(), 200);
+        assert_eq!(recent.len(), 200 + 2);
     }
 }

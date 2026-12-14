@@ -1,7 +1,17 @@
 use super::*;
 
 async fn usage(db: &Db, range: app::UsageRange) -> app::UsageReport {
-    db.usage_report(range, None, now_ms()).await.unwrap()
+    filtered(db, range, app::UsageFilter::default()).await
+}
+
+async fn filtered(db: &Db, range: app::UsageRange, filter: app::UsageFilter) -> app::UsageReport {
+    db.usage_report(range, filter, None, Some("UTC".into()), now_ms())
+        .await
+        .unwrap()
+}
+
+fn cost(t: &app::UsageTotals) -> f64 {
+    t.reported_usd + t.estimated_usd
 }
 
 async fn usage_fixture(db: &Db, path: &Path, now: i64) -> (ThreadId, ThreadId, ThreadId) {
@@ -129,15 +139,17 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
 
     let all = usage(&db, app::UsageRange::All).await;
     assert_eq!(all.totals.turns, 4);
+    assert_eq!(all.totals.timed_turns, 3);
     assert_eq!(all.totals.compactions, 1);
     assert_eq!(all.totals.duration_ms, 60000 + 4233 + 1022);
     assert_eq!(all.totals.output_tokens, 2000 + 6 + 100000);
     assert!(
-        (all.totals.cost_usd - 5.25121272).abs() < 1e-9,
+        (all.totals.reported_usd - 0.75121272).abs() < 1e-9,
         "{}",
-        all.totals.cost_usd
+        all.totals.reported_usd
     );
     assert!((all.totals.estimated_usd - 4.5).abs() < 1e-9);
+    assert_eq!(all.totals.unpriced_tokens, 0);
     let models: Vec<(&str, u64)> = all
         .models
         .iter()
@@ -157,9 +169,23 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
         .map(|t| (t.thread, t.totals.turns))
         .collect();
     assert_eq!(threads, [(c, 1), (a, 2), (b, 1)]);
+    assert_eq!(all.more_threads, 0);
+    assert_eq!(all.step, app::UsageStep::Day);
+    let bucketed: u64 = all
+        .buckets
+        .iter()
+        .flat_map(|b| &b.agents)
+        .map(|g| g.totals.turns)
+        .sum();
+    assert_eq!(bucketed, all.totals.turns);
+    assert!(all.buckets.windows(2).all(|w| w[0].end == w[1].start));
+    assert_eq!(all.since, all.buckets.first().map(|b| b.start));
+
     let day = usage(&db, app::UsageRange::Day).await;
     assert_eq!(day.totals.turns, 2);
-    assert!((day.totals.cost_usd - 0.75).abs() < 1e-9);
+    assert!((cost(&day.totals) - 0.75).abs() < 1e-9);
+    assert_eq!(day.step, app::UsageStep::Hour);
+    assert_eq!(day.buckets.len(), 24);
 
     two_model_turn(&db, b, now).await;
     let after = usage(&db, app::UsageRange::All).await;
@@ -170,13 +196,56 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
         all.totals.reasoning_tokens + 40
     );
     assert!(
-        (after.totals.cost_usd - 5.26131272).abs() < 1e-9,
+        (cost(&after.totals) - 5.26131272).abs() < 1e-9,
         "{}",
-        after.totals.cost_usd
+        cost(&after.totals)
     );
     drop(db);
     let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
     assert_eq!(usage(&db, app::UsageRange::All).await.totals, after.totals);
+}
+
+#[tokio::test]
+async fn a_filter_narrows_everything_but_its_own_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
+    let (a, b, _) = usage_fixture(&db, &path, now_ms()).await;
+
+    let claude = filtered(
+        &db,
+        app::UsageRange::All,
+        app::UsageFilter {
+            agent: Some(AgentKind::Claude),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(claude.totals.turns, 3);
+    assert_eq!(claude.totals.estimated_usd, 0.0);
+    let agents: Vec<&str> = claude.agents.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(
+        agents,
+        ["antigravity", "claude"],
+        "the agent list still offers the other agents"
+    );
+    let models: Vec<&str> = claude.models.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(models, ["claude-opus-5-5", "claude-haiku-5-5"]);
+    let threads: Vec<ThreadId> = claude.threads.iter().map(|t| t.thread).collect();
+    assert_eq!(threads, [a, b]);
+    let haiku = filtered(
+        &db,
+        app::UsageRange::All,
+        app::UsageFilter {
+            model: Some("claude-haiku-5-5".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(haiku.totals.turns, 1);
+    let agents: Vec<&str> = haiku.agents.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(agents, ["claude"]);
+    assert_eq!(haiku.models.len(), 3);
 }
 
 #[tokio::test]
