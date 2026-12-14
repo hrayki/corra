@@ -36,6 +36,10 @@ impl Out {
         *self.held.lock().unwrap()
     }
 
+    pub fn hold(&self, image: &ImageRef) {
+        self.held.lock().unwrap().add(image, &self.limits);
+    }
+
     fn send(&self, o: AgentOut) {
         if self.tx.send(o).is_err() {
             tracing::debug!("nothing listens to this session any more");

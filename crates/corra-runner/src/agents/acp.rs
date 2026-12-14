@@ -600,6 +600,7 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
                     agent: ctx.spec.agent,
                     model: ctx.spec.settings.model.clone(),
                     shelf: crate::images::Shelf::here(),
+                    counts_images: true,
                 },
             ),
             turn.clone(),

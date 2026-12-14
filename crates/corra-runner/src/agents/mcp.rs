@@ -29,6 +29,7 @@ pub struct Looks {
     pub agent: AgentKind,
     pub model: Option<String>,
     pub shelf: crate::images::Shelf,
+    pub counts_images: bool,
 }
 
 impl Looks {
@@ -54,6 +55,9 @@ impl Looks {
             share,
         };
         let image = crate::images::take_one(want, shelf).await?;
+        if self.counts_images {
+            self.out.hold(&image);
+        }
         let data = base64::engine::general_purpose::STANDARD.encode(shelf.read(&image.sha256)?);
         Ok(json!({ "type": "image", "data": data, "mimeType": image.media_type }))
     }
@@ -297,6 +301,7 @@ mod tests {
                 agent: AgentKind::Claude,
                 model: None,
                 shelf: crate::images::Shelf::at(dir.path().join("shelf")),
+                counts_images: false,
             },
         );
         let turn = CurrentTurn::default();
@@ -370,6 +375,7 @@ mod tests {
             agent: AgentKind::Claude,
             model: None,
             shelf: crate::images::Shelf::at(dir.path().join("shelf")),
+            counts_images: true,
         };
         let path = file.to_string_lossy().into_owned();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -386,5 +392,6 @@ mod tests {
         let limits = HarnessInfo::of(AgentKind::Claude).images.of(None).clone();
         assert!(shown.width().max(shown.height()) <= limits.long_edge);
         assert!(bytes.len() as u64 <= limits.image_bytes);
+        assert_eq!(looks.out.held().all.count, 1);
     }
 }
