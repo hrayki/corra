@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -80,23 +80,29 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         bail!("couldn't read that turn");
     };
     let ended = hub.db().turn_end(t.id, start.seq, turn).await?;
-    let said = match &ended {
-        Some(_) => {
-            hub.db()
-                .last_message_between(t.id, start.seq, before)
-                .await?
-        }
-        None => None,
+    let running = ended.is_none()
+        && before == i64::MAX
+        && matches!(
+            t.status,
+            ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+        );
+    let said = if running {
+        None
+    } else {
+        hub.db()
+            .last_message_between(t.id, start.seq, before)
+            .await?
     };
     if input["final"].as_bool().unwrap_or(false) {
-        return match (&ended, said) {
-            (None, _) => bail!(
+        if running {
+            bail!(
                 "turn {back} of {} is still running; read it without final for its steps so far",
                 t.title
-            ),
-            (Some(_), None) => bail!("turn {back} of {} ended without a message", t.title),
-            (Some(_), Some(said)) => Ok(Value::String(said)),
-        };
+            );
+        }
+        return said
+            .map(Value::String)
+            .ok_or_else(|| anyhow!("turn {back} of {} ended without a message", t.title));
     }
     let mut v = header(hub, caller, &t, turns, back).await;
     v["asked"] = json!(asked(ask));
@@ -128,6 +134,8 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         if let Some(e) = error {
             v["error"] = json!(e);
         }
+    } else if !running {
+        v["outcome"] = json!("unfinished");
     }
     if let Some(said) = said {
         v["final"] = json!(said);

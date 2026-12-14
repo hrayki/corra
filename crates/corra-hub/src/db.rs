@@ -1658,12 +1658,12 @@ impl Db {
         self.read(move |c| {
             let id = thread.to_string();
             let count: i64 = c.query_row(
-                "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT COALESCE(json_array_length(data, '$.input') = 1 AND trim(json_extract(data, '$.input[0].text')) = ?2, 0)",
+                "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT COALESCE(json_array_length(data, '$.input') = 1 AND (trim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)) = ?2 OR substr(ltrim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)), 1, length(?2) + 1) IN (?2 || ' ', ?2 || char(9), ?2 || char(10))), 0)",
                 params![id, skip],
                 |r| r.get(0),
             )?;
             let start = c.query_row(
-                "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT COALESCE(json_array_length(data, '$.input') = 1 AND trim(json_extract(data, '$.input[0].text')) = ?2, 0) ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+                "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT COALESCE(json_array_length(data, '$.input') = 1 AND (trim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)) = ?2 OR substr(ltrim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)), 1, length(?2) + 1) IN (?2 || ' ', ?2 || char(9), ?2 || char(10))), 0) ORDER BY seq DESC LIMIT 1 OFFSET ?3",
                 params![id, skip, back - 1],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
             ).optional()?;

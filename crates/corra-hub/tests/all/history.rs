@@ -158,6 +158,19 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     assert!(latest.get("outcome").is_none() && latest.get("final").is_none());
     let running = read(&hub, &t, json!({ "final": true })).await.unwrap_err();
     assert!(running.to_string().contains("still running"), "{running}");
+    hub.db()
+        .modify_thread(t.id, |t| {
+            t.status = ThreadStatus::Idle;
+            true
+        })
+        .await
+        .unwrap();
+    let cut_off = read(&hub, &t, json!({})).await.unwrap();
+    assert_eq!(cut_off["outcome"], "unfinished");
+    assert_eq!(
+        read(&hub, &t, json!({ "final": true })).await.unwrap(),
+        json!("working")
+    );
 
     let before = read(&hub, &t, json!({ "turn": 2, "page": 10 }))
         .await
@@ -196,9 +209,14 @@ async fn a_long_report_reaches_its_reader_whole_past_a_compact_turn() {
     add(json!({ "kind": "turn_started", "turn": "t5", "settings": {}, "input": [{ "type": "text", "text": "write the report" }] })).await;
     add(json!({ "kind": "item_completed", "turn": "t5", "item": { "id": "r", "type": "agent_message", "text": report } })).await;
     add(json!({ "kind": "turn_completed", "turn": "t5", "outcome": "completed" })).await;
-    add(json!({ "kind": "turn_started", "turn": "t6", "settings": {}, "input": [{ "type": "text", "text": "/compact" }] })).await;
-    add(json!({ "kind": "item_completed", "turn": "t6", "item": { "id": "c", "type": "agent_message", "text": "Compacted." } })).await;
-    add(json!({ "kind": "turn_completed", "turn": "t6", "outcome": "completed" })).await;
+    for (turn, compact) in [
+        ("t6", "/compact\n"),
+        ("t7", "\t/compact keep the API notes"),
+    ] {
+        add(json!({ "kind": "turn_started", "turn": turn, "settings": {}, "input": [{ "type": "text", "text": compact }] })).await;
+        add(json!({ "kind": "item_completed", "turn": turn, "item": { "id": turn, "type": "agent_message", "text": "Compacted." } })).await;
+        add(json!({ "kind": "turn_completed", "turn": turn, "outcome": "completed" })).await;
+    }
 
     let latest = read(&hub, &t, json!({})).await.unwrap();
     assert_eq!(
