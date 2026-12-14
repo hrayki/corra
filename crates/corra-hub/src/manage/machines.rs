@@ -37,6 +37,7 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
             "provider": m.provider,
             "size": m.size,
         });
+        super::drop_nulls(&mut v);
         if m.ephemeral {
             v["fresh"] = json!(true);
             if let Some(at) = m.expires_at {
