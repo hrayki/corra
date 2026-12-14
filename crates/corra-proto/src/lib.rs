@@ -352,6 +352,7 @@ impl HarnessInfo {
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
                 supports_effort: true,
+                supports_usage: true,
                 compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
                 installs_itself: true,
                 shared: SharedReach::new(Files, Session, Account, Session),
@@ -371,6 +372,7 @@ impl HarnessInfo {
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_effort: true,
+                supports_usage: true,
                 installs_itself: true,
                 shared: SharedReach::new(Files, Missing, Missing, Missing),
                 modes: vec![

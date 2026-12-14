@@ -7,19 +7,22 @@ import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace, w
 import type { AgentKind } from '../proto/AgentKind'
 import { AgentIcon } from './icons'
 import { escapeCloses } from '../lib/keymap'
+import { bySeries } from '../lib/usageStats'
 
 export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
-
-const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
-  state.harnesses
-    .filter((h) => h.supports_usage || activeWindows(state.usage[h.kind]).length > 0)
-    .map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
 
 export function UsageMeter() {
   const [open, setOpen] = createSignal(false)
   const [now, setNow] = createSignal(Date.now())
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
+
+  const providers = createMemo((): { agent: AgentKind; name: string }[] =>
+    state.harnesses
+      .filter((h) => h.supports_usage && activeWindows(state.usage[h.kind], now()).length > 0)
+      .sort((a, b) => bySeries(a.kind, b.kind))
+      .map((h) => ({ agent: h.kind, name: h.name })),
+  )
 
   const anyBlocked = createMemo(() => providers().some((p) => limitedNow(state.usage[p.agent], now())))
 
@@ -81,6 +84,9 @@ export function UsageMeter() {
             >
               <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">Usage limits</div>
 
+              <Show when={!providers().length}>
+                <p class="mt-2.5 text-[12.5px] leading-relaxed text-mute">No agent has reported a usage limit yet.</p>
+              </Show>
               <div class="mt-3 space-y-4">
                 <For each={providers()}>
                   {(p, i) => {
@@ -120,14 +126,14 @@ export function UsageMeter() {
                                         <span
                                           class="pointer-events-none absolute top-[-2px] h-[10px] w-[2px] -translate-x-1/2 rounded-full bg-ink/45"
                                           style={{ left: `${pc().elapsedPct}%` }}
-                                          title={`${pc().elapsedPct}% of window elapsed`}
+                                          title={`${pc().elapsedPct}% of the window has passed`}
                                         />
                                       )}
                                     </Show>
                                   </div>
-                                  <Show when={pace() || w.resets_at !== undefined || w.detail}>
+                                  <Show when={pace()?.text || w.resets_at !== undefined || w.detail}>
                                     <div class="mt-1.5 flex flex-col gap-0.5 text-[11.5px] leading-snug">
-                                      <Show when={pace()}>
+                                      <Show when={pace()?.text ? pace() : undefined}>
                                         {(pc) => (
                                           <span
                                             class="num"
@@ -155,14 +161,6 @@ export function UsageMeter() {
                               )
                             }}
                           </For>
-
-                          <Show when={!windows().length}>
-                            <p class="text-[12px] leading-relaxed text-mute">
-                              {p.live
-                                ? `Updates live during ${p.name} turns.`
-                                : `Updates every 5 minutes while ${p.name} works, and when you open this.`}
-                            </p>
-                          </Show>
                         </div>
                       </section>
                     )
