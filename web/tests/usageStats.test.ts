@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { costNote, limitLines, modelName, money, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
+import { costNote, limitLines, modelName, money, moneyAxis, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
 import type { LimitReading } from '../src/proto/LimitReading.ts'
 import type { UsageTotals } from '../src/proto/UsageTotals.ts'
 
@@ -74,6 +74,13 @@ test('axis ticks are round numbers that reach past the largest value', () => {
   assert.deepEqual(ticks(7.3), [0, 2.5, 5, 7.5])
   assert.deepEqual(ticks(12_400_000), [0, 5_000_000, 10_000_000, 15_000_000])
   assert.deepEqual(ticks(0.042), [0, 0.02, 0.04, 0.06])
+})
+
+test('a money axis keeps one style for all its ticks', () => {
+  const halves = [0, 0.5, 1, 1.5]
+  assert.deepEqual(halves.map(moneyAxis(halves)), ['$0.00', '$0.50', '$1.00', '$1.50'])
+  const whole = [0, 500, 1000, 1500]
+  assert.deepEqual(whole.map(moneyAxis(whole)), ['$0', '$500', '$1,000', '$1,500'])
 })
 
 const reading = (r: Partial<LimitReading> & { at: number }): LimitReading => ({

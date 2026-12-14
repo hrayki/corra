@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
 import { tokens } from '../../lib/format'
 import { harnessOf } from '../../lib/state'
-import { allTokens, bySeries, cost, isAgent, money, priceText, seriesColor, ticks } from '../../lib/usageStats'
+import { allTokens, bySeries, cost, isAgent, money, moneyAxis, priceText, seriesColor, ticks } from '../../lib/usageStats'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { UsageBucket } from '../../proto/UsageBucket'
 import type { UsageStep } from '../../proto/UsageStep'
@@ -65,8 +65,7 @@ export function UsageChart(props: { buckets: UsageBucket[]; step: UsageStep; mea
   const value = (b: UsageBucket) => (props.measure === 'cost' ? sum(b, cost) : sum(b, allTokens))
   const scale = createMemo(() => ticks(Math.max(0, ...props.buckets.map(value))))
   const top = () => scale().at(-1) ?? 1
-  const format = (n: number) =>
-    props.measure === 'cost' ? (n === 0 ? '$0' : n < 1 ? `$${n.toFixed(2)}` : `$${n.toLocaleString('en-US')}`) : tokens(n)
+  const format = (n: number) => (props.measure === 'cost' ? moneyAxis(scale())(n) : tokens(n))
   const left = () => Math.max(28, ...scale().map((t) => format(t).length * 6.4 + 8))
   const plotW = () => Math.max(0, w() - left())
   const plotH = HEIGHT - TOP - AXIS

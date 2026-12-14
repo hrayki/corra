@@ -38,11 +38,21 @@ export function LimitHistory(props: { limits: LimitReading[]; since: number; unt
                   {harnessOf(agent).name}
                 </div>
                 <div class="divide-y divide-line rounded-xl border border-line bg-raised">
-                  <For each={mine()}>
-                    {(line) => (
-                      <WindowRow line={line} since={props.since} until={props.until} now={current().find((w) => w.key === line.window)} />
-                    )}
-                  </For>
+                  <div class="pb-1">
+                    <div class="divide-y divide-line">
+                      <For each={mine()}>
+                        {(line) => (
+                          <WindowRow
+                            line={line}
+                            since={props.since}
+                            until={props.until}
+                            now={current().find((w) => w.key === line.window)}
+                          />
+                        )}
+                      </For>
+                    </div>
+                    <Span since={props.since} />
+                  </div>
                   <Events agent={agent} lines={mine()} />
                 </div>
               </div>
@@ -53,6 +63,24 @@ export function LimitHistory(props: { limits: LimitReading[]; since: number; unt
       <Show when={props.thinned}>
         <p class="mt-3 px-1 text-[12.5px] text-mute">This range is long, so each window shows its peaks.</p>
       </Show>
+    </div>
+  )
+}
+
+function Span(props: { since: number }) {
+  const start = () => {
+    const d = new Date(props.since)
+    const day = d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    return d.getHours() === 0 && d.getMinutes() === 0 ? day : `${day}, ${d.toLocaleTimeString([], { hour: 'numeric' })}`
+  }
+  return (
+    <div class="-mt-1.5 flex gap-x-4 px-4 pb-1.5 text-[11px] text-faint" aria-hidden="true">
+      <span class="hidden w-28 shrink-0 sm:block" />
+      <span class="num flex flex-1 justify-between">
+        <span>{start()}</span>
+        <span>Now</span>
+      </span>
+      <span class="hidden w-14 shrink-0 sm:block" />
     </div>
   )
 }

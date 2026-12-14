@@ -40,7 +40,7 @@ export function Price(props: { totals: UsageTotals; class?: string }) {
   )
 }
 
-export function UsageFigures(props: { totals: UsageTotals; compact?: boolean }) {
+export function UsageFigures(props: { totals: UsageTotals; by?: string; compact?: boolean }) {
   const t = () => props.totals
   const turn = () => perTurn(t())
   return (
@@ -52,8 +52,8 @@ export function UsageFigures(props: { totals: UsageTotals; compact?: boolean }) 
       >
         {priceOf(t()).kind === 'unpriced' ? 'No price' : money(cost(t()))}
       </div>
-      <Show when={costNote(t())}>
-        <p class="mt-0.5 text-[12.5px] text-mute">{costNote(t())}</p>
+      <Show when={costNote(t(), props.by)}>
+        <p class="mt-0.5 text-[12.5px] text-mute">{costNote(t(), props.by)}</p>
       </Show>
       <dl class="mt-5 grid gap-x-6 gap-y-4" classList={{ 'grid-cols-2 sm:grid-cols-4': !props.compact, 'grid-cols-2': !!props.compact }}>
         <Figure

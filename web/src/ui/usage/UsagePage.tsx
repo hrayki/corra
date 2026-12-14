@@ -179,7 +179,7 @@ function Report(props: {
           </p>
         }
       >
-        <UsageFigures totals={r().totals} />
+        <UsageFigures totals={r().totals} by={props.filter.agent && harnessOf(props.filter.agent).name} />
         <section>
           <div class="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
             <h2 class="text-[13.5px] font-semibold">

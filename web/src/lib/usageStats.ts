@@ -76,15 +76,15 @@ export function priceDetail(t: UsageTotals): string {
   return parts.join(', ')
 }
 
-export function costNote(t: UsageTotals): string {
+export function costNote(t: UsageTotals, by = 'the agents'): string {
   const p = priceOf(t)
   const split =
     p.kind === 'mixed'
-      ? `${money(t.reported_usd)} reported by the agents, ${money(t.estimated_usd)} estimated from list prices.`
+      ? `${money(t.reported_usd)} reported by ${by}, ${money(t.estimated_usd)} estimated from list prices.`
       : p.kind === 'estimated'
         ? 'Estimated from list prices.'
         : p.kind === 'reported'
-          ? 'Reported by the agents.'
+          ? `Reported by ${by}.`
           : ''
   const unpriced = t.unpriced_tokens > 0 ? `${tokens(t.unpriced_tokens)} tokens from models with no known price aren't in this total.` : ''
   return [split, unpriced].filter(Boolean).join(' ')
@@ -112,6 +112,11 @@ export function ticks(max: number, count = 3): number[] {
   const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough) ?? 10 * power
   const top = Math.ceil(max / step - 1e-9) * step
   return Array.from({ length: Math.round(top / step) + 1 }, (_, i) => Number((i * step).toPrecision(12)))
+}
+
+export function moneyAxis(ticks: number[]): (usd: number) => string {
+  const cents = ticks.some((t) => !Number.isInteger(t))
+  return (usd) => `$${usd.toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 })}`
 }
 
 export type LimitPoint = { at: number; pct: number | undefined; blocked: boolean }

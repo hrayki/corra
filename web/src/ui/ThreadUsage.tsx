@@ -1,6 +1,6 @@
 import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { state } from '../lib/state'
+import { harnessOf, state } from '../lib/state'
 import { tokens } from '../lib/format'
 import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
 import { Breakdown, UsageFigures, usageReport } from './usage/parts'
@@ -12,6 +12,10 @@ export function ThreadUsage(props: { thread: string }) {
   const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
   const report = () => (data.state === 'errored' ? undefined : data.latest)
   const totals = () => report()?.totals
+  const by = () => {
+    const t = state.threads[props.thread]
+    return t ? harnessOf(t.agent).name : undefined
+  }
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
@@ -64,7 +68,7 @@ export function ThreadUsage(props: { thread: string }) {
               style={style()}
               class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <UsageFigures totals={r().totals} compact />
+              <UsageFigures totals={r().totals} by={by()} compact />
               <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">
                 <Breakdown groups={r().models} name={modelName} />
               </div>
