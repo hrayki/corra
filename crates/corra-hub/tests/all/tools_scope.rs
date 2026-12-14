@@ -589,8 +589,30 @@ async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_th
         corra_hub::tools::call(&hub, laptop.id, thread, "", "projects.list", json!({}))
     };
     assert!(call(lead.id).await.is_ok());
-    let refused = call(worker.id).await.unwrap_err();
-    assert!(refused.to_string().contains("unknown tool"), "{refused:#}");
+    let refused = call(worker.id).await.unwrap_err().to_string();
+    assert!(refused.contains("no tool projects_list"), "{refused}");
+    assert!(
+        refused.contains("github_list") && !refused.contains("projects_save"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_calling_a_tool_that_was_renamed_hears_the_current_names() {
+    let (_dir, hub) = test_hub().await;
+    let (ops, m) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, ops.id, m, "manager").await;
+    for old in ["github.pr.list", "github.issue.view", "projects.create"] {
+        let refused = corra_hub::tools::call(&hub, m, caller.id, "t1", old, json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("tools changed"), "{refused}");
+        assert!(
+            refused.contains("github_list, github_view") && refused.contains("projects_save"),
+            "{refused}"
+        );
+    }
 }
 
 #[tokio::test]

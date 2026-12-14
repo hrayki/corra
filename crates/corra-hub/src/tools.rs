@@ -19,6 +19,9 @@ const TOOL_ACTIONS: &[&str] = &[
     "reminders.cancel",
     "secret.request",
     "files.download",
+    "files.list",
+    "files.fetch",
+    "usage.limits",
     "github.list",
     "github.view",
     "github.comment",
@@ -354,6 +357,21 @@ pub async fn call_routed(
         .project(t.project)
         .await?
         .ok_or_else(|| anyhow!("no such project"))?;
+    if !(TOOL_ACTIONS.contains(&action)
+        || action.starts_with("exa.")
+        || p.trusted && crate::manage::is_manage(action))
+    {
+        let now: Vec<String> = defs_for_async(hub, &p)
+            .await
+            .iter()
+            .map(ToolDef::mcp_name)
+            .collect();
+        bail!(
+            "This thread has no tool {}. If it had when this turn began, corra's tools changed since: its next turn gets the current ones, and reminders.set can start that turn. Its tools now: {}.",
+            action.replace('.', "_"),
+            now.join(", ")
+        );
+    }
     if crate::manage::is_manage(action) && p.trusted {
         return crate::manage::run(hub, action, input).await;
     }
@@ -368,9 +386,6 @@ pub async fn call_routed(
     }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call(exa_tool, input).await;
-    }
-    if !TOOL_ACTIONS.contains(&action) {
-        bail!("unknown tool {action}");
     }
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;

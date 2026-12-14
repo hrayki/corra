@@ -115,8 +115,13 @@ impl Tools {
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or_default();
                 let Some(def) = self.defs.iter().find(|t| t.mcp_name() == name) else {
+                    let here: Vec<String> = self.defs.iter().map(ToolDef::mcp_name).collect();
+                    let text = format!(
+                        "There is no tool {name}. The tools here: {}.",
+                        here.join(", ")
+                    );
                     return Answer::Now(reply(
-                        json!({ "content": [{ "type": "text", "text": format!("unknown tool {name}") }], "isError": true }),
+                        json!({ "content": [{ "type": "text", "text": text }], "isError": true }),
                     ));
                 };
                 let args = msg["params"]["arguments"].clone();

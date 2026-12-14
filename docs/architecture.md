@@ -214,7 +214,7 @@ popover for the thread's agent or every agent, and Exa web search tools when `ex
 secret goes straight to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything
 else an agent does is governed by the harness's own permission mode, picked per thread; corra adds no approvals of its
 own. A thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same
-session to pick up changes.
+session to pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
 
 A manager project is trusted with everything but the hub's keys: its threads get the tools that manage corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the

@@ -416,3 +416,51 @@ async fn an_event_naming_an_image_waits_for_it_to_reach_the_hub_and_later_ones_w
         "an image the hub has held its event back"
     );
 }
+
+fn tools_named(names: &[&str]) -> Vec<ToolDef> {
+    names
+        .iter()
+        .map(|n| ToolDef {
+            action: (*n).into(),
+            description: String::new(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        })
+        .collect()
+}
+
+#[test]
+fn an_idle_thread_restarts_with_the_hubs_new_tools_and_a_running_turn_keeps_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.parking = false;
+    s.spec.tools = tools_named(&["github.pr.list"]);
+    let mut next = s.spec.clone();
+    next.tools = tools_named(&["github.list"]);
+    r.sessions.insert(thread, s);
+    let say = |text: &str| vec![InputPart::Text { text: text.into() }];
+    let send = |spec: &StartSpec, text: &str| commands::Send {
+        thread,
+        spec: Some(spec.clone()),
+        input: say(text),
+        settings: None,
+        delivery: None,
+    };
+
+    r.sessions.get_mut(&thread).unwrap().status = ThreadStatus::Running;
+    assert!(r.send(send(&next, "mid-turn"), None));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { .. })));
+    assert!(r.sessions[&thread].restart.is_none());
+
+    r.sessions.get_mut(&thread).unwrap().status = ThreadStatus::Idle;
+    assert!(r.send(send(&next, "next turn"), None));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Stop)));
+    let s = &r.sessions[&thread];
+    assert_eq!(
+        s.restart.as_ref().map(|n| n.tools.clone()),
+        Some(tools_named(&["github.list"]))
+    );
+    assert_eq!(s.held.len(), 1);
+}
