@@ -296,7 +296,7 @@ export function InputBox(props: {
         onDragOver={(e) => e.preventDefault()}
       >
         <Show when={props.input.images().length || props.input.files().length || props.input.uploaded().length}>
-          <div class="flex shrink-0 flex-wrap items-center gap-2 overflow-x-auto px-3 pt-3">
+          <div class="flex max-h-36 shrink-0 flex-wrap items-center gap-2 overflow-y-auto px-3 pt-3 md:max-h-52">
             <For each={props.input.images()}>
               {(im, i) => (
                 <div class="relative shrink-0">
