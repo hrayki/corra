@@ -14,6 +14,7 @@ import {
   runnerStatus,
   startRunner,
 } from "./runner.ts";
+import type { LocalDirs } from "./protocol.ts";
 import { DesktopTray } from "./tray.ts";
 import {
   DesktopUpdater,
@@ -47,6 +48,7 @@ const notifications = new NotificationCenter((payload, onClick) => {
 
 let lastWaitingThread: string | null = null;
 let localSocket: LocalSocketClient | null = null;
+let localDirs: LocalDirs | null = null;
 const localConnected = () => !!localSocket?.connected;
 const preloadPath = path.join(__dirname, "..", "preload", "index.cjs");
 const installDir = defaultInstallDir();
@@ -74,7 +76,12 @@ const tray = new DesktopTray({
     app.quit();
   },
 });
-const windows = new WindowManager(config, preloadPath, () => tray.present());
+const windows = new WindowManager(
+  config,
+  preloadPath,
+  () => tray.present(),
+  () => localDirs,
+);
 const updater = new DesktopUpdater({
   currentVersion,
   installDir,
@@ -193,6 +200,7 @@ async function connectLocal(): Promise<void> {
     return null;
   });
   if (!paths) return;
+  localDirs = { uploads: paths.uploads, blobs: paths.blobs };
   const socket = new LocalSocketClient(paths.socket);
   socket.on("message", (msg: HubToApp) =>
     windows.broadcast("corra:local:message", msg),

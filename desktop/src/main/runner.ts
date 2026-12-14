@@ -11,7 +11,12 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-export type RunnerPaths = { socket: string; db: string };
+export type RunnerPaths = {
+  socket: string;
+  db: string;
+  uploads: string;
+  blobs: string;
+};
 
 export function runnerBinary(
   env: NodeJS.ProcessEnv = process.env,

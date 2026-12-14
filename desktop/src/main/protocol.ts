@@ -1,5 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 export const CORRA_APP_SCHEME = "corra-app";
 export const CORRA_APP_ORIGIN = `${CORRA_APP_SCHEME}://local`;
@@ -78,6 +81,88 @@ export function resolveStaticAsset(
   return null;
 }
 
+export type LocalDirs = { uploads: string; blobs: string };
+
+const THREAD_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const SHOWN = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+export function safeUploadName(raw: string): string {
+  const base = raw.split(/[/\\]/).pop() ?? raw;
+  const clean = [...base]
+    .filter((c) => !/\p{Cc}/u.test(c))
+    .slice(0, 180)
+    .join("");
+  return clean.trim().replace(/^\.+/, "") || "file";
+}
+
+async function localUpload(
+  req: Request,
+  u: URL,
+  dirs: LocalDirs | null,
+): Promise<Response> {
+  if (req.method !== "POST") return json(405, { error: "Upload with POST" });
+  if (!dirs) {
+    return json(503, {
+      error: "corra-runner isn't installed on this computer",
+    });
+  }
+  const thread = u.pathname.slice("/local-upload/".length);
+  if (!THREAD_ID.test(thread)) return json(404, { error: "No such thread" });
+  const name = safeUploadName(u.searchParams.get("name") ?? "");
+  const dir = path.join(dirs.uploads, thread);
+  const prefix = crypto.randomBytes(4).toString("hex");
+  const dest = path.join(dir, `${prefix}-${name}`);
+  const part = path.join(dir, `.${prefix}-${name}.part`);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (req.body) {
+      await pipeline(
+        Readable.fromWeb(req.body as import("node:stream/web").ReadableStream),
+        fs.createWriteStream(part, { mode: 0o600 }),
+      );
+    } else {
+      fs.writeFileSync(part, "", { mode: 0o600 });
+    }
+    fs.renameSync(part, dest);
+    return json(200, { name, path: dest, size: fs.statSync(dest).size });
+  } catch (e) {
+    fs.rmSync(part, { force: true });
+    return json(500, { error: `couldn't save ${name}: ${String(e)}` });
+  }
+}
+
+function shelvedBlob(u: URL, dirs: LocalDirs | null): Response | null {
+  const sha = u.pathname.slice("/blob/".length);
+  if (!dirs || !SHA256.test(sha)) return null;
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(path.join(dirs.blobs, sha.slice(0, 2), sha));
+  } catch {
+    return null;
+  }
+  if (crypto.createHash("sha256").update(bytes).digest("hex") !== sha) {
+    return null;
+  }
+  const asked = u.searchParams.get("type") ?? "";
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      "content-type": SHOWN.has(asked) ? asked : "application/octet-stream",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cache-control": "private, max-age=31536000, immutable",
+    },
+  });
+}
+
 const HUB_PROXY_PREFIXES = [
   "/auth/",
   "/download/",
@@ -96,10 +181,19 @@ export async function handleCorraAppRequest(
   opts: {
     webDir: () => string;
     activeHubUrl: () => string | null;
+    localDirs?: () => LocalDirs | null;
     fetchImpl?: typeof fetch;
   },
 ): Promise<Response> {
   const u = new URL(req.url);
+  const local = opts.localDirs?.() ?? null;
+  if (u.pathname.startsWith("/local-upload/")) {
+    return localUpload(req, u, local);
+  }
+  const shelved = u.pathname.startsWith("/blob/")
+    ? shelvedBlob(u, local)
+    : null;
+  if (shelved) return shelved;
   if (isHubProxyPath(u.pathname)) {
     const hub = opts.activeHubUrl();
     if (!hub) {

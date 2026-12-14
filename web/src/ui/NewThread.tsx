@@ -6,14 +6,14 @@ import Folder from 'lucide-solid/icons/folder'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
 import { addPending } from '../lib/feed'
-import { call, sendsLocally } from '../lib/transport'
+import { call } from '../lib/transport'
 import { harnessOf, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { offers } from '../lib/harness'
-import { InputBox, SendButton, SettingsPickers, UploadBar, useInput, useUpload } from './Composer'
+import { InputBox, SendButton, SettingsPickers, UploadBar, outgoing, showSent, useInput, useUpload } from './Composer'
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
-import { UploadCancelled, imageBlob, type Outgoing } from '../lib/upload'
+import { UploadCancelled } from '../lib/upload'
 import { AgentIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
@@ -120,28 +120,19 @@ export function NewThread(props: { project?: string }) {
         input: initialInput,
         fresh: useFresh || undefined,
       })
-      if (pendingFiles.length) {
+      const pendingImages = input.images()
+      if (pendingFiles.length || pendingImages.length) {
         const thread = await call(createOpts([]))
-        const inline = sendsLocally(thread.id)
-        const sent = { images: input.images(), files: pendingFiles }
-        const outgoing: Outgoing[] = [
-          ...(inline ? [] : sent.images.map((im, i) => imageBlob(im.media_type, im.data, i + 1))),
-          ...pendingFiles.map((f) => ({ name: f.name, blob: f as Blob, image: false })),
-        ]
-        const saved = await upload.run(thread.id, outgoing).catch(async (e: unknown) => {
+        const sent = { images: pendingImages, files: pendingFiles }
+        const saved = await upload.run(thread.id, outgoing(sent.images, sent.files)).catch(async (e: unknown) => {
           await call({ op: 'update_thread', thread: thread.id, hidden: true })
             .then(() => call({ op: 'delete_thread', thread: thread.id }))
             .catch(() => {})
           throw e
         })
-        const parts = input.parts(saved, inline ? sent.images : [])
-        const shown = inline
-          ? parts
-          : [
-              ...sent.images.map((im) => ({ type: 'image' as const, ...im })),
-              ...parts.filter((p) => !(p.type === 'file' && p.media_type?.startsWith('image/'))),
-            ]
-        addPending(thread.id, shown, false)
+        const parts = input.parts(saved)
+        showSent(sent.images, saved)
+        addPending(thread.id, parts, false)
         input.clear(sent)
         go({ kind: 'thread', id: thread.id })
         await call({

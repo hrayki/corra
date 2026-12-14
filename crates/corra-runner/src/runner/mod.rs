@@ -4,6 +4,7 @@ mod fit;
 mod hub;
 mod log;
 mod machine;
+mod outgoing;
 mod sessions;
 mod upgrade;
 
@@ -86,6 +87,7 @@ struct Channels {
     tokens: mpsc::UnboundedReceiver<agent_token::Ask>,
     bg: mpsc::UnboundedReceiver<term::OutItem>,
     local: mpsc::UnboundedReceiver<LocalCommand>,
+    sent: mpsc::UnboundedReceiver<outgoing::Done>,
 }
 
 enum Input {
@@ -94,6 +96,7 @@ enum Input {
     Call(HubCall),
     Token(agent_token::Ask),
     Term(term::OutItem),
+    Sent(outgoing::Done),
 }
 
 impl Channels {
@@ -104,6 +107,7 @@ impl Channels {
             Some(call) = self.hub.recv() => Input::Call(call),
             Some(ask) = self.tokens.recv() => Input::Token(ask),
             Some(item) = self.bg.recv() => Input::Term(item),
+            Some(done) = self.sent.recv() => Input::Sent(done),
             else => std::future::pending().await,
         }
     }
@@ -141,6 +145,7 @@ struct Runner {
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
+    outgoing: outgoing::Outgoing,
 }
 
 pub async fn run(cli: Options) -> Result<()> {
@@ -164,6 +169,10 @@ pub async fn run(cli: Options) -> Result<()> {
         None
     };
     let (local_push, _) = broadcast::channel::<HubToApp>(4096);
+    let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
+    let blob_sender = has_hub.then(|| {
+        crate::images::upload::Sender::new(&cli.hub, &cli.token, crate::images::Shelf::here())
+    });
     let git_cred = git_proxy::Token::new(cli.token.clone().into());
     let git_proxy = if has_hub {
         start_git_proxy(&cli.hub, &git_cred).await
@@ -204,6 +213,7 @@ pub async fn run(cli: Options) -> Result<()> {
         unsaved: Arc::default(),
         hub_counts_saves: Arc::default(),
         fresh: true,
+        outgoing: outgoing::Outgoing::new(blob_sender, sent_tx),
     };
     let mut inbox = Inbox {
         channels: Channels {
@@ -212,6 +222,7 @@ pub async fn run(cli: Options) -> Result<()> {
             tokens: token_rx,
             bg: bg_rx,
             local: local_rx,
+            sent: sent_rx,
         },
         sync_tick: tokio::time::interval(Duration::from_secs(120)),
     };
@@ -290,6 +301,7 @@ impl Runner {
                 }
             }
             Input::Call(call) => return Some(call),
+            Input::Sent((thread, sent)) => self.on_sent(thread, sent, live),
             Input::Token(ask) => match live {
                 Some(out) => {
                     let id = self.tokens.add(ask.reply);

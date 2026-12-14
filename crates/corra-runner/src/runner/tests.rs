@@ -59,6 +59,7 @@ fn runner_with(log: EventLog) -> Runner {
         unsaved: Default::default(),
         hub_counts_saves: Default::default(),
         fresh: true,
+        outgoing: outgoing::Outgoing::new(None, mpsc::unbounded_channel().0),
     }
 }
 
@@ -80,6 +81,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         shared: None,
         rules: String::new(),
         github_sign_in: false,
+        images: Default::default(),
         project: None,
     };
     Session {
@@ -346,4 +348,71 @@ fn an_oversized_event_left_by_an_older_runner_goes_fitted_and_an_oversized_answe
             err: Some(_)
         }
     ));
+}
+
+fn naming(sha256: &str) -> Event {
+    Event::ItemCompleted {
+        turn: "t1".into(),
+        item: Item {
+            id: "t1:input".into(),
+            parent: None,
+            body: ItemBody::UserMessage {
+                content: vec![InputPart::StoredImage(corra_proto::images::ImageRef {
+                    media_type: "image/png".into(),
+                    sha256: sha256.into(),
+                    size: 10,
+                    name: None,
+                    width: None,
+                    height: None,
+                    path: None,
+                    thumb: None,
+                })],
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn an_event_naming_an_image_waits_for_it_to_reach_the_hub_and_later_ones_wait_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let (done_tx, mut done) = mpsc::unbounded_channel();
+    r.outgoing = outgoing::Outgoing::new(None, done_tx);
+    let thread = new_id();
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    r.sessions.insert(thread, closing_session(thread, cmds));
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    let sha = "a".repeat(64);
+    r.on_agent(thread, AgentOut::Event(naming(&sha)), Some(&tx));
+    let after = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "after".into(),
+    };
+    r.on_agent(thread, AgentOut::Event(after), Some(&tx));
+    let events = |out: &mut mpsc::UnboundedReceiver<term::OutItem>| -> Vec<i64> {
+        std::iter::from_fn(|| out.try_recv().ok())
+            .filter_map(|(m, _)| {
+                if let RunnerMsg::Event { seq, .. } = m {
+                    Some(seq)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    assert_eq!(
+        events(&mut out),
+        Vec::<i64>::new(),
+        "an event went before its image"
+    );
+    let (t, sent) = done.try_recv().unwrap();
+    r.on_sent(t, sent, Some(&tx));
+    assert_eq!(events(&mut out), [1, 2], "the events went out of order");
+    r.on_agent(thread, AgentOut::Event(naming(&sha)), Some(&tx));
+    assert_eq!(
+        events(&mut out),
+        [3],
+        "an image the hub has held its event back"
+    );
 }

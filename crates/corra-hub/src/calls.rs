@@ -285,6 +285,7 @@ async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
     let AppCall::EventDetail { thread, seq } = call else {
         return Err(misrouted());
     };
+    hub.images_ready(thread).await?;
     hub.db()
         .event_at(thread, seq)
         .await?

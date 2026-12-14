@@ -69,6 +69,7 @@ impl Hub {
         before: i64,
         turns: i64,
     ) -> Result<History> {
+        self.images_ready(thread).await?;
         let starts = self
             .db
             .turn_starts_before(thread, before, turns + 1)
@@ -935,9 +936,8 @@ impl Hub {
             shared: Some(self.shared_session()),
             rules: p.rules.clone(),
             github_sign_in: p.trusted,
+            images: self.db.held_images(thread).await?,
         };
-        let mut input = input;
-        self.resolve_images(&mut input).await?;
         self.send_runner(
             machine,
             HubMsg::Prompt {

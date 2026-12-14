@@ -17,6 +17,7 @@ import {
   handleCorraAppRequest,
   isAllowedExternalUrl,
   resolveStartTarget,
+  type LocalDirs,
 } from "./protocol.ts";
 import { send } from "./ipc.ts";
 import { zoomAfter, zoomFactor } from "./zoom.ts";
@@ -43,16 +44,19 @@ export class WindowManager {
   private readonly config: ConfigStore;
   private readonly preloadPath: string;
   private readonly canHide: () => boolean;
+  private readonly localDirs: () => LocalDirs | null;
   private readonly registeredPartitions = new Set<string>();
 
   constructor(
     config: ConfigStore,
     preloadPath: string,
     canHide: () => boolean,
+    localDirs: () => LocalDirs | null,
   ) {
     this.config = config;
     this.preloadPath = preloadPath;
     this.canHide = canHide;
+    this.localDirs = localDirs;
   }
 
   markQuitting(): void {
@@ -113,6 +117,7 @@ export class WindowManager {
       handleCorraAppRequest(req, {
         webDir: () => this.packagedWebDir(),
         activeHubUrl: () => this.config.activeHub()?.url ?? null,
+        localDirs: this.localDirs,
       }),
     );
   }

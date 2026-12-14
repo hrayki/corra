@@ -437,6 +437,7 @@ pub async fn read_thread(
     from: &Project,
 ) -> Result<Value> {
     let t = find_thread_scoped(hub, key, from, Reach::Read).await?;
+    hub.images_ready(t.id).await?;
     let last = last.max(1);
     let from = hub
         .db()

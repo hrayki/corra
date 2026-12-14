@@ -290,6 +290,7 @@ async fn a_watched_subagent_streams_its_steps_under_its_call_and_reports_back() 
             shared: None,
             rules: String::new(),
             github_sign_in: false,
+            images: Default::default(),
             project: None,
         },
         cwd: "/tmp".into(),

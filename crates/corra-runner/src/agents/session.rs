@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
+use corra_proto::images::{HeldImages, ImageLimits, ImageRef};
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -7,20 +9,41 @@ use tokio::sync::mpsc;
 use super::AgentOut;
 
 #[derive(Clone)]
-pub struct Out(mpsc::UnboundedSender<AgentOut>);
+pub struct Out {
+    tx: mpsc::UnboundedSender<AgentOut>,
+    held: Arc<Mutex<HeldImages>>,
+    limits: Arc<ImageLimits>,
+}
 
 impl Out {
     pub fn new(tx: mpsc::UnboundedSender<AgentOut>) -> Out {
-        Out(tx)
+        Out::holding(tx, ImageLimits::default(), HeldImages::default())
+    }
+
+    pub fn holding(
+        tx: mpsc::UnboundedSender<AgentOut>,
+        limits: ImageLimits,
+        held: HeldImages,
+    ) -> Out {
+        Out {
+            tx,
+            held: Arc::new(Mutex::new(held)),
+            limits: Arc::new(limits),
+        }
+    }
+
+    pub fn held(&self) -> HeldImages {
+        *self.held.lock().unwrap()
     }
 
     fn send(&self, o: AgentOut) {
-        if self.0.send(o).is_err() {
+        if self.tx.send(o).is_err() {
             tracing::debug!("nothing listens to this session any more");
         }
     }
 
     pub fn event(&self, e: Event) {
+        e.hold_images(&mut self.held.lock().unwrap(), &self.limits);
         self.send(AgentOut::Event(e));
     }
 
@@ -305,19 +328,48 @@ impl Work {
     }
 }
 
-pub fn content(input: &[InputPart], image: impl Fn(&str, &str) -> Value) -> Vec<Value> {
+fn image_blocks(
+    i: &ImageRef,
+    shelf: &crate::images::Shelf,
+    image: &impl Fn(&str, &str) -> Value,
+) -> Vec<Value> {
+    use base64::Engine;
+    let said = |text: String| json!({ "type": "text", "text": text });
+    let bytes = match shelf.read(&i.sha256) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("couldn't read an image for the agent: {e:#}");
+            let name = i.name.as_deref().unwrap_or("An image");
+            return vec![said(format!(
+                "{name} was left out: this machine doesn't have it."
+            ))];
+        }
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut out = vec![];
+    if let (Some(name), Some(path)) = (&i.name, &i.path) {
+        out.push(said(format!(
+            "Attached image {name}, its original at {path}:"
+        )));
+    }
+    out.push(image(&i.media_type, &data));
+    out
+}
+
+pub fn content(
+    input: &[InputPart],
+    shelf: &crate::images::Shelf,
+    image: impl Fn(&str, &str) -> Value,
+) -> Vec<Value> {
     input
         .iter()
-        .map(|p| match p {
-            InputPart::Text { text } => json!({ "type": "text", "text": text }),
-            InputPart::Image { media_type, data } => image(media_type, data),
-            InputPart::StoredImage { media_type, .. } => {
-                json!({ "type": "text", "text": format!("An image ({media_type}) was left out: the hub didn't send its bytes.") })
-            }
+        .flat_map(|p| match p {
+            InputPart::Text { text } => vec![json!({ "type": "text", "text": text })],
+            InputPart::StoredImage(i) => image_blocks(i, shelf, &image),
             InputPart::File {
                 name, path, size, ..
             } => {
-                json!({ "type": "text", "text": format!("Attached file {name} ({size} bytes): {path}") })
+                vec![json!({ "type": "text", "text": format!("Attached file {name} ({size} bytes): {path}") })]
             }
         })
         .collect()

@@ -1,5 +1,6 @@
 mod decode;
 mod shelf;
+pub mod upload;
 
 use std::path::Path;
 use std::sync::LazyLock;

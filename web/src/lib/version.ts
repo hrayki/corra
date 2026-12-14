@@ -12,8 +12,7 @@ const own = (() => {
 export function reloadForUpdate(): boolean {
   if (Date.now() - prefs.reloadedAt.get() < 30_000) return false
   prefs.reloadedAt.set(Date.now())
-  persistDrafts()
-  location.reload()
+  void persistDrafts().finally(() => location.reload())
   return true
 }
 

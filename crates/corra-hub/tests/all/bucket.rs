@@ -298,7 +298,7 @@ async fn old_thread(fake: &Arc<FakeBucket>, db_parts: usize, images: usize) -> O
         .collect();
     let log = noise(300_000, 7);
     let encoded = base64::engine::general_purpose::STANDARD.encode(noise(100_000, 8));
-    let events: Vec<Event> = (0..images)
+    let events: Vec<serde_json::Value> = (0..images)
         .map(|i| said_with(&format!("t9:{i}"), &encoded))
         .collect();
     put_old_rows(
@@ -368,7 +368,7 @@ async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
 async fn a_resume_sends_its_threads_files_many_at_once_past_the_paced_move() {
     let fake = FakeBucket::new(true);
     let old = old_thread(&fake, 6, 12).await;
-    let before = shown(&old.hub, old.thread).await;
+    let before = shown(&old.hub, &old.dir.path().join("corra.db"), old.thread).await;
     fake.hold(&old.files[1].1);
     let mut gate = fake.gate.subscribe();
     let mover = {
@@ -421,7 +421,10 @@ async fn a_resume_sends_its_threads_files_many_at_once_past_the_paced_move() {
         count(&old, "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1"),
         12
     );
-    assert_eq!(shown(&old.hub, old.thread).await, before);
+    assert_eq!(
+        shown(&old.hub, &old.dir.path().join("corra.db"), old.thread).await,
+        before
+    );
 }
 
 #[tokio::test]

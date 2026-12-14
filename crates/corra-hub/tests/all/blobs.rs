@@ -1,12 +1,9 @@
 use std::net::SocketAddr;
-use std::time::Duration;
 
-use base64::Engine;
 use corra_hub::blobs::{GRACE_MS, sha256_hex};
 use corra_hub::hub::HubRef;
-use corra_proto::runner::HubMsg;
+use corra_proto::images::{ImageRef, Thumb};
 use corra_proto::*;
-use tokio::sync::mpsc;
 
 async fn serve(dir: &std::path::Path) -> (String, HubRef, ThreadId, MachineId) {
     let built = corra_hub::build(corra_hub::Options {
@@ -82,11 +79,21 @@ fn picture() -> Vec<u8> {
     (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect()
 }
 
-fn image(bytes: &[u8]) -> InputPart {
-    InputPart::Image {
+async fn image(hub: &HubRef, bytes: &[u8]) -> InputPart {
+    let sha256 = sha256_hex(bytes);
+    hub.put_image_blob(&sha256, bytes.to_vec().into())
+        .await
+        .unwrap();
+    InputPart::StoredImage(ImageRef {
         media_type: "image/png".into(),
-        data: base64::engine::general_purpose::STANDARD.encode(bytes),
-    }
+        sha256,
+        size: bytes.len() as u64,
+        name: Some("shot.png".into()),
+        width: Some(200),
+        height: Some(100),
+        path: Some("~/shots/shot.png".into()),
+        thumb: None,
+    })
 }
 
 fn asked_with(part: InputPart) -> Event {
@@ -107,63 +114,114 @@ async fn last_event(hub: &HubRef, thread: ThreadId) -> Event {
 }
 
 #[tokio::test]
-async fn an_image_in_an_event_becomes_one_blob_and_reads_back_whole() {
+async fn an_image_an_event_names_is_kept_and_one_that_never_arrived_turns_into_a_notice() {
     let dir = tempfile::tempdir().unwrap();
     let (_, hub, thread, _) = serve(dir.path()).await;
     let bytes = picture();
-    let sha = sha256_hex(&bytes);
-    let sent = asked_with(image(&bytes));
-    hub.append(thread, None, 1, sent.clone()).await.unwrap();
-    hub.append(thread, None, 2, sent.clone()).await.unwrap();
-
-    let mut stored = last_event(&hub, thread).await;
-    assert_eq!(
-        stored.parts_mut()[1],
-        &mut InputPart::StoredImage {
-            media_type: "image/png".into(),
-            sha256: sha.clone(),
-            size: bytes.len() as u64,
-        }
-    );
-    let object = dir.path().join("blobs").join(&sha[..2]).join(&sha);
-    assert_eq!(std::fs::read(&object).unwrap(), bytes);
-    assert_eq!(
-        std::fs::read_dir(object.parent().unwrap()).unwrap().count(),
-        1
-    );
-
-    for p in stored.parts_mut() {
-        hub.resolve_images(std::slice::from_mut(p)).await.unwrap();
+    let shown = image(&hub, &bytes).await;
+    let mut thumbed = shown.clone();
+    let small = picture()[..500].to_vec();
+    if let InputPart::StoredImage(i) = &mut thumbed {
+        let sha256 = sha256_hex(&small);
+        hub.put_image_blob(&sha256, small.clone().into())
+            .await
+            .unwrap();
+        i.thumb = Some(Thumb {
+            media_type: "image/jpeg".into(),
+            sha256,
+            size: small.len() as u64,
+        });
     }
-    assert_eq!(stored, sent, "the event didn't come back as it was sent");
+    hub.append(thread, None, 1, asked_with(thumbed.clone()))
+        .await
+        .unwrap();
+    assert_eq!(last_event(&hub, thread).await, asked_with(thumbed));
+    let db = dir.path().join("corra.db");
+    let linked: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, 2, "the image and its thumbnail are both kept");
+
+    let mut lost = shown;
+    if let InputPart::StoredImage(i) = &mut lost {
+        i.sha256 = sha256_hex(b"never uploaded");
+    }
+    hub.append(thread, None, 2, asked_with(lost)).await.unwrap();
+    let Event::ItemCompleted { item, .. } = last_event(&hub, thread).await else {
+        panic!("the event went");
+    };
+    let ItemBody::UserMessage { content } = item.body else {
+        panic!("the message went");
+    };
+    assert!(
+        matches!(&content[1], InputPart::Text { text } if text.contains("shot.png")),
+        "{content:?}"
+    );
+}
+
+fn said(turn: &str, content: Vec<InputPart>) -> Event {
+    Event::ItemCompleted {
+        turn: turn.into(),
+        item: Item {
+            id: format!("{turn}:input"),
+            parent: None,
+            body: ItemBody::UserMessage { content },
+        },
+    }
 }
 
 #[tokio::test]
-async fn an_agent_gets_a_stored_image_as_its_bytes() {
+async fn a_thread_counts_the_images_its_agent_holds_and_a_compaction_keeps_the_newest_message() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, hub, thread, machine) = serve(dir.path()).await;
-    let bytes = picture();
-    hub.append(thread, None, 1, asked_with(image(&bytes)))
-        .await
-        .unwrap();
-    let mut stored = last_event(&hub, thread).await;
-    let again = stored.parts_mut()[1].clone();
-    assert!(matches!(again, InputPart::StoredImage { .. }));
+    let (_, hub, thread, _) = serve(dir.path()).await;
+    let shown = image(&hub, &picture()).await;
+    let one = (picture().len() as u64).div_ceil(3) * 4;
+    hub.append(
+        thread,
+        None,
+        1,
+        said("t1", vec![shown.clone(), shown.clone()]),
+    )
+    .await
+    .unwrap();
+    let held = hub.db().held_images(thread).await.unwrap();
+    assert_eq!(
+        (held.all.count, held.all.bytes, held.all.tokens),
+        (2, 2 * one, 2 * 27)
+    );
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, [thread].into_iter().collect())
-        .await;
-    let project = hub.db().thread(thread).await.unwrap().unwrap().project;
-    hub.mark_prepared(machine, project);
-    hub.send(thread, vec![again], None, false).await.unwrap();
-    let prompt = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    hub.append(thread, None, 2, said("t2", vec![shown]))
         .await
-        .expect("nothing reached the runner")
         .unwrap();
-    let HubMsg::Prompt { input, .. } = prompt else {
-        panic!("expected a prompt, got {prompt:?}");
+    let held = hub.db().held_images(thread).await.unwrap();
+    assert_eq!((held.all.count, held.newest.count), (3, 1));
+
+    let compacted = Event::ItemCompleted {
+        turn: "t2".into(),
+        item: Item {
+            id: "c".into(),
+            parent: None,
+            body: ItemBody::Compaction {
+                trigger: None,
+                pre_tokens: None,
+                post_tokens: None,
+                duration_ms: None,
+                error: None,
+            },
+        },
     };
-    assert_eq!(input, [image(&bytes)]);
+    hub.append(thread, None, 3, compacted).await.unwrap();
+    let held = hub.db().held_images(thread).await.unwrap();
+    assert_eq!(
+        (held.all.count, held.all.bytes),
+        (1, one),
+        "a compaction at the start of a turn keeps that turn's own images"
+    );
 }
 
 #[tokio::test]
@@ -172,7 +230,7 @@ async fn the_app_reads_an_image_by_its_hash_once_signed_in() {
     let (addr, hub, thread, _) = serve(dir.path()).await;
     let bytes = picture();
     let sha = sha256_hex(&bytes);
-    hub.append(thread, None, 1, asked_with(image(&bytes)))
+    hub.append(thread, None, 1, asked_with(image(&hub, &bytes).await))
         .await
         .unwrap();
     let token = corra_hub::auth::create_device_session(hub.db(), "phone")
@@ -226,7 +284,7 @@ async fn a_blob_outlives_its_last_thread_by_the_grace_period() {
             settings: AgentSettings::default(),
             cause: None,
         },
-        asked_with(image(&bytes)),
+        asked_with(image(&hub, &bytes).await),
         Event::TurnCompleted {
             turn: "t1".into(),
             outcome: TurnOutcome::Completed,

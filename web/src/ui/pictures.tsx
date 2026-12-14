@@ -6,54 +6,76 @@ import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
 import { escapeCloses } from '../lib/keymap'
 import { deviceToken } from '../lib/auth'
+import { blobSrc } from '../lib/upload'
 
 const [viewing, setViewing] = createSignal<string | null>(null)
 
-export type Pictured = Extract<InputPart, { type: 'image' } | { type: 'stored_image' }>
+export type Pictured = Extract<InputPart, { type: 'stored_image' }>
 
-export const isPicture = (p: InputPart): p is Pictured => p.type === 'image' || p.type === 'stored_image'
+export const isPicture = (p: InputPart): p is Pictured => p.type === 'stored_image'
 
 export function pictureSrc(p: Pictured): string {
-  if (p.type === 'image') return `data:${p.media_type};base64,${p.data}`
-  return `/blob/${p.sha256}?type=${encodeURIComponent(p.media_type)}`
+  return blobSrc(p.sha256, p.media_type)
 }
 
-export async function inlinePicture(p: Pictured): Promise<{ media_type: string; data: string }> {
-  if (p.type === 'image') return { media_type: p.media_type, data: p.data }
+export function thumbSrc(p: Pictured): string {
+  return p.thumb ? blobSrc(p.thumb.sha256, p.thumb.media_type) : pictureSrc(p)
+}
+
+const previews = new Map<string, string>()
+
+export function keepPreview(path: string, url: string) {
+  previews.set(path, url)
+  setTimeout(() => {
+    previews.delete(path)
+    URL.revokeObjectURL(url)
+  }, 600_000)
+}
+
+const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }
+
+export async function pictureFile(p: Pictured): Promise<File> {
   const token = deviceToken()
   const r = await fetch(pictureSrc(p), { credentials: 'include', headers: token ? { authorization: `Bearer ${token}` } : {} })
   if (!r.ok) throw new Error(`The hub answered ${r.status} for an image`)
-  const bytes = new Uint8Array(await r.arrayBuffer())
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return { media_type: p.media_type, data: btoa(text) }
+  const ext = EXT[p.media_type] ?? p.media_type.split('/')[1] ?? 'img'
+  const stem = (p.name ?? 'image').replace(/\.[^.]*$/, '')
+  return new File([await r.blob()], `${stem}.${ext}`, { type: p.media_type })
 }
 
 export function viewPicture(src: string) {
   setViewing(src)
 }
 
-export function Picture(props: { src: string; class?: string }) {
+export function Picture(props: { src: string; full?: string; class?: string; alt?: string }) {
+  const open = () => setViewing(props.full ?? props.src)
   return (
     <img
       class={`cursor-zoom-in ${props.class ?? ''}`}
       src={props.src}
+      alt={props.alt ?? ''}
       role="button"
       tabindex="0"
-      aria-label="View image"
-      onClick={() => setViewing(props.src)}
-      onKeyDown={(e) => e.key === 'Enter' && setViewing(props.src)}
+      aria-label={props.alt ? `View ${props.alt}` : 'View image'}
+      onClick={open}
+      onKeyDown={(e) => e.key === 'Enter' && open()}
     />
   )
 }
 
 export function Thumbs(props: { parts: InputPart[]; class?: string }) {
   const images = () => props.parts.filter(isPicture)
-  const files = () => props.parts.filter((p) => p.type === 'file')
+  const previewed = () => props.parts.flatMap((p) => (p.type === 'file' && previews.has(p.path) ? [previews.get(p.path)!] : []))
+  const files = () => props.parts.filter((p): p is Extract<InputPart, { type: 'file' }> => p.type === 'file' && !previews.has(p.path))
   return (
-    <Show when={images().length || files().length}>
+    <Show when={images().length || previewed().length || files().length}>
       <div class={`flex max-w-[85%] flex-wrap justify-end gap-2 ${props.class ?? ''}`}>
-        <For each={images()}>{(p) => <Picture class="size-14 rounded-lg border border-line object-cover" src={pictureSrc(p)} />}</For>
+        <For each={images()}>
+          {(p) => (
+            <Picture class="size-14 rounded-lg border border-line object-cover" src={thumbSrc(p)} full={pictureSrc(p)} alt={p.name} />
+          )}
+        </For>
+        <For each={previewed()}>{(url) => <Picture class="size-14 rounded-lg border border-line object-cover" src={url} />}</For>
         <For each={files()}>
           {(p) => (
             <button

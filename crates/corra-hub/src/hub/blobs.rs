@@ -10,6 +10,7 @@ use crate::blobs::{self, GRACE_MS, Wrote, sha256_hex};
 use crate::storage::BlobUpload;
 
 const SWEEP_BATCH: usize = 500;
+pub const IMAGE_BLOB_BYTES: u64 = 64 << 20;
 
 impl Hub {
     pub async fn put_blob(&self, bytes: Vec<u8>) -> Result<String> {
@@ -143,47 +144,45 @@ impl Hub {
         self.store.read(sha256).await.map(Some)
     }
 
-    pub async fn store_images(&self, event: &mut Event) -> Result<()> {
-        use base64::Engine;
+    async fn have_blob(&self, sha256: &str, size: u64) -> Result<bool> {
+        let have = self.blob_sizes(vec![sha256.to_string()]).await?;
+        if have.first().copied().flatten() == Some(size) {
+            return Ok(true);
+        }
+        self.adopt_blob(sha256, size).await
+    }
+
+    pub async fn confirm_images(&self, event: &mut Event) -> Result<()> {
         for part in event.parts_mut() {
-            let InputPart::Image { media_type, data } = part else {
+            let InputPart::StoredImage(image) = part else {
                 continue;
             };
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.as_bytes())
-            else {
-                continue;
-            };
-            if base64::engine::general_purpose::STANDARD.encode(&bytes) != *data {
-                continue;
+            let mut here = true;
+            for (sha256, size) in image.blobs() {
+                here = here && self.have_blob(&sha256, size).await?;
             }
-            let size = bytes.len() as u64;
-            let sha256 = self.put_blob(bytes).await?;
-            *part = InputPart::StoredImage {
-                media_type: std::mem::take(media_type),
-                sha256,
-                size,
-            };
+            if !here {
+                tracing::warn!(
+                    "an event names image {} that isn't in the blob store",
+                    image.sha256
+                );
+                let name = image.name.clone().unwrap_or_else(|| "An image".into());
+                *part = InputPart::Text {
+                    text: format!("[{name} didn't reach the hub, so it can't be shown]"),
+                };
+            }
         }
         Ok(())
     }
 
-    pub async fn resolve_images(&self, parts: &mut [InputPart]) -> Result<()> {
-        use base64::Engine;
-        for part in parts {
-            let InputPart::StoredImage {
-                media_type, sha256, ..
-            } = part
-            else {
-                continue;
-            };
-            let data =
-                base64::engine::general_purpose::STANDARD.encode(self.store.read(sha256).await?);
-            *part = InputPart::Image {
-                media_type: std::mem::take(media_type),
-                data,
-            };
+    pub async fn put_image_blob(&self, sha256: &str, bytes: Bytes) -> Result<()> {
+        if bytes.len() as u64 > IMAGE_BLOB_BYTES {
+            bail!("an image blob is at most {IMAGE_BLOB_BYTES} bytes");
         }
-        Ok(())
+        if sha256_hex(&bytes) != sha256 {
+            bail!("the image doesn't match its hash");
+        }
+        self.put_blob_as(sha256, bytes).await
     }
 
     pub async fn sweep_blobs(&self, now: i64) -> Result<usize> {

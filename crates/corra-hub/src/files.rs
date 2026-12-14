@@ -139,6 +139,21 @@ pub async fn put_chunk(
     }
 }
 
+pub async fn put_image(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
+    body: Bytes,
+) -> Response {
+    if !allowed(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.put_image_blob(&sha256, body).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
 pub async fn get_chunk(
     State(s): State<AppState>,
     headers: HeaderMap,

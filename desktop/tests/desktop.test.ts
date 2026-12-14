@@ -7,6 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { blobSrc } from "../../web/src/lib/upload.ts";
 import type { HubToApp } from "../../web/src/proto/HubToApp.ts";
 
 import {
@@ -325,6 +326,79 @@ test("corra-app protocol serves bundled UI safely and proxies hub auth requests"
   }
 });
 
+test("a photo sent on a computer without its hub lands in the runner's uploads and shows from the runner's shelf", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-local-"));
+  const dirs = {
+    uploads: path.join(home, "uploads"),
+    blobs: path.join(home, "blobs"),
+  };
+  const thread = "0192f3a4-5b6c-7d8e-9f01-23456789abcd";
+  const opts = {
+    webDir: () => home,
+    activeHubUrl: () => null,
+    localDirs: () => dirs,
+  };
+  try {
+    const photo = crypto.randomBytes(300_000);
+    const sent = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}/local-upload/${thread}?name=${encodeURIComponent("../IMG_0001.HEIC")}`,
+        { method: "POST", body: photo },
+      ),
+      opts,
+    );
+    assert.equal(sent.status, 200);
+    const saved = (await sent.json()) as {
+      name: string;
+      path: string;
+      size: number;
+    };
+    assert.equal(saved.name, "IMG_0001.HEIC");
+    assert.equal(saved.size, photo.length);
+    assert.equal(path.dirname(saved.path), path.join(dirs.uploads, thread));
+    assert.match(path.basename(saved.path), /^[0-9a-f]{8}-IMG_0001\.HEIC$/);
+    assert.deepEqual(fs.readFileSync(saved.path), photo);
+    assert.deepEqual(fs.readdirSync(path.join(dirs.uploads, thread)), [
+      path.basename(saved.path),
+    ]);
+
+    const escape = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/local-upload/..%2F..%2Fetc?name=x`, {
+        method: "POST",
+        body: "x",
+      }),
+      opts,
+    );
+    assert.equal(escape.status, 404);
+
+    const jpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff]),
+      crypto.randomBytes(1000),
+    ]);
+    const sha = crypto.createHash("sha256").update(jpeg).digest("hex");
+    fs.mkdirSync(path.join(dirs.blobs, sha.slice(0, 2)), { recursive: true });
+    fs.writeFileSync(path.join(dirs.blobs, sha.slice(0, 2), sha), jpeg);
+    const shown = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}${blobSrc(sha, "image/jpeg")}`),
+      opts,
+    );
+    assert.equal(shown.status, 200);
+    assert.equal(shown.headers.get("content-type"), "image/jpeg");
+    assert.deepEqual(Buffer.from(await shown.arrayBuffer()), jpeg);
+
+    const other = "ab".repeat(32);
+    fs.mkdirSync(path.join(dirs.blobs, "ab"), { recursive: true });
+    fs.writeFileSync(path.join(dirs.blobs, "ab", other), "not what it says");
+    const corrupt = await handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}${blobSrc(other, "image/png")}`),
+      opts,
+    );
+    assert.equal(corrupt.status, 503);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("local socket client speaks native AppRequest and HubToApp messages", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-sock-"));
   const sockPath = path.join(dir, "local.sock");
@@ -497,7 +571,7 @@ test("Desktop learns the runner's paths and pairs through corra-runner, passing 
         "#!/usr/bin/env bash",
         `printf '%s ' "$@" >> "${log}"; echo >> "${log}"`,
         'case "$1" in',
-        '  paths) echo \'{"socket":"/s/local.sock","db":"/d/local.db","token":"/t","unit":"/u"}\' ;;',
+        '  paths) echo \'{"socket":"/s/local.sock","db":"/d/local.db","token":"/t","unit":"/u","uploads":"/c/uploads","blobs":"/c/blobs"}\' ;;',
         '  pair) [[ "$5" == BADCODE ]] && { echo "Error: that code has expired" >&2; exit 1; }',
         '        echo \'{"machine_id":"m1","name":"devbox","hub_url":"https://hub.example.test","token_file":"/t","service":true}\' ;;',
         "esac",
@@ -510,6 +584,8 @@ test("Desktop learns the runner's paths and pairs through corra-runner, passing 
       db: "/d/local.db",
       token: "/t",
       unit: "/u",
+      uploads: "/c/uploads",
+      blobs: "/c/blobs",
     });
     assert.deepEqual(
       await pairRunner({

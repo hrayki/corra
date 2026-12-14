@@ -117,6 +117,7 @@ impl Runner {
             shared: None,
             rules: String::new(),
             github_sign_in: false,
+            images: Default::default(),
             project: None,
         })
     }

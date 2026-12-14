@@ -13,13 +13,13 @@ import { addPending, dropPending, settlePending, stopThread, takeRestored } from
 import { call, sendsLocally } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
 import { state } from '../lib/state'
-import { UploadCancelled, imageBlob, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
+import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
-import { Picture, inlinePicture, isPicture } from './pictures'
+import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
-import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/drafts'
+import { continueList, loadDraft, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
@@ -29,15 +29,35 @@ import { errorText } from '../lib/action'
 
 export { SettingsPickers }
 
-type Image = { media_type: string; data: string }
+type Image = DraftImage
+
+export function picked(file: File): Image | null {
+  const media_type = imageType(file)
+  return media_type ? { file, media_type, url: URL.createObjectURL(file) } : null
+}
+
+export function outgoing(images: Image[], files: File[]): Outgoing[] {
+  return [
+    ...images.map((im) => ({ name: im.file.name || 'image', blob: im.file, media_type: im.media_type })),
+    ...files.map((f) => ({ name: f.name, blob: f as Blob })),
+  ]
+}
+
+export function showSent(images: Image[], saved: Uploaded[]) {
+  images.forEach((im, i) => {
+    const at = saved[i]?.path
+    if (at) keepPreview(at, im.url)
+  })
+}
 
 export function useUpload() {
   const [progress, setProgress] = createSignal<UploadState | null>(null)
   let controller: AbortController | null = null
   const run = async (thread: string, items: Outgoing[]): Promise<Uploaded[]> => {
     controller = new AbortController()
+    const to = sendsLocally(thread) ? `/local-upload/${encodeURIComponent(thread)}` : `/upload/${encodeURIComponent(thread)}`
     try {
-      return await uploadAll(thread, items, deviceToken(), setProgress, controller.signal)
+      return await uploadAll(to, items, deviceToken(), setProgress, controller.signal)
     } finally {
       controller = null
       setProgress(null)
@@ -95,16 +115,14 @@ export function useInput(key?: () => string) {
     if (key) saveDraftImages(key(), images())
   }
   const addFile = (f: File) => {
-    if (f.type.startsWith('image/')) {
-      const r = new FileReader()
-      r.onload = () => {
-        const s = String(r.result)
-        setImages((xs) => [...xs, { media_type: f.type, data: s.slice(s.indexOf(',') + 1) }])
-      }
-      r.readAsDataURL(f)
-      return
-    }
-    setFiles((xs) => [...xs, f])
+    const image = picked(f)
+    if (image) setImages((xs) => [...xs, image])
+    else setFiles((xs) => [...xs, f])
+  }
+  const dropImage = (at: number) => {
+    const gone = images()[at]
+    if (gone) URL.revokeObjectURL(gone.url)
+    setImages((xs) => xs.filter((_, j) => j !== at))
   }
   const onPaste = (e: ClipboardEvent) => {
     for (const item of e.clipboardData?.items ?? []) {
@@ -121,8 +139,7 @@ export function useInput(key?: () => string) {
     e.preventDefault()
     dropped.forEach(addFile)
   }
-  const parts = (extraFiles: Uploaded[] = [], pics: Image[] = images()): InputPart[] => [
-    ...pics.map((i) => ({ type: 'image' as const, ...i })),
+  const parts = (extraFiles: Uploaded[] = []): InputPart[] => [
     ...[...uploaded(), ...extraFiles].map((f) => ({ type: 'file' as const, ...f })),
     ...(text().trim() ? [{ type: 'text' as const, text: text().trimEnd() }] : []),
   ]
@@ -138,6 +155,7 @@ export function useInput(key?: () => string) {
     setText,
     images,
     setImages,
+    dropImage,
     files,
     setFiles,
     uploaded,
@@ -150,6 +168,36 @@ export function useInput(key?: () => string) {
     addFile,
     opened,
   }
+}
+
+function PendingImage(props: { image: Image }) {
+  const [broken, setBroken] = createSignal(false)
+  return (
+    <Show
+      when={!broken()}
+      fallback={
+        <div
+          class="flex size-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-line bg-panel px-1 text-center"
+          title={props.image.file.name}
+        >
+          <ImageIcon size={14} class="shrink-0 text-mute" />
+          <span class="w-full truncate text-[10px] text-mute">{props.image.file.name || 'Image'}</span>
+        </div>
+      }
+    >
+      <img
+        class="size-14 cursor-zoom-in rounded-lg border border-line object-cover"
+        src={props.image.url}
+        alt={props.image.file.name}
+        role="button"
+        tabindex="0"
+        aria-label={`View ${props.image.file.name || 'image'}`}
+        onClick={() => viewPicture(props.image.url)}
+        onKeyDown={(e) => e.key === 'Enter' && viewPicture(props.image.url)}
+        onError={() => setBroken(true)}
+      />
+    </Show>
+  )
 }
 
 export function InputBox(props: {
@@ -252,11 +300,11 @@ export function InputBox(props: {
             <For each={props.input.images()}>
               {(im, i) => (
                 <div class="relative shrink-0">
-                  <Picture class="size-14 rounded-lg border border-line object-cover" src={`data:${im.media_type};base64,${im.data}`} />
+                  <PendingImage image={im} />
                   <button
-                    aria-label="Remove image"
+                    aria-label={`Remove ${im.file.name || 'image'}`}
                     class="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-ink text-bg"
-                    onClick={() => props.input.setImages((xs) => xs.filter((_, j) => j !== i()))}
+                    onClick={() => props.input.dropImage(i())}
                   >
                     <X size={11} />
                   </button>
@@ -413,34 +461,25 @@ export function Composer(props: { thread: Thread }) {
   const send = async (now = false) => {
     if (!input.hasContent() || uploading()) return
     setError('')
-    const inline = sendsLocally(props.thread.id) || !!offline()
     const sent = { images: input.images(), files: input.files() }
     const before = input.uploaded()
-    const outgoing: Outgoing[] = [
-      ...(inline ? [] : sent.images.map((im, i) => imageBlob(im.media_type, im.data, i + 1))),
-      ...sent.files.map((f) => ({ name: f.name, blob: f as Blob, image: false })),
-    ]
+    const items = outgoing(sent.images, sent.files)
     let saved: Uploaded[] = []
-    if (outgoing.length) {
+    if (items.length) {
       try {
-        saved = await upload.run(props.thread.id, outgoing)
+        saved = await upload.run(props.thread.id, items)
       } catch (e) {
         if (!(e instanceof UploadCancelled)) setError(errorText(e))
         return
       }
     }
-    const parts = input.parts(saved, inline ? sent.images : [])
+    const parts = input.parts(saved)
     if (!parts.length) return
-    const shown = inline
-      ? parts
-      : [
-          ...sent.images.map((im) => ({ type: 'image' as const, ...im })),
-          ...parts.filter((p) => !(p.type === 'file' && p.media_type?.startsWith('image/'))),
-        ]
+    showSent(sent.images, saved)
     input.clear(sent)
     const queued = busy() && !now
     const client = crypto.randomUUID()
-    const pending = addPending(props.thread.id, shown, queued, client)
+    const pending = addPending(props.thread.id, parts, queued, client)
     try {
       const r = await call({
         op: 'send',
@@ -458,7 +497,8 @@ export function Composer(props: { thread: Thread }) {
         const typed = input.text().trimEnd()
         input.setText(typed ? `${t.text}\n\n${typed}` : t.text)
       }
-      input.setImages((xs) => [...sent.images, ...xs])
+      const back = sent.images.map((im) => ({ ...im, url: URL.createObjectURL(im.file) }))
+      input.setImages((xs) => [...back, ...xs])
       input.setUploaded((xs) => [...before, ...saved.filter((f) => !f.media_type), ...xs])
     }
   }
@@ -503,8 +543,8 @@ export function Composer(props: { thread: Thread }) {
     if (text) input.setText(now ? `${now}\n\n${text}` : text)
     const pics = parts.filter(isPicture)
     if (pics.length)
-      void Promise.all(pics.map(inlinePicture))
-        .then((got) => input.setImages((xs) => [...xs, ...got]))
+      void Promise.all(pics.map(pictureFile))
+        .then((got) => input.setImages((xs) => [...xs, ...got.flatMap((f) => picked(f) ?? [])]))
         .catch((e) => setError(errorText(e)))
     const savedFiles = parts.flatMap((p) =>
       p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type }] : [],
@@ -622,8 +662,9 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           <For each={items()}>
             {(q) => {
               const text = () => textOfParts(q.input)
-              const pics = () => q.input.filter(isPicture).length
-              const attached = () => q.input.filter((p) => p.type === 'file')
+              const isImageFile = (p: InputPart) => p.type === 'file' && !!p.media_type?.startsWith('image/')
+              const pics = () => q.input.filter((p) => isPicture(p) || isImageFile(p)).length
+              const attached = () => q.input.filter((p): p is Extract<InputPart, { type: 'file' }> => p.type === 'file' && !isImageFile(p))
               return (
                 <li class="flex min-w-0 items-center gap-1 rounded-lg py-0.5 pr-0.5 pl-2 hover:bg-ink/[0.035]">
                   <Show when={pics()}>

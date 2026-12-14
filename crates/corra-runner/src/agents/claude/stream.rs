@@ -193,6 +193,22 @@ pub(super) fn parse_todos(input: &Value) -> Option<Vec<Todo>> {
     )
 }
 
+fn tool_image(source: &Value) -> Option<InputPart> {
+    use base64::Engine;
+    let data = source["data"].as_str()?;
+    let media_type = source["media_type"].as_str().unwrap_or("image/png");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .ok()?;
+    match crate::images::keep(&bytes, media_type, &crate::images::Shelf::here()) {
+        Ok(image) => Some(InputPart::StoredImage(image)),
+        Err(e) => {
+            tracing::warn!("couldn't keep an image from a tool's result: {e:#}");
+            None
+        }
+    }
+}
+
 pub(super) fn tool_result_text(content: &Value) -> (String, Vec<InputPart>) {
     match content {
         Value::String(s) => (s.clone(), vec![]),
@@ -207,13 +223,7 @@ pub(super) fn tool_result_text(content: &Value) -> (String, Vec<InputPart>) {
                         }
                         text.push_str(p["text"].as_str().unwrap_or_default());
                     }
-                    "image" => images.push(InputPart::Image {
-                        media_type: p["source"]["media_type"]
-                            .as_str()
-                            .unwrap_or("image/png")
-                            .to_string(),
-                        data: p["source"]["data"].as_str().unwrap_or_default().to_string(),
-                    }),
+                    "image" => images.extend(tool_image(&p["source"])),
                     _ => {}
                 }
             }

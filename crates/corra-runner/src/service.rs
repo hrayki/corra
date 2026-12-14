@@ -14,6 +14,8 @@ pub struct Paths {
     pub db: PathBuf,
     pub token: PathBuf,
     pub unit: PathBuf,
+    pub uploads: PathBuf,
+    pub blobs: PathBuf,
 }
 
 pub fn paths() -> Paths {
@@ -26,6 +28,8 @@ pub fn paths() -> Paths {
         db: crate::local::default_db_path(),
         token: default_token_file(),
         unit: crate::files::home().join(".config/systemd/user").join(UNIT),
+        uploads: crate::paths::corra_dir().join("uploads"),
+        blobs: crate::paths::shelf_dir(),
     }
 }
 

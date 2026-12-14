@@ -157,6 +157,7 @@ const MIGRATIONS: &[Migration] = &[
     limit_threads,
     price_estimates,
     model_names,
+    held_images,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1300,6 +1301,21 @@ fn model_names(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE model_prices ADD COLUMN name TEXT;
          UPDATE hub SET prices_at = NULL;",
+    )?;
+    Ok(())
+}
+
+fn held_images(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE held_images (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+             count INTEGER NOT NULL,
+             bytes INTEGER NOT NULL,
+             tokens INTEGER NOT NULL,
+             newest_count INTEGER NOT NULL DEFAULT 0,
+             newest_bytes INTEGER NOT NULL DEFAULT 0,
+             newest_tokens INTEGER NOT NULL DEFAULT 0
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

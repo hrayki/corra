@@ -462,6 +462,7 @@ async fn handle_app_call(
             let hub_bg = hub.clone();
             let tx_bg = tx.clone();
             let after = async move {
+                hub_bg.images_ready(thread).await?;
                 let mut after = after_seq;
                 let last = hub_bg
                     .db()

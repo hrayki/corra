@@ -54,22 +54,27 @@ pub async fn read_file(hub: &HubRef, thread: ThreadId, path: &str) -> Option<Vec
     Some(out)
 }
 
-pub fn said_with(id: &str, data: &str) -> Event {
-    Event::ItemCompleted {
-        turn: "t9".into(),
-        item: serde_json::from_value(json!({
+pub fn said_with(id: &str, data: &str) -> serde_json::Value {
+    json!({
+        "kind": "item_completed",
+        "turn": "t9",
+        "item": {
             "id": id,
             "type": "user_message",
             "content": [
                 { "type": "text", "text": "look" },
                 { "type": "image", "media_type": "image/png", "data": data },
             ],
-        }))
-        .unwrap(),
-    }
+        },
+    })
 }
 
-pub fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], events: &[Event]) {
+pub fn put_old_rows(
+    db: &Path,
+    thread: &str,
+    files: &[(&str, Vec<Vec<u8>>)],
+    events: &[serde_json::Value],
+) {
     let c = rusqlite::Connection::open(db).unwrap();
     for (path, parts) in files {
         for (i, part) in parts.iter().enumerate() {
@@ -87,9 +92,8 @@ pub fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], eve
             |r| r.get(0),
         )
         .unwrap();
-    for e in events {
+    for data in events {
         seq += 1;
-        let data = serde_json::to_value(e).unwrap();
         c.execute(
             "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
@@ -109,12 +113,35 @@ pub fn put_old_rows(db: &Path, thread: &str, files: &[(&str, Vec<Vec<u8>>)], eve
     .unwrap();
 }
 
-pub async fn shown(hub: &HubRef, thread: ThreadId) -> Vec<Event> {
+pub async fn shown(hub: &HubRef, db: &Path, thread: ThreadId) -> Vec<serde_json::Value> {
+    let rows: Vec<String> = rusqlite::Connection::open(db)
+        .unwrap()
+        .prepare("SELECT data FROM events WHERE thread = ?1 ORDER BY seq")
+        .unwrap()
+        .query_map([thread.to_string()], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
     let mut out = vec![];
-    for e in hub.db().events_after(thread, 0, i64::MAX).await.unwrap() {
-        let mut event = e.event;
-        for p in event.parts_mut() {
-            hub.resolve_images(std::slice::from_mut(p)).await.unwrap();
+    for row in rows {
+        let mut event: serde_json::Value = serde_json::from_str(&row).unwrap();
+        for list in ["/input", "/item/content", "/item/output/images"] {
+            let Some(serde_json::Value::Array(parts)) = event.pointer_mut(list) else {
+                continue;
+            };
+            for part in parts {
+                if part["type"] == "image" {
+                    let data: String = part["data"].as_str().unwrap().split_whitespace().collect();
+                    part["data"] = data.into();
+                } else if part["type"] == "stored_image" {
+                    let bytes = hub.blob(part["sha256"].as_str().unwrap()).await.unwrap();
+                    *part = json!({
+                        "type": "image",
+                        "media_type": part["media_type"],
+                        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    });
+                }
+            }
         }
         out.push(event);
     }
@@ -134,7 +161,6 @@ struct OldThread {
     thread: ThreadId,
     files: Vec<(&'static str, Vec<u8>)>,
     picture: Vec<u8>,
-    loose: String,
 }
 
 fn old_thread() -> OldThread {
@@ -180,7 +206,6 @@ fn old_thread() -> OldThread {
             ("s.jsonl", b"{}\n".to_vec()),
         ],
         picture,
-        loose,
     }
 }
 
@@ -225,7 +250,7 @@ async fn an_old_thread_moves_its_files_when_touched_and_its_images_after() {
     let old = old_thread();
     let db = old.dir.path().join("corra.db");
     let hub = migrate(old.dir.path()).await;
-    let before = shown(&hub, old.thread).await;
+    let before = shown(&hub, &db, old.thread).await;
     let waiting = "SELECT COUNT(*) FROM moving WHERE thread = ?1";
     assert_eq!(count(&db, waiting, &old.id), 1);
 
@@ -240,7 +265,7 @@ async fn an_old_thread_moves_its_files_when_touched_and_its_images_after() {
 
     assert!(hub.move_old_data().await.unwrap());
     assert_eq!(
-        shown(&hub, old.thread).await,
+        shown(&hub, &db, old.thread).await,
         before,
         "events changed in the move"
     );
@@ -253,23 +278,24 @@ async fn an_old_thread_moves_its_files_when_touched_and_its_images_after() {
         .iter()
         .map(|e| second_part(&e.event))
         .collect();
-    let stored = InputPart::StoredImage {
+    let stored = InputPart::StoredImage(corra_proto::images::ImageRef {
         media_type: "image/png".into(),
         sha256: sha256_hex(&old.picture),
         size: old.picture.len() as u64,
-    };
-    let left_inline = InputPart::Image {
-        media_type: "image/png".into(),
-        data: old.loose.clone(),
-    };
-    assert_eq!(parts, [Some(&stored), Some(&stored), Some(&left_inline)]);
+        name: None,
+        width: None,
+        height: None,
+        path: None,
+        thumb: None,
+    });
+    assert_eq!(parts, [Some(&stored), Some(&stored), Some(&stored)]);
     let sha = sha256_hex(&old.picture);
     let object = old.dir.path().join("blobs").join(&sha[..2]).join(&sha);
     assert_eq!(std::fs::read(object).unwrap(), old.picture);
     for (sql, n) in [
         ("SELECT COUNT(*) FROM thread_files WHERE thread = ?1", 0),
         (waiting, 0),
-        ("SELECT COUNT(*) FROM event_blobs WHERE thread = ?1", 2),
+        ("SELECT COUNT(*) FROM event_blobs WHERE thread = ?1", 3),
         ("SELECT COUNT(*) FROM moving WHERE thread <> ?1", 0),
     ] {
         assert_eq!(count(&db, sql, &old.id), n, "{sql}");
@@ -277,8 +303,69 @@ async fn an_old_thread_moves_its_files_when_touched_and_its_images_after() {
 
     drop(hub);
     let hub = migrate(old.dir.path()).await;
-    assert_eq!(shown(&hub, old.thread).await, before);
+    assert_eq!(shown(&hub, &db, old.thread).await, before);
     files_read_back(&hub, &old).await;
+}
+
+#[tokio::test]
+async fn an_old_thread_opened_before_the_move_reaches_it_shows_its_images() {
+    let old = old_thread();
+    let hub = migrate(old.dir.path()).await;
+    let history = hub.history_before(old.thread, i64::MAX, 100).await.unwrap();
+    let stored = history
+        .events
+        .iter()
+        .filter_map(|e| second_part(&e.event))
+        .filter(|p| matches!(p, InputPart::StoredImage(_)))
+        .count();
+    assert_eq!(
+        stored, 3,
+        "an image still inline would show as an unreadable event"
+    );
+}
+
+#[tokio::test]
+async fn an_old_threads_images_count_toward_what_its_agent_holds_once_moved() {
+    let dir = fixture_of("corra-v28.db");
+    let db = dir.path().join("corra.db");
+    let id: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM threads WHERE title = 'lead the fixture work'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let thread: ThreadId = id.parse().unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(noise(30_000, 7));
+    let compacted = json!({
+        "kind": "item_completed",
+        "turn": "t9",
+        "item": { "id": "t9:compact", "type": "compaction" },
+    });
+    put_old_rows(
+        &db,
+        &id,
+        &[],
+        &[
+            said_with("t9:a", &encoded),
+            compacted,
+            said_with("t9:b", &encoded),
+            said_with("t9:c", &encoded),
+        ],
+    );
+    let hub = migrate(dir.path()).await;
+    assert_eq!(hub.db().held_images(thread).await.unwrap().all.count, 0);
+
+    assert!(hub.move_old_data().await.unwrap());
+    let held = hub.db().held_images(thread).await.unwrap();
+    assert_eq!(
+        held.all.count, 3,
+        "the message before the compaction counts as still held, then the two after it"
+    );
+    assert_eq!(held.all.bytes, 3 * 40_000);
+    let per_image = u64::from(HarnessInfo::of(AgentKind::Claude).images.limits.tokens);
+    assert_eq!(held.all.tokens, 3 * per_image);
 }
 
 #[tokio::test]
@@ -289,7 +376,7 @@ async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
     let threads = hub.db().threads().await.unwrap();
     let mut before = vec![];
     for t in &threads {
-        before.push(shown(&hub, t.id).await);
+        before.push(shown(&hub, &db, t.id).await);
     }
 
     assert!(hub.move_old_data().await.unwrap());
@@ -300,7 +387,7 @@ async fn the_background_move_empties_the_old_tables_and_keeps_every_byte() {
         assert_eq!(count(&db, sql, ""), 0, "{sql}");
     }
     for (t, was) in threads.iter().zip(&before) {
-        assert_eq!(&shown(&hub, t.id).await, was, "{}", t.title);
+        assert_eq!(&shown(&hub, &db, t.id).await, was, "{}", t.title);
     }
     files_read_back(&hub, &old).await;
     assert!(hub.move_old_data().await.unwrap());

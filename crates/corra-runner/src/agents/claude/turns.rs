@@ -43,7 +43,7 @@ pub(super) async fn send_user(
     proc: &mut Proc,
     input: Vec<InputPart>,
 ) -> Result<()> {
-    let content = session::content(&input, |media_type, data| {
+    let content = session::content(&input, &crate::images::Shelf::here(), |media_type, data| {
         json!({
             "type": "image",
             "source": { "type": "base64", "media_type": media_type, "data": data }

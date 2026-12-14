@@ -286,7 +286,7 @@ impl Runner {
         self.set_connected(true);
     }
 
-    fn replay(&self, out: &OutTx) {
+    fn replay(&mut self, out: &OutTx) {
         for t in self.log.unsent_threads() {
             out.send(RunnerMsg::SyncLocalThread {
                 thread: t.id,
@@ -299,13 +299,9 @@ impl Runner {
                 updated_at: t.updated_at,
             });
         }
+        self.outgoing.reconnected();
         for (thread, seq, ts, event) in self.log.unsent() {
-            out.send(RunnerMsg::Event {
-                thread,
-                seq,
-                ts,
-                event,
-            });
+            self.send_event(thread, seq, ts, event, out);
         }
         for (id, s) in &self.sessions {
             out.send(RunnerMsg::ThreadStatus {

@@ -192,7 +192,7 @@ pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
         worktree: None,
     };
     for e in &mut events {
-        hub.store_images(&mut e.event).await?;
+        hub.confirm_images(&mut e.event).await?;
     }
     let t = hub.admit_thread(t, None).await?;
     hub.db().insert_imported_events(t.id, events).await?;

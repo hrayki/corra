@@ -25,9 +25,9 @@ For a local hub:
 - `CORRA_DEV_NO_AUTH` skips signing in. It only works on a loopback address.
 - `CORRA_RUNNER_BIN`, `CORRA_MODAL_HELPER` and `CORRA_LITESTREAM` point at the helper binaries when they aren't beside
   the hub's.
-- Without a bucket, the hub keeps its blobs (event images and session file chunks) in `blobs/` beside `corra.db` in the
-  data folder. Litestream runs only with a bucket; `scripts/release build DIR litestream` fetches the version releases
-  pin.
+- Without a bucket, the hub keeps its blobs (images, their thumbnails and session file chunks) in `blobs/` beside
+  `corra.db` in the data folder. Litestream runs only with a bucket; `scripts/release build DIR litestream` fetches the
+  version releases pin.
 
 ## Trying a change
 

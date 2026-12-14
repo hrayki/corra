@@ -201,3 +201,51 @@ async fn a_restore_completes_a_partial_copy() {
     assert_eq!(second.restore(r.thread, there.path()).await.unwrap(), 1);
     same_files(here.path(), there.path());
 }
+
+#[tokio::test]
+async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_it() {
+    let rig = rig().await;
+    let shelf_dir = tempfile::tempdir().unwrap();
+    let shelf = corra_runner::images::Shelf::at(shelf_dir.path().to_path_buf());
+    let bytes = noise(300_000, 5);
+    let sha = shelf.put(&bytes).unwrap();
+    let never = "b".repeat(64);
+    let stranger = corra_runner::images::upload::Sender::new(&rig.url, &rig.second, shelf.clone());
+    assert!(
+        stranger.send(rig.thread, vec![sha.clone()]).await.is_err(),
+        "another machine sent a thread's images"
+    );
+    let owner = corra_runner::images::upload::Sender::new(&rig.url, &rig.first, shelf);
+    let sent = owner
+        .send(rig.thread, vec![sha.clone(), never.clone()])
+        .await
+        .unwrap();
+    assert_eq!((sent.here, sent.lost), (vec![sha.clone()], vec![never]));
+    assert_eq!(rig.hub.blob(&sha).await.unwrap(), bytes);
+    let shown = InputPart::StoredImage(corra_proto::images::ImageRef {
+        media_type: "image/jpeg".into(),
+        sha256: sha,
+        size: bytes.len() as u64,
+        name: Some("photo.heic".into()),
+        width: Some(2187),
+        height: Some(1640),
+        path: Some("~/photos/photo.heic".into()),
+        thumb: None,
+    });
+    let said = Event::ItemCompleted {
+        turn: "t1".into(),
+        item: Item {
+            id: "t1:input".into(),
+            parent: None,
+            body: ItemBody::UserMessage {
+                content: vec![shown.clone()],
+            },
+        },
+    };
+    rig.hub
+        .append(rig.thread, Some(1), 1, said.clone())
+        .await
+        .unwrap();
+    let kept = rig.hub.db().events_after(rig.thread, 0, 10).await.unwrap();
+    assert_eq!(kept[0].event, said);
+}

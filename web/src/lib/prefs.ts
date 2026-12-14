@@ -78,15 +78,21 @@ const isRemembered = (v: unknown) =>
   (v.models === undefined || isChoices(v.models)) &&
   (v.modes === undefined || isChoices(v.modes))
 
-export type DraftImage = { media_type: string; data: string }
-const isDraftImages = (v: unknown) =>
+export type SavedImage = { name?: string; media_type: string; data: string }
+const isSavedImages = (v: unknown) =>
   Array.isArray(v) &&
   v.every(
     (e) =>
       Array.isArray(e) &&
       typeof e[0] === 'string' &&
       Array.isArray(e[1]) &&
-      e[1].every((i: unknown) => isObject(i) && typeof i.media_type === 'string' && typeof i.data === 'string'),
+      e[1].every(
+        (i: unknown) =>
+          isObject(i) &&
+          typeof i.media_type === 'string' &&
+          typeof i.data === 'string' &&
+          (i.name === undefined || typeof i.name === 'string'),
+      ),
   )
 
 export const THEMES = ['auto', 'light', 'dark'] as const
@@ -98,7 +104,7 @@ export const prefs = {
   token: (hub: string) => optional(hub ? `token:${hub}` : 'token'),
   theme: pref<ThemeChoice>('theme', oneOf(THEMES), 'auto', text),
   draft: (key: string) => pref('draft:' + key, text, '', text),
-  draftImages: pref<[string, DraftImage[]][]>('draft-images', json(isDraftImages), [], JSON.stringify, 'session'),
+  draftImages: pref<[string, SavedImage[]][]>('draft-images', json(isSavedImages), [], JSON.stringify, 'session'),
   sidebarWidth: (min: number, max: number, fallback: number) => pref('sidebar-width', number(min, max), fallback, String),
   sidebarCollapsed: pref('sidebar-collapsed', flag, false, bit),
   sidebarFolded: pref<Record<string, boolean>>('sidebar-folded', json(isFlags), {}, JSON.stringify),

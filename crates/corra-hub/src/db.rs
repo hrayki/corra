@@ -64,17 +64,79 @@ fn link_blobs(
     tx: &rusqlite::Transaction,
     thread: ThreadId,
     seq: i64,
-    event: &mut Event,
+    event: &Event,
 ) -> rusqlite::Result<()> {
-    for part in event.parts_mut() {
-        if let InputPart::StoredImage { sha256, .. } = part {
+    for image in event.images() {
+        for (sha256, _) in image.blobs() {
             tx.execute(
                 "INSERT OR IGNORE INTO event_blobs (thread, seq, blob) VALUES (?1, ?2, ?3)",
-                params![thread.to_string(), seq, &*sha256],
+                params![thread.to_string(), seq, sha256],
             )?;
         }
     }
     Ok(())
+}
+
+fn hold_images(
+    tx: &rusqlite::Transaction,
+    thread: ThreadId,
+    agent: AgentKind,
+    event: &Event,
+) -> rusqlite::Result<()> {
+    let limits = HarnessInfo::of(agent).images.limits;
+    let mut held = held_images_of(tx, thread)?;
+    let was = held;
+    event.hold_images(&mut held, &limits);
+    if held == was {
+        return Ok(());
+    }
+    save_held_images(tx, thread, held)
+}
+
+fn save_held_images(
+    tx: &rusqlite::Transaction,
+    thread: ThreadId,
+    held: images::HeldImages,
+) -> rusqlite::Result<()> {
+    let (all, newest) = (held.all, held.newest);
+    tx.execute(
+        "INSERT INTO held_images (thread, count, bytes, tokens, newest_count, newest_bytes, newest_tokens)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (thread) DO UPDATE SET count = ?2, bytes = ?3, tokens = ?4,
+         newest_count = ?5, newest_bytes = ?6, newest_tokens = ?7",
+        params![
+            thread.to_string(),
+            all.count,
+            all.bytes as i64,
+            all.tokens as i64,
+            newest.count,
+            newest.bytes as i64,
+            newest.tokens as i64
+        ],
+    )?;
+    Ok(())
+}
+
+fn held_images_of(c: &Connection, thread: ThreadId) -> rusqlite::Result<images::HeldImages> {
+    let tally = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<images::ImageTally> {
+        Ok(images::ImageTally {
+            count: r.get(at)?,
+            bytes: r.get::<_, i64>(at + 1)? as u64,
+            tokens: r.get::<_, i64>(at + 2)? as u64,
+        })
+    };
+    Ok(c.query_row(
+        "SELECT count, bytes, tokens, newest_count, newest_bytes, newest_tokens FROM held_images WHERE thread = ?1",
+        [thread.to_string()],
+        |r| {
+            Ok(images::HeldImages {
+                all: tally(r, 0)?,
+                newest: tally(r, 3)?,
+            })
+        },
+    )
+    .optional()?
+    .unwrap_or_default())
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -1206,13 +1268,13 @@ impl Db {
         ts: i64,
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
-        let mut event = event.clone();
+        let event = event.clone();
         self.write(move |tx| {
-        let (last_seq, last_runner): (i64, i64) = match tx
+        let (last_seq, last_runner, agent): (i64, i64, String) = match tx
             .query_row(
-                "SELECT last_seq, runner_seq FROM threads WHERE id = ?1",
+                "SELECT last_seq, runner_seq, agent FROM threads WHERE id = ?1",
                 [thread.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
         {
@@ -1234,7 +1296,8 @@ impl Db {
             "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![thread.to_string(), seq, ts, kind, json(&event)],
         )?;
-        link_blobs(tx, thread, seq, &mut event)?;
+        link_blobs(tx, thread, seq, &event)?;
+        hold_images(tx, thread, AgentKind::parse(&agent).unwrap_or(AgentKind::Claude), &event)?;
         tx.execute(
             "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
             params![thread.to_string(), seq, runner_seq, now_ms()],
@@ -1275,7 +1338,7 @@ impl Db {
                 params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
             )? == 1
             {
-                link_blobs(tx, thread, e.seq, &mut e.event.clone())?;
+                link_blobs(tx, thread, e.seq, &e.event)?;
             }
             record_usage(tx, thread, e.seq, e.ts, &e.event);
             max = e.seq;
@@ -1337,6 +1400,43 @@ impl Db {
         }).await
     }
 
+    pub async fn held_images(&self, thread: ThreadId) -> Result<images::HeldImages> {
+        self.read(move |c| held_images_of(c, thread)).await
+    }
+
+    pub async fn recount_held_images(&self, thread: ThreadId) -> Result<()> {
+        self.write(move |tx| {
+            let Some(agent) = tx
+                .query_row(
+                    "SELECT agent FROM threads WHERE id = ?1",
+                    [thread.to_string()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            else {
+                return Ok(());
+            };
+            let limits = HarnessInfo::of(AgentKind::parse(&agent).unwrap_or(AgentKind::Claude))
+                .images
+                .limits;
+            let mut held = images::HeldImages::default();
+            let mut stmt = tx.prepare(
+                "SELECT data FROM events WHERE thread = ?1 AND kind = 'item_completed'
+                 AND (data LIKE '%\"stored_image\"%' OR data LIKE '%\"type\":\"compaction\"%') ORDER BY seq",
+            )?;
+            let mut rows = stmt.query([thread.to_string()])?;
+            while let Some(row) = rows.next()? {
+                if let Ok(event) = serde_json::from_str::<Event>(&row.get::<_, String>(0)?) {
+                    event.hold_images(&mut held, &limits);
+                }
+            }
+            drop(rows);
+            drop(stmt);
+            save_held_images(tx, thread, held)
+        })
+        .await
+    }
+
     pub async fn next_image_event(
         &self,
         thread: ThreadId,
@@ -1367,14 +1467,14 @@ impl Db {
         was: String,
         event: &Event,
     ) -> Result<bool> {
-        let mut event = event.clone();
+        let event = event.clone();
         self.write(move |tx| {
             let changed = tx.execute(
                 "UPDATE events SET data = ?4 WHERE thread = ?1 AND seq = ?2 AND data = ?3",
                 params![thread.to_string(), seq, was, json(&event)],
             )? == 1;
             if changed {
-                link_blobs(tx, thread, seq, &mut event)?;
+                link_blobs(tx, thread, seq, &event)?;
             }
             Ok::<_, rusqlite::Error>(changed)
         })
@@ -1390,6 +1490,10 @@ impl Db {
             c.execute(
                 "INSERT INTO event_blobs(thread, seq, blob) SELECT ?2, seq, blob FROM event_blobs WHERE thread = ?1 AND seq <= ?3",
                 params![from.to_string(), to.to_string(), up_to],
+            )?;
+            c.execute(
+                "INSERT OR REPLACE INTO held_images(thread, count, bytes, tokens, newest_count, newest_bytes, newest_tokens) SELECT ?2, count, bytes, tokens, newest_count, newest_bytes, newest_tokens FROM held_images WHERE thread = ?1",
+                params![from.to_string(), to.to_string()],
             )?;
             let n: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1", [to.to_string()], |r| r.get(0))?;
             c.execute("UPDATE threads SET last_seq = ?2 WHERE id = ?1", params![to.to_string(), n])?;

@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use axum::body::Bytes;
 use corra_proto::files::SessionFile;
+use corra_proto::images::ImageRef;
 use corra_proto::{Event, InputPart, ThreadId, now_ms};
+use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 
 use super::Hub;
@@ -143,6 +145,18 @@ impl Hub {
         moved == waiting.len()
     }
 
+    pub async fn images_ready(&self, thread: ThreadId) -> Result<()> {
+        if !self
+            .db
+            .read(move |c| files::waiting_to_move(c, thread))
+            .await?
+        {
+            return Ok(());
+        }
+        let _hurry = self.hurried.hurry(thread);
+        self.move_old_images(thread, &mut Pace::free()).await
+    }
+
     pub(crate) async fn files_ready(&self, thread: ThreadId) -> Result<()> {
         let _hurry = self.hurried.hurry(thread);
         if !self
@@ -248,31 +262,85 @@ impl Hub {
 
     async fn move_old_images(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
         let mut after = 0;
+        let mut moved = false;
         while let Some((seq, data)) = self.db.next_image_event(thread, after).await? {
             after = seq;
             let size = data.len();
-            self.move_event_images(thread, seq, data).await?;
+            moved |= self.move_event_images(thread, seq, data).await?;
             pace.sent(size).await;
+        }
+        if moved {
+            self.db.recount_held_images(thread).await?;
         }
         Ok(())
     }
 
-    async fn move_event_images(&self, thread: ThreadId, seq: i64, data: String) -> Result<()> {
-        let Ok(mut event) = serde_json::from_str::<Event>(&data) else {
-            return Ok(());
+    async fn move_event_images(&self, thread: ThreadId, seq: i64, data: String) -> Result<bool> {
+        let Ok(mut v) = serde_json::from_str::<Value>(&data) else {
+            return Ok(false);
         };
-        let inline = |e: &mut Event| {
-            e.parts_mut()
-                .into_iter()
-                .filter(|p| matches!(p, InputPart::Image { .. }))
-                .count()
-        };
-        let before = inline(&mut event);
-        self.store_images(&mut event).await?;
-        if inline(&mut event) == before {
-            return Ok(());
+        let mut moved = 0;
+        for part in inline_images(&mut v) {
+            moved += 1;
+            let Some((media_type, bytes)) = old_image(part) else {
+                *part = serde_json::to_value(InputPart::Text {
+                    text: "[an image that couldn't be read]".into(),
+                })?;
+                continue;
+            };
+            let size = bytes.len() as u64;
+            let sha256 = self.put_blob(bytes).await?;
+            *part = serde_json::to_value(InputPart::StoredImage(ImageRef {
+                media_type,
+                sha256,
+                size,
+                name: None,
+                width: None,
+                height: None,
+                path: None,
+                thumb: None,
+            }))?;
         }
-        self.db.replace_event(thread, seq, data, &event).await?;
-        Ok(())
+        if moved == 0 {
+            return Ok(false);
+        }
+        let Ok(event) = serde_json::from_value::<Event>(v) else {
+            return Ok(false);
+        };
+        self.db.replace_event(thread, seq, data, &event).await
     }
+}
+
+fn inline_images(v: &mut Value) -> Vec<&mut Value> {
+    let list = if v.get("input").is_some() {
+        v.get_mut("input")
+    } else if v.pointer("/item/content").is_some() {
+        v.pointer_mut("/item/content")
+    } else {
+        v.pointer_mut("/item/output/images")
+    };
+    let Some(Value::Array(parts)) = list else {
+        return vec![];
+    };
+    parts
+        .iter_mut()
+        .filter(|p| {
+            p.get("type").and_then(Value::as_str) == Some("image")
+                && p.get("data").is_some_and(Value::is_string)
+        })
+        .collect()
+}
+
+fn old_image(part: &Value) -> Option<(String, Vec<u8>)> {
+    use base64::Engine;
+    let data: Vec<u8> = part["data"]
+        .as_str()?
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let media_type = part["media_type"].as_str()?.to_string();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&data)
+        .ok()?;
+    Some((media_type, bytes))
 }

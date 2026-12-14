@@ -9,6 +9,7 @@ use crate::agents::session;
 pub(super) fn content(input: &[InputPart]) -> Vec<Value> {
     session::content(
         input,
+        &crate::images::Shelf::here(),
         |media_type, data| json!({ "type": "image", "mimeType": media_type, "data": data }),
     )
 }

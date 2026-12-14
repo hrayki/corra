@@ -87,6 +87,11 @@ impl Runner {
             });
         }
         self.publish_local_thread(thread);
+        let session_out = agents::session::Out::holding(
+            ev_tx,
+            HarnessInfo::of(spec.agent).images.limits,
+            spec.images,
+        );
         agents::spawn(SessionCtx {
             baseline,
             hub_url: self.hub_url.clone(),
@@ -97,7 +102,7 @@ impl Runner {
             spec,
             cwd,
             extra_dirs,
-            out: agents::session::Out::new(ev_tx),
+            out: session_out,
             cmds: cmd_rx,
             initial: input,
         });
@@ -204,6 +209,9 @@ impl Runner {
 
     pub(super) fn park_idle(&mut self) {
         secrets::sweep(&secrets::dir(), secrets::KEPT_FOR);
+        if !self.hub_url.trim().is_empty() {
+            crate::images::Shelf::here().sweep(crate::images::KEPT_FOR);
+        }
         let limit = park_after();
         for s in self.sessions.values_mut() {
             if !s.parking && settled(s.background, s.idle_since, limit) {
@@ -317,12 +325,7 @@ impl Runner {
             }],
         });
         if let Some(tx) = tx {
-            tx.send(RunnerMsg::Event {
-                thread,
-                seq,
-                ts,
-                event,
-            });
+            self.send_event(thread, seq, ts, event, tx);
         }
         if let Some(turn) = turn_done {
             self.sync_thread(thread);

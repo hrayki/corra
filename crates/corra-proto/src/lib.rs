@@ -500,15 +500,7 @@ pub enum InputPart {
     Text {
         text: String,
     },
-    Image {
-        media_type: String,
-        data: String,
-    },
-    StoredImage {
-        media_type: String,
-        sha256: String,
-        size: u64,
-    },
+    StoredImage(images::ImageRef),
     File {
         name: String,
         path: String,
@@ -888,6 +880,8 @@ pub struct StartSpec {
     pub rules: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_sign_in: bool,
+    #[serde(default)]
+    pub images: images::HeldImages,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

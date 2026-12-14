@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use corra_hub::blobs::sha256_hex;
 use corra_hub::db::{Db, NewMachine, SCHEMA_VERSION, schema_of};
 use corra_hub::hub::{Hub, HubRef, NewProject};
 use corra_hub::providers::Providers;
@@ -240,9 +241,10 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         let mut events = 0;
         for t in &threads {
             for e in hub.db().events_after(t.id, 0, i64::MAX).await.unwrap() {
-                let mut event = e.event;
-                for p in event.parts_mut() {
-                    hub.resolve_images(std::slice::from_mut(p)).await.unwrap();
+                for image in e.event.images() {
+                    for (sha, size) in image.blobs() {
+                        assert_eq!(hub.blob(&sha).await.unwrap().len() as u64, size, "{name}");
+                    }
                 }
                 events += 1;
             }
@@ -596,6 +598,12 @@ async fn make_the_schema_fixture() {
         .unwrap();
     fixture_nested(&hub, &lead, &worker).await;
     fixture_turns(&hub, &lead, &worker).await;
+    let shot = b"\x89PNG\r\n\x1a\nthe fixture's screenshot".to_vec();
+    let thumb = b"\xff\xd8\xffthe fixture's thumbnail".to_vec();
+    let (shot_sha, thumb_sha) = (sha256_hex(&shot), sha256_hex(&thumb));
+    for (sha, bytes) in [(&shot_sha, &shot), (&thumb_sha, &thumb)] {
+        hub.put_image_blob(sha, bytes.clone().into()).await.unwrap();
+    }
     hub.append(
         lead.id,
         None,
@@ -605,7 +613,17 @@ async fn make_the_schema_fixture() {
             item: serde_json::from_value(json!({
                 "id": "t1:shot",
                 "type": "user_message",
-                "content": [{ "type": "image", "media_type": "image/png", "data": "iVBORw0KGgo=" }],
+                "content": [{
+                    "type": "stored_image",
+                    "media_type": "image/png",
+                    "sha256": shot_sha,
+                    "size": shot.len(),
+                    "name": "shot.png",
+                    "width": 1600,
+                    "height": 900,
+                    "path": "~/shots/shot.png",
+                    "thumb": { "media_type": "image/jpeg", "sha256": thumb_sha, "size": thumb.len() },
+                }],
             }))
             .unwrap(),
         },

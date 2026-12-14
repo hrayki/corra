@@ -314,6 +314,60 @@ pub struct ContextUse {
 }
 
 impl Event {
+    pub fn hold_images(
+        &self,
+        held: &mut crate::images::HeldImages,
+        limits: &crate::images::ImageLimits,
+    ) {
+        let Event::ItemCompleted { item, .. } = self else {
+            return;
+        };
+        if let ItemBody::Compaction { error: None, .. } = item.body {
+            held.compacted();
+            return;
+        }
+        let images = self.images();
+        if let ItemBody::UserMessage { .. } = item.body {
+            held.message(&images, limits);
+            return;
+        }
+        for image in images {
+            held.add(image, limits);
+        }
+    }
+
+    pub fn images(&self) -> Vec<&crate::images::ImageRef> {
+        self.parts()
+            .into_iter()
+            .filter_map(|p| match p {
+                InputPart::StoredImage(i) => Some(i),
+                InputPart::Text { .. } | InputPart::File { .. } => None,
+            })
+            .collect()
+    }
+
+    pub fn parts(&self) -> Vec<&InputPart> {
+        if let Event::TurnStarted { input, .. } = self {
+            return input.iter().collect();
+        }
+        let (Event::ItemStarted { item, .. } | Event::ItemCompleted { item, .. }) = self else {
+            return vec![];
+        };
+        match &item.body {
+            ItemBody::UserMessage { content } => content.iter().collect(),
+            ItemBody::ToolCall { output, .. } => {
+                output.iter().flat_map(|o| o.images.iter()).collect()
+            }
+            ItemBody::AgentMessage { .. }
+            | ItemBody::Reasoning { .. }
+            | ItemBody::Todos { .. }
+            | ItemBody::TaskResult { .. }
+            | ItemBody::AgentInfo { .. }
+            | ItemBody::Compaction { .. }
+            | ItemBody::Download { .. } => vec![],
+        }
+    }
+
     pub fn parts_mut(&mut self) -> Vec<&mut InputPart> {
         if let Event::TurnStarted { input, .. } = self {
             return input.iter_mut().collect();

@@ -46,6 +46,7 @@ pub(super) fn detached(
             shared: None,
             rules: String::new(),
             github_sign_in: false,
+            images: Default::default(),
         },
         cwd,
         extra_dirs: vec![],
