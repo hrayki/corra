@@ -154,6 +154,20 @@ fn launch(
     mpsc::UnboundedReceiver<AgentOut>,
     mpsc::UnboundedSender<SessionCmd>,
 ) {
+    let (agy, rx, cmd, _) = launch_out(agent, servers, edit);
+    (agy, rx, cmd)
+}
+
+fn launch_out(
+    agent: &'static dyn AcpAgent,
+    servers: Vec<Value>,
+    edit: impl FnOnce(&mut StartSpec),
+) -> (
+    Agy,
+    mpsc::UnboundedReceiver<AgentOut>,
+    mpsc::UnboundedSender<SessionCmd>,
+    crate::agents::session::Out,
+) {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (our_r, our_w) = tokio::io::split(ours);
     let (their_r, their_w) = tokio::io::split(theirs);
@@ -197,6 +211,7 @@ fn launch(
     };
     edit(&mut ctx.spec);
     let exit = ctx.out.clone();
+    let session_out = ctx.out.clone();
     tokio::spawn(async move {
         let mut acp = Acp::piped(Box::new(our_r), Box::new(our_w));
         let r = talk(
@@ -217,6 +232,7 @@ fn launch(
         },
         out_rx,
         cmd_tx,
+        session_out,
     )
 }
 

@@ -267,3 +267,66 @@ async fn codex_plans_through_its_collaboration_mode_and_full_access_is_bypass() 
 }
 
 const CODEX_INIT: &str = r#"{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/codex-acp","title":"Codex","version":"2.13.0"},"agentCapabilities":{"auth":{"logout":{},"status":{}},"providers":{},"loadSession":true,"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"resume":{},"list":{},"close":{},"delete":{},"fork":{},"options":{},"title":{},"additionalDirectories":{},"systemPrompt":{}},"mcpCapabilities":{"acp":true,"http":true,"sse":false},"_meta":{"authStatus":{}}},"authMethods":[{"id":"api-key","name":"API Key","description":"Use an API key to authenticate","_meta":{"api-key":{"provider":"openai"}}},{"id":"chat-gpt","name":"ChatGPT","description":"Use ChatGPT to authenticate"}],"_meta":{"steering":{"supported":true},"sessionRead":{"supported":true}}}"#;
+
+#[tokio::test]
+async fn an_image_a_corra_tool_fetched_rides_on_its_tool_call_where_the_hub_counts_it() {
+    let (mut cx, mut rx, _cmd, out) = launch_out(&Codex, vec![], |spec| {
+        spec.agent_env = vec![("OPENAI_API_KEY".into(), "sk-test".into())];
+    });
+    let init = cx.expect("initialize").await;
+    cx.answer(&init, serde_json::from_str(CODEX_INIT).unwrap())
+        .await;
+    let auth = cx.expect("authenticate").await;
+    cx.answer(&auth, json!({})).await;
+    let new = cx.expect("session/new").await;
+    cx.answer(&new, codex_session()).await;
+    let p = cx.expect("session/prompt").await;
+
+    let args = json!({ "thread": "a1b2c3", "path": "shots/home.png" });
+    let shot = corra_proto::images::ImageRef {
+        media_type: "image/png".into(),
+        sha256: "ab".repeat(32),
+        size: 48_000,
+        name: Some("home.png".into()),
+        width: Some(1200),
+        height: Some(400),
+        path: None,
+        thumb: None,
+    };
+    out.park_tool_image("corra.files_fetch".into(), args.clone(), shot.clone());
+    assert_eq!(out.held().all.count, 1);
+    let up = |u: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "cx1", "update": u } });
+    cx.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"mcp1","kind":"execute","title":"corra: threads_list","status":"in_progress","rawInput":{"server":"corra","tool":"threads_list","arguments":{}}}))).await;
+    cx.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"mcp2","kind":"execute","title":"corra: files_fetch","status":"in_progress","rawInput":{"server":"corra","tool":"files_fetch","arguments":args}}))).await;
+    cx.send(up(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp1","status":"completed"}),
+    ))
+    .await;
+    cx.send(up(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp2","status":"completed"}),
+    ))
+    .await;
+    cx.answer(&p, json!({"stopReason":"end_turn"})).await;
+    let out_events = drain(&mut rx, ended).await;
+    let evs = events(&out_events);
+
+    let done = tool_items(&evs, true);
+    let images = |id: &str| {
+        done.iter()
+            .find(|i| i.id == id)
+            .and_then(|i| match &i.body {
+                ItemBody::ToolCall { output, .. } => output.as_ref().map(|o| o.images.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(images("mcp1").is_empty());
+    assert_eq!(images("mcp2"), vec![InputPart::StoredImage(shot)]);
+    let limits = HarnessInfo::of(AgentKind::Codex).images.limits;
+    let mut hub_count = corra_proto::images::HeldImages::default();
+    for e in &evs {
+        e.hold_images(&mut hub_count, &limits);
+    }
+    assert_eq!(hub_count.all.count, 1);
+    assert_eq!(out.held().all.count, 1);
+}

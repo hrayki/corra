@@ -440,6 +440,7 @@ pub(super) fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &s
         .get(id)
         .cloned()
         .unwrap_or_else(|| turn.to_string());
+    let images = ctx.out.take_tool_image(&t.name, &t.input);
     ctx.out.event(Event::ItemCompleted {
         turn,
         item: Item {
@@ -451,7 +452,7 @@ pub(super) fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &s
                 output: Some(ToolOutput {
                     text: t.output,
                     is_error: failed,
-                    images: vec![],
+                    images,
                     deferred: None,
                 }),
                 status: if failed {

@@ -13,6 +13,13 @@ pub struct Out {
     tx: mpsc::UnboundedSender<AgentOut>,
     held: Arc<Mutex<HeldImages>>,
     limits: Arc<ImageLimits>,
+    parked: Arc<Mutex<Vec<Parked>>>,
+}
+
+struct Parked {
+    tool: String,
+    input: Value,
+    image: ImageRef,
 }
 
 impl Out {
@@ -29,15 +36,34 @@ impl Out {
             tx,
             held: Arc::new(Mutex::new(held)),
             limits: Arc::new(limits),
+            parked: Arc::default(),
         }
     }
 
     pub fn held(&self) -> HeldImages {
-        *self.held.lock().unwrap()
+        let mut held = *self.held.lock().unwrap();
+        for p in self.parked.lock().unwrap().iter() {
+            held.add(&p.image, &self.limits);
+        }
+        held
     }
 
-    pub fn hold(&self, image: &ImageRef) {
-        self.held.lock().unwrap().add(image, &self.limits);
+    pub fn park_tool_image(&self, tool: String, input: Value, image: ImageRef) {
+        self.parked
+            .lock()
+            .unwrap()
+            .push(Parked { tool, input, image });
+    }
+
+    pub fn take_tool_image(&self, tool: &str, input: &Value) -> Vec<InputPart> {
+        let mut parked = self.parked.lock().unwrap();
+        let at = parked
+            .iter()
+            .position(|p| p.tool == tool && p.input == *input)
+            .or_else(|| parked.iter().position(|p| p.tool == tool));
+        at.map(|i| InputPart::StoredImage(parked.remove(i).image))
+            .into_iter()
+            .collect()
     }
 
     fn send(&self, o: AgentOut) {

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
-use corra_proto::{AgentKind, HarnessInfo, ThreadId, ToolDef};
+use corra_proto::{AgentKind, HarnessInfo, ThreadId, ToolDef, mcp_tool_name};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -29,11 +29,16 @@ pub struct Looks {
     pub agent: AgentKind,
     pub model: Option<String>,
     pub shelf: crate::images::Shelf,
-    pub counts_images: bool,
+    pub parks_images: bool,
+}
+
+pub struct Called {
+    pub tool: String,
+    pub input: Value,
 }
 
 impl Looks {
-    async fn image(&self, path: &str) -> Result<Value> {
+    async fn image(&self, path: &str, called: Called) -> Result<Value> {
         use base64::Engine;
         let limits = HarnessInfo::of(self.agent)
             .images
@@ -55,8 +60,9 @@ impl Looks {
             share,
         };
         let image = crate::images::take_one(want, shelf).await?;
-        if self.counts_images {
-            self.out.hold(&image);
+        if self.parks_images {
+            self.out
+                .park_tool_image(called.tool, called.input, image.clone());
         }
         let data = base64::engine::general_purpose::STANDARD.encode(shelf.read(&image.sha256)?);
         Ok(json!({ "type": "image", "data": data, "mimeType": image.media_type }))
@@ -125,12 +131,17 @@ impl Tools {
                     ));
                 };
                 let args = msg["params"]["arguments"].clone();
+                let input = if args.is_null() { json!({}) } else { args };
+                let called = Called {
+                    tool: mcp_tool_name(SERVER, &def.mcp_name()),
+                    input: input.clone(),
+                };
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let call = HubCall {
                     thread: self.thread,
                     turn: turn(),
                     action: def.action.clone(),
-                    input: if args.is_null() { json!({}) } else { args },
+                    input,
                     reply: tx,
                 };
                 if self.hub.send(call).is_err() {
@@ -138,7 +149,7 @@ impl Tools {
                 }
                 let looks = self.looks.clone();
                 Answer::Later(Box::pin(async move {
-                    json!({ "jsonrpc": "2.0", "id": id, "result": tool_result(rx.await, &looks).await })
+                    json!({ "jsonrpc": "2.0", "id": id, "result": tool_result(rx.await, &looks, called).await })
                 }))
             }
             "ping" => Answer::Now(reply(json!({}))),
@@ -232,6 +243,7 @@ async fn connection(stream: UnixStream, tools: Tools, turn: CurrentTurn) {
 pub async fn tool_result(
     r: Result<Result<Value, String>, tokio::sync::oneshot::error::RecvError>,
     looks: &Looks,
+    called: Called,
 ) -> Value {
     let said = |text: String| json!({ "type": "text", "text": text });
     match r {
@@ -242,7 +254,7 @@ pub async fn tool_result(
             let Some(path) = image else {
                 return json!({ "content": [said(text)] });
             };
-            match looks.image(&path).await {
+            match looks.image(&path, called).await {
                 Ok(block) => json!({ "content": [said(text), block] }),
                 Err(e) => {
                     json!({ "content": [said(format!("{text}\n\nIt couldn't come back as an image: {e:#}"))] })
@@ -306,7 +318,7 @@ mod tests {
                 agent: AgentKind::Claude,
                 model: None,
                 shelf: crate::images::Shelf::at(dir.path().join("shelf")),
-                counts_images: false,
+                parks_images: false,
             },
         );
         let turn = CurrentTurn::default();
@@ -380,13 +392,18 @@ mod tests {
             agent: AgentKind::Claude,
             model: None,
             shelf: crate::images::Shelf::at(dir.path().join("shelf")),
-            counts_images: true,
+            parks_images: true,
         };
         let path = file.to_string_lossy().into_owned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         tx.send(Ok(json!({ "path": path, "image": { "path": path } })))
             .unwrap();
-        let result = tool_result(rx.await, &looks).await;
+        let args = json!({ "thread": "a1b2c3", "path": "big.png" });
+        let called = Called {
+            tool: "corra.files_fetch".into(),
+            input: args.clone(),
+        };
+        let result = tool_result(rx.await, &looks, called).await;
         let content = result["content"].as_array().unwrap();
         assert!(content[0]["text"].as_str().unwrap().contains("big.png"));
         assert_eq!(content[1]["type"], "image");
@@ -398,5 +415,10 @@ mod tests {
         assert!(shown.width().max(shown.height()) <= limits.long_edge);
         assert!(bytes.len() as u64 <= limits.image_bytes);
         assert_eq!(looks.out.held().all.count, 1);
+        assert_eq!(
+            looks.out.take_tool_image("corra.files_fetch", &args).len(),
+            1
+        );
+        assert_eq!(looks.out.held().all.count, 0);
     }
 }
