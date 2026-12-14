@@ -11,7 +11,9 @@ import { escapeCloses } from '../lib/keymap'
 export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
 
 const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
-  state.harnesses.filter((h) => h.supports_usage).map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
+  state.harnesses
+    .filter((h) => h.supports_usage || activeWindows(state.usage[h.kind]).length > 0)
+    .map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
 
 export function UsageMeter() {
   const [open, setOpen] = createSignal(false)
