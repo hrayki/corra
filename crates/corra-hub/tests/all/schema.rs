@@ -221,6 +221,11 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         {
             *prices += seeded_prices(&path);
         }
+        if version < 44
+            && let Some(moving) = before.get_mut("moving")
+        {
+            *moving = after["threads"];
+        }
         for (table, n) in &before {
             assert_eq!(after.get(table), Some(n), "{name}: rows of {table}");
         }

@@ -47,7 +47,9 @@ impl Hub {
         {
             return Ok(UploadTarget::Hub(m.name));
         }
-        self.machine_for_upload(thread).await.map(UploadTarget::Machine)
+        self.machine_for_upload(thread)
+            .await
+            .map(UploadTarget::Machine)
     }
 
     pub(crate) async fn landing(&self, machine: Option<MachineId>) -> Result<Landing> {
@@ -134,15 +136,15 @@ impl Hub {
                 if self.offline_paired(&m) {
                     bail!("{} is offline", m.name);
                 }
-                if !self.runner_connected(m.id) || self.providers.is_starting(m.id) {
-                    if let Err(e) = self.providers.wake_own(self, &p, &m).await {
-                        if self.providers.ours(&p, &m)
-                            && matches!(self.landing(Some(m.id)).await?, Landing::Project)
-                        {
-                            return self.replace_machine(t, &p, approved).await;
-                        }
-                        return Err(e);
+                if (!self.runner_connected(m.id) || self.providers.is_starting(m.id))
+                    && let Err(e) = self.providers.wake_own(self, &p, &m).await
+                {
+                    if self.providers.ours(&p, &m)
+                        && matches!(self.landing(Some(m.id)).await?, Landing::Project)
+                    {
+                        return self.replace_machine(t, &p, approved).await;
                     }
+                    return Err(e);
                 }
                 self.prepare_paired(p.id, m.id).await?;
                 Ok(m.id)

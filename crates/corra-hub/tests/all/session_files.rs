@@ -748,7 +748,8 @@ fn said(id: &str, text: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn images_kept_inline_after_the_first_move_move_after_the_update_and_every_thread_is_counted() {
+async fn images_kept_inline_after_the_first_move_move_after_the_update_and_every_thread_is_counted()
+{
     let dir = fixture_of("corra-v43.db");
     let db = dir.path().join("corra.db");
     let id = lead_thread(&db);
@@ -760,14 +761,20 @@ async fn images_kept_inline_after_the_first_move_move_after_the_update_and_every
         &id,
         &[],
         &[
-            said_with("t9:a", &base64::engine::general_purpose::STANDARD.encode(&picture)),
+            said_with(
+                "t9:a",
+                &base64::engine::general_purpose::STANDARD.encode(&picture),
+            ),
             said_with("t9:b", "not base64!"),
             said("t9:c", "and that's all"),
         ],
     );
     let hub = migrate(dir.path()).await;
     let threads = hub.db().threads().await.unwrap().len() as i64;
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM moving WHERE ?1 = ?1", ""), threads);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM moving WHERE ?1 = ?1", ""),
+        threads
+    );
 
     assert!(hub.move_old_data().await.unwrap());
     let events = hub.db().events_after(thread, 0, i64::MAX).await.unwrap();
@@ -786,7 +793,10 @@ async fn images_kept_inline_after_the_first_move_move_after_the_update_and_every
         threads
     );
     let held = hub.db().held_images(thread).await.unwrap();
-    assert_eq!(held.all.count, 3, "the fixture's own image and the two moved");
+    assert_eq!(
+        held.all.count, 3,
+        "the fixture's own image and the two moved"
+    );
     assert_eq!(
         held.newest.count, 0,
         "the newest message has no images, so none count as newest"
@@ -836,7 +846,10 @@ async fn a_fork_of_a_thread_not_yet_moved_gets_its_images_and_counts_only_its_ow
     let hub = migrate(dir.path()).await;
     let fork = hub.fork_thread(thread, Some("t8".into())).await.unwrap().id;
     let events = hub.db().events_after(fork, 0, i64::MAX).await.unwrap();
-    let images: Vec<&InputPart> = events.iter().filter_map(|e| second_part(&e.event)).collect();
+    let images: Vec<&InputPart> = events
+        .iter()
+        .filter_map(|e| second_part(&e.event))
+        .collect();
     assert_eq!(images, [&stored(&picture)]);
     assert_eq!(
         hub.db().held_images(fork).await.unwrap().all.count,

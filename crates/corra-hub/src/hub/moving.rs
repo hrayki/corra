@@ -103,9 +103,7 @@ impl Hub {
             );
             return Ok(false);
         }
-        for thread in self.db.uncounted_threads().await? {
-            self.db.recount_held_images(thread).await?;
-        }
+        self.db.recount_uncounted().await?;
         match self.db.shrink().await? {
             Shrink::NotNeeded => {}
             Shrink::TurnRunning => {

@@ -203,11 +203,14 @@ async fn a_local_thread_with_old_inline_images_keeps_them_on_the_shelf() {
         .query_row("SELECT event FROM events WHERE seq = 1", [], |r| r.get(0))
         .unwrap();
     let mut event: serde_json::Value = serde_json::from_str(&row).unwrap();
-    event["input"].as_array_mut().unwrap().push(serde_json::json!({
-        "type": "image",
-        "media_type": "image/png",
-        "data": base64::engine::general_purpose::STANDARD.encode(&picture),
-    }));
+    event["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "type": "image",
+            "media_type": "image/png",
+            "data": base64::engine::general_purpose::STANDARD.encode(&picture),
+        }));
     c.execute(
         "UPDATE events SET event = ?1 WHERE seq = 1",
         [event.to_string()],

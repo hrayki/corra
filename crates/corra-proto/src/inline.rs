@@ -83,10 +83,7 @@ fn is_inline(v: &Value) -> bool {
 pub fn read(part: &Value) -> Option<Inline> {
     let media_type = part.get("media_type")?.as_str()?.to_string();
     let data = part.get("data")?.as_str()?;
-    let clean: Vec<u8> = data
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = data.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     Some(match LENIENT.decode(&clean) {
         Ok(bytes) => Inline {
             media_type,

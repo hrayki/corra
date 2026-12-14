@@ -17,8 +17,8 @@ use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 mod landing;
 mod titles;
 
-pub use landing::{Approved, UploadTarget};
 pub(crate) use landing::Landing;
+pub use landing::{Approved, UploadTarget};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 

@@ -1439,16 +1439,21 @@ impl Db {
         self.write(move |tx| recount_held_images(tx, thread)).await
     }
 
-    pub async fn uncounted_threads(&self) -> Result<Vec<ThreadId>> {
-        self.read(|c| {
-            c.prepare(
-                "SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM held_images)
-                 AND id NOT IN (SELECT thread FROM moving)",
-            )?
-            .query_map([], |r| Ok(uuid(r.get(0)?)))?
-            .collect()
-        })
-        .await
+    pub async fn recount_uncounted(&self) -> Result<()> {
+        let uncounted: Vec<ThreadId> = self
+            .read(|c| {
+                c.prepare(
+                    "SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM held_images)
+                     AND id NOT IN (SELECT thread FROM moving)",
+                )?
+                .query_map([], |r| Ok(uuid(r.get(0)?)))?
+                .collect()
+            })
+            .await?;
+        for thread in uncounted {
+            self.recount_held_images(thread).await?;
+        }
+        Ok(())
     }
 
     pub async fn next_image_event(

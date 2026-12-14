@@ -267,7 +267,10 @@ async fn images_the_hub_wont_keep_are_given_up_on_and_their_event_shows_a_notice
     let fine_sha = shelf.put(&fine).unwrap();
     let owner = corra_runner::images::upload::Sender::new(&rig.url, &rig.first, shelf);
     let mut sent = owner
-        .send(rig.thread, vec![huge.clone(), broken.clone(), fine_sha.clone()])
+        .send(
+            rig.thread,
+            vec![huge.clone(), broken.clone(), fine_sha.clone()],
+        )
         .await
         .expect("a refusal is final, not an error to retry");
     sent.refused.sort();

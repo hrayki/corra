@@ -112,13 +112,21 @@ impl Sender {
         })
     }
 
-    async fn put(&self, thread: ThreadId, sha: String, link: Option<Upload>) -> Result<Option<String>> {
+    async fn put(
+        &self,
+        thread: ThreadId,
+        sha: String,
+        link: Option<Upload>,
+    ) -> Result<Option<String>> {
         let me = &self.inner;
         let shelf = me.shelf.clone();
         let wanted = sha.clone();
         let bytes = match tokio::task::spawn_blocking(move || shelf.read(&wanted)).await? {
             Ok(bytes) => bytes,
-            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() != std::io::ErrorKind::NotFound) => {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() != std::io::ErrorKind::NotFound) =>
+            {
                 return Err(e);
             }
             Err(e) => {
