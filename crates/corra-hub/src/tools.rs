@@ -181,7 +181,7 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "files.list",
-            "List a folder on a thread's machine.",
+            "List a folder on a thread's machine, its first 500 entries and a count of the rest.",
             json!({
                 "thread": thread,
                 "path": { "type": "string", "description": "Absolute, or inside the thread's folder, the default." }

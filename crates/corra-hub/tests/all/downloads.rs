@@ -445,3 +445,46 @@ async fn fetching_a_file_streams_it_from_one_machine_to_another_within_the_acces
         assert!(refused.to_string().contains("manager"), "{refused}");
     }
 }
+
+#[tokio::test]
+async fn listing_a_huge_folder_shows_the_first_500_entries_and_counts_the_rest() {
+    let (_dir, hub, _base) = served().await;
+    let worker = runner_with_thread(&hub, "worker", false).await;
+    let caller = runner_with_thread(&hub, "caller", false).await;
+    let (worker_id, worker_m, mut rx) = (worker.0.id, worker.1, worker.3);
+    let answer = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            let Some(HubMsg::Request {
+                id,
+                body: RunnerRequest::ListDir { path },
+            }) = rx.recv().await
+            else {
+                panic!("expected ListDir");
+            };
+            let entries: Vec<_> = (0..1200)
+                .map(|i| serde_json::json!({ "name": format!("pkg-{i:04}"), "dir": true, "link": false, "size": 0 }))
+                .collect();
+            hub.resolve_pending(
+                worker_m,
+                id,
+                Ok(serde_json::json!({ "path": path, "entries": entries })),
+            );
+        })
+    };
+    let listed = corra_hub::tools::call(
+        &hub,
+        caller.1,
+        caller.0.id,
+        "t1",
+        "files.list",
+        serde_json::json!({ "thread": worker_id.to_string(), "path": "node_modules/.pnpm" }),
+    )
+    .await
+    .unwrap();
+    answer.await.unwrap();
+    assert_eq!(listed["path"], "/work/node_modules/.pnpm");
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 500);
+    assert_eq!(listed["entries"][499]["name"], "pkg-0499");
+    assert_eq!(listed["more_entries"], 700);
+}
