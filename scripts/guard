@@ -1082,8 +1082,6 @@ def main():
     if tighten:
         for now, was in shrunk.items():
             ratchets["deslop"][now] = ratchets["deslop"].pop(was)
-        ratchets = tightened(found, ratchets, unsure, modes)
-        RATCHETS.write_text(json.dumps(ratchets, indent=2) + "\n")
     else:
         for now, was in shrunk.items():
             found["deslop"][was] = found["deslop"].pop(now)
@@ -1091,6 +1089,12 @@ def main():
     compare(found, ratchets, failures, notes, unsure, modes, messages)
     if any(f.startswith("deslop: ") for f in failures):
         failures.append(explain_deslop(ratchets, tmp.name, modes))
+    if tighten:
+        notes = []
+        if failures:
+            failures.append("scripts/ratchets.json is unchanged: tighten locks in only debt that went down, so fix the problems above first.")
+        else:
+            RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
     if notes:
         failures.append(
             "\n".join(
