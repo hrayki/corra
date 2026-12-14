@@ -740,6 +740,10 @@ impl Providers {
         let r = match started {
             Ok(r) => r,
             Err(e) => {
+                hub.machine_failed(
+                    m.id,
+                    format!("{} failed: {e:#}", if woke { "waking" } else { "starting" }),
+                );
                 hub.db()
                     .move_machine(
                         m.id,
@@ -759,6 +763,7 @@ impl Providers {
         hub.set_project_stage(p.id, Some("Waiting for runner…".into()))
             .await;
         if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
+            hub.machine_failed(m.id, failure.to_string());
             hub.db().move_machine(m.id, MachineStatus::Failed).await?;
             hub.publish_machine(m.id).await;
             provider.destroy_unstarted(hub, &r).await;

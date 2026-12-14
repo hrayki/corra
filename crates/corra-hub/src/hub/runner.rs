@@ -1070,6 +1070,21 @@ impl Hub {
         tx: &mpsc::UnboundedSender<HubMsg>,
         hello: RunnerMsg,
     ) -> Result<()> {
+        self.machine_log.connected(machine);
+        let r = self.greet(machine, conn_id, tx, hello).await;
+        if let Err(e) = &r {
+            self.machine_log.dropped(machine, Some(format!("{e:#}")));
+        }
+        r
+    }
+
+    async fn greet(
+        self: &Arc<Self>,
+        machine: MachineId,
+        conn_id: u64,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+        hello: RunnerMsg,
+    ) -> Result<()> {
         let RunnerMsg::Hello {
             protocol,
             info,
@@ -1230,7 +1245,8 @@ impl Hub {
         false
     }
 
-    pub async fn runner_gone(&self, machine: MachineId, conn_id: u64) {
+    pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
+        self.machine_log.dropped(machine, error);
         self.release_runner(machine, conn_id);
         match self.offline_if_gone(machine).await {
             Ok(true) => self.publish_machine(machine).await,

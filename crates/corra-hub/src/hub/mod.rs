@@ -3,6 +3,7 @@ mod blobs;
 pub mod browse;
 mod env;
 mod inline;
+pub mod machine_log;
 mod moving;
 mod projects;
 mod requests;
@@ -122,6 +123,7 @@ pub struct Hub {
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     project_stages: Mutex<HashMap<ProjectId, String>>,
+    machine_log: machine_log::MachineLogs,
     downloads: crate::downloads::Downloads,
     uploads: crate::uploads::Uploads,
     machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
@@ -217,6 +219,7 @@ impl Hub {
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
             project_stages: Mutex::new(HashMap::new()),
+            machine_log: machine_log::MachineLogs::default(),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),
             machine_pairing: Mutex::new(HashMap::new()),

@@ -464,6 +464,7 @@ async fn sleep_now(
             }
         }
         Err(e) => {
+            hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
             tracing::warn!(machine = %m.name, "couldn't put the machine to sleep, will try again: {e:#}")
         }
     }

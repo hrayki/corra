@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::hub::{Approved, HubRef};
 
 pub mod files;
+pub mod machines;
 pub mod read;
 pub mod start;
 
@@ -180,9 +181,21 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "machines.list",
-            "List corra's machines: name, provider, status, project and size.",
+            "List corra's machines, removed ones left out: name, status as the app shows it, project, provider, size, last seen, awake since, runner version, disconnects in the last hour and the last error.",
             json!({}),
             &[],
+        ),
+        tool(
+            "machines.sleep",
+            "Put a machine to sleep, as Sleep now on its project's page does: its disk is kept and its programs stop. It wakes at its threads' next message or with machines.wake.",
+            json!({ "machine": { "type": "string", "description": "The machine's name." } }),
+            &["machine"],
+        ),
+        tool(
+            "machines.wake",
+            "Wake a sleeping machine, as Wake on its project's page does, and wait for it to answer.",
+            json!({ "machine": { "type": "string", "description": "The machine's name." } }),
+            &["machine"],
         ),
         tool(
             "machines.destroy",
@@ -237,6 +250,8 @@ const MANAGE_ACTIONS: &[&str] = &[
     "agents.set_skill",
     "agents.remove_skill",
     "machines.list",
+    "machines.sleep",
+    "machines.wake",
     "machines.destroy",
     "env.list",
     "env.set",
@@ -334,15 +349,28 @@ pub(crate) async fn find_project(hub: &HubRef, name: &str) -> Result<Project> {
 pub(crate) async fn find_machine(hub: &HubRef, name: &str) -> Result<Machine> {
     let name = name.trim();
     let all = hub.db().machines().await?;
+    let named = |m: &&Machine| m.name.eq_ignore_ascii_case(name);
     all.iter()
         .find(|m| m.id.to_string() == name)
         .or_else(|| {
             all.iter()
-                .find(|m| m.name.eq_ignore_ascii_case(name) && m.status == MachineStatus::Connected)
+                .filter(named)
+                .find(|m| m.status == MachineStatus::Connected)
         })
-        .or_else(|| all.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
+        .or_else(|| {
+            all.iter()
+                .filter(named)
+                .find(|m| m.status != MachineStatus::Destroyed)
+        })
+        .or_else(|| all.iter().find(named))
         .cloned()
         .ok_or_else(|| anyhow!("no machine is named {name}"))
+}
+
+pub(crate) fn when(ms: i64) -> String {
+    jiff::Timestamp::from_second(ms.div_euclid(1000))
+        .map(|t| t.to_string())
+        .unwrap_or_default()
 }
 
 fn text(input: &Value, key: &str) -> Result<String> {
@@ -512,7 +540,9 @@ pub async fn run(hub: &HubRef, action: &str, input: Value) -> Result<Value> {
         "agents.update" => update_agents(hub, &input).await,
         "agents.set_skill" => set_skill(hub, &input).await,
         "agents.remove_skill" => remove_skill(hub, &input).await,
-        "machines.list" => list_machines(hub).await,
+        "machines.list" => machines::list(hub).await,
+        "machines.sleep" => machines::sleep(hub, &input).await,
+        "machines.wake" => machines::wake(hub, &input).await,
         "machines.destroy" => {
             let m = find_machine(hub, &text(&input, "machine")?).await?;
             crate::lifecycle::delete_machine(hub, m.id).await?;
@@ -557,23 +587,6 @@ async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
         Some(l) => json!({ "ok": l.ok, "at": l.at, "log": l.log }),
         None => json!({ "log": null, "note": "its setup hasn't run yet" }),
     })
-}
-
-async fn list_machines(hub: &HubRef) -> Result<Value> {
-    let projects = hub.projects().await?;
-    Ok(json!(hub
-            .db()
-            .machines()
-            .await?
-            .into_iter()
-            .map(|m| json!({
-                "name": m.name,
-                "provider": m.provider,
-                "status": m.status,
-                "size": m.size,
-                "project": m.project.and_then(|p| projects.iter().find(|x| x.id == p)).map(|p| p.name.clone()),
-            }))
-            .collect::<Vec<_>>()))
 }
 
 async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {

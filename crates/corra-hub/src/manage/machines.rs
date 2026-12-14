@@ -1,0 +1,117 @@
+use anyhow::{Result, anyhow, bail};
+use corra_proto::*;
+use serde_json::{Value, json};
+
+use super::{find_machine, text, when};
+use crate::hub::HubRef;
+
+fn state(m: &Machine) -> &'static str {
+    if m.sleeping {
+        return "going to sleep";
+    }
+    match m.status {
+        MachineStatus::Connected => "awake",
+        MachineStatus::Asleep => "asleep",
+        MachineStatus::Creating => "starting",
+        MachineStatus::Offline => "not answering",
+        MachineStatus::Failed => "failed",
+        MachineStatus::Destroying => "being removed",
+        MachineStatus::Destroyed => "removed",
+    }
+}
+
+pub async fn list(hub: &HubRef) -> Result<Value> {
+    let projects = hub.projects().await?;
+    let mut out = vec![];
+    for m in hub.db().machines().await? {
+        if m.status == MachineStatus::Destroyed {
+            continue;
+        }
+        let recent = hub.machine_health(m.id);
+        let mut v = json!({
+            "name": m.name,
+            "status": state(&m),
+            "project": m.project.and_then(|p| projects.iter().find(|x| x.id == p)).map(|p| p.name.clone()),
+            "provider": m.provider,
+            "size": m.size,
+        });
+        if m.ephemeral {
+            v["fresh"] = json!(true);
+            if let Some(at) = m.expires_at {
+                v["expires"] = json!(when(at));
+            }
+        }
+        if let Some(at) = m.last_seen {
+            v["last_seen"] = json!(when(at));
+        }
+        if m.status == MachineStatus::Connected {
+            let woke = hub.db().machine_since(m.id).await?.awake;
+            if let Some(at) = woke.or(recent.connected) {
+                v["awake_since"] = json!(when(at));
+            }
+        }
+        if let Some(runner) = m
+            .info
+            .as_ref()
+            .and_then(|i| i.runner_build.clone().or(Some(i.runner_version.clone())))
+            .filter(|r| !r.is_empty())
+        {
+            v["runner"] = json!(runner);
+        }
+        if m.update_pending {
+            v["runner_update_waiting"] = json!(true);
+        }
+        if let Some(at) = recent.last_drop {
+            v["disconnects_last_hour"] = json!(recent.drops);
+            v["last_disconnect"] = json!(when(at));
+        }
+        if let Some((at, error)) = recent.error {
+            v["last_error"] = json!({ "at": when(at), "error": error });
+        }
+        out.push(v);
+    }
+    Ok(json!(out))
+}
+
+async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)> {
+    let m = find_machine(hub, &text(input, "machine")?).await?;
+    if hub.paired(&m) {
+        bail!(
+            "{} is a paired computer, which corra doesn't sleep or wake",
+            m.name
+        );
+    }
+    if m.ephemeral {
+        bail!(
+            "{} is a fresh machine, which doesn't sleep; settling its thread deletes it",
+            m.name
+        );
+    }
+    let p = m
+        .project
+        .ok_or_else(|| anyhow!("{} belongs to no project", m.name))?;
+    Ok((m, p))
+}
+
+pub async fn sleep(hub: &HubRef, input: &Value) -> Result<Value> {
+    let (m, p) = own_project(hub, input).await?;
+    hub.sleep_project(p).await?;
+    let now = hub.db().machine(m.id).await?.unwrap_or(m);
+    if now.status != MachineStatus::Asleep {
+        let error = hub.machine_health(now.id).error.map(|(_, e)| e);
+        bail!(
+            "{} is {} rather than asleep{}",
+            now.name,
+            state(&now),
+            error.map(|e| format!(": {e}")).unwrap_or_default()
+        );
+    }
+    Ok(json!({ "asleep": now.name }))
+}
+
+pub async fn wake(hub: &HubRef, input: &Value) -> Result<Value> {
+    let (m, p) = own_project(hub, input).await?;
+    let woke = hub.wake_project(p).await?;
+    let name = hub.db().machine(woke).await?.map_or(m.name, |w| w.name);
+    Ok(json!({ "awake": name }))
+}

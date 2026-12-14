@@ -123,7 +123,12 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     }
     .await;
 
-    hub.runner_gone(machine, conn_id).await;
+    hub.runner_gone(
+        machine,
+        conn_id,
+        result.as_ref().err().map(|e| format!("{e:#}")),
+    )
+    .await;
     writer.abort();
     tracing::info!(%machine, "runner disconnected");
     result

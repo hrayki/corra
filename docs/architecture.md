@@ -219,7 +219,10 @@ A manager project is trusted with everything but the hub's keys: its threads get
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
 hub's GitHub account, and its machine every repo with no push guard and merging without asking. It gets no agent, cloud
 or Exa key: its `env.*` tools save, attach and remove env vars but never read a value, and the env vars attached to it
-are all it holds. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it on.
+are all it holds. Threads of other projects get neither the tools nor `gh`'s sign-in. Only the app can turn it on. Its
+`machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the project page, and
+`machines.list` adds what the hub saw of each machine in the last hour: when its runner connected, how often the
+connection dropped and the last error, which the hub keeps in memory only.
 
 The boundary is the machine: every agent on a machine runs as the same Unix user, so any process there can read what
 another can, including each session's MCP socket in `~/.corra/mcp/` and the git proxy's address and secret in a

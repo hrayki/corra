@@ -801,3 +801,130 @@ async fn changes_made_while_a_thread_waits_for_its_machine_are_kept() {
     assert_eq!(after.title, "renamed");
     assert!(after.pinned_at.is_some());
 }
+
+async fn manager_thread(hub: &HubRef) -> (ThreadId, MachineId) {
+    let ops = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("fake".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "ops-box".into(),
+            provider: "fake".into(),
+            project: Some(ops.id),
+            size: "4x8".into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    (thread(hub, &ops, m.id).await, m.id)
+}
+
+async fn tool(
+    hub: &HubRef,
+    caller: (ThreadId, MachineId),
+    action: &str,
+    input: serde_json::Value,
+) -> serde_json::Value {
+    corra_hub::tools::call(hub, caller.1, caller.0, "t1", action, input)
+        .await
+        .unwrap()
+}
+
+async fn listed(hub: &HubRef, caller: (ThreadId, MachineId)) -> serde_json::Value {
+    let all = tool(hub, caller, "machines.list", serde_json::json!({})).await;
+    all.as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_project_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.naps.lock().unwrap() = true;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Offline, &token).await;
+    let caller = manager_thread(&hub).await;
+    for _ in 0..2 {
+        let ws = fresh_runner(&url, &token).await;
+        until("the runner", async || hub.runner_connected(m)).await;
+        drop(ws);
+        until("the drop", async || !hub.runner_connected(m)).await;
+    }
+    let back = fresh_runner(&url, &token).await;
+    until("the runner back", async || {
+        listed(&hub, caller).await["status"] == "awake"
+    })
+    .await;
+    let seen = listed(&hub, caller).await;
+    assert_eq!(seen["disconnects_last_hour"], 2, "{seen}");
+    assert!(
+        seen["last_disconnect"].is_string() && seen["awake_since"].is_string(),
+        "{seen}"
+    );
+
+    fake.nap.notify_one();
+    let slept = tool(
+        &hub,
+        caller,
+        "machines.sleep",
+        serde_json::json!({ "machine": "m" }),
+    )
+    .await;
+    assert_eq!(slept["asleep"], "m");
+    assert_eq!(status(&hub, m).await, MachineStatus::Asleep);
+    assert_eq!(listed(&hub, caller).await["status"], "asleep");
+    drop(back);
+    until("the runner stopping", async || !hub.runner_connected(m)).await;
+
+    fake.release.notify_one();
+    let waking = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            tool(
+                &hub,
+                caller,
+                "machines.wake",
+                serde_json::json!({ "machine": "m" }),
+            )
+            .await
+        })
+    };
+    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    loop {
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::Prepare { .. },
+        } = heard(&mut ws).await
+        {
+            set_up(&mut ws, id).await;
+            break;
+        }
+    }
+    assert_eq!(waking.await.unwrap()["awake"], "m");
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "wake snap-1"),
+        "{:?}",
+        fake.calls.lock().unwrap()
+    );
+}
