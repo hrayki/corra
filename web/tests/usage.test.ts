@@ -59,35 +59,33 @@ test('limitedNow reflects only active blocked windows for that agent', () => {
   assert.equal(limitedNow(undefined, now), false)
 })
 
-test('formatReset formats minutes, hours, and multi-day resets cleanly', () => {
+test('every reset says how long and at what time', () => {
   assert.equal(formatReset(now - 500, now), 'Resetting')
-  assert.equal(formatReset(now + 30_000, now), 'Resets in <1m')
-  assert.equal(formatReset(now + 24 * 60_000, now), 'Resets in 24m')
-  assert.match(formatReset(now + 2 * 3600_000 + 15 * 60_000, now), /^Resets in 2h 15m · /)
-  assert.match(formatReset(now + 3 * 86_400_000 + 6 * 3600_000, now), /^Resets in 3d 6h · /)
+  assert.match(formatReset(now + 30_000, now), /^Resets in under a minute · \S/)
+  assert.match(formatReset(now + 24 * 60_000, now), /^Resets in 24m · \S/)
+  assert.match(formatReset(now + 2 * 3600_000 + 15 * 60_000, now), /^Resets in 2h 15m · \S/)
+  assert.match(formatReset(now + 3 * 86_400_000 + 6 * 3600_000, now), /^Resets in 3d 6h · \S/)
 })
 
-test('windowPace computes elapsed percent and points under, on track, or over', () => {
+test('the pace says where a window is heading in plain words', () => {
   const under = windowPace(
     { key: 'five_hour', label: '5-hour', used_pct: 12, resets_at: now + Math.round(1.7 * 3600_000), blocked: false },
     now,
   )
   assert.equal(under?.elapsedPct, 66)
   assert.equal(under?.status, 'under')
-  assert.equal(under?.text, '66% elapsed · 54pts under')
-
-  const track = windowPace(
-    { key: 'seven_day', label: 'Weekly', used_pct: 80, resets_at: now + Math.round(1.33 * 86_400_000), blocked: false },
-    now,
-  )
-  assert.equal(track?.elapsedPct, 81)
-  assert.equal(track?.status, 'on_track')
-  assert.equal(track?.text, '81% elapsed · on track')
+  assert.equal(under?.text, 'On pace for 18% by the reset')
 
   const over = windowPace({ key: 'gemini-5h', label: 'Gemini · 5-hour', used_pct: 63, resets_at: now + 3 * 3600_000, blocked: false }, now)
   assert.equal(over?.elapsedPct, 40)
   assert.equal(over?.status, 'over')
-  assert.equal(over?.text, '40% elapsed · 23pts over')
+  assert.equal(over?.text, 'On pace to reach the limit in 1h 10m')
+
+  const early = windowPace({ key: 'seven_day', label: 'Weekly', used_pct: 4, resets_at: now + 6.8 * 86_400_000, blocked: false }, now)
+  assert.equal(early?.text, undefined, 'too early in the window to project')
+
+  const limited = windowPace({ key: 'five_hour', label: '5-hour', used_pct: 100, resets_at: now + 3600_000, blocked: true }, now)
+  assert.equal(limited?.text, undefined)
 })
 
 test('formatUpdatedAgo handles never checked and recent timestamps', () => {
