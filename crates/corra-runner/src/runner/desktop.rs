@@ -446,7 +446,11 @@ impl Runner {
             cwd: cwd.clone(),
             settings: settings.clone(),
             session_id: None,
-            status: ThreadStatus::Starting,
+            status: if input.is_empty() {
+                ThreadStatus::Idle
+            } else {
+                ThreadStatus::Starting
+            },
             created_at: now,
             updated_at: now,
             last_seq: 0,
@@ -476,6 +480,10 @@ impl Runner {
                 created_at: now,
                 updated_at: now,
             });
+        }
+        if input.is_empty() {
+            client.answer(Ok(thread));
+            return;
         }
         let spec = StartSpec {
             thread: tid,
@@ -510,6 +518,7 @@ impl Runner {
         settings: Option<AgentSettings>,
         tx: Option<&OutTx>,
     ) {
+        self.name_from_first(store, thread, &input, tx);
         let settings = settings.map(|s| {
             let mut merged = store
                 .get_thread(thread)
@@ -534,6 +543,34 @@ impl Runner {
             client.answer(Ok(Sent { queued: false }));
         } else {
             client.err("no such thread");
+        }
+    }
+
+    fn name_from_first(
+        &mut self,
+        store: &LocalStore,
+        thread: ThreadId,
+        input: &[InputPart],
+        tx: Option<&OutTx>,
+    ) {
+        let placeholder = local_title_from(&[]);
+        let title = local_title_from(input);
+        let unnamed = matches!(store.get_thread(thread), Ok(Some(t)) if t.last_seq == 0 && t.title == placeholder);
+        if !unnamed || title == placeholder {
+            return;
+        }
+        match store.update_thread_meta(thread, Some(title.clone()), None, None, None, None) {
+            Ok(Some(t)) => self.push(HubToApp::Thread {
+                thread: t.to_thread(store.project_id(), store.machine_id()),
+            }),
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't name the local thread: {e:#}");
+                return;
+            }
+        }
+        if let Some(tx) = tx {
+            tx.send(RunnerMsg::Titled { thread, title });
         }
     }
 

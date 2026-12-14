@@ -111,15 +111,19 @@ fn title_usage(hub: &HubRef, thread: ThreadId) -> Vec<(String, String, i64, i64)
         .unwrap()
 }
 
-async fn title_of(hub: &HubRef, thread: ThreadId, want: &str) -> String {
+async fn thread_when(hub: &HubRef, thread: ThreadId, done: impl Fn(&Thread) -> bool) -> Thread {
     for _ in 0..50 {
-        let t = hub.db().thread(thread).await.unwrap().unwrap().title;
-        if t == want {
+        let t = hub.db().thread(thread).await.unwrap().unwrap();
+        if done(&t) {
             return t;
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    hub.db().thread(thread).await.unwrap().unwrap().title
+    hub.db().thread(thread).await.unwrap().unwrap()
+}
+
+async fn title_of(hub: &HubRef, thread: ThreadId, want: &str) -> String {
+    thread_when(hub, thread, |t| t.title == want).await.title
 }
 
 fn text(s: &str) -> Vec<InputPart> {
@@ -169,6 +173,43 @@ async fn a_claude_thread_is_titled_by_haiku_and_the_title_counts_in_usage() {
         title_usage(&hub, t.id),
         [("claude-haiku-5-5".to_string(), "claude".to_string(), 900, 0)]
     );
+}
+
+#[tokio::test]
+async fn a_thread_made_before_its_attachments_waits_for_its_first_message_and_is_named_by_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path()).await;
+    hub.secrets()
+        .set("claude.token", "oauth-token")
+        .await
+        .unwrap();
+    let (project, machine, mut rx) = setup(&hub).await;
+    let t = hub
+        .create_thread(
+            corra_hub::hub::NewThread {
+                machine: Some(machine),
+                ..corra_hub::hub::NewThread::new(project, AgentKind::Claude)
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    let made = thread_when(&hub, t.id, |t| t.status == ThreadStatus::Idle).await;
+    assert_eq!((made.status, made.last_seq), (ThreadStatus::Idle, 0));
+    assert!(hub.queued(t.id).await.is_empty());
+
+    let first = "Describe the three photos I attached.";
+    let mut input = vec![InputPart::File {
+        name: "glacier.jpg".into(),
+        path: "~/shots/glacier.jpg".into(),
+        size: 18_616_096,
+        media_type: Some("image/jpeg".into()),
+    }];
+    input.extend(text(first));
+    hub.send(t.id, input, None, false).await.unwrap();
+    assert_eq!(title_of(&hub, t.id, first).await, first);
+    let asked = title_asked(&hub, machine, &mut rx).await;
+    assert!(asked.prompt.contains(first), "{}", asked.prompt);
 }
 
 #[tokio::test(start_paused = true)]

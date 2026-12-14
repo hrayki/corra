@@ -87,6 +87,15 @@ impl Hub {
         Some(title_from(&input))
     }
 
+    pub(crate) async fn unstarted(&self, thread: ThreadId) -> bool {
+        matches!(self.db.thread(thread).await, Ok(Some(t)) if t.last_seq == 0 && t.title == title_from(&[]))
+    }
+
+    pub(crate) async fn title_from_first(&self, thread: ThreadId, input: &[InputPart]) {
+        self.retitle(thread, title_from(&[]), title_from(input))
+            .await;
+    }
+
     async fn untitled(&self, thread: ThreadId, seed: &str) -> bool {
         matches!(self.db.thread(thread).await, Ok(Some(t)) if t.title == seed)
     }

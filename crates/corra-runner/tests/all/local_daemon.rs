@@ -44,6 +44,17 @@ async fn call_app(
     }
 }
 
+async fn socket_made(path: &std::path::Path) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !path.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "socket never created"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn next_ws(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> RunnerMsg {
     loop {
         let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
@@ -134,14 +145,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         local_db: Some(db_path.clone()),
     }));
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !sock_path.exists() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "socket never created"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    socket_made(&sock_path).await;
     let mode = std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "local socket must be owner-only 0600");
 
@@ -316,5 +320,79 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
 
     assert!(store.unsynced_threads().unwrap().is_empty());
     assert!(store.unsynced_events().unwrap().is_empty());
+    runner.abort();
+}
+
+#[tokio::test]
+async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_and_is_named_by_it()
+{
+    let mut env = crate::EnvGuard::lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    env.set("HOME", dir.path());
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let sock_path = dir.path().join("local.sock");
+    let db_path = dir.path().join("local.db");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{addr}"),
+        token: "test-tok".into(),
+        sync: false,
+        update: false,
+        local_socket: Some(sock_path.clone()),
+        local_db: Some(db_path.clone()),
+    }));
+    socket_made(&sock_path).await;
+    let stream = UnixStream::connect(&sock_path).await.unwrap();
+    let (rh, mut wh) = stream.into_split();
+    let mut reader = BufReader::new(rh);
+    let HubToApp::Snapshot { projects, .. } = next_app(&mut reader).await else {
+        panic!("expected immediate Snapshot on connect");
+    };
+
+    let (made, _) = call_app(
+        &mut reader,
+        &mut wh,
+        1,
+        AppCall::CreateThread {
+            project: projects[0].id,
+            agent: AgentKind::Claude,
+            machine: None,
+            cwd: Some(dir.path().to_string_lossy().into()),
+            settings: AgentSettings::default(),
+            input: vec![],
+            fresh: None,
+            max_hours: None,
+        },
+    )
+    .await;
+    let made: Thread = serde_json::from_value(made).unwrap();
+    assert_eq!(made.status, ThreadStatus::Idle);
+
+    let first = "Describe the photo I attached";
+    let (_, mut pushed) = call_app(
+        &mut reader,
+        &mut wh,
+        2,
+        AppCall::Send {
+            thread: made.id,
+            input: vec![InputPart::Text { text: first.into() }],
+            settings: None,
+            queue: false,
+            client_id: None,
+        },
+    )
+    .await;
+    let named = |m: &HubToApp| matches!(m, HubToApp::Thread { thread } if thread.id == made.id && thread.title == first);
+    while !pushed.iter().any(named) {
+        pushed.push(next_app(&mut reader).await);
+    }
+    let stored = LocalStore::open(&db_path)
+        .unwrap()
+        .get_thread(made.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.title, first);
     runner.abort();
 }

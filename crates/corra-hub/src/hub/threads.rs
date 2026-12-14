@@ -548,6 +548,12 @@ impl Hub {
         let hub = self.clone();
         let id = t.id;
         tokio::spawn(async move {
+            if input.is_empty() {
+                if let Err(e) = hub.set_thread_status(id, ThreadStatus::Idle).await {
+                    tracing::warn!(%id, "couldn't leave the new thread idle: {e:#}");
+                }
+                return;
+            }
             let first = input.clone();
             match hub.deliver(id, input, None, approved).await {
                 Ok(()) => hub.name_thread(id, &first).await,
@@ -759,9 +765,17 @@ impl Hub {
                     .await?;
                 return Ok(true);
             }
+            let first = self.unstarted(thread).await.then(|| input.clone());
             let hub = self.clone();
             tokio::spawn(async move {
-                if let Err(e) = hub.deliver(thread, input, settings, approved).await {
+                if let Some(first) = &first {
+                    hub.title_from_first(thread, first).await;
+                }
+                let delivered = hub.deliver(thread, input, settings, approved).await;
+                if let (Ok(()), Some(first)) = (&delivered, &first) {
+                    hub.name_thread(thread, first).await;
+                }
+                if let Err(e) = delivered {
                     hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
                         .await;
                     let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
