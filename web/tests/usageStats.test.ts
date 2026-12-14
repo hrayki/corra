@@ -103,9 +103,19 @@ test('a limit line drops to zero at its reset, starts at the range, and pairs a 
       reading({ at: 8 * h, window: '', label: '', cause: 'resume', thread: 't1' }),
       reading({ at: 2 * h, window: 'seven_day', label: 'Weekly', used_pct: 20 }),
       reading({ at: 5 * h, window: 'seven_day', label: 'Weekly' }),
+      reading({ at: -1 * h, window: 'seven_day_opus', label: 'Weekly (Opus)', used_pct: 100, blocked: true, cause: 'hit', thread: 't2' }),
+      reading({ at: 3 * h, window: '', label: '', cause: 'resume', thread: 't2' }),
+      reading({ at: 3 * h, window: 'seven_day_opus', label: 'Weekly (Opus)', used_pct: 5 }),
     ],
     0,
     10 * h,
+  )
+  const opus = lines.find((l) => l.window === 'seven_day_opus')!
+  assert.deepEqual(opus.hits, [], 'a hit before the range is not drawn')
+  assert.deepEqual(
+    opus.resumes.map((e) => e.thread),
+    ['t2'],
+    'a resume finds its hit even when the hit came before the range',
   )
   const five = lines.find((l) => l.window === 'five_hour')!
   assert.deepEqual(

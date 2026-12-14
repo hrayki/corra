@@ -59,7 +59,7 @@ export function UsagePage() {
     const f = filter()
     const current =
       shown.range === range() && shown.filter.agent === f.agent && shown.filter.model === f.model && shown.filter.project === f.project
-    return { kind: 'ready', report: shown, stale: !current || data.loading }
+    return { kind: 'ready', report: shown, stale: !current }
   }
   return (
     <div class="relative min-h-0 flex-1 overflow-y-auto">
@@ -100,7 +100,7 @@ export function UsagePage() {
           <Match when={view().kind === 'ready' && (view() as { report: UsageReport; stale: boolean })}>
             {(v) => (
               <div class="transition-opacity duration-150" classList={{ 'opacity-55': v().stale }} aria-busy={v().stale}>
-                <Report report={v().report} range={range()} filter={filter()} pick={pick} onClear={() => setFilter({})} />
+                <Report report={v().report} range={v().report.range} filter={v().report.filter} pick={pick} />
               </div>
             )}
           </Match>
@@ -157,13 +157,7 @@ function FilterBar(props: { filter: UsageFilter; onRemove: (key: FilterKey) => v
   )
 }
 
-function Report(props: {
-  report: UsageReport
-  range: UsageRange
-  filter: UsageFilter
-  pick: (key: FilterKey, value: string) => void
-  onClear: () => void
-}) {
+function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFilter; pick: (key: FilterKey, value: string) => void }) {
   const [measure, setMeasure] = createSignal<Measure>('cost')
   const r = () => props.report
   const empty = () => r().totals.turns === 0 && allTokens(r().totals) === 0
@@ -179,7 +173,7 @@ function Report(props: {
           </p>
         }
       >
-        <UsageFigures totals={r().totals} by={props.filter.agent && harnessOf(props.filter.agent).name} />
+        <UsageFigures totals={r().totals} by={props.filter.agent ? harnessOf(props.filter.agent).name : undefined} />
         <section>
           <div class="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
             <h2 class="text-[13.5px] font-semibold">

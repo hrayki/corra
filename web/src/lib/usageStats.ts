@@ -136,6 +136,7 @@ export function limitLines(readings: LimitReading[], since: number, until: numbe
   const lines = new Map<string, LimitLine>()
   const resets = new Map<string, number | undefined>()
   const resumes: LimitReading[] = []
+  const hits: LimitEvent[] = []
   const put = (line: LimitLine, p: LimitPoint) => {
     const at = Math.max(p.at, since)
     if (line.points.at(-1)?.at === at) line.points.pop()
@@ -157,7 +158,10 @@ export function limitLines(readings: LimitReading[], since: number, until: numbe
     if (line.points.at(-1)?.pct !== undefined && reset !== undefined && reset < r.at) put(line, { at: reset, pct: 0, blocked: false })
     put(line, { at: r.at, pct: r.blocked ? 100 : r.used_pct, blocked: r.blocked })
     resets.set(id, r.resets_at)
-    if (r.cause === 'hit' && r.at >= since) line.hits.push({ kind: 'hit', at: r.at, thread: r.thread, window: r.window })
+    if (r.cause !== 'hit') continue
+    const hit: LimitEvent = { kind: 'hit', at: r.at, thread: r.thread, window: r.window }
+    hits.push(hit)
+    if (r.at >= since) line.hits.push(hit)
   }
   for (const [id, line] of lines) {
     const reset = resets.get(id)
@@ -165,12 +169,9 @@ export function limitLines(readings: LimitReading[], since: number, until: numbe
   }
   const all = [...lines.values()].filter((l) => l.points.some((p) => p.pct !== undefined))
   for (const r of resumes) {
-    const hit = all
-      .filter((l) => l.agent === r.agent)
-      .flatMap((l) => l.hits)
-      .filter((h) => h.at <= r.at && (!r.thread || h.thread === r.thread))
-      .sort((a, b) => b.at - a.at)[0]
-    const line = all.find((l) => l.agent === r.agent && (!hit || l.window === hit.window))
+    const mine = all.filter((l) => l.agent === r.agent)
+    const hit = hits.findLast((h) => h.at <= r.at && mine.some((l) => l.window === h.window) && (!r.thread || h.thread === r.thread))
+    const line = mine.find((l) => !hit || l.window === hit.window)
     line?.resumes.push({ kind: 'resume', at: r.at, thread: r.thread, window: line.window })
   }
   return all
