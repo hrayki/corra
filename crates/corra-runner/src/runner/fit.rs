@@ -4,14 +4,14 @@ use serde_json::Value;
 
 const ROOM: usize = MAX_MESSAGE - (64 << 10);
 
-fn megabytes(n: usize) -> String {
-    format!("{:.1} MB", n as f64 / 1_000_000.0)
+fn mebibytes(n: usize) -> String {
+    format!("{:.1} MiB", n as f64 / f64::from(1 << 20))
 }
 
 fn left_out(n: usize) -> String {
     format!(
-        "[corra left out {} here: a message to the hub carries at most {} MB]",
-        megabytes(n),
+        "[corra left out {} here: a message to the hub carries at most {} MiB]",
+        mebibytes(n),
         MAX_MESSAGE >> 20
     )
 }
@@ -75,7 +75,7 @@ pub(super) fn fit_event(thread: ThreadId, event: Event) -> Event {
     tracing::warn!(
         %thread,
         "an event was {}, over what a message to the hub carries; its largest parts were left out",
-        megabytes(size)
+        mebibytes(size)
     );
     serde_json::to_value(&event)
         .ok()
@@ -108,7 +108,7 @@ pub(super) fn fitting(msg: RunnerMsg) -> Option<String> {
     if text.len() <= MAX_MESSAGE {
         return Some(text);
     }
-    let size = megabytes(text.len());
+    let size = mebibytes(text.len());
     let RunnerMsg::Reply { id, .. } = msg else {
         tracing::warn!("dropped a {size} message to the hub, over what a message carries");
         return None;
@@ -118,7 +118,7 @@ pub(super) fn fitting(msg: RunnerMsg) -> Option<String> {
         id,
         ok: None,
         err: Some(format!(
-            "the answer was {size}, over the {} MB a message to the hub carries",
+            "the answer was {size}, over the {} MiB a message to the hub carries",
             MAX_MESSAGE >> 20
         )),
     })

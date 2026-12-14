@@ -283,28 +283,30 @@ SQLite's lock rather than failing. Up to eight reads run at once on blocking thr
 connection, so a read never waits behind a write or VACUUM. `/healthz`, the app's pings and the lease renewal never
 touch the database.
 
-Large bytes live in a blob store instead: immutable objects named by their sha256, under `<prefix>/blobs/` in the
-bucket when there is one, otherwise in `blobs/` in the data folder. Each image an agent got is there twice, as the
-agent got it and as a thumbnail; the runner sends both the way it sends session-file chunks, before the event that
-names them, and the event keeps only a reference (name, media type, size, dimensions and each copy's sha256) that the
-app loads from `/blob/<sha256>`, cached as immutable. An image that never reached the hub shows as a notice in its
-place. A thread's session files,
-each agent's own transcript and state that let the thread resume on any machine, are a manifest in the database (path,
-size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub
-lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in order as they arrive, so
-it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it through links the hub signs
-for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256
-it is sent with (it checks once by sending one that doesn't), and every upload carries that sha256, so an object always
-holds the bytes its name says; an object the hub didn't write itself counts only once the bucket reports that sha256
-for it. A blob nothing uses is deleted after seven days, so a bad write never removes the last
-good copy; a chunk uploaded through a link but never saved in a manifest is found by listing the store, a page at a
-time, and deleted after the same seven days. Threads from before the blob store move into it in the background after
-the hub starts, paced to 4 MiB/s, and the hub tries again every 10 minutes until every thread has moved. The hub reads
-one old file part and one event at a time, so the move needs little more memory than the largest part. Resuming a thread
-that hasn't moved yet first moves that thread's session files, and opening or reading it first moves its images; both
-speed up the part in flight. Each chunk is in the
-store before its old rows go, and once every thread has moved the hub runs VACUUM if more than half the database file is
-free and no turn is running, since VACUUM holds every write until it ends.
+Large bytes live in a blob store instead: immutable objects named by their sha256, under `<prefix>/blobs/` in the bucket
+when there is one, otherwise in `blobs/` in the data folder. Each image an agent got is there twice, as the agent got it
+and as a thumbnail; the runner sends both the way it sends session-file chunks, before the event that names them, and
+the event keeps only a reference (name, media type, size, dimensions and each copy's sha256) that the app loads from
+`/blob/<sha256>`, cached as immutable. The runner gives up on an image only when the hub refuses it (a 4xx other than
+408 or 429) or its own copy no longer matches its name, and retries anything else; an image that never reached the hub
+shows as a notice in its place. A thread's session files, each agent's own transcript and state that let the thread
+resume on any machine, are a manifest in the database (path, size and the sha256 of every 64 KiB chunk in order) with
+the chunks as blobs. The runner sends only the chunks the hub lacks, and a restore fetches only the chunks the machine
+lacks, each once, and writes them in order as they arrive, so it holds a few chunks at a time, never a whole file; with
+a bucket, both go straight to it through links the hub signs for 15 minutes. The hub keeps blobs only in a bucket that
+refuses an object whose bytes don't match the sha256 it is sent with (it checks once by sending one that doesn't), and
+every upload carries that sha256, so an object always holds the bytes its name says; an object the hub didn't write
+itself counts only once the bucket reports that sha256 for it. A blob nothing names (no event, session file, or message
+queued or on its way) is deleted after seven days, so a bad write never removes the last good copy; a chunk uploaded
+through a link but never saved in a manifest is found by listing the store, a page at a time, and deleted after the same
+seven days. Threads from before the blob store move into it in the background after the hub starts, paced to 4 MiB/s,
+and the hub tries again every 10 minutes until every thread has moved. The move also takes out images still carried
+inside events, keeping bytes that aren't base64 exactly as they are, and recounts the images each thread's agent holds;
+a thread counts as moved only once it's counted, and a fork moves its source first. The hub reads one old file part and
+one event at a time, so the move needs little more memory than the largest part. Resuming a thread that hasn't moved yet
+first moves that thread's session files, and opening or reading it first moves its images; both speed up the part in
+flight. Each chunk is in the store before its old rows go, and once every thread has moved the hub runs VACUUM if more
+than half the database file is free and no turn is running, since VACUUM holds every write until it ends.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
@@ -355,21 +357,25 @@ every open app. A model or mode the harness doesn't offer falls back to the harn
 agent gets the pick's model and effort but never its permission mode. The composer accepts arbitrary file attachments,
 and local images referenced by an agent render inline in thread markdown. Typing, or pasting with Ctrl+V, Cmd+V or
 Shift+Insert, while no field, terminal, menu or dialog has focus goes to the composer. Paste follows the shortcut rather
-than the paste event, because a middle click on Linux also pastes the selected text. Attachments, screenshots and photos included,
-upload over HTTP to the thread's machine, waking it if needed, before the message goes, and stay in
-`~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths. Desktop writes a local
-thread's attachments into that folder itself, so they need no hub. The runner fits each image to what the thread's
-agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF, BMP) becomes JPEG
-or PNG, and no image is larger than the model's native size or over its byte limit; one that already fits goes as it
-is. It decodes one image at a time, scaling down while it decodes where the format allows. Images share the room a
-request has left: the hub counts the images each thread's agent holds (count, bytes and tokens), and after a
-compaction keeps counting the newest message's, since the agent may have compacted before reading it. Each new image
-gets an equal share of what's left of half the context window and of 90% of the request's bytes, and images past the
-agent's count or with too little room go as files, with a notice. The agent gets each image
-with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30
-days, which is also where Desktop shows a local thread's images from without the hub. A message to the hub over its 64
-MB limit goes without its largest parts, each replaced by a notice the thread shows, and both hub sockets take frames
-up to that limit.
+than the paste event, because a middle click on Linux also pastes the selected text. Attachments, screenshots and photos
+included, upload over HTTP to the thread's machine, waking it if needed, before the message goes, and stay in
+`~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths. While the thread's
+machine is a paired computer that's offline, the hub keeps each upload of up to 64 MiB in its blob store, a queued
+message names that copy, and the hub hands the copy to the computer before the message once it's back. Desktop writes a
+local thread's attachments into that folder itself, so they need no hub. Runners and Desktops older than the hub, and
+messages queued before an update, can still carry an image's bytes inside the message; the hub, the runner and its local
+store each take the bytes out where they read them, into a blob, the runner's shelf or an upload, and pass a reference
+on. The runner fits each image to what the thread's agent and model take, as their `HarnessInfo` says: a format the
+agent can't read (HEIC, AVIF, TIFF, BMP) becomes JPEG or PNG, and no image is larger than the model's native size or
+over its byte limit; one that already fits goes as it is. It decodes one image at a time, scaling down while it decodes
+where the format allows. Images share the room a request has left: the hub counts the images each thread's agent holds
+(count, bytes and tokens), and after a compaction keeps counting the newest message's, since the agent may have
+compacted before reading it. Each new image gets an equal share of what's left of half the context window and of 90% of
+the request's bytes, and images past the agent's count or with too little room go as files, with a notice. The agent
+gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
+`~/.corra/blobs` for 30 days, which is also where Desktop shows a local thread's images from without the hub. A message
+to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread shows, and both
+hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. The queue survives restarts and shows on every device. Stop works like the harness's own:
