@@ -1,5 +1,6 @@
 mod commands;
 mod desktop;
+mod fit;
 mod hub;
 mod log;
 mod machine;

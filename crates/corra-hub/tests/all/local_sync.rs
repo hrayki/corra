@@ -344,3 +344,79 @@ async fn a_computer_added_from_the_command_line_gets_its_project_when_it_connect
         ("workstation", Some(machine.id), Some("~"))
     );
 }
+
+#[tokio::test]
+async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connection_keeps_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, built.router)
+            .await
+            .expect("the hub serves");
+    });
+    let token = new_token("cm");
+    hub.db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let mut ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let thread = new_id();
+    let now = now_ms();
+    let mut send = async |msg: RunnerMsg| {
+        ws.send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
+            .await
+            .unwrap();
+        next_ack(&mut ws).await
+    };
+    let synced = send(RunnerMsg::SyncLocalThread {
+        thread,
+        title: "Big output".into(),
+        agent: AgentKind::Claude,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        session_id: None,
+        created_at: now,
+        updated_at: now,
+    })
+    .await;
+    assert_eq!(synced, (thread, 0));
+    let big = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "x".repeat(20 << 20),
+    };
+    let small = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "after".into(),
+    };
+    for (seq, event) in [(1, big), (2, small)] {
+        let acked = send(RunnerMsg::Event {
+            thread,
+            seq,
+            ts: now + seq,
+            event,
+        })
+        .await;
+        assert_eq!(acked, (thread, seq));
+    }
+    let stored = hub.db().events_after(thread, 0, 10).await.unwrap();
+    assert_eq!(stored.len(), 2);
+}

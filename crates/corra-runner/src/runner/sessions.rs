@@ -294,6 +294,7 @@ impl Runner {
         let Some(s) = self.sessions.get_mut(&thread) else {
             return;
         };
+        let event = super::fit::fit_event(thread, event);
         if let Event::Session { session_id, .. } = &event {
             s.session_id = Some(session_id.clone());
             self.log.session(thread, session_id);

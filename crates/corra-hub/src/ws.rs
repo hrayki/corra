@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
 use corra_proto::reply::{PushKey, Subscribed};
-use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::runner::{HubMsg, MAX_MESSAGE, RunnerMsg};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -31,7 +31,8 @@ pub async fn runner_ws(
         tracing::warn!(%machine, "refused a second connection with a token that's already connected");
         return (StatusCode::CONFLICT, "this machine is already connected").into_response();
     }
-    ws.max_message_size(64 << 20)
+    ws.max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
             if let Err(e) = runner_loop(hub, machine, socket).await {
                 tracing::warn!(%machine, "runner connection ended: {e:#}");
@@ -163,7 +164,8 @@ pub async fn app_ws(
         headers.get("user-agent").and_then(|v| v.to_str().ok()),
     );
     ws.protocols(["corra.v1"])
-        .max_message_size(64 << 20)
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
             if let Err(e) = app_loop(hub, socket, session, device).await {
                 tracing::debug!("app connection ended: {e:#}");

@@ -258,3 +258,92 @@ fn a_session_started_while_the_hub_lacks_some_events_numbers_its_own_after_them(
     log.acked(thread, 5);
     assert_eq!(log.next_seq(thread, 6), 6);
 }
+
+fn huge_tool_output() -> Event {
+    Event::ItemCompleted {
+        turn: "t1".into(),
+        item: Item {
+            id: "tool".into(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": "cat big.log" }),
+                output: Some(ToolOutput {
+                    text: "x".repeat(corra_proto::runner::MAX_MESSAGE + 1),
+                    is_error: false,
+                    images: vec![],
+                    deferred: None,
+                }),
+                status: ToolStatus::Completed,
+                subagent: None,
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn an_event_over_the_hubs_limit_goes_without_its_largest_part_and_the_next_one_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    r.sessions.insert(thread, closing_session(thread, cmds));
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tx = OutTx(tx);
+    r.on_agent(thread, AgentOut::Event(huge_tool_output()), Some(&tx));
+    let after = Event::Notice {
+        level: NoticeLevel::Info,
+        text: "after".into(),
+    };
+    r.on_agent(thread, AgentOut::Event(after), Some(&tx));
+    let sent: Vec<String> = std::iter::from_fn(|| out.try_recv().ok())
+        .filter(|(m, _)| matches!(m, RunnerMsg::Event { .. }))
+        .filter_map(|(m, _)| fit::fitting(m))
+        .collect();
+    assert_eq!(sent.len(), 2, "both events go to the hub");
+    assert!(
+        sent.iter()
+            .all(|t| t.len() <= corra_proto::runner::MAX_MESSAGE)
+    );
+    assert!(sent[0].contains("corra left out") && sent[0].contains("cat big.log"));
+    assert!(sent[1].contains("after"));
+    let kept = serde_json::to_vec(&r.log.unsent()[0].3).unwrap();
+    assert!(
+        kept.len() <= corra_proto::runner::MAX_MESSAGE,
+        "a replay after a reconnect would carry the oversized event again"
+    );
+}
+
+#[test]
+fn an_oversized_event_left_by_an_older_runner_goes_fitted_and_an_oversized_answer_turns_into_an_error()
+ {
+    let thread = new_id();
+    let event = fit::fitting(RunnerMsg::Event {
+        thread,
+        seq: 4,
+        ts: 1,
+        event: huge_tool_output(),
+    })
+    .unwrap();
+    assert!(event.len() <= corra_proto::runner::MAX_MESSAGE);
+    assert!(matches!(
+        serde_json::from_str(&event).unwrap(),
+        RunnerMsg::Event { seq: 4, .. }
+    ));
+    let answer = fit::fitting(RunnerMsg::Reply {
+        id: 3,
+        ok: Some(serde_json::Value::String(
+            "y".repeat(corra_proto::runner::MAX_MESSAGE),
+        )),
+        err: None,
+    })
+    .unwrap();
+    assert!(matches!(
+        serde_json::from_str(&answer).unwrap(),
+        RunnerMsg::Reply {
+            id: 3,
+            ok: None,
+            err: Some(_)
+        }
+    ));
+}

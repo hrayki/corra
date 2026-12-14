@@ -6,6 +6,8 @@ use crate::{
     RequestResponse, StartSpec, ThreadId, ThreadStatus,
 };
 
+pub const MAX_MESSAGE: usize = 64 << 20;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineSetup {
     pub project: crate::ProjectId,

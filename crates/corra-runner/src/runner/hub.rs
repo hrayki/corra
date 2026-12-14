@@ -2,10 +2,11 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use corra_proto::runner::{GhSignIn, HubMsg, RunnerMsg, RunnerRequest, RunningThread};
+use corra_proto::runner::{GhSignIn, HubMsg, MAX_MESSAGE, RunnerMsg, RunnerRequest, RunningThread};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use super::commands::Send;
@@ -46,7 +47,11 @@ async fn connect(url: &str, token: &str) -> Result<Ws> {
         Duration::from_secs(15),
         tokio_tungstenite::connect_async_tls_with_config(
             req,
-            None,
+            Some(
+                WebSocketConfig::default()
+                    .max_message_size(Some(MAX_MESSAGE))
+                    .max_frame_size(Some(MAX_MESSAGE)),
+            ),
             false,
             Some(crate::tls::hub_ws_connector()),
         ),
@@ -133,7 +138,7 @@ impl Runner {
         let out = OutTx(raw_tx);
         let writer = tokio::spawn(async move {
             while let Some((msg, _permit)) = out_rx.recv().await {
-                let Ok(text) = serde_json::to_string(&msg) else {
+                let Some(text) = super::fit::fitting(msg) else {
                     continue;
                 };
                 if sink.send(Message::Text(text.into())).await.is_err() {
