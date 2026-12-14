@@ -59,7 +59,11 @@ pub fn with_mise_shims(path: Option<std::ffi::OsString>) -> Option<std::ffi::OsS
 }
 
 pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
-    home().join(".corra/uploads").join(thread.to_string())
+    corra_dir().join("uploads").join(thread.to_string())
+}
+
+pub fn shelf_dir() -> PathBuf {
+    corra_dir().join("blobs")
 }
 
 pub fn agent_token_socket() -> PathBuf {

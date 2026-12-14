@@ -29,8 +29,8 @@ work in the machine's terminal.
 Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each
 one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.
 Each harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort,
-permission modes, and how it takes each shared agent setting), and the app shows only what the thread's harness
-supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity and OpenCode have
+permission modes, the images each of its models takes, and how it takes each shared agent setting), and the app shows
+only what the thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity and OpenCode have
 no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes telemetry off as `-c
 analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` on its app-server, since it
 reads them only at start. Telemetry off also stops Claude Code fetching its feature flags, which a few of its features

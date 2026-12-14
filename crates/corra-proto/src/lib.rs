@@ -1,6 +1,7 @@
 pub mod app;
 pub mod event;
 pub mod files;
+pub mod images;
 pub mod launcher;
 pub mod reply;
 pub mod runner;
@@ -189,6 +190,8 @@ pub struct HarnessInfo {
     pub shared: SharedReach,
     #[serde(default)]
     pub compaction: Compaction,
+    #[serde(default)]
+    pub images: images::AgentImages,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +299,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         modes: vec![],
         shared: SharedReach::default(),
         compaction: Compaction::default(),
+        images: images::AgentImages::default(),
     }
 }
 
@@ -317,6 +321,7 @@ impl HarnessInfo {
                 supports_effort: true,
                 auto_mode_per_model: true,
                 title_model: Some("claude-haiku-5-5".into()),
+                images: images::claude(),
                 default_model: Some("default".into()),
                 compaction: Compaction::of("/compact", Some(60), Some(5), true, true),
                 modes: vec![
@@ -332,6 +337,7 @@ impl HarnessInfo {
                 vendor: "Google, Gemini".into(),
                 titles_itself: true,
                 title_model: Some("gemini-4-hydrogen".into()),
+                images: images::antigravity(),
                 supports_fork: true,
                 supports_subagents: true,
                 supports_background_work: true,
@@ -351,6 +357,7 @@ impl HarnessInfo {
                 vendor: "OpenAI".into(),
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
+                images: images::codex(),
                 supports_effort: true,
                 supports_usage: true,
                 compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
@@ -367,6 +374,7 @@ impl HarnessInfo {
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
+                images: images::opencode(),
                 titles_itself: true,
                 compaction: Compaction::of("/compact", None, None, true, false),
                 supports_subagents: true,

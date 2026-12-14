@@ -6,6 +6,7 @@ pub mod files;
 pub mod gh;
 pub mod git;
 pub mod git_proxy;
+pub mod images;
 pub mod local;
 pub mod mise;
 pub mod paths;
