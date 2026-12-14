@@ -1293,7 +1293,6 @@ fn price_estimates(tx: &Transaction) -> Result<()> {
            ('corra-seed', 'gemini-3.6-flash', 0.75, 3.75, 0.075, 0.75),
            ('corra-seed', 'gemini-3.1-pro', 2.0, 12.0, 0.20, 2.0);",
     )?;
-    crate::model_prices::estimate_unpriced(tx)?;
     Ok(())
 }
 

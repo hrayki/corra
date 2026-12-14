@@ -219,7 +219,7 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
         thread: ask.thread,
     };
     let totals = scope.totals(c)?;
-    let prices = Prices::load_named(c)?;
+    let prices = Prices::load(c)?;
     let models = scope
         .groups(c, Dim::Model)?
         .into_iter()

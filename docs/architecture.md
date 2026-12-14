@@ -397,7 +397,8 @@ OpenAI, Google, OpenCode and OpenCode Go models in `model_prices`, with each mod
 every agent's models alike (a variant after the listed id, like `-high`, follows the name in brackets, and a model
 models.dev doesn't name keeps its id); prices for longer contexts aren't applied. Beside
 them sit the prices Corra shipped with before (provider `corra-seed`), which price a model models.dev doesn't list and
-every turn before the first download. Each download also prices the turns whose model had no price until then. A model
+every turn before the first download. Each download, and each start of the hub, also prices the turns whose model had no
+price until then. A model
 named `provider/model`, as OpenCode names them, is priced from that provider, and a missing cache price is the input
 price. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.

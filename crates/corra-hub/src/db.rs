@@ -342,6 +342,9 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         crate::schema::migrate(&mut conn)?;
+        if let Err(e) = crate::model_prices::estimate_unpriced(&conn) {
+            tracing::warn!("couldn't estimate the cost of turns that have no price yet: {e:#}");
+        }
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let settings = read_settings(&conn)?;
         Ok(Db {

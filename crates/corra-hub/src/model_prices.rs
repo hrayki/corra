@@ -52,17 +52,9 @@ pub struct Prices {
 
 impl Prices {
     pub fn load(c: &Connection) -> rusqlite::Result<Prices> {
-        Self::read(c, "NULL")
-    }
-
-    pub fn load_named(c: &Connection) -> rusqlite::Result<Prices> {
-        Self::read(c, "name")
-    }
-
-    fn read(c: &Connection, name: &str) -> rusqlite::Result<Prices> {
-        let mut st = c.prepare(&format!(
-            "SELECT provider, model, {name}, input, output, cache_read, cache_write FROM model_prices"
-        ))?;
+        let mut st = c.prepare(
+            "SELECT provider, model, name, input, output, cache_read, cache_write FROM model_prices",
+        )?;
         let mut prices = Prices::default();
         for row in st.query_map([], |r| {
             Ok(Listed {

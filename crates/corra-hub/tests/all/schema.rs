@@ -1941,3 +1941,38 @@ async fn the_last_limit_reading_of_each_agent_starts_its_history() {
         ]
     );
 }
+
+#[tokio::test]
+async fn turns_kept_before_estimates_are_estimated_once_the_hub_opens() {
+    let dir = fixture_of("corra-v41.db");
+    let path = dir.path().join("corra.db");
+    let added = rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
+                 cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens)
+             SELECT 't-' || m.model, ts + 1, m.model, thread, project, 'antigravity', 1000000, 0, 0, 0, NULL, 1, 0, 0, 0
+               FROM usage_turns, (SELECT 'claude-opus-5-5' AS model UNION ALL SELECT 'mystery-1') m",
+            [],
+        )
+        .unwrap();
+    assert_eq!(added, 2);
+    migrate(dir.path()).await;
+    let mut turns: Vec<(String, Option<f64>, Option<f64>)> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .prepare("SELECT model, cost_usd, estimate_usd FROM usage_turns")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    turns.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        turns,
+        [
+            ("claude-opus-5-5".to_string(), None, Some(4.0)),
+            ("mystery-1".to_string(), None, None),
+            ("opus".to_string(), Some(0.0125), None),
+        ]
+    );
+}
