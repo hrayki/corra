@@ -132,32 +132,103 @@ async fn a_rewind_cuts_before_its_turn_and_names_every_turn_after() {
     assert!(hub.rewind_point(t.id, "nope").await.is_err());
 }
 
+async fn read(hub: &HubRef, t: &Thread, input: Value) -> anyhow::Result<Value> {
+    let mut input = input;
+    input["thread"] = json!(t.id.to_string());
+    corra_hub::tools::call(hub, new_id(), t.id, "turn", "threads.read", input).await
+}
+
 #[tokio::test]
-async fn reading_a_thread_gives_its_last_turns_and_a_push_finds_the_newest() {
+async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
     let t = long_thread(&hub).await;
 
-    let read = corra_hub::tools::call(
-        &hub,
-        new_id(),
-        t.id,
-        "turn",
-        "threads.read",
-        json!({ "thread": t.id.to_string(), "last": 2 }),
-    )
-    .await
-    .unwrap();
-    let turns = read["turns"].as_array().unwrap();
-    let asked: Vec<&str> = turns.iter().map(|t| t["asked"].as_str().unwrap()).collect();
-    assert_eq!(asked, ["ask 3", "ask 4"]);
-    assert_eq!(turns[0]["outcome"], "completed");
-    assert!(turns[1].get("outcome").is_none());
-    assert_eq!(turns[0]["steps"].as_array().unwrap().len(), 400);
+    let latest = read(&hub, &t, json!({})).await.unwrap();
+    assert_eq!(
+        (latest["turn"].as_i64(), latest["turns"].as_i64()),
+        (Some(1), Some(4))
+    );
+    assert_eq!(latest["asked"], "ask 4");
+    assert_eq!(
+        (latest["page"].as_i64(), latest["pages"].as_i64()),
+        (Some(1), Some(10))
+    );
+    assert_eq!(latest["steps"].as_array().unwrap().len(), 40);
+    assert!(latest.get("outcome").is_none() && latest.get("final").is_none());
+    let running = read(&hub, &t, json!({ "final": true })).await.unwrap_err();
+    assert!(running.to_string().contains("still running"), "{running}");
+
+    let before = read(&hub, &t, json!({ "turn": 2, "page": 10 }))
+        .await
+        .unwrap();
+    assert_eq!(before["asked"], "ask 3");
+    assert_eq!(before["outcome"], "completed");
+    assert_eq!(before["final"], "working");
+    assert_eq!(before["steps"].as_array().unwrap().len(), 40);
+    assert!(
+        read(&hub, &t, json!({ "turn": 2, "page": 11 }))
+            .await
+            .is_err()
+    );
+    assert!(read(&hub, &t, json!({ "turn": 5 })).await.is_err());
+    assert_eq!(
+        read(&hub, &t, json!({ "turn": 2, "final": true }))
+            .await
+            .unwrap(),
+        json!("working")
+    );
 
     let newest = hub.db().last_turns_started(t.id, 1).await.unwrap();
     assert!(
         matches!(&newest[..], [e] if matches!(&e.event, Event::TurnStarted { turn, .. } if turn == "t4"))
+    );
+}
+
+#[tokio::test]
+async fn a_long_report_reaches_its_reader_whole_past_a_compact_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let t = long_thread(&hub).await;
+    let report: String = (0..500).map(|i| format!("line {i:04}\n")).collect();
+    let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();
+    add(json!({ "kind": "turn_completed", "turn": "t4", "outcome": "completed" })).await;
+    add(json!({ "kind": "turn_started", "turn": "t5", "settings": {}, "input": [{ "type": "text", "text": "write the report" }] })).await;
+    add(json!({ "kind": "item_completed", "turn": "t5", "item": { "id": "r", "type": "agent_message", "text": report } })).await;
+    add(json!({ "kind": "turn_completed", "turn": "t5", "outcome": "completed" })).await;
+    add(json!({ "kind": "turn_started", "turn": "t6", "settings": {}, "input": [{ "type": "text", "text": "/compact" }] })).await;
+    add(json!({ "kind": "item_completed", "turn": "t6", "item": { "id": "c", "type": "agent_message", "text": "Compacted." } })).await;
+    add(json!({ "kind": "turn_completed", "turn": "t6", "outcome": "completed" })).await;
+
+    let latest = read(&hub, &t, json!({})).await.unwrap();
+    assert_eq!(
+        (latest["asked"].as_str(), latest["turns"].as_i64()),
+        (Some("write the report"), Some(5))
+    );
+    assert_eq!(latest["final"].as_str(), Some(report.as_str()));
+    assert_eq!(
+        read(&hub, &t, json!({ "final": true })).await.unwrap(),
+        json!(report)
+    );
+
+    let p = hub.db().project(t.project).await.unwrap().unwrap();
+    let done = Event::TurnCompleted {
+        turn: "t5".into(),
+        outcome: TurnOutcome::Completed,
+        error: None,
+        usage: None,
+        anchor: None,
+        resets_at: None,
+    };
+    let note = corra_hub::follow::note(&t, &p.name, &done, Some(&report)).unwrap();
+    assert!(note.contains("line 0199"), "{note}");
+    assert!(!note.contains("line 0200"));
+    assert!(
+        note.ends_with(&format!(
+            "[Cut at 2000 of {} characters. threads.read with final: true returns the whole message.]",
+            report.trim_end().chars().count()
+        )),
+        "{note}"
     );
 }
 

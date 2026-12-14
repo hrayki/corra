@@ -1,6 +1,19 @@
 use corra_proto::*;
 
-const LAST_MESSAGE_CHARS: usize = 2000;
+pub const LAST_MESSAGE_CHARS: usize = 2000;
+
+pub fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let total = text.chars().count();
+    if total <= max {
+        return text.to_string();
+    }
+    let mut s: String = text.chars().take(max).collect();
+    s.push_str(&format!(
+        "…\n\n[Cut at {max} of {total} characters. threads.read with final: true returns the whole message.]"
+    ));
+    s
+}
 
 pub fn line(t: &Thread, project: &str, what: &str) -> String {
     let end = if what.ends_with("```") { "" } else { "." };
@@ -22,10 +35,7 @@ pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Opt
             let mut text = line(t, project, &what);
             if let Some(last) = last.map(str::trim).filter(|l| !l.is_empty()) {
                 text.push_str("\n\nIts last message:\n\n");
-                text.extend(last.chars().take(LAST_MESSAGE_CHARS));
-                if last.chars().count() > LAST_MESSAGE_CHARS {
-                    text.push('…');
-                }
+                text.push_str(&clip(last, LAST_MESSAGE_CHARS));
             }
             Some(text)
         }
@@ -63,7 +73,7 @@ pub fn status_note(t: &Thread, project: &str, event: &Event) -> Option<String> {
         Event::TurnCompleted { outcome, .. } => {
             let what = match outcome {
                 TurnOutcome::Completed => {
-                    "finished its turn. Use threads.read if you need its reply"
+                    "finished its turn. threads.read with final: true returns its reply"
                 }
                 TurnOutcome::Interrupted => "was stopped mid-turn",
                 TurnOutcome::Failed => "stopped with an error. Use threads.read for details",

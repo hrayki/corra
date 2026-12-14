@@ -6,7 +6,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::db::{opt_uuid, uuid};
 use wake::{Change, Member, Outcome, Step, WakeUp};
 
-const SUMMARY_CHARS: usize = 2000;
 const BRIEF_CHARS: usize = 600;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,21 +131,14 @@ pub fn step_in(
     }))
 }
 
-fn clip(text: &str, max: usize) -> String {
-    let text = text.trim();
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut s: String = text.chars().take(max).collect();
-    s.push('…');
-    s
-}
-
 fn brief(text: &str) -> String {
-    clip(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
-        BRIEF_CHARS,
-    )
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= BRIEF_CHARS {
+        return flat;
+    }
+    let mut s: String = flat.chars().take(BRIEF_CHARS).collect();
+    s.push_str("… [cut]");
+    s
 }
 
 fn ended(outcome: Option<Outcome>, error: Option<&str>) -> String {
@@ -191,7 +183,10 @@ pub fn message(
             );
             if let Some(last) = said(me, name(me.thread).same_project) {
                 text.push_str("\n\nIts last message:\n\n");
-                text.push_str(&clip(last, SUMMARY_CHARS));
+                text.push_str(&crate::follow::clip(
+                    last,
+                    crate::follow::LAST_MESSAGE_CHARS,
+                ));
             }
             text
         }
@@ -215,7 +210,7 @@ pub fn message(
                     text.push_str(&format!(" Its last message: {}", brief(s)));
                 }
             }
-            text.push_str("\n\nUse threads.read for a thread's whole reply and its changes.");
+            text.push_str("\n\nthreads.read with final: true returns a thread's whole last message; without final, its steps and changes.");
             text
         }
     };

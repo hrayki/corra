@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::hub::{Approved, HubRef};
 
+pub mod read;
 pub mod start;
 
 pub fn agent_names() -> Vec<&'static str> {
@@ -366,106 +367,6 @@ fn repos_from(v: &Value) -> Option<Vec<Repo>> {
     })
 }
 
-fn digest(events: &[StoredEvent], last: usize) -> Value {
-    let mut turns: Vec<Value> = vec![];
-    for e in events {
-        match &e.event {
-            Event::TurnStarted { input, .. } => {
-                let asked: Vec<&str> = input
-                    .iter()
-                    .filter_map(|p| {
-                        if let InputPart::Text { text } = p {
-                            Some(text.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                turns.push(json!({ "asked": asked.join("\n"), "steps": [] }));
-            }
-            Event::ItemCompleted { item, .. } if item.parent.is_none() => {
-                let Some(t) = turns.last_mut() else { continue };
-                let steps = t["steps"].as_array_mut().unwrap();
-                match &item.body {
-                    ItemBody::AgentMessage { text } => steps.push(json!({ "agent": text })),
-                    ItemBody::ToolCall {
-                        name,
-                        input,
-                        status,
-                        ..
-                    } => {
-                        let brief = input["description"]
-                            .as_str()
-                            .or(input["command"].as_str())
-                            .or(input["file_path"].as_str())
-                            .unwrap_or("");
-                        steps.push(json!({ "tool": name, "what": brief.chars().take(200).collect::<String>(), "status": status }));
-                    }
-                    _ => {}
-                }
-            }
-            Event::Request { request, .. } => {
-                if let Some(t) = turns.last_mut() {
-                    t["waiting_on_user"] = serde_json::to_value(request).unwrap_or(Value::Null);
-                }
-            }
-            Event::RequestResolved { .. } => {
-                if let Some(t) = turns.last_mut() {
-                    t.as_object_mut().unwrap().remove("waiting_on_user");
-                }
-            }
-            Event::TurnCompleted { outcome, error, .. } => {
-                if let Some(t) = turns.last_mut() {
-                    t["outcome"] = json!(outcome);
-                    if let Some(e) = error {
-                        t["error"] = json!(e);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let skip = turns.len().saturating_sub(last.max(1));
-    json!(turns.into_iter().skip(skip).collect::<Vec<_>>())
-}
-
-pub async fn read_thread(
-    hub: &HubRef,
-    caller: &Thread,
-    key: &str,
-    last: usize,
-    from: &Project,
-) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Read).await?;
-    hub.images_ready(t.id).await?;
-    let last = last.max(1);
-    let from = hub
-        .db()
-        .last_turns_started(t.id, last as i64)
-        .await?
-        .last()
-        .map_or(0, |e| e.seq - 1);
-    let events = hub.db().events_after(t.id, from, 1_000_000).await?;
-    let mut v = json!({
-        "id": t.id,
-        "title": t.title,
-        "agent": t.agent,
-        "status": t.status,
-        "model": t.settings.model,
-        "effort": t.settings.effort,
-        "permission_mode": t.settings.permission_mode,
-        "folder": t.cwd,
-        "turns": digest(&events, last),
-    });
-    if let Some(w) = &t.worktree {
-        v["branch"] = json!(w.branch);
-    }
-    if let Some(work) = start::work_of(hub, caller, &t).await {
-        v["work"] = work;
-    }
-    Ok(v)
-}
-
 async fn follow_thread(
     hub: &HubRef,
     caller: &Thread,
@@ -578,10 +479,7 @@ pub async fn run_thread_tool(
     let key = || text(input, "thread");
     match action {
         "threads.list" => list_threads(hub, caller, input).await,
-        "threads.read" => {
-            let last = input["last"].as_u64().unwrap_or(3) as usize;
-            read_thread(hub, caller, &key()?, last, from).await
-        }
+        "threads.read" => read::run(hub, caller, from, input).await,
         "threads.start" => start::run(hub, caller, from, input).await,
         "threads.send" => {
             let queue = input["queue"].as_bool().unwrap_or(false);

@@ -139,7 +139,7 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
         let read = call("threads.read", json!({ "thread": t.id.to_string() }))
             .await
             .unwrap();
-        assert_eq!(read["turns"][0]["asked"], asked);
+        assert_eq!(read["asked"], asked);
     }
 
     let followed = call(

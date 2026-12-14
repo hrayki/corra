@@ -199,7 +199,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
     let mgr_msgs = recv_prompts(&mut rx_mgr, manager.id, 4).await;
     assert!(mgr_msgs.iter().any(|m| m
         == &format!(
-            "[corra] The thread \"build task\" in app ({}) finished its turn. Use threads.read if you need its reply.",
+            "[corra] The thread \"build task\" in app ({}) finished its turn. threads.read with final: true returns its reply.",
             worker.id
         )));
     assert!(mgr_msgs.iter().any(|m| m

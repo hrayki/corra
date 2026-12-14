@@ -451,6 +451,11 @@ follower, and following can't go in a circle. A turn that ends with subagents st
 finish, even across a hub restart. `threads.settle` settles a thread or reopens it, like Settle in the app: settling
 deletes its fresh machine, and the caller stops hearing from it.
 
+A note that a thread finished carries its last message up to 2,000 characters; a longer one ends with a line saying
+where it was cut and how to read the rest. `threads.read` reads one turn at a time, counting back from the latest and
+skipping turns that only ran the agent's compact command: what was asked, its messages and tool calls without their
+output 40 to a page, how it ended and its final message in full, or with `final` that message alone.
+
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
 settle threads in other projects, within the limits on manager projects and machines above. Every form of
 `threads.start` passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`,

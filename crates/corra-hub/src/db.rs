@@ -1649,6 +1649,96 @@ impl Db {
             .pop())
     }
 
+    pub async fn turn_back(
+        &self,
+        thread: ThreadId,
+        skip: Option<String>,
+        back: i64,
+    ) -> Result<(i64, Option<(StoredEvent, i64)>)> {
+        self.read(move |c| {
+            let id = thread.to_string();
+            let count: i64 = c.query_row(
+                "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT COALESCE(json_array_length(data, '$.input') = 1 AND trim(json_extract(data, '$.input[0].text')) = ?2, 0)",
+                params![id, skip],
+                |r| r.get(0),
+            )?;
+            let start = c.query_row(
+                "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT COALESCE(json_array_length(data, '$.input') = 1 AND trim(json_extract(data, '$.input[0].text')) = ?2, 0) ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+                params![id, skip, back - 1],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+            ).optional()?;
+            let Some((seq, ts, data)) = start else {
+                return Ok((count, None));
+            };
+            let end: Option<i64> = c.query_row(
+                "SELECT MIN(seq) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq > ?2",
+                params![id, seq],
+                |r| r.get(0),
+            )?;
+            let event = serde_json::from_str(&data).unwrap_or(Event::Notice {
+                level: NoticeLevel::Warning,
+                text: "unreadable event".into(),
+            });
+            Ok::<_, rusqlite::Error>((count, Some((StoredEvent { seq, ts, event }, end.unwrap_or(i64::MAX)))))
+        })
+        .await
+    }
+
+    pub async fn steps_between(&self, thread: ThreadId, after: i64, before: i64) -> Result<i64> {
+        self.read(move |c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call')",
+                params![thread.to_string(), after, before],
+                |r| r.get(0),
+            )
+        }).await
+    }
+
+    pub async fn step_page(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        before: i64,
+        skip: i64,
+        take: i64,
+    ) -> Result<Vec<StoredEvent>> {
+        self.stored_events(
+            "SELECT seq, ts, json_remove(data, '$.item.output', '$.item.subagent') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') ORDER BY seq LIMIT ?5 OFFSET ?4",
+            (thread.to_string(), after, before, skip, take),
+        ).await
+    }
+
+    pub async fn last_message_between(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        before: i64,
+    ) -> Result<Option<String>> {
+        self.read(move |c| {
+            c.query_row(
+                "SELECT json_extract(data, '$.item.text') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') = 'agent_message' ORDER BY seq DESC LIMIT 1",
+                params![thread.to_string(), after, before],
+                |r| r.get(0),
+            )
+            .optional()
+        }).await
+    }
+
+    pub async fn turn_end(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        turn: &str,
+    ) -> Result<Option<StoredEvent>> {
+        Ok(self
+            .stored_events(
+                "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > ?2 AND json_extract(data, '$.turn') = ?3 ORDER BY seq LIMIT 1",
+                (thread.to_string(), after, turn.to_string()),
+            )
+            .await?
+            .pop())
+    }
+
     pub async fn last_turns_started(&self, thread: ThreadId, n: i64) -> Result<Vec<StoredEvent>> {
         self.stored_events(
             "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' ORDER BY seq DESC LIMIT ?2",

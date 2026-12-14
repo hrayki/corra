@@ -115,7 +115,6 @@
     "crates/corra-hub/src/hub/runner.rs": 2,
     "crates/corra-hub/src/hub/threads.rs": 8,
     "crates/corra-hub/src/lifecycle.rs": 1,
-    "crates/corra-hub/src/manage.rs": 2,
     "crates/corra-hub/src/notify.rs": 2,
     "crates/corra-hub/src/providers/mod.rs": 1,
     "crates/corra-hub/src/providers/sprites.rs": 1,

@@ -69,10 +69,12 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.read",
-            "Read the end of a thread in any project: its model, effort and permission mode, what the user asked, what the agent answered and which tools it ran.",
+            "Read one turn of a thread in any project: what was asked, its steps (messages and tool calls, without tool output) a page at a time, how it ended and its final message in full. /compact turns don't count.",
             json!({
                 "thread": thread,
-                "last": { "type": "integer", "description": "How many turns to read. Defaults to 3." }
+                "turn": { "type": "integer", "description": "Which turn, counting back: 1, the default, is the latest." },
+                "final": { "type": "boolean", "description": "True for only the turn's final message, in full." },
+                "page": { "type": "integer", "description": "Which page of 40 steps, counting back: 1, the default, is the last." }
             }),
             &["thread"],
         ),
