@@ -286,17 +286,24 @@ async fn a_follower_hears_nothing_of_a_compact_turn() {
     }
     hub.set_follower(worker.id, Some(lead.id)).await;
 
-    let turn = async |turn: &str, said: &str| {
+    let turn = async |turn: &str, asked: &str, said: &str| {
         let started = Event::TurnStarted {
             turn: turn.into(),
-            input: vec![InputPart::Text { text: said.into() }],
+            input: vec![InputPart::Text { text: asked.into() }],
             settings: AgentSettings::default(),
             cause: None,
         };
-        hub.db()
-            .append_event(worker.id, None, 1, &started)
-            .await
-            .unwrap();
+        let reply = Event::ItemCompleted {
+            turn: turn.into(),
+            item: Item {
+                id: format!("{turn}-reply"),
+                parent: None,
+                body: ItemBody::AgentMessage { text: said.into() },
+            },
+        };
+        for e in [started, reply] {
+            hub.db().append_event(worker.id, None, 1, &e).await.unwrap();
+        }
         hub.tell_follower(
             worker.id,
             &Event::TurnCompleted {
@@ -310,21 +317,11 @@ async fn a_follower_hears_nothing_of_a_compact_turn() {
         )
         .await;
     };
-    turn("t1", "/compact keep the notes").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let early = recv_prompts_now(&mut rx, lead.id);
-    assert!(early.is_empty(), "{early:?}");
-    turn("t2", "carry on").await;
+    turn("t1", "/compact keep the notes", "Compacted.").await;
+    turn("t2", "carry on", "All done.").await;
     let told = recv_prompts(&mut rx, lead.id, 1).await;
-    assert!(told[0].contains("finished its turn"), "{told:?}");
-}
-
-fn recv_prompts_now(rx: &mut mpsc::UnboundedReceiver<HubMsg>, thread: ThreadId) -> Vec<HubMsg> {
-    let mut out = vec![];
-    while let Ok(msg) = rx.try_recv() {
-        if matches!(&msg, HubMsg::Prompt { spec, .. } if spec.thread == thread) {
-            out.push(msg);
-        }
-    }
-    out
+    assert!(
+        told[0].contains("All done.") && !told[0].contains("Compacted."),
+        "{told:?}"
+    );
 }
