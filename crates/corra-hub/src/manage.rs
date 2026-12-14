@@ -72,100 +72,78 @@ fn size_line(providers: &[ProviderInfo]) -> String {
 
 pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let providers = hub.providers().info(hub).await;
-    let makers: Vec<&str> = providers
-        .iter()
-        .filter(|p| p.creates_machines)
-        .map(|p| p.name.as_str())
-        .collect();
     let all_providers: Vec<&str> = providers.iter().map(|p| p.name.as_str()).collect();
     let kind = json!({ "type": "string", "description": kinds_line(&providers) });
     let size = json!({ "type": "string", "description": size_line(&providers) });
-    let env_ref = json!({ "type": "string", "description": "A saved env var, by its label, or by its variable name when only one sets it." });
-    let project_settings = |mut props: Value| {
-        let more = json!({
-            "size": size,
-            "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. Replaces the list." },
-            "rules": { "type": "string", "description": "Rules every agent in the project reads first, in its system prompt. Replaces the text." },
-            "tools": { "type": "array", "items": { "type": "string" }, "description": "Tools corra installs with mise, by mise name, like node@22, go@latest or npm:prettier. Replaces the list. A repo's own mise.toml is installed without being listed." },
-            "packages": { "type": "array", "items": { "type": "string" }, "description": "System packages corra installs with apt, like ffmpeg. Replaces the list." },
-            "script": { "type": "string", "description": "A bash script for what tools and packages can't do, run in the project folder after them, again whenever it changes. Empty for none." },
-            "env": { "type": "array", "items": { "type": "string" }, "description": "The saved env vars from Settings it gets, each by its label, or by its variable name when only one saved env var sets it. Replaces the list." },
-            "allow_main": { "type": "boolean", "description": "Whether its machines push to the default branch and tags, and merge, without asking." }
-        });
-        if let (Some(p), Value::Object(m)) = (props.as_object_mut(), more) {
-            p.extend(m);
-        }
-        props
-    };
+    let env_ref = json!({ "type": "string", "description": "A saved env var's label, or the variable when only one sets it." });
     let all = vec![
         tool(
             "projects.list",
-            "List corra projects: name, where they run, size, repos, rules, tools, packages, setup script, env vars and access.",
+            "List projects with where they run and all their settings.",
             json!({}),
             &[],
         ),
         tool(
-            "projects.create",
-            "Create a project that runs on remote machines.",
-            project_settings(json!({
-                "name": { "type": "string" },
-                "provider": { "type": "string", "enum": makers, "description": "Who makes its machines." },
-                "kind": kind
-            })),
-            &["name"],
-        ),
-        tool(
-            "projects.update",
-            "Change a project's provider, kind of machine, machine size, repos, rules, tools, packages, setup script, env vars or what it may push without asking. An awake machine applies the change at once; a sleeping one at its next wake.",
-            project_settings(json!({
+            "projects.save",
+            "Create a project, or change one. Each list or text given replaces the old one. An awake machine applies a change at once, a sleeping one when it wakes.",
+            json!({
                 "project": { "type": "string", "description": "The project's name." },
-                "provider": { "type": "string", "enum": all_providers },
-                "kind": kind
-            })),
+                "create": { "type": "boolean", "description": "True to create it." },
+                "provider": { "type": "string", "enum": all_providers, "description": "Who makes its machines." },
+                "kind": kind,
+                "size": size,
+                "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name." },
+                "rules": { "type": "string", "description": "What every agent in the project reads first." },
+                "tools": { "type": "array", "items": { "type": "string" }, "description": "mise names, like node@22 or npm:prettier. A repo's own mise.toml is installed anyway." },
+                "packages": { "type": "array", "items": { "type": "string" }, "description": "apt packages, like ffmpeg." },
+                "script": { "type": "string", "description": "Bash for what tools and packages can't do, run in the project folder after them and again when it changes." },
+                "env": { "type": "array", "items": env_ref },
+                "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." }
+            }),
             &["project"],
         ),
         tool(
             "projects.setup",
-            "Run a project's setup again on its machine, waking it if needed, and return the log. Without run, return the last setup's log.",
+            "Return a project's last setup log, or with run, run its setup again, waking its machine, and return that log.",
             json!({
                 "project": { "type": "string", "description": "The project's name." },
-                "run": { "type": "boolean", "description": "True to run the setup again now. Defaults to false." }
+                "run": { "type": "boolean" }
             }),
             &["project"],
         ),
         tool(
             "agents.get",
-            "Show the settings every agent gets on corra's machines: shared rules, skills, git identity, and whether agent memory, AI attribution and telemetry are on. Each agent's reach says how it takes each one: session (set for each session), files (through its own files in the home folder), missing (it has no such thing) or account (its account decides, not corra).",
+            "Show the settings every agent gets: shared rules, skills, git identity, and whether memory, AI attribution and telemetry are on. reach says how each agent takes each: session, files (its own files in home), missing, or account (its account decides).",
             json!({}),
             &[],
         ),
         tool(
             "agents.update",
-            "Change the settings every agent gets on corra's machines. Rules, git identity, memory, attribution and telemetry reach each session that starts after the change.",
+            "Change the settings every agent gets, from the next session on.",
             json!({
-                "rules": { "type": "string", "description": "Rules every agent reads in every project, before the project's own. Replaces the text." },
-                "git_name": { "type": "string", "description": "The name on the agents' commits. Empty to leave it to the machine." },
-                "git_email": { "type": "string", "description": "The email on the agents' commits. Empty to leave it to the machine." },
-                "memory": { "type": "boolean", "description": "Whether agents keep memory across sessions." },
-                "attribution": { "type": "boolean", "description": "Whether agents credit themselves in commits and pull requests." },
-                "telemetry": { "type": "boolean", "description": "Whether agents send usage and error reports to their makers." }
+                "rules": { "type": "string", "description": "What every agent reads in every project, before the project's rules." },
+                "git_name": { "type": "string", "description": "On the agents' commits. Empty to leave it to the machine." },
+                "git_email": { "type": "string", "description": "On the agents' commits. Empty to leave it to the machine." },
+                "memory": { "type": "boolean", "description": "Agents keep memory across sessions." },
+                "attribution": { "type": "boolean", "description": "Agents credit themselves in commits and pull requests." },
+                "telemetry": { "type": "boolean", "description": "Agents send usage and error reports to their makers." }
             }),
             &[],
         ),
         tool(
             "agents.set_skill",
-            "Add a skill every agent can use, or replace the one with that name. It reaches awake machines at once and the others at their next wake.",
+            "Add a skill for every agent, or replace the one with that name.",
             json!({
-                "name": { "type": "string", "description": "The skill's folder name, like code-review." },
+                "name": { "type": "string", "description": "Its folder name, like code-review." },
                 "files": {
                     "type": "array",
-                    "description": "Every file in the skill's folder, with SKILL.md at the top.",
+                    "description": "Every file in its folder, SKILL.md at the top.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "path": { "type": "string", "description": "The file's path inside the skill's folder, like SKILL.md or scripts/check.sh." },
-                            "text": { "type": "string", "description": "The file's contents." },
-                            "executable": { "type": "boolean", "description": "True for a script to run." }
+                            "path": { "type": "string", "description": "Inside the folder, like scripts/check.sh." },
+                            "text": { "type": "string" },
+                            "executable": { "type": "boolean" }
                         },
                         "required": ["path", "text"]
                     }
@@ -176,63 +154,63 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         tool(
             "agents.remove_skill",
             "Remove a skill from every agent.",
-            json!({ "name": { "type": "string", "description": "The skill's name, from agents.get." } }),
+            json!({ "name": { "type": "string" } }),
             &["name"],
         ),
         tool(
             "machines.list",
-            "List corra's machines, removed ones left out: name, status as the app shows it, project, provider, size, last seen, awake since, runner version, disconnects in the last hour and the last error.",
+            "List machines: status as the app shows it, project, size, last seen, awake since, runner version, disconnects in the last hour and the last error.",
             json!({}),
             &[],
         ),
         tool(
             "machines.sleep",
-            "Put a machine to sleep, as Sleep now on its project's page does: its disk is kept and its programs stop. It wakes at its threads' next message or with machines.wake.",
-            json!({ "machine": { "type": "string", "description": "The machine's name." } }),
+            "Put a machine to sleep, like Sleep now on its project's page: its disk stays, its programs stop. A message to its threads or machines.wake wakes it.",
+            json!({ "machine": { "type": "string" } }),
             &["machine"],
         ),
         tool(
             "machines.wake",
-            "Wake a sleeping machine, as Wake on its project's page does, and wait for it to answer.",
-            json!({ "machine": { "type": "string", "description": "The machine's name." } }),
+            "Wake a machine, like Wake on its project's page, and wait for it to answer.",
+            json!({ "machine": { "type": "string" } }),
             &["machine"],
         ),
         tool(
             "machines.destroy",
-            "Destroy a machine corra created. Its threads continue on a new machine at their next message.",
-            json!({ "machine": { "type": "string", "description": "The machine's name." } }),
+            "Destroy a machine corra made, disk and all. Its threads carry on on a new machine at their next message.",
+            json!({ "machine": { "type": "string" } }),
             &["machine"],
         ),
         tool(
             "env.list",
-            "List the env vars saved in Settings: each one's label, the variable it sets and the projects it's attached to. Values can't be read.",
+            "List the env vars saved in Settings, with the projects each is attached to. Values can't be read.",
             json!({}),
             &[],
         ),
         tool(
             "env.set",
-            "Save a new env var, or change a saved one's label, variable or value. A changed value reaches each project's sessions that start after it.",
+            "Save a new env var, or change a saved one. Sessions that start after a change get it.",
             json!({
                 "env": env_ref,
-                "label": { "type": "string", "description": "What the user sees it as in Settings, like Railway — corra." },
-                "var": { "type": "string", "description": "The variable it sets, like RAILWAY_TOKEN." },
-                "value": { "type": "string", "description": "Its value. Required for a new one; leave out to keep a saved one's." }
+                "label": { "type": "string", "description": "Its name in Settings, like Railway — corra." },
+                "var": { "type": "string", "description": "Like RAILWAY_TOKEN." },
+                "value": { "type": "string", "description": "Required for a new one." }
             }),
             &["label", "var"],
         ),
         tool(
             "env.attach",
-            "Attach a saved env var to a project, or detach it. Attaching one replaces any attached env var that sets the same variable.",
+            "Attach a saved env var to a project, replacing any that sets the same variable, or detach it.",
             json!({
                 "env": env_ref,
-                "project": { "type": "string", "description": "The project's name." },
-                "attached": { "type": "boolean", "description": "False to detach it. Defaults to true." }
+                "project": { "type": "string" },
+                "attached": { "type": "boolean", "description": "False to detach it." }
             }),
             &["env", "project"],
         ),
         tool(
             "env.remove",
-            "Remove a saved env var from the hub and from every project it's attached to.",
+            "Remove a saved env var from the hub and every project.",
             json!({ "env": env_ref }),
             &["env"],
         ),
@@ -242,8 +220,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
 
 const MANAGE_ACTIONS: &[&str] = &[
     "projects.list",
-    "projects.create",
-    "projects.update",
+    "projects.save",
     "projects.setup",
     "agents.get",
     "agents.update",
@@ -530,8 +507,10 @@ pub async fn run_thread_tool(
 pub async fn run(hub: &HubRef, action: &str, input: Value) -> Result<Value> {
     match action {
         "projects.list" => list_projects(hub).await,
-        "projects.create" => create_project(hub, &input).await,
-        "projects.update" => {
+        "projects.save" if input["create"].as_bool().unwrap_or(false) => {
+            create_project(hub, &input).await
+        }
+        "projects.save" => {
             let p = find_project(hub, &text(&input, "project")?).await?;
             update_project(hub, p, &input).await
         }
@@ -561,13 +540,17 @@ pub async fn run(hub: &HubRef, action: &str, input: Value) -> Result<Value> {
 }
 
 async fn create_project(hub: &HubRef, input: &Value) -> Result<Value> {
+    let name = text(input, "project")?;
+    if hub.db().project_by_name(name.trim()).await?.is_some() {
+        bail!("a project is named {name} already; leave out create to change it");
+    }
     let provider = match input["provider"].as_str() {
         Some(p) => p.to_string(),
         None => hub.default_provider().await,
     };
     let p = hub
         .create_project(crate::hub::NewProject {
-            name: text(input, "name")?,
+            name,
             provider: Some(provider),
             ..Default::default()
         })

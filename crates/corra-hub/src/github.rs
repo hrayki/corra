@@ -343,7 +343,21 @@ fn text(input: &Value, key: &str) -> Result<String> {
 pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -> Result<Value> {
     let gh = Gh::new(hub, project, input).await?;
     match action {
-        "github.pr.list" => {
+        "github.list" if input["what"].as_str() == Some("issues") => {
+            let state = input["state"].as_str().unwrap_or("open");
+            let v = gh
+                .get(&format!("/issues?state={state}&per_page=30"))
+                .await?;
+            Ok(json!(v
+                .as_array()
+                .map(|a| a
+                    .iter()
+                    .filter(|i| i["pull_request"].is_null())
+                    .map(|i| json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": i["labels"].as_array().map(|l| l.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()), "url": i["html_url"] }))
+                    .collect::<Vec<_>>())
+                .unwrap_or_default()))
+        }
+        "github.list" => {
             let state = input["state"].as_str().unwrap_or("open");
             let v = gh.get(&format!("/pulls?state={state}&per_page=30")).await?;
             Ok(json!(
@@ -352,8 +366,19 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                     .unwrap_or_default()
             ))
         }
-        "github.pr.view" => {
+        "github.view" => {
             let n = num(input, "number")?;
+            let i = gh.get(&format!("/issues/{n}")).await?;
+            if i["pull_request"].is_null() {
+                let comments = gh
+                    .get(&format!("/issues/{n}/comments?per_page=50"))
+                    .await
+                    .unwrap_or(json!([]));
+                return Ok(json!({
+                    "number": i["number"], "title": i["title"], "state": i["state"], "body": i["body"], "author": i["user"]["login"], "url": i["html_url"],
+                    "comments": comments.as_array().map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"] })).collect::<Vec<_>>()),
+                }));
+            }
             let p = gh.get(&format!("/pulls/{n}")).await?;
             let sha = p["head"]["sha"].as_str().unwrap_or_default().to_string();
             let checks = checks_summary(&gh, &sha).await.unwrap_or(Value::Null);
@@ -432,7 +457,7 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                     .await?,
             ))
         }
-        "github.pr.comment" | "github.issue.comment" => {
+        "github.comment" => {
             let n = num(input, "number")?;
             let c = gh
                 .post(
@@ -512,32 +537,6 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
             gh.post(&format!("/actions/runs/{run}/{what}"), json!({}))
                 .await?;
             Ok(json!({ "ok": true, "run_id": run, "failed_only": failed_only }))
-        }
-        "github.issue.list" => {
-            let state = input["state"].as_str().unwrap_or("open");
-            let v = gh
-                .get(&format!("/issues?state={state}&per_page=30"))
-                .await?;
-            Ok(json!(v
-                .as_array()
-                .map(|a| a
-                    .iter()
-                    .filter(|i| i["pull_request"].is_null())
-                    .map(|i| json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": i["labels"].as_array().map(|l| l.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()), "url": i["html_url"] }))
-                    .collect::<Vec<_>>())
-                .unwrap_or_default()))
-        }
-        "github.issue.view" => {
-            let n = num(input, "number")?;
-            let i = gh.get(&format!("/issues/{n}")).await?;
-            let comments = gh
-                .get(&format!("/issues/{n}/comments?per_page=50"))
-                .await
-                .unwrap_or(json!([]));
-            Ok(json!({
-                "number": i["number"], "title": i["title"], "state": i["state"], "body": i["body"], "author": i["user"]["login"], "url": i["html_url"],
-                "comments": comments.as_array().map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"] })).collect::<Vec<_>>()),
-            }))
         }
         "github.issue.create" => {
             let i = gh

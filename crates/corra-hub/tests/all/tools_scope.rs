@@ -645,3 +645,38 @@ async fn the_thread_list_shows_open_threads_latest_first_a_page_at_a_time() {
     assert_eq!(settled["threads"][0]["settled"], true);
     assert!(first["threads"][1].get("settled").is_none());
 }
+
+#[tokio::test]
+async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
+    let (_dir, hub) = test_hub().await;
+    let (ops, m) = cloud_project(&hub, "ops", true).await;
+    let caller = add_thread(&hub, ops.id, m, "manager").await;
+    let call = |input: serde_json::Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, m, caller.id, "t1", "projects.save", input).await }
+    };
+
+    let made = call(json!({ "project": "site", "create": true, "provider": "modal", "tools": ["node@22"], "repos": ["o/site"] }))
+        .await
+        .unwrap();
+    assert_eq!(
+        (made["name"].as_str(), made["provider"].as_str()),
+        (Some("site"), Some("modal"))
+    );
+    let changed = call(json!({ "project": "site", "packages": ["ffmpeg"] }))
+        .await
+        .unwrap();
+    assert_eq!(changed["tools"], json!(["node@22"]));
+    assert_eq!(changed["packages"], json!(["ffmpeg"]));
+    assert_eq!(changed["repos"], json!(["o/site"]));
+    assert!(
+        call(json!({ "project": "nope", "packages": [] }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(json!({ "project": "site", "create": true }))
+            .await
+            .is_err()
+    );
+}

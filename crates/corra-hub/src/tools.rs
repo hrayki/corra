@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::hub::{Approval, CallRef, HubRef, Waiter};
 
-const ASK_UNLESS_MAIN_ALLOWED: &[&str] = &["github.pr.merge"];
+const ASK_UNLESS_MAIN_ALLOWED: &str = "github.pr.merge";
 
 const TOOL_ACTIONS: &[&str] = &[
     "threads.list",
@@ -19,19 +19,16 @@ const TOOL_ACTIONS: &[&str] = &[
     "reminders.cancel",
     "secret.request",
     "files.download",
-    "github.pr.list",
-    "github.pr.view",
+    "github.list",
+    "github.view",
+    "github.comment",
     "github.pr.create",
     "github.pr.update",
-    "github.pr.comment",
     "github.pr.merge",
     "github.checks",
     "github.run.logs",
     "github.run.rerun",
-    "github.issue.list",
-    "github.issue.view",
     "github.issue.create",
-    "github.issue.comment",
     "github.repo.create",
 ];
 
@@ -43,26 +40,18 @@ fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> Too
     }
 }
 
-const REPO: &str = "Repository as owner/name or just name. Optional when the project has one repo.";
+const REPO: &str = "owner/name, or name. Optional when the project has one repo.";
 
-fn all_defs(manager: bool) -> Vec<ToolDef> {
+fn all_defs() -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
-    let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
+    let thread = json!({ "type": "string", "description": "A thread's id, or its last 6 or more characters." });
     let mut agent_or_all = crate::manage::agent_names();
     agent_or_all.push("all");
-    let (any, other) = if manager {
-        ("in any project", "any other")
-    } else {
-        (
-            "in any project but a manager one, unless it runs on a paired computer or a manager machine other than this one",
-            "any other but a manager one; it can't land on a paired computer or a manager machine other than this one",
-        )
-    };
     vec![
         tool(
             "threads.list",
-            "List corra's threads in every project, the latest active first: id, title, agent, project, machine, status, last activity, and the model, effort and permission mode each runs with.",
+            "List threads in every project, latest activity first, with their agent, machine, status and settings.",
             json!({
                 "project": { "type": "string", "description": "Only this project's threads." },
                 "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] },
@@ -74,7 +63,7 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.read",
-            "Read one turn of a thread in any project: what was asked, its steps (messages and tool calls, without tool output) a page at a time, how it ended and its final message in full. /compact turns don't count.",
+            "Read one turn of a thread: what was asked, its steps (messages and tool calls, no tool output) a page at a time, how it ended and its final message in full. /compact turns don't count.",
             json!({
                 "thread": thread,
                 "turn": { "type": "integer", "description": "Which turn, counting back: 1, the default, is the latest." },
@@ -85,107 +74,99 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.start",
-            &format!(
-                "Start one thread, or several to work in parallel, each with its own agent working on a prompt, in this project or {other}. A new thread shows in the user's sidebar like any other; with under_me it nests under this thread instead. Returns each new thread's id. How you hear from them is up to wake."
-            ),
+            "Start a thread, or several in parallel, each with an agent working on a prompt, in any project. It shows in the user's sidebar, or nested under this thread with under_me. Returns their ids.",
             json!({
-                "prompt": { "type": "string", "description": "The task for the new agent. It doesn't see this conversation, so say everything it needs, including whether to commit." },
+                "prompt": { "type": "string", "description": "The task. The new agent doesn't see this conversation, so say everything it needs, including whether to commit." },
                 "threads": {
                     "type": "array",
-                    "description": "Instead of prompt: several threads to start together, 1 to 12. Each takes a prompt and its own agent, model or effort; the other fields apply to all of them.",
+                    "description": "Instead of prompt: 1 to 12 threads, each with its own prompt and optional agent, model and effort; the other fields apply to all.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "prompt": { "type": "string" },
-                            "agent": { "type": "string", "enum": crate::manage::agent_names() },
+                            "agent": { "type": "string" },
                             "model": { "type": "string" },
-                            "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS }
+                            "effort": { "type": "string" }
                         },
                         "required": ["prompt"]
                     }
                 },
                 "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
-                "on": { "type": "string", "description": "A machine's name. Leave out for this machine in this project, or the project's usual machine in another. A machine other than a paired computer never runs manager threads and other projects' open threads together." },
-                "model": { "type": "string", "description": "Optional model id." },
-                "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS, "description": "Optional effort." },
-                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder, the default: your folder when it runs on this machine in this project, else its project's folder. worktree: its own git worktree of each repo in your folder, on a new branch made from the last commit, so your uncommitted changes aren't in it; it runs on this machine. fresh: a fresh temporary cloud machine with its project's repos and setup, deleted when the thread is settled or trashed, or when its time limit ends." },
-                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine, 1 to 24, default 4." },
-                "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread in the sidebar, collapsed, instead of listing them on their own." },
-                "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each, the default for one thread: you hear from each thread whenever it finishes a turn, stops with an error or waits on the user, as threads.follow describes. all, the default for several: you hear once, when every thread started in this call has ended its turn, or early if one stops with an error. never: you don't hear from them." }
+                "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine." },
+                "model": { "type": "string" },
+                "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS },
+                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
+                "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4." },
+                "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
+                "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each (default for one): hear from each whenever it ends a turn, fails or waits on the user. all (default for several): hear once when all have ended, or early on an error. never." }
             }),
             &[],
         ),
         tool(
             "threads.send",
-            &format!(
-                "Send a message to a thread's agent {any}. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends."
-            ),
+            "Send a message to a thread. Mid-turn, its agent reads it at its next step.",
             json!({
                 "thread": thread,
                 "message": { "type": "string" },
-                "queue": { "type": "boolean", "description": "True to hold the message until the agent's turn ends." }
+                "queue": { "type": "boolean", "description": "True to hold it until the turn ends." }
             }),
             &["thread", "message"],
         ),
         tool(
             "threads.stop",
-            &format!("Stop a thread's agent mid-turn, {any}."),
+            "Stop a thread's turn.",
             json!({ "thread": thread }),
             &["thread"],
         ),
         tool(
             "threads.follow",
-            &format!(
-                "Follow a thread {any}, or stop following it. While you follow a thread you get a message when it finishes a turn, stops with an error or waits on the user. A thread has one follower, so following it takes it over from any other."
-            ),
+            "Follow a thread, or stop: you get a message when it ends a turn, fails or waits on the user. A thread has one follower; following it takes it over.",
             json!({
                 "thread": thread,
-                "follow": { "type": "boolean", "description": "False to stop following it, which also stops a wake you asked for when starting it. Defaults to true." }
+                "follow": { "type": "boolean", "description": "False to stop, which also ends a wake asked for when starting it." }
             }),
             &["thread"],
         ),
         tool(
             "threads.settle",
-            &format!(
-                "Settle a thread {any}, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one."
-            ),
+            "Settle a thread, or reopen it. Settling stops following it and deletes its fresh machine.",
             json!({
                 "thread": thread,
-                "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." }
+                "settled": { "type": "boolean", "description": "False to reopen it." }
             }),
             &["thread"],
         ),
         tool(
             "reminders.set",
-            "Schedule a one-shot reminder that wakes this thread after a delay or at a given time, so the machine can sleep in between.",
+            "Wake this thread once, after a delay or at a time, so the machine can sleep meanwhile.",
             json!({
-                "in_minutes": { "type": "number", "description": "Minutes from now to fire (mutually exclusive with at)." },
-                "at": { "type": "string", "description": "RFC 3339 timestamp when the reminder should fire, like 2026-12-06T15:30:00Z (mutually exclusive with in_minutes)." },
-                "message": { "type": "string", "description": "What to remind yourself when the thread wakes." }
+                "in_minutes": { "type": "number", "description": "Minutes from now; or give at." },
+                "at": { "type": "string", "description": "An RFC 3339 time, like 2026-12-06T15:30:00Z." },
+                "message": { "type": "string", "description": "What to tell yourself then." }
             }),
             &["message"],
         ),
         tool(
             "reminders.list",
-            "List pending reminders for this thread.",
+            "List this thread's pending reminders.",
             json!({}),
             &[],
         ),
         tool(
             "reminders.cancel",
-            "Cancel a pending reminder by its id.",
+            "Cancel a pending reminder.",
             json!({
-                "id": { "type": "string", "description": "The reminder id from reminders.set or reminders.list." }
+                "id": { "type": "string" }
             }),
             &["id"],
         ),
         tool(
             "secret.request",
-            "Ask the user for a secret only they have, like an API key or a password, instead of asking in the chat. They type it into a card in this thread, and it's written to a file on this machine that only you can read; the value never appears in the conversation. Returns the file's path: use it from a command without printing it, like --token \"$(cat PATH)\". The file is deleted after a day.",
+            "Ask the user for a secret, like an API key or password, instead of asking in the chat. They type it into a card; it lands in a file on this machine, deleted after a day, and never in the conversation. Returns the file's path: use it without printing it, like --token \"$(cat PATH)\".",
             json!({
-                "name": { "type": "string", "description": "A short name for it, like STRIPE_TEST_KEY: letters, digits, '_', '-' and '.'." },
-                "why": { "type": "string", "description": "One line the user sees on the card: what the secret is and what you'll do with it." }
+                "name": { "type": "string", "description": "Like STRIPE_TEST_KEY: letters, digits, '_', '-' and '.'." },
+                "why": { "type": "string", "description": "One line the user sees: what it is and what you'll do with it." }
             }),
             &["name", "why"],
         ),
@@ -193,62 +174,68 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
             "files.download",
             "Share a file or folder from this machine as a download button in the thread.",
             json!({
-                "path": { "type": "string", "description": "Path to the file or folder on this machine." },
-                "label": { "type": "string", "description": "Optional short label shown on the download card." }
+                "path": { "type": "string", "description": "A file or folder on this machine." },
+                "label": { "type": "string", "description": "A short label for the card." }
             }),
             &["path"],
         ),
         tool(
             "files.list",
-            &format!(
-                "List a folder on the machine of a thread {any}: names, sizes and which are folders."
-            ),
+            "List a folder on a thread's machine.",
             json!({
                 "thread": thread,
-                "path": { "type": "string", "description": "The folder, absolute or inside the thread's folder. Defaults to the thread's folder." }
+                "path": { "type": "string", "description": "Absolute, or inside the thread's folder, the default." }
             }),
             &["thread"],
         ),
         tool(
             "files.fetch",
-            &format!(
-                "Copy a file, or a folder as a zip, from the machine of a thread {any} to this machine. Returns where it landed; an image also comes back for you to look at."
-            ),
+            "Copy a file, or a folder as a zip, from a thread's machine to this one. Returns its path here; an image also comes back for you to see.",
             json!({
                 "thread": thread,
-                "path": { "type": "string", "description": "The file or folder, absolute or inside the thread's folder." }
+                "path": { "type": "string", "description": "Absolute, or inside the thread's folder." }
             }),
             &["thread", "path"],
         ),
         tool(
             "usage.limits",
-            "Read the usage limits of this thread's agent, or of every agent: how much of each window is used, when it resets and whether it's hit. Check before heavy work.",
+            "Read the usage limits of this thread's agent, or every agent's: each window's use, reset time and whether it's hit. Check before heavy work.",
             json!({
                 "agent": { "type": "string", "enum": agent_or_all, "description": "Defaults to this thread's agent." }
             }),
             &[],
         ),
         tool(
-            "github.pr.list",
-            "List pull requests in one of the project's GitHub repos.",
-            json!({ "repo": repo, "state": { "type": "string", "enum": ["open", "closed", "all"] } }),
+            "github.list",
+            "List the open pull requests in one of the project's GitHub repos, or its issues.",
+            json!({
+                "repo": repo,
+                "what": { "type": "string", "enum": ["pulls", "issues"], "description": "Defaults to pulls." },
+                "state": { "type": "string", "enum": ["open", "closed", "all"] }
+            }),
             &[],
         ),
         tool(
-            "github.pr.view",
-            "Show a pull request: description, state, mergeability, checks, reviews and comments.",
+            "github.view",
+            "Show a pull request (description, state, mergeability, checks, reviews and comments) or an issue and its comments.",
             json!({ "repo": repo, "number": number }),
             &["number"],
         ),
         tool(
+            "github.comment",
+            "Comment on a pull request or an issue.",
+            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
+            &["number", "body"],
+        ),
+        tool(
             "github.pr.create",
-            "Open a pull request from a branch you pushed. Push the branch with git first.",
+            "Open a pull request from a branch you pushed.",
             json!({
                 "repo": repo,
                 "head": { "type": "string", "description": "The branch with your changes." },
-                "base": { "type": "string", "description": "The branch to merge into. Defaults to the repo's default branch." },
+                "base": { "type": "string", "description": "Defaults to the default branch." },
                 "title": { "type": "string" },
-                "body": { "type": "string", "description": "Markdown description." },
+                "body": { "type": "string", "description": "Markdown." },
                 "draft": { "type": "boolean" }
             }),
             &["head", "title"],
@@ -264,30 +251,24 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
             &["number"],
         ),
         tool(
-            "github.pr.comment",
-            "Comment on a pull request.",
-            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
-            &["number", "body"],
-        ),
-        tool(
             "github.pr.merge",
             "Merge a pull request. This is the only way to change the default branch.",
             json!({
                 "repo": repo, "number": number,
                 "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "Defaults to squash." },
-                "title": { "type": "string", "description": "Optional commit title." }
+                "title": { "type": "string", "description": "The commit's title." }
             }),
             &["number"],
         ),
         tool(
             "github.checks",
-            "Show the CI check runs for a branch, tag or commit, with how many are failing or pending.",
+            "Show the CI check runs of a branch, tag or commit, with how many fail or are pending.",
             json!({ "repo": repo, "ref": { "type": "string" } }),
             &["ref"],
         ),
         tool(
             "github.run.logs",
-            "Read the end of the logs of a GitHub Actions run's failed jobs. Get run_id from github.checks.",
+            "Read the log tails of a GitHub Actions run's failed jobs. run_id comes from github.checks.",
             json!({
                 "repo": repo,
                 "run_id": { "type": "integer" },
@@ -297,25 +278,13 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
         ),
         tool(
             "github.run.rerun",
-            "Re-run a GitHub Actions workflow run. Get run_id from github.checks.",
+            "Re-run a GitHub Actions run's failed jobs, or all of them.",
             json!({
                 "repo": repo,
                 "run_id": { "type": "integer" },
-                "failed_only": { "type": "boolean", "description": "False to re-run all jobs in the run. Defaults to true (failed jobs only)." }
+                "failed_only": { "type": "boolean", "description": "False to re-run every job." }
             }),
             &["run_id"],
-        ),
-        tool(
-            "github.issue.list",
-            "List issues in one of the project's GitHub repos.",
-            json!({ "repo": repo, "state": { "type": "string", "enum": ["open", "closed", "all"] } }),
-            &[],
-        ),
-        tool(
-            "github.issue.view",
-            "Show an issue and its comments.",
-            json!({ "repo": repo, "number": number }),
-            &["number"],
         ),
         tool(
             "github.issue.create",
@@ -324,19 +293,13 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
             &["title"],
         ),
         tool(
-            "github.issue.comment",
-            "Comment on an issue.",
-            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
-            &["number", "body"],
-        ),
-        tool(
             "github.repo.create",
-            "Create a GitHub repo and add it to this project, so you can push to it right away. While the machine is awake, the empty repo is cloned into the project folder; the answer says where.",
+            "Create a GitHub repo and add it to this project, ready to push to. An awake machine clones it into the project folder; the answer says where.",
             json!({
-                "name": { "type": "string", "description": "The repo's name: letters, digits, '-', '_' and '.'." },
-                "org": { "type": "string", "description": "An organization to create it in. Defaults to the account the hub is signed in to GitHub as." },
-                "description": { "type": "string", "description": "One line shown on GitHub." },
-                "private": { "type": "boolean", "description": "False for a public repo. Defaults to true." }
+                "name": { "type": "string", "description": "Letters, digits, '-', '_' and '.'." },
+                "org": { "type": "string", "description": "Defaults to the hub's GitHub account." },
+                "description": { "type": "string" },
+                "private": { "type": "boolean", "description": "False for a public repo." }
             }),
             &["name"],
         ),
@@ -344,7 +307,7 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
 }
 
 pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
-    let mut defs: Vec<ToolDef> = all_defs(project.trusted);
+    let mut defs: Vec<ToolDef> = all_defs();
     if project.trusted {
         defs.extend(crate::manage::defs(hub).await);
     }
@@ -358,7 +321,7 @@ pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
 }
 
 pub fn asks(action: &str) -> bool {
-    ASK_UNLESS_MAIN_ALLOWED.contains(&action)
+    action == ASK_UNLESS_MAIN_ALLOWED
 }
 
 pub async fn call(
@@ -466,7 +429,7 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
                 .project(t.project)
                 .await?
                 .ok_or_else(|| anyhow!("no such project"))?;
-            run(hub, &t, &p, &a.action, a.input).await
+            crate::github::run(hub, &p, &a.action, &a.input).await
         }
     }
 }

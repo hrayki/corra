@@ -205,6 +205,6 @@ async fn static_manage_actions_match_defs() {
             d.action
         );
     }
-    assert!(!corra_hub::manage::is_manage("github.pr.list"));
+    assert!(!corra_hub::manage::is_manage("github.list"));
     assert!(!corra_hub::manage::is_manage("unknown.tool"));
 }
