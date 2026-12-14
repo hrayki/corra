@@ -892,6 +892,28 @@ const THREADS = [
       },
     ],
   },
+  {
+    n: 23,
+    project: 7,
+    title: "Try a local model for code search",
+    agent: "opencode",
+    status: "idle",
+    ago: 3 * DAY,
+    settled: 2 * DAY,
+    turns: [
+      {
+        text: "Index the repo and answer where the search ranking lives.",
+        items: [
+          tool(
+            "Grep",
+            { pattern: "fn rank" },
+            "src/search/rank.rs:12:pub fn rank(",
+          ),
+          { text: "Ranking lives in `src/search/rank.rs`." },
+        ],
+      },
+    ],
+  },
 ];
 
 function runnerBuild() {
@@ -1124,6 +1146,24 @@ const PRICES = {
   "claude-opus-5-5": [4, 20, 0.2, 5],
   "claude-sonnet-5-5": [2, 10, 0.1, 2.5],
   "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.125],
+  "gpt-6": [1.25, 10, 0.125, 0],
+  "gpt-6-luna": [0.25, 2, 0.025, 0],
+  "gemini-4-neon": [3, 15, 0.15, 3],
+  "gemini-4-hydrogen": [1.5, 7.5, 0.075, 1.5],
+  "opencode-go/kimi-k3": [0.6, 2.5, 0.15, 0],
+};
+
+const REPORTS_COST = { claude: true, opencode: true };
+
+const priceOf = (m) => {
+  const price = PRICES[m.model];
+  return price
+    ? (m.input_tokens * price[0] +
+        m.output_tokens * price[1] +
+        m.cache_read_tokens * price[2] +
+        m.cache_write_tokens * price[3]) /
+        1e6
+    : undefined;
 };
 
 function seeded(n) {
@@ -1139,6 +1179,7 @@ function seeded(n) {
 function seedUsage(t, salt) {
   const rnd = seeded(t.n * 1000 + salt);
   const between = (lo, hi) => Math.round(lo + rnd() * (hi - lo));
+  const agent = t.agent ?? "claude";
   const part = (model, scale) => {
     const m: {
       model: string;
@@ -1150,37 +1191,40 @@ function seedUsage(t, salt) {
       cost_usd?: number;
     } = {
       model,
-      input_tokens: between(2, 60) * scale,
-      output_tokens: between(300, 7000) * scale,
-      cache_read_tokens: between(20_000, 420_000) * scale,
-      cache_write_tokens: between(800, 30_000) * scale,
+      input_tokens: Math.round(between(2, 60) * scale),
+      output_tokens: Math.round(between(300, 7000) * scale),
+      cache_read_tokens: Math.round(between(20_000, 420_000) * scale),
+      cache_write_tokens: Math.round(between(800, 30_000) * scale),
     };
-    if (model.startsWith("gemini"))
+    if (agent !== "claude")
       m.reasoning_tokens = Math.round(m.output_tokens * (0.2 + rnd() * 0.5));
-    const price = PRICES[model];
-    if (price)
-      m.cost_usd =
-        (m.input_tokens * price[0] +
-          m.output_tokens * price[1] +
-          m.cache_read_tokens * price[2] +
-          m.cache_write_tokens * price[3]) /
-        1e6;
+    if (REPORTS_COST[agent] && PRICES[model]) m.cost_usd = priceOf(m);
     return m;
   };
-  const models =
-    t.agent === "antigravity"
-      ? [part("gemini-4-neon", 1)]
-      : [
-          part(t.project === 2 ? "claude-sonnet-5-5" : "claude-opus-5-5", 1),
-          ...(rnd() < 0.4 ? [part("claude-haiku-5-5", 1)] : []),
-        ];
-  const sum = (k) => models.reduce((a, m) => a + m[k], 0);
+  const models = {
+    claude: () => [
+      part(t.project === 2 ? "claude-sonnet-5-5" : "claude-opus-5-5", 1),
+      ...(rnd() < 0.4 ? [part("claude-haiku-5-5", 0.3)] : []),
+    ],
+    codex: () => [
+      part("gpt-6", 1.4),
+      ...(rnd() < 0.5 ? [part("gpt-6-luna", 0.4)] : []),
+    ],
+    antigravity: () => [part("gemini-4-neon", 1)],
+    opencode: () => [
+      part(rnd() < 0.5 ? "opencode-go/kimi-k3" : "lmstudio/qwen3-coder-30b", 1),
+    ],
+  }[agent]();
+  const sum = (k) => models.reduce((a, m) => a + (m[k] ?? 0), 0);
   return {
     input_tokens: sum("input_tokens"),
     output_tokens: sum("output_tokens"),
     cache_read_tokens: sum("cache_read_tokens"),
     cache_write_tokens: sum("cache_write_tokens"),
-    ...(t.agent === "antigravity" ? {} : { cost_usd: sum("cost_usd") }),
+    ...(models.every((m) => m.cost_usd !== undefined)
+      ? { cost_usd: sum("cost_usd") }
+      : {}),
+    ...(agent === "claude" ? {} : { reasoning_tokens: sum("reasoning_tokens") }),
     duration_ms: between(15_000, 420_000),
     models,
   };
@@ -1197,8 +1241,9 @@ function putUsage(
   compactions = 0,
 ) {
   const ins = db.prepare(
-    "INSERT OR IGNORE INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, turns, duration_ms, compactions, reasoning_tokens, estimate_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
+  const counted = turn.startsWith("title:") ? 0 : 1;
   usage.models.forEach((m, i) =>
     ins.run(
       turn,
@@ -1212,12 +1257,123 @@ function putUsage(
       m.cache_read_tokens,
       m.cache_write_tokens,
       m.cost_usd ?? null,
-      i === 0 ? 1 : 0,
-      i === 0 ? usage.duration_ms : 0,
+      i === 0 ? counted : 0,
+      i === 0 && counted ? usage.duration_ms : 0,
       i === 0 ? compactions : 0,
       m.reasoning_tokens ?? 0,
+      m.cost_usd === undefined ? (priceOf(m) ?? null) : null,
     ),
   );
+}
+
+const TITLE_MODELS = {
+  claude: "claude-haiku-5-5",
+  codex: "gpt-6-luna",
+  antigravity: "gemini-4-hydrogen",
+};
+
+function putTitle(db, t, tid, ts) {
+  const agent = t.agent ?? "claude";
+  const model = TITLE_MODELS[agent];
+  if (!model) return;
+  const rnd = seeded(t.n + 77);
+  const m = {
+    model,
+    input_tokens: 900 + Math.round(rnd() * 600),
+    output_tokens: 12 + Math.round(rnd() * 10),
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    cost_usd: undefined,
+  };
+  if (REPORTS_COST[agent]) m.cost_usd = priceOf(m);
+  putUsage(db, tid, id("b", t.project), agent, `title:${tid}`, ts, {
+    duration_ms: 0,
+    models: [m],
+  });
+}
+
+const WINDOWS = {
+  claude: [
+    { key: "five_hour", label: "5-hour", span: 5 * HOUR, step: [3, 11], heavy: [2, 9, 23] },
+    { key: "seven_day", label: "Weekly", span: 7 * DAY, step: [0.2, 0.9], heavy: [] },
+  ],
+  codex: [
+    { key: "five_hour", label: "5-hour", span: 5 * HOUR, step: [1, 6], heavy: [5] },
+    { key: "seven_day", label: "Weekly", span: 7 * DAY, step: [0.1, 0.5], heavy: [] },
+  ],
+  antigravity: [
+    { key: "gemini-5h", label: "Gemini · 5-hour", span: 5 * HOUR, step: [1, 5], heavy: [] },
+    { key: "gemini-weekly", label: "Gemini · Weekly", span: 7 * DAY, step: [0.1, 0.4], heavy: [] },
+  ],
+  opencode: [
+    { key: "five_hour", label: "Go · 5-hour", span: 5 * HOUR, step: [1, 4], heavy: [] },
+    { key: "seven_day", label: "Go · Weekly", span: 7 * DAY, step: [0.1, 0.6], heavy: [12] },
+  ],
+};
+
+const HIT_THREADS = { claude: [1, 4, 16], codex: [22], antigravity: [11], opencode: [23] };
+
+function putLimits(db, now) {
+  db.exec("DELETE FROM limit_readings");
+  const ins = db.prepare(
+    "INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked, cause, thread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const putNow = db.prepare(
+    "INSERT INTO usage_readings (agent, reading) VALUES (?, ?) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
+  );
+  for (const [agent, windows] of Object.entries(WINDOWS)) {
+    const rnd = seeded(agent.length * 31 + agent.charCodeAt(0));
+    const state = windows.map((w) => ({ ...w, used: 0, resets: 0, blocked: false }));
+    const hitThreads = HIT_THREADS[agent].map((n) => id("c", n));
+    let hits = 0;
+    let at = now - 42 * DAY;
+    while (at < now - 5 * MIN) {
+      at += Math.round((20 + rnd() * 70) * MIN);
+      const hour = new Date(at).getUTCHours();
+      if (hour < 7 || hour > 22) continue;
+      const daysAgo = Math.floor((now - at) / DAY);
+      for (const w of state) {
+        if (at >= w.resets) {
+          if (w.blocked) {
+            ins.run(agent, "", w.resets, "", null, null, 0, "resume", hitThreads[hits % hitThreads.length]);
+            hits++;
+          }
+          w.used = 0;
+          w.blocked = false;
+          w.resets =
+            w.span === 7 * DAY
+              ? now - 45 * DAY + (Math.floor((at - now + 45 * DAY) / w.span) + 1) * w.span
+              : at + w.span;
+        }
+        if (w.blocked) continue;
+        const heavy = w.heavy.includes(daysAgo);
+        const [lo, hi] = w.step;
+        w.used = Math.min(100, w.used + (heavy ? 18 + rnd() * 14 : lo + rnd() * (hi - lo)));
+        if (w.used >= 100) {
+          w.blocked = true;
+          ins.run(agent, w.key, at, w.label, 100, w.resets, 1, "hit", hitThreads[hits % hitThreads.length]);
+        } else {
+          ins.run(agent, w.key, at, w.label, Math.round(w.used), w.resets, 0, "reading", null);
+        }
+      }
+    }
+    putNow.run(
+      agent,
+      JSON.stringify({
+        agent,
+        updated_at: at,
+        refreshable: false,
+        complete: true,
+        windows: state.map((w) => ({
+          key: w.key,
+          label: w.label,
+          used_pct: w.blocked ? 100 : Math.round(w.used),
+          resets_at: w.resets,
+          blocked: w.blocked,
+        })),
+      }),
+    );
+  }
 }
 
 function putHistory(db, t, tid, now) {
@@ -1313,6 +1469,7 @@ function putThread(db, t, now) {
         compactions,
       );
   putHistory(db, t, tid, now);
+  putTitle(db, t, tid, events[0]?.ts ?? now - t.ago);
   return { id: tid, last_seq: events.length, status: t.status };
 }
 
@@ -1360,6 +1517,7 @@ function seed() {
     const gone = { n: 99, project: 2, ago: 2 * DAY };
     db.prepare("DELETE FROM usage_turns WHERE thread = ?").run(id("c", gone.n));
     putHistory(db, gone, id("c", gone.n), now);
+    putLimits(db, now);
     db.exec("COMMIT");
     fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   } catch (e) {
@@ -1398,7 +1556,7 @@ function resetMachines() {
 }
 
 function routes() {
-  const list = ["#/", "#/new", "#/settings"];
+  const list = ["#/", "#/new", "#/settings", "#/usage"];
   for (const p of PROJECTS) list.push(`#/project/${id("b", p.n)}`);
   for (const t of THREADS) if (!t.hidden) list.push(`#/t/${id("c", t.n)}`);
   return list;
