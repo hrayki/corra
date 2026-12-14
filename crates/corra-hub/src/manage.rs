@@ -548,6 +548,24 @@ async fn create_project(hub: &HubRef, input: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => hub.default_provider().await,
     };
+    if !hub
+        .providers()
+        .get(&provider)
+        .is_some_and(|m| m.creates_machines())
+    {
+        let makers: Vec<String> = hub
+            .providers()
+            .info(hub)
+            .await
+            .into_iter()
+            .filter(|m| m.creates_machines)
+            .map(|m| m.name)
+            .collect();
+        bail!(
+            "{provider} doesn't make machines, so a new project can't run on it; use one of: {}",
+            makers.join(", ")
+        );
+    }
     let p = hub
         .create_project(crate::hub::NewProject {
             name,
