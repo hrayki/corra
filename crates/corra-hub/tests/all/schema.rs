@@ -221,9 +221,7 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         {
             *prices += seeded_prices(&path);
         }
-        if version < 44
-            && let Some(moving) = before.get_mut("moving")
-        {
+        if let Some(moving) = before.get_mut("moving").filter(|_| version < 44) {
             *moving = after["threads"];
         }
         for (table, n) in &before {

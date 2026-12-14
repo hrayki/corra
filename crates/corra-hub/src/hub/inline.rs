@@ -1,8 +1,8 @@
 use anyhow::Result;
+use corra_proto::InputPart;
 use corra_proto::files::hub_copy_path;
 use corra_proto::images::ImageRef;
 use corra_proto::inline::{self, Inline};
-use corra_proto::{InputPart, ThreadId};
 use rusqlite::params;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -35,7 +35,7 @@ impl Hub {
         Ok(n)
     }
 
-    pub async fn keep_sent_images(&self, thread: ThreadId, v: &mut Value) -> Result<usize> {
+    pub async fn keep_sent_images(&self, v: &mut Value) -> Result<usize> {
         let mut n = 0;
         for slot in inline::inline_images(v) {
             let Some(found) = inline::read(slot) else {
@@ -46,7 +46,7 @@ impl Hub {
             let media_type = found.media_type.clone();
             let (sha256, size) = self.keep_inline(found).await?;
             *slot = serde_json::to_value(InputPart::File {
-                path: hub_copy_path(thread, &name, &sha256),
+                path: hub_copy_path(&name, &sha256),
                 name,
                 size,
                 media_type: Some(media_type),
@@ -84,35 +84,35 @@ impl Hub {
             Err(e) => e,
         };
         let mut v: Value = serde_json::from_str(text)?;
-        let thread = v["thread"]
-            .as_str()
-            .and_then(|t| t.parse().ok())
-            .unwrap_or_else(ThreadId::nil);
-        if self.keep_sent_images(thread, &mut v).await? == 0 {
+        if self.keep_sent_images(&mut v).await? == 0 {
             return Err(first.into());
         }
         Ok(serde_json::from_value(v)?)
     }
 
-    pub async fn keep_waiting_images(&self) -> Result<usize> {
-        let mut n = 0;
+    pub async fn keep_waiting_images(&self) {
+        if let Err(e) = self.keep_images_of_waiting_messages().await {
+            tracing::warn!(
+                "couldn't move the images of messages on their way into the blob store: {e:#}"
+            );
+        }
+    }
+
+    async fn keep_images_of_waiting_messages(&self) -> Result<()> {
         for table in WAITING {
-            let rows: Vec<(i64, String, String)> = self
+            let rows: Vec<(i64, String)> = self
                 .db
                 .read(move |c| {
                     c.prepare(&format!(
-                        "SELECT rowid, thread, input FROM {table} WHERE input LIKE '%\"type\":\"image\"%'"
+                        "SELECT rowid, input FROM {table} WHERE input LIKE '%\"type\":\"image\"%'"
                     ))?
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect()
                 })
                 .await?;
-            for (row, thread, was) in rows {
-                let Ok(id) = thread.parse() else {
-                    continue;
-                };
+            for (row, was) in rows {
                 let mut input: Value = serde_json::from_str(&was)?;
-                if self.keep_sent_images(id, &mut input).await? == 0 {
+                if self.keep_sent_images(&mut input).await? == 0 {
                     continue;
                 }
                 let now = input.to_string();
@@ -126,9 +126,8 @@ impl Hub {
                         )
                     })
                     .await?;
-                n += 1;
             }
         }
-        Ok(n)
+        Ok(())
     }
 }

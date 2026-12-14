@@ -91,7 +91,7 @@ pub async fn upload(
         Ok(UploadTarget::Machine(machine)) => {
             s.hub.pass_upload(machine, thread, q.name, body).await
         }
-        Ok(UploadTarget::Hub(machine)) => hold(&s.hub, thread, q.name, &machine, body).await,
+        Ok(UploadTarget::Hub(machine)) => hold(&s.hub, q.name, &machine, body).await,
         Err(e) => Err(e),
     };
     match landed {
@@ -106,7 +106,6 @@ pub async fn upload(
 
 async fn hold(
     hub: &crate::hub::Hub,
-    thread: ThreadId,
     name: String,
     machine: &str,
     body: Body,
@@ -126,7 +125,7 @@ async fn hold(
     let size = bytes.len() as u64;
     let sha = hub.put_blob(bytes).await?;
     Ok(Landed {
-        path: hub_copy_path(thread, &name, &sha),
+        path: hub_copy_path(&name, &sha),
         name,
         size,
         hub_copy: Some(sha),

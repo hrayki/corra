@@ -461,7 +461,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
         .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
         .map(|f| std::fs::read(f.unwrap().path()).unwrap())
         .collect();
-    assert_eq!(first, [picture.clone()]);
+    assert_eq!(first, std::slice::from_ref(&picture));
 
     let mut line = serde_json::to_value(AppRequest {
         id: 2,

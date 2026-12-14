@@ -19,12 +19,9 @@ pub fn safe_upload_name(raw: &str) -> String {
     }
 }
 
-pub fn hub_copy_path(thread: crate::ThreadId, name: &str, sha256: &str) -> String {
+pub fn hub_copy_path(name: &str, sha256: &str) -> String {
     let prefix = sha256.get(..8).unwrap_or(sha256);
-    format!(
-        "~/.corra/uploads/{thread}/{prefix}-{}",
-        safe_upload_name(name)
-    )
+    format!("hub-copy/{prefix}-{}", safe_upload_name(name))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

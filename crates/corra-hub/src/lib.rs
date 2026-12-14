@@ -80,11 +80,7 @@ pub async fn build(opts: Options) -> Result<Built> {
     );
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
     auth::load_access_key(&hub, &auth, &opts.data).await?;
-    if let Err(e) = hub.keep_waiting_images().await {
-        tracing::warn!(
-            "couldn't move the images of messages on their way into the blob store: {e:#}"
-        );
-    }
+    hub.keep_waiting_images().await;
     if let Err(e) = hub.restore_requests().await {
         tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }

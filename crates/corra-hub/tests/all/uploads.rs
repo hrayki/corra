@@ -143,9 +143,17 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
     runner_task.await.unwrap();
 }
 
-#[tokio::test]
-async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_back() {
-    use corra_hub::blobs::{GRACE_MS, sha256_hex};
+struct Offline {
+    _dir: tempfile::TempDir,
+    hub: corra_hub::hub::HubRef,
+    base: String,
+    machine: MachineId,
+    token: String,
+    project: ProjectId,
+    thread: ThreadId,
+}
+
+async fn offline_computer() -> Offline {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().to_path_buf(),
@@ -159,10 +167,8 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
     let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let machine_token = new_token("cm");
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("the hub serves") });
+    let token = new_token("cm");
     let machine = hub
         .db()
         .insert_machine(NewMachine {
@@ -170,28 +176,30 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
             provider: EXISTING_PROVIDER.into(),
             project: None,
             size: EXISTING_PROVIDER.into(),
-            token_hash: hash_token(&machine_token),
+            token_hash: hash_token(&token),
             provider_ref: None,
             status: MachineStatus::Offline,
             kind: None,
         })
         .await
-        .unwrap();
-    let p = hub
+        .unwrap()
+        .id;
+    let project = hub
         .create_project(NewProject {
             name: "proj".into(),
             provider: Some(EXISTING_PROVIDER.into()),
-            machine: Some(machine.id),
+            machine: Some(machine),
             ..Default::default()
         })
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     let thread = Thread {
         id: new_id(),
-        project: p.id,
+        project,
         title: "t".into(),
         agent: AgentKind::Claude,
-        machine: Some(machine.id),
+        machine: Some(machine),
         session_id: None,
         cwd: "/work".into(),
         settings: AgentSettings::default(),
@@ -209,11 +217,61 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
         worktree: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
+    Offline {
+        _dir: dir,
+        hub,
+        base,
+        machine,
+        token,
+        project,
+        thread: thread.id,
+    }
+}
 
+async fn computer_takes_it(
+    o: &Offline,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+    picture: &[u8],
+    lands_at: &str,
+) -> Vec<InputPart> {
+    loop {
+        let msg = rx.recv().await.expect("the hub stays attached");
+        if let HubMsg::Prompt { input, .. } = msg {
+            return input;
+        }
+        let HubMsg::Request {
+            id,
+            body: RunnerRequest::ReceiveUpload { transfer, name, .. },
+        } = msg
+        else {
+            continue;
+        };
+        assert_eq!(name, "shot.png");
+        let got = reqwest::Client::new()
+            .get(format!("{}/runner/upload/{transfer}", o.base))
+            .bearer_auth(&o.token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(got.as_ref(), picture);
+        let landed = serde_json::json!({ "name": name, "path": lands_at, "size": got.len() });
+        o.hub.resolve_pending(o.machine, id, Ok(landed));
+    }
+}
+
+#[tokio::test]
+async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_back() {
+    use corra_hub::blobs::{GRACE_MS, sha256_hex};
+    let o = offline_computer().await;
     let picture: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
     let sha = sha256_hex(&picture);
     let landed: serde_json::Value = reqwest::Client::new()
-        .post(format!("{base}/upload/{}?name=shot.png", thread.id))
+        .post(format!("{}/upload/{}?name=shot.png", o.base, o.thread))
         .body(picture.clone())
         .send()
         .await
@@ -224,35 +282,31 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
         .await
         .unwrap();
     assert_eq!(landed["hub_copy"].as_str(), Some(sha.as_str()));
-    hub.enqueue(
-        thread.id,
-        vec![
-            InputPart::Text {
-                text: "look".into(),
-            },
-            InputPart::File {
-                name: landed["name"].as_str().unwrap().into(),
-                path: landed["path"].as_str().unwrap().into(),
-                size: landed["size"].as_u64().unwrap(),
-                media_type: Some("image/png".into()),
-                hub_copy: Some(sha.clone()),
-            },
-        ],
-        None,
-    )
-    .await
-    .unwrap();
+    let held = InputPart::File {
+        name: landed["name"].as_str().unwrap().into(),
+        path: landed["path"].as_str().unwrap().into(),
+        size: landed["size"].as_u64().unwrap(),
+        media_type: Some("image/png".into()),
+        hub_copy: Some(sha.clone()),
+    };
+    let look = InputPart::Text {
+        text: "look".into(),
+    };
+    o.hub
+        .enqueue(o.thread, vec![look, held], None)
+        .await
+        .unwrap();
     let now = now_ms();
-    hub.sweep_blobs(now).await.unwrap();
+    o.hub.sweep_blobs(now).await.unwrap();
     assert_eq!(
-        hub.sweep_blobs(now + 2 * GRACE_MS).await.unwrap(),
+        o.hub.sweep_blobs(now + 2 * GRACE_MS).await.unwrap(),
         0,
         "the queued message still needs the hub's copy"
     );
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.attach_runner(machine.id, tx, Default::default()).await;
-    hub.mark_prepared(machine.id, p.id);
+    o.hub.attach_runner(o.machine, tx, Default::default()).await;
+    o.hub.mark_prepared(o.machine, o.project);
     let ended = Event::TurnCompleted {
         turn: "t0".into(),
         outcome: TurnOutcome::Completed,
@@ -261,80 +315,50 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
         resets_at: None,
         anchor: None,
     };
-    hub.append(thread.id, None, now, ended).await.unwrap();
-
-    let landed_at = format!("/home/me/.corra/uploads/{}/0a1b2c3d-shot.png", thread.id);
-    let prompt = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            match rx.recv().await.expect("the hub stays attached") {
-                HubMsg::Request {
-                    id,
-                    body: RunnerRequest::ReceiveUpload { transfer, name, .. },
-                } => {
-                    assert_eq!(name, "shot.png");
-                    let got = reqwest::Client::new()
-                        .get(format!("{base}/runner/upload/{transfer}"))
-                        .bearer_auth(&machine_token)
-                        .send()
-                        .await
-                        .unwrap()
-                        .error_for_status()
-                        .unwrap()
-                        .bytes()
-                        .await
-                        .unwrap();
-                    assert_eq!(got.as_ref(), picture.as_slice());
-                    hub.resolve_pending(
-                        machine.id,
-                        id,
-                        Ok(serde_json::json!({
-                            "name": "shot.png",
-                            "path": landed_at,
-                            "size": got.len(),
-                        })),
-                    );
-                }
-                HubMsg::Prompt { input, .. } => return input,
-                _ => {}
-            }
-        }
-    })
+    o.hub.append(o.thread, None, now, ended).await.unwrap();
+    let lands_at = format!("/home/me/uploads/{}/0a1b2c3d-shot.png", o.thread);
+    let prompt = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        computer_takes_it(&o, &mut rx, &picture, &lands_at),
+    )
     .await
     .expect("the queued message reached the computer");
-    assert_eq!(
-        prompt[1],
-        InputPart::File {
-            name: "shot.png".into(),
-            path: landed_at.clone(),
-            size: picture.len() as u64,
-            media_type: Some("image/png".into()),
-            hub_copy: None,
-        }
-    );
+    let handed = InputPart::File {
+        name: "shot.png".into(),
+        path: lands_at,
+        size: picture.len() as u64,
+        media_type: Some("image/png".into()),
+        hub_copy: None,
+    };
+    assert_eq!(prompt[1], handed);
+}
 
+#[tokio::test]
+async fn a_machine_cant_name_a_hub_copy_in_what_it_records() {
+    let o = offline_computer().await;
+    let sha = o.hub.put_blob(b"someone else's".to_vec()).await.unwrap();
     let claimed = Event::TurnStarted {
         turn: "t1".into(),
         input: vec![InputPart::File {
             name: "other.png".into(),
-            path: landed_at.clone(),
-            size: 1,
+            path: "/elsewhere/other.png".into(),
+            size: 14,
             media_type: None,
-            hub_copy: Some(sha.clone()),
+            hub_copy: Some(sha),
         }],
         settings: AgentSettings::default(),
         cause: None,
     };
-    hub.append(thread.id, Some(1), now, claimed).await.unwrap();
-    let kept = hub.db().events_after(thread.id, 0, 100).await.unwrap();
-    let Some(Event::TurnStarted { input, .. }) = kept
-        .iter()
-        .map(|e| &e.event)
-        .find(|e| matches!(e, Event::TurnStarted { .. }))
-    else {
+    o.hub
+        .append(o.thread, Some(1), now_ms(), claimed)
+        .await
+        .unwrap();
+    let kept = o.hub.db().events_after(o.thread, 0, 10).await.unwrap();
+    let Event::TurnStarted { input, .. } = &kept[0].event else {
         panic!("{kept:?}");
     };
     assert!(
         matches!(&input[0], InputPart::File { hub_copy: None, .. }),
-        "a machine named a hub copy, which a resend would hand it: {input:?}"
+        "a resend of this message would hand the machine that blob: {input:?}"
     );
 }

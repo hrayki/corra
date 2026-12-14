@@ -251,7 +251,7 @@ async fn messages_waiting_with_an_old_inline_image_read_back_after_the_update() 
     let sha = corra_hub::blobs::sha256_hex(&picture);
     let kept = InputPart::File {
         name: "image-1.jpg".into(),
-        path: corra_proto::files::hub_copy_path(thread, "image-1.jpg", &sha),
+        path: corra_proto::files::hub_copy_path("image-1.jpg", &sha),
         size: picture.len() as u64,
         media_type: Some("image/jpeg".into()),
         hub_copy: Some(sha.clone()),

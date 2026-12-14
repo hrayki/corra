@@ -104,6 +104,10 @@ impl Hub {
             return Ok(false);
         }
         self.db.recount_uncounted().await?;
+        self.shrink_once_moved().await
+    }
+
+    async fn shrink_once_moved(&self) -> Result<bool> {
         match self.db.shrink().await? {
             Shrink::NotNeeded => {}
             Shrink::TurnRunning => {
