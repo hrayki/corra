@@ -81,7 +81,7 @@ export function resolveStaticAsset(
   return null;
 }
 
-export type LocalDirs = { uploads: string; blobs: string };
+export type LocalDirs = { uploads?: string; blobs?: string };
 
 const THREAD_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -115,6 +115,12 @@ async function localUpload(
       error: "corra-runner isn't installed on this computer",
     });
   }
+  if (typeof dirs.uploads !== "string") {
+    return json(503, {
+      error:
+        "corra-runner on this computer is too old to take attachments. Update it and try again.",
+    });
+  }
   const thread = u.pathname.slice("/local-upload/".length);
   if (!THREAD_ID.test(thread)) return json(404, { error: "No such thread" });
   const name = safeUploadName(u.searchParams.get("name") ?? "");
@@ -142,7 +148,7 @@ async function localUpload(
 
 function shelvedBlob(u: URL, dirs: LocalDirs | null): Response | null {
   const sha = u.pathname.slice("/blob/".length);
-  if (!dirs || !SHA256.test(sha)) return null;
+  if (typeof dirs?.blobs !== "string" || !SHA256.test(sha)) return null;
   let bytes: Buffer;
   try {
     bytes = fs.readFileSync(path.join(dirs.blobs, sha.slice(0, 2), sha));

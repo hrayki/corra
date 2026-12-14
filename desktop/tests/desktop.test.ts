@@ -1122,3 +1122,32 @@ test("zoom keys step, clamp and reset with Ctrl and leave other keys alone", () 
   );
   assert.equal(zoomAfter(key("1", "Digit1"), 0), null);
 });
+
+test("a computer with a corra-runner too old to name its uploads answers instead of throwing", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-old-"));
+  const opts = {
+    webDir: () => home,
+    activeHubUrl: () => null,
+    localDirs: () => ({}),
+  };
+  try {
+    const sent = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}/local-upload/0192f3a4-5b6c-7d8e-9f01-23456789abcd?name=a.png`,
+        { method: "POST", body: "x" },
+      ),
+      opts,
+    );
+    assert.equal(sent.status, 503);
+    assert.match(((await sent.json()) as { error: string }).error, /too old/);
+    const shown = await handleCorraAppRequest(
+      new Request(
+        `${CORRA_APP_ORIGIN}${blobSrc("ab".repeat(32), "image/png")}`,
+      ),
+      opts,
+    );
+    assert.equal(shown.status, 503);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

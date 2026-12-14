@@ -14,8 +14,8 @@ const execFileAsync = promisify(execFile);
 export type RunnerPaths = {
   socket: string;
   db: string;
-  uploads: string;
-  blobs: string;
+  uploads?: string;
+  blobs?: string;
 };
 
 export function runnerBinary(
