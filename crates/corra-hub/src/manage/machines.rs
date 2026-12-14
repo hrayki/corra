@@ -90,6 +90,20 @@ async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)
     let p = m
         .project
         .ok_or_else(|| anyhow!("{} belongs to no project", m.name))?;
+    let current = hub
+        .db()
+        .machines()
+        .await?
+        .into_iter()
+        .filter(|x| x.project == Some(p) && !x.ephemeral && x.status != MachineStatus::Destroyed)
+        .max_by_key(|x| x.created_at);
+    if let Some(c) = current.filter(|c| c.id != m.id) {
+        bail!(
+            "{} is an old machine of its project, which runs on {} now",
+            m.name,
+            c.name
+        );
+    }
     Ok((m, p))
 }
 

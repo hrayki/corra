@@ -877,6 +877,34 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
         "{seen}"
     );
 
+    let old = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "old".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: Some("box-old".into()),
+            status: MachineStatus::Asleep,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    age(dir.path(), old.id, 60_000);
+    let refused = corra_hub::tools::call(
+        &hub,
+        caller.1,
+        caller.0,
+        "t1",
+        "machines.sleep",
+        serde_json::json!({ "machine": "old" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.to_string().contains("old machine"), "{refused}");
+    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
+
     fake.nap.notify_one();
     let slept = tool(
         &hub,

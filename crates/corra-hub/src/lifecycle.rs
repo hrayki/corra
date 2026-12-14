@@ -621,9 +621,10 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         .machines()
         .await?
         .into_iter()
-        .find(|m| {
+        .filter(|m| {
             m.project == Some(project) && !m.ephemeral && m.status == MachineStatus::Connected
         })
+        .max_by_key(|m| m.created_at)
         .ok_or_else(|| anyhow!("this project has no awake machine"))?;
     let provider = hub
         .providers()

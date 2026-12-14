@@ -653,9 +653,16 @@ impl Providers {
         }
         let kind = self.kind_name(&p.provider, p.kind.as_deref());
         let ours = |m: &Machine| self.ours(p, m);
-        if let Some(m) = hub.db().machines().await?.into_iter().find(|m| {
-            ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
-        }) && self.await_offline(hub, provider.as_ref(), p, m.id).await?
+        if let Some(m) = hub
+            .db()
+            .machines()
+            .await?
+            .into_iter()
+            .filter(|m| {
+                ours(m) && matches!(m.status, MachineStatus::Offline | MachineStatus::Connected)
+            })
+            .max_by_key(|m| m.created_at)
+            && self.await_offline(hub, provider.as_ref(), p, m.id).await?
         {
             return Ok(m.id);
         }
@@ -664,7 +671,8 @@ impl Providers {
             .machines()
             .await?
             .into_iter()
-            .find(|m| ours(m) && m.status == MachineStatus::Asleep);
+            .filter(|m| ours(m) && m.status == MachineStatus::Asleep)
+            .max_by_key(|m| m.created_at);
         let (m, woke) = match asleep {
             Some(m) => (m, true),
             None => {
