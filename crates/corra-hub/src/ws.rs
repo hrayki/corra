@@ -123,15 +123,25 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     }
     .await;
 
-    hub.runner_gone(
-        machine,
-        conn_id,
-        result.as_ref().err().map(|e| format!("{e:#}")),
-    )
-    .await;
+    hub.runner_gone(machine, conn_id, result.as_ref().err().map(said_once))
+        .await;
     writer.abort();
     tracing::info!(%machine, "runner disconnected");
     result
+}
+
+fn said_once(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    for cause in e.chain().map(ToString::to_string) {
+        if out.contains(&cause) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(": ");
+        }
+        out.push_str(&cause);
+    }
+    out
 }
 
 #[derive(serde::Deserialize)]
@@ -560,4 +570,22 @@ async fn handle_app_call(
             v
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::said_once;
+
+    #[test]
+    fn a_dropped_runners_error_says_each_cause_once() {
+        let reset = anyhow::anyhow!("Connection reset without closing handshake")
+            .context("WebSocket protocol error: Connection reset without closing handshake")
+            .context("WebSocket protocol error: Connection reset without closing handshake");
+        assert_eq!(
+            said_once(&reset),
+            "WebSocket protocol error: Connection reset without closing handshake"
+        );
+        let full = anyhow::anyhow!("disk full").context("couldn't save the event");
+        assert_eq!(said_once(&full), "couldn't save the event: disk full");
+    }
 }
