@@ -23,10 +23,12 @@ fn state(m: &Machine) -> &'static str {
 pub async fn list(hub: &HubRef) -> Result<Value> {
     let projects = hub.projects().await?;
     let mut out = vec![];
-    for m in hub.db().machines().await? {
+    let build = crate::files::runner_build();
+    for mut m in hub.db().machines().await? {
         if m.status == MachineStatus::Destroyed {
             continue;
         }
+        hub.decorate_machine(&mut m);
         let recent = hub.machine_health(m.id);
         let mut v = json!({
             "name": m.name,
@@ -50,13 +52,11 @@ pub async fn list(hub: &HubRef) -> Result<Value> {
                 v["awake_since"] = json!(when(at));
             }
         }
-        if let Some(runner) = m
-            .info
-            .as_ref()
-            .and_then(|i| i.runner_build.clone().or(Some(i.runner_version.clone())))
-            .filter(|r| !r.is_empty())
-        {
-            v["runner"] = json!(runner);
+        if let (Some(want), Some(have)) = (
+            build.as_deref(),
+            m.info.as_ref().and_then(|i| i.runner_build.as_deref()),
+        ) {
+            v["runner_current"] = json!(have == want);
         }
         if m.update_pending {
             v["runner_update_waiting"] = json!(true);
@@ -109,18 +109,34 @@ async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)
 
 pub async fn sleep(hub: &HubRef, input: &Value) -> Result<Value> {
     let (m, p) = own_project(hub, input).await?;
+    let asked = now_ms();
     hub.sleep_project(p).await?;
-    let now = hub.db().machine(m.id).await?.unwrap_or(m);
-    if now.status != MachineStatus::Asleep {
-        let error = hub.machine_health(now.id).error.map(|(_, e)| e);
-        bail!(
-            "{} is {} rather than asleep{}",
-            now.name,
-            state(&now),
-            error.map(|e| format!(": {e}")).unwrap_or_default()
+    let mut now = hub.db().machine(m.id).await?.unwrap_or(m);
+    hub.decorate_machine(&mut now);
+    let mut done = json!({ "machine": now.name, "status": state(&now) });
+    if matches!(
+        now.status,
+        MachineStatus::Destroying | MachineStatus::Destroyed
+    ) {
+        done["note"] = json!(
+            "corra removed it rather than putting it to sleep; machines.wake starts a new machine"
         );
+        return Ok(done);
     }
-    Ok(json!({ "asleep": now.name }))
+    if now.status == MachineStatus::Asleep || now.sleeping {
+        return Ok(done);
+    }
+    let error = hub
+        .machine_health(now.id)
+        .error
+        .filter(|(at, _)| *at >= asked)
+        .map(|(_, e)| format!(": {e}"));
+    bail!(
+        "{} is still {}{}",
+        now.name,
+        state(&now),
+        error.unwrap_or_default()
+    )
 }
 
 pub async fn wake(hub: &HubRef, input: &Value) -> Result<Value> {

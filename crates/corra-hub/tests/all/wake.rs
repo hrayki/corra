@@ -905,15 +905,36 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
     assert!(refused.to_string().contains("old machine"), "{refused}");
     assert_eq!(status(&hub, m).await, MachineStatus::Connected);
 
-    fake.nap.notify_one();
-    let slept = tool(
+    let sleeping = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            tool(
+                &hub,
+                caller,
+                "machines.sleep",
+                serde_json::json!({ "machine": "m" }),
+            )
+            .await
+        })
+    };
+    until("going to sleep", async || {
+        listed(&hub, caller).await["status"] == "going to sleep"
+    })
+    .await;
+    let again = tool(
         &hub,
         caller,
         "machines.sleep",
         serde_json::json!({ "machine": "m" }),
     )
     .await;
-    assert_eq!(slept["asleep"], "m");
+    assert_eq!(again["status"], "going to sleep");
+    fake.nap.notify_one();
+    let slept = sleeping.await.unwrap();
+    assert_eq!(
+        slept,
+        serde_json::json!({ "machine": "m", "status": "asleep" })
+    );
     assert_eq!(status(&hub, m).await, MachineStatus::Asleep);
     assert_eq!(listed(&hub, caller).await["status"], "asleep");
     drop(back);
@@ -955,4 +976,40 @@ async fn a_manager_sees_a_flapping_machine_then_sleeps_and_wakes_it_like_the_pro
         "{:?}",
         fake.calls.lock().unwrap()
     );
+}
+
+#[tokio::test]
+async fn sleeping_a_machine_with_nothing_to_sleep_to_says_it_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, _fake, p) = serve(dir.path()).await;
+    let token = new_token("cm");
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "m".into(),
+            provider: "fake".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let caller = manager_thread(&hub).await;
+    let _ws = fresh_runner(&url, &token).await;
+    until("the runner", async || hub.runner_connected(m)).await;
+
+    let slept = tool(
+        &hub,
+        caller,
+        "machines.sleep",
+        serde_json::json!({ "machine": "m" }),
+    )
+    .await;
+    assert_eq!(slept["status"], "removed", "{slept}");
+    assert!(slept["note"].as_str().unwrap().contains("machines.wake"));
+    assert_eq!(status(&hub, m).await, MachineStatus::Destroyed);
 }

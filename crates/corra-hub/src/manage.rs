@@ -159,7 +159,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "machines.list",
-            "List machines: status as the app shows it, project, size, last seen, awake since, runner version, disconnects in the last hour and the last error.",
+            "List machines: status as the app shows it, project, size, last seen, awake since, whether the runner is the hub's build or waits for an update, disconnects in the last hour and the last error.",
             json!({}),
             &[],
         ),
