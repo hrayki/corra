@@ -460,7 +460,8 @@ skipping turns that only ran the agent's compact command: what was asked, its me
 output 40 to a page, how it ended and its final message in full, or with `final` that message alone.
 
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
-settle threads in other projects, within the limits on manager projects and machines above. Every form of
+settle threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open
+threads, or settled ones on request, latest activity first and 30 to a page. Every form of
 `threads.start` passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`,
 which keeps manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session
 and a fork pass `admit_thread` too.

@@ -126,7 +126,7 @@ async fn a_normal_thread_reaches_every_project_but_controls_no_manager_thread() 
     };
 
     let list = call("threads.list", json!({})).await.unwrap();
-    let projects: Vec<&str> = list
+    let projects: Vec<&str> = list["threads"]
         .as_array()
         .unwrap()
         .iter()
@@ -591,4 +591,57 @@ async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_th
     assert!(call(lead.id).await.is_ok());
     let refused = call(worker.id).await.unwrap_err();
     assert!(refused.to_string().contains("unknown tool"), "{refused:#}");
+}
+
+#[tokio::test]
+async fn the_thread_list_shows_open_threads_latest_first_a_page_at_a_time() {
+    let (_dir, hub) = test_hub().await;
+    let (alpha, m) = cloud_project(&hub, "alpha", false).await;
+    let caller = add_thread(&hub, alpha.id, m, "caller").await;
+    for i in 0..40 {
+        let t = add_thread(&hub, alpha.id, m, &format!("t{i:02}")).await;
+        hub.db()
+            .modify_thread(t.id, move |t| {
+                t.updated_at = 1_000_000 + i;
+                t.settled_at = (i % 10 == 0).then_some(1);
+                true
+            })
+            .await
+            .unwrap();
+    }
+    let call = |input: serde_json::Value| {
+        let hub = hub.clone();
+        async move {
+            corra_hub::tools::call(&hub, m, caller.id, "t1", "threads.list", input)
+                .await
+                .unwrap()
+        }
+    };
+    let titles = |v: &serde_json::Value| -> Vec<String> {
+        v["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let first = call(json!({})).await;
+    assert_eq!(
+        (first["page"].as_u64(), first["pages"].as_u64()),
+        (Some(1), Some(2))
+    );
+    let shown = titles(&first);
+    assert_eq!(shown.len(), 30);
+    assert_eq!(&shown[..3], ["caller", "t39", "t38"]);
+    assert!(!shown.contains(&"t30".to_string()));
+    let second = titles(&call(json!({ "page": 2 })).await);
+    assert_eq!(second.len(), 7);
+    assert_eq!(second.last().map(String::as_str), Some("t01"));
+
+    let settled = call(json!({ "settled": true, "limit": 2 })).await;
+    assert_eq!(titles(&settled), ["t30", "t20"]);
+    assert_eq!(settled["pages"], 2);
+    assert_eq!(settled["threads"][0]["settled"], true);
+    assert!(first["threads"][1].get("settled").is_none());
 }

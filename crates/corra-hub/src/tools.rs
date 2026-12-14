@@ -60,10 +60,13 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
     vec![
         tool(
             "threads.list",
-            "List corra's threads in every project: id, title, agent, project, machine, status, and the model, effort and permission mode each runs with.",
+            "List corra's threads in every project, the latest active first: id, title, agent, project, machine, status, last activity, and the model, effort and permission mode each runs with.",
             json!({
                 "project": { "type": "string", "description": "Only this project's threads." },
-                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] }
+                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] },
+                "settled": { "type": "boolean", "description": "True for settled threads instead of open ones." },
+                "limit": { "type": "integer", "description": "Threads a page, 1 to 200. Defaults to 30." },
+                "page": { "type": "integer", "description": "Which page, from 1." }
             }),
             &[],
         ),

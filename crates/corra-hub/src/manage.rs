@@ -589,6 +589,8 @@ async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
     })
 }
 
+const THREADS_PER_PAGE: usize = 30;
+
 async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
     let projects = hub.db().projects().await?;
     let machines = hub.db().machines().await?;
@@ -597,37 +599,60 @@ async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Va
         None => None,
     };
     let want_status = input["status"].as_str();
-    let shown: Vec<Thread> = hub
+    let settled = input["settled"].as_bool().unwrap_or(false);
+    let mut shown: Vec<Thread> = hub
         .db()
         .threads()
         .await?
         .into_iter()
         .filter(|t| t.hidden_at.is_none())
+        .filter(|t| t.settled_at.is_some() == settled)
         .filter(|t| want_project.is_none_or(|p| t.project == p))
         .filter(|t| want_status.is_none_or(|s| t.status.as_str() == s))
-        .take(200)
         .collect();
-    let mut list: Vec<Value> = Vec::with_capacity(shown.len());
-    for t in shown {
-        let following = hub.follower(t.id).await == Some(caller.id);
-        list.push(json!({
-                    "id": t.id,
-                    "title": t.title,
-                    "agent": t.agent,
-                    "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()),
-                    "machine": t.machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()),
-                    "status": t.status,
-                    "model": t.settings.model,
-                    "effort": t.settings.effort,
-                    "permission_mode": t.settings.permission_mode,
-                    "this_thread": t.id == caller.id,
-                    "following": following,
-                    "started_by": t.started_by,
-                    "nested": t.nested,
-                    "branch": t.worktree.as_ref().map(|w| &w.branch),
-                }));
+    shown.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    let limit = input["limit"]
+        .as_u64()
+        .map_or(THREADS_PER_PAGE, |n| n.clamp(1, 200) as usize);
+    let pages = shown.len().div_ceil(limit).max(1);
+    let page = input["page"].as_u64().map_or(1, |p| p.max(1) as usize);
+    if page > pages {
+        bail!("there are {pages} pages of {limit}");
     }
-    Ok(json!(list))
+    let mut list: Vec<Value> = Vec::with_capacity(limit);
+    for t in shown.into_iter().skip((page - 1) * limit).take(limit) {
+        let mut v = json!({
+            "id": t.id,
+            "title": t.title,
+            "agent": t.agent,
+            "project": projects.iter().find(|p| p.id == t.project).map(|p| p.name.clone()),
+            "machine": t.machine.and_then(|m| machines.iter().find(|x| x.id == m)).map(|m| m.name.clone()),
+            "status": t.status,
+            "last_activity": when(t.updated_at),
+            "model": t.settings.model,
+            "effort": t.settings.effort,
+            "permission_mode": t.settings.permission_mode,
+        });
+        let flags = [
+            ("settled", t.settled_at.is_some()),
+            ("this_thread", t.id == caller.id),
+            ("following", hub.follower(t.id).await == Some(caller.id)),
+            ("nested", t.nested),
+        ];
+        for (key, on) in flags {
+            if on {
+                v[key] = json!(true);
+            }
+        }
+        if let Some(by) = t.started_by {
+            v["started_by"] = json!(by);
+        }
+        if let Some(w) = &t.worktree {
+            v["branch"] = json!(w.branch);
+        }
+        list.push(v);
+    }
+    Ok(json!({ "threads": list, "page": page, "pages": pages }))
 }
 
 pub(crate) async fn may_start(
