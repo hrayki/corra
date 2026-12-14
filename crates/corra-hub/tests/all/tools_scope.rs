@@ -666,6 +666,15 @@ async fn the_thread_list_shows_open_threads_latest_first_a_page_at_a_time() {
     assert_eq!(settled["pages"], 2);
     assert_eq!(settled["threads"][0]["settled"], true);
     assert!(first["threads"][1].get("settled").is_none());
+    assert!(
+        first["threads"][1]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|v| !v.is_null()),
+        "{}",
+        first["threads"][1]
+    );
 }
 
 #[tokio::test]

@@ -590,6 +590,12 @@ async fn project_setup(hub: &HubRef, input: &Value) -> Result<Value> {
     })
 }
 
+pub(crate) fn drop_nulls(v: &mut Value) {
+    if let Some(fields) = v.as_object_mut() {
+        fields.retain(|_, x| !x.is_null());
+    }
+}
+
 const THREADS_PER_PAGE: usize = 30;
 
 async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Value> {
@@ -634,6 +640,7 @@ async fn list_threads(hub: &HubRef, caller: &Thread, input: &Value) -> Result<Va
             "effort": t.settings.effort,
             "permission_mode": t.settings.permission_mode,
         });
+        drop_nulls(&mut v);
         let flags = [
             ("settled", t.settled_at.is_some()),
             ("this_thread", t.id == caller.id),

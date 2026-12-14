@@ -156,6 +156,7 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     );
     assert_eq!(latest["steps"].as_array().unwrap().len(), 40);
     assert!(latest.get("outcome").is_none() && latest.get("final").is_none());
+    assert!(latest.get("effort").is_none() && latest.get("permission_mode").is_none());
     let running = read(&hub, &t, json!({ "final": true, "turn": 1 }))
         .await
         .unwrap_err();

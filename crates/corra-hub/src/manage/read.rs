@@ -33,12 +33,33 @@ fn step(item: &Item) -> Option<Value> {
     else {
         return None;
     };
-    let what = input["description"]
-        .as_str()
-        .or(input["command"].as_str())
-        .or(input["file_path"].as_str())
-        .unwrap_or("");
-    Some(json!({ "tool": name, "what": cut(what, WHAT_CHARS), "status": status }))
+    let mut v = json!({ "tool": name, "status": status });
+    let what = what(input);
+    if !what.is_empty() {
+        v["what"] = json!(cut(&what, WHAT_CHARS));
+    }
+    Some(v)
+}
+
+fn what(input: &Value) -> String {
+    let field = |k: &str| input[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    if let Some(said) = field("description")
+        .or_else(|| field("command"))
+        .or_else(|| field("file_path"))
+    {
+        return said.to_string();
+    }
+    if let Some(pattern) = field("pattern") {
+        return match field("path") {
+            Some(path) => format!("{pattern} in {path}"),
+            None => pattern.to_string(),
+        };
+    }
+    field("url")
+        .or_else(|| field("query"))
+        .or_else(|| field("path"))
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn asked(input: &[InputPart]) -> String {
@@ -224,6 +245,7 @@ async fn header(hub: &HubRef, caller: &Thread, t: &Thread, turns: i64, turn: i64
         "turns": turns,
         "turn": turn,
     });
+    super::drop_nulls(&mut v);
     if let Some(w) = &t.worktree {
         v["branch"] = json!(w.branch);
     }
@@ -231,4 +253,30 @@ async fn header(hub: &HubRef, caller: &Thread, t: &Thread, turns: i64, turn: i64
         v["work"] = work;
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_says_what_a_search_or_web_tool_looked_for() {
+        let said = |input: Value| what(&input);
+        assert_eq!(
+            said(json!({ "pattern": "TODO", "path": "src", "output_mode": "content" })),
+            "TODO in src"
+        );
+        assert_eq!(said(json!({ "pattern": "**/*.rs" })), "**/*.rs");
+        assert_eq!(
+            said(json!({ "url": "https://example.com/a", "prompt": "summarize" })),
+            "https://example.com/a"
+        );
+        assert_eq!(said(json!({ "query": "tokio select" })), "tokio select");
+        assert_eq!(
+            said(json!({ "command": "ls", "description": "List" })),
+            "List"
+        );
+        assert_eq!(said(json!({ "description": " ", "command": "ls" })), "ls");
+        assert_eq!(said(json!({})), "");
+    }
 }
