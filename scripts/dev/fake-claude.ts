@@ -190,7 +190,15 @@ type Answer = {
   message?: string;
   interrupt?: boolean;
   mcp_response?: {
-    result?: { content?: { text?: string }[]; isError?: boolean };
+    result?: {
+      content?: {
+        type?: string;
+        text?: string;
+        mimeType?: string;
+        data?: string;
+      }[];
+      isError?: boolean;
+    };
   };
 };
 const asks = new Map<string, (a: Answer) => void>();
