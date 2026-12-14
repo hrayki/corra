@@ -585,6 +585,20 @@ async fn a_computer_hosting_a_manager_project_gives_manager_tools_only_to_its_th
         !has(&app).await,
         "a thread of another project on the same computer got manager tools"
     );
+    let starts = async |p: &Project| {
+        corra_hub::tools::defs_for(&hub, p)
+            .await
+            .into_iter()
+            .find(|d| d.action == "threads.start")
+            .unwrap()
+            .description
+    };
+    assert!(
+        starts(&app)
+            .await
+            .contains("in any project but a manager one")
+    );
+    assert!(starts(&manager).await.contains("in any project."));
     let call = |thread: ThreadId| {
         corra_hub::tools::call(&hub, laptop.id, thread, "", "projects.list", json!({}))
     };

@@ -45,7 +45,7 @@ fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> Too
 
 const REPO: &str = "owner/name, or name. Optional when the project has one repo.";
 
-fn all_defs() -> Vec<ToolDef> {
+fn all_defs(trusted: bool) -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
     let thread = json!({ "type": "string", "description": "A thread's id, or its last 6 or more characters." });
@@ -77,7 +77,14 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "threads.start",
-            "Start a thread, or several in parallel, each with an agent working on a prompt, in any project. It shows in the user's sidebar, or nested under this thread with under_me. Returns their ids.",
+            &format!(
+                "Start a thread, or several in parallel, each with an agent working on a prompt, {}. It shows in the user's sidebar, or nested under this thread with under_me. Returns their ids.",
+                if trusted {
+                    "in any project"
+                } else {
+                    "in any project but a manager one"
+                }
+            ),
             json!({
                 "prompt": { "type": "string", "description": "The task. The new agent doesn't see this conversation, so say everything it needs, including whether to commit." },
                 "threads": {
@@ -210,7 +217,7 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "github.list",
-            "List the open pull requests in one of the project's GitHub repos, or its issues.",
+            "List pull requests or issues in one of the project's GitHub repos.",
             json!({
                 "repo": repo,
                 "what": { "type": "string", "enum": ["pulls", "issues"], "description": "Defaults to pulls." },
@@ -310,7 +317,7 @@ fn all_defs() -> Vec<ToolDef> {
 }
 
 pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
-    let mut defs: Vec<ToolDef> = all_defs();
+    let mut defs: Vec<ToolDef> = all_defs(project.trusted);
     if project.trusted {
         defs.extend(crate::manage::defs(hub).await);
     }

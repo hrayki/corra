@@ -582,7 +582,7 @@ const THREADS = [
             result: "There are 42 public endpoints in src/api.",
           },
           tool(
-            "mcp_corra_github_pr_list",
+            "mcp_corra_github_list",
             { state: "open" },
             '[{"number": 118, "title": "Add pagination"}]',
           ),
