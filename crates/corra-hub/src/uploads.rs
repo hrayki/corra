@@ -3,13 +3,13 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use anyhow::bail;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
-use anyhow::bail;
 use corra_proto::files::{hub_copy_path, safe_upload_name};
 use corra_proto::runner::RunnerRequest;
 use corra_proto::{InputPart, MachineId, ThreadId};
@@ -88,7 +88,9 @@ pub async fn upload(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let landed = match s.hub.upload_target(thread).await {
-        Ok(UploadTarget::Machine(machine)) => s.hub.pass_upload(machine, thread, q.name, body).await,
+        Ok(UploadTarget::Machine(machine)) => {
+            s.hub.pass_upload(machine, thread, q.name, body).await
+        }
         Ok(UploadTarget::Hub(machine)) => hold(&s.hub, thread, q.name, &machine, body).await,
         Err(e) => Err(e),
     };
@@ -185,6 +187,7 @@ impl crate::hub::Hub {
         for part in input {
             let InputPart::File {
                 name,
+                size,
                 media_type,
                 hub_copy: Some(sha256),
                 ..
@@ -193,16 +196,16 @@ impl crate::hub::Hub {
                 out.push(part);
                 continue;
             };
-            let bytes = match self.blob(&sha256).await {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(%thread, "the hub's copy of {name} is gone: {e:#}");
-                    out.push(InputPart::Text {
-                        text: format!("[{name} didn't reach the machine: the hub's copy of it is gone]"),
-                    });
-                    continue;
-                }
-            };
+            if !self.have_blob(&sha256, size).await? {
+                tracing::warn!(%thread, "the hub's copy of {name} is gone");
+                out.push(InputPart::Text {
+                    text: format!(
+                        "[{name} didn't reach the machine: the hub's copy of it is gone]"
+                    ),
+                });
+                continue;
+            }
+            let bytes = self.blob(&sha256).await?;
             let landed = self
                 .pass_upload(machine, thread, name, Body::from(bytes))
                 .await?;

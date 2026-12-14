@@ -269,10 +269,7 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
             match rx.recv().await.expect("the hub stays attached") {
                 HubMsg::Request {
                     id,
-                    body:
-                        RunnerRequest::ReceiveUpload {
-                            transfer, name, ..
-                        },
+                    body: RunnerRequest::ReceiveUpload { transfer, name, .. },
                 } => {
                     assert_eq!(name, "shot.png");
                     let got = reqwest::Client::new()
@@ -313,5 +310,31 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
             media_type: Some("image/png".into()),
             hub_copy: None,
         }
+    );
+
+    let claimed = Event::TurnStarted {
+        turn: "t1".into(),
+        input: vec![InputPart::File {
+            name: "other.png".into(),
+            path: landed_at.clone(),
+            size: 1,
+            media_type: None,
+            hub_copy: Some(sha.clone()),
+        }],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    hub.append(thread.id, Some(1), now, claimed).await.unwrap();
+    let kept = hub.db().events_after(thread.id, 0, 100).await.unwrap();
+    let Some(Event::TurnStarted { input, .. }) = kept
+        .iter()
+        .map(|e| &e.event)
+        .find(|e| matches!(e, Event::TurnStarted { .. }))
+    else {
+        panic!("{kept:?}");
+    };
+    assert!(
+        matches!(&input[0], InputPart::File { hub_copy: None, .. }),
+        "a machine named a hub copy, which a resend would hand it: {input:?}"
     );
 }

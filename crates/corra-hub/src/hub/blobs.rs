@@ -161,7 +161,7 @@ impl Hub {
         self.store.read(sha256).await.map(Some)
     }
 
-    async fn have_blob(&self, sha256: &str, size: u64) -> Result<bool> {
+    pub(crate) async fn have_blob(&self, sha256: &str, size: u64) -> Result<bool> {
         let have = self.blob_sizes(vec![sha256.to_string()]).await?;
         if have.first().copied().flatten() == Some(size) {
             return Ok(true);
@@ -171,6 +171,10 @@ impl Hub {
 
     pub async fn confirm_images(&self, event: &mut Event) -> Result<()> {
         for part in event.parts_mut() {
+            if let InputPart::File { hub_copy, .. } = part {
+                *hub_copy = None;
+                continue;
+            }
             let InputPart::StoredImage(image) = part else {
                 continue;
             };
