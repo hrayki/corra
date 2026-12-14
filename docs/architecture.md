@@ -456,10 +456,12 @@ finish, even across a hub restart. `threads.settle` settles a thread or reopens 
 deletes its fresh machine, and the caller stops hearing from it.
 
 A note that a thread finished carries its last message up to 2,000 characters; a longer one ends with a line saying
-where it was cut and how to read the rest. `threads.read` reads one turn at a time, counting back from the latest and
-skipping turns that ran the agent's compact command: what was asked, its messages and tool calls without their output
-40 to a page, how it ended and its final message in full, or with `final` that message alone. A turn that never
-recorded its end, because its machine stopped mid-turn, reads as unfinished once the thread is idle.
+where it was cut and how to read the rest. A turn that ran the agent's compact command sends no note. `threads.read`
+reads one turn at a time, counting back from the latest and skipping turns that ran the compact command: what was
+asked, its messages and tool calls without their output 40 to a page, how it ended and its final message in full, or
+with `final` that message alone. `final` without a turn reads the latest turn that finished, and says so when a newer
+one is still running. A turn that never recorded its end, because its machine stopped mid-turn, reads as unfinished
+once the thread is idle.
 
 The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
 settle threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open

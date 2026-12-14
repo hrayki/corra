@@ -70,7 +70,7 @@ fn all_defs() -> Vec<ToolDef> {
             json!({
                 "thread": thread,
                 "turn": { "type": "integer", "description": "Which turn, counting back: 1, the default, is the latest." },
-                "final": { "type": "boolean", "description": "True for only the turn's final message, in full." },
+                "final": { "type": "boolean", "description": "True for only the turn's final message, in full. Without turn, the latest finished turn's." },
                 "page": { "type": "integer", "description": "Which page of 40 steps, counting back: 1, the default, is the last." }
             }),
             &["thread"],

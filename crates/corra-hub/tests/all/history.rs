@@ -156,8 +156,16 @@ async fn reading_a_thread_pages_one_turn_at_a_time_from_the_latest() {
     );
     assert_eq!(latest["steps"].as_array().unwrap().len(), 40);
     assert!(latest.get("outcome").is_none() && latest.get("final").is_none());
-    let running = read(&hub, &t, json!({ "final": true })).await.unwrap_err();
+    let running = read(&hub, &t, json!({ "final": true, "turn": 1 }))
+        .await
+        .unwrap_err();
     assert!(running.to_string().contains("still running"), "{running}");
+    let finished = read(&hub, &t, json!({ "final": true })).await.unwrap();
+    assert!(
+        finished.as_str().unwrap().starts_with("[Turn 2 of 4,")
+            && finished.as_str().unwrap().ends_with("]\n\nworking"),
+        "{finished}"
+    );
     hub.db()
         .modify_thread(t.id, |t| {
             t.status = ThreadStatus::Idle;
@@ -228,6 +236,21 @@ async fn a_long_report_reaches_its_reader_whole_past_a_compact_turn() {
         read(&hub, &t, json!({ "final": true })).await.unwrap(),
         json!(report)
     );
+    add(json!({ "kind": "turn_started", "turn": "t8", "settings": {}, "input": [{ "type": "text", "text": "next" }] })).await;
+    hub.set_thread_status(t.id, ThreadStatus::Running)
+        .await
+        .unwrap();
+    let meanwhile = read(&hub, &t, json!({ "final": true })).await.unwrap();
+    let meanwhile = meanwhile.as_str().unwrap();
+    assert!(
+        meanwhile.starts_with("[Turn 2 of 6, the latest that finished. Turn 1 is still running"),
+        "{meanwhile}"
+    );
+    assert!(meanwhile.ends_with(report.as_str()));
+    let refused = read(&hub, &t, json!({ "final": true, "turn": 1 }))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("still running"), "{refused}");
 
     let p = hub.db().project(t.project).await.unwrap().unwrap();
     let done = Event::TurnCompleted {

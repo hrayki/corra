@@ -61,22 +61,21 @@ fn page_bounds(total: i64, page: i64) -> (i64, i64) {
     (start, end - start)
 }
 
-pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
-    let key = super::text(input, "thread")?;
-    let t = find_thread_scoped(hub, &key, from, Reach::Read).await?;
-    let back = input["turn"].as_i64().unwrap_or(1).max(1);
+struct Turn {
+    back: i64,
+    start: StoredEvent,
+    before: i64,
+    ended: Option<StoredEvent>,
+    running: bool,
+}
+
+async fn locate(hub: &HubRef, t: &Thread, back: i64) -> Result<(i64, Option<Turn>)> {
     let compact = t.agent.harness().compaction.command;
     let (turns, found) = hub.db().turn_back(t.id, compact, back).await?;
     let Some((start, before)) = found else {
-        if turns == 0 && back == 1 && !input["final"].as_bool().unwrap_or(false) {
-            return Ok(header(hub, caller, &t, 0, 0).await);
-        }
-        bail!("{} has {turns} turns, so it has no turn {back}", t.title);
+        return Ok((turns, None));
     };
-    let Event::TurnStarted {
-        turn, input: ask, ..
-    } = &start.event
-    else {
+    let Event::TurnStarted { turn, .. } = &start.event else {
         bail!("couldn't read that turn");
     };
     let ended = hub.db().turn_end(t.id, start.seq, turn).await?;
@@ -86,6 +85,77 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             t.status,
             ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
         );
+    Ok((
+        turns,
+        Some(Turn {
+            back,
+            start,
+            before,
+            ended,
+            running,
+        }),
+    ))
+}
+
+async fn final_message(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> {
+    let chosen = input["turn"].as_i64();
+    let (turns, found) = locate(hub, t, chosen.unwrap_or(1).max(1)).await?;
+    let mut found = found.ok_or_else(|| {
+        anyhow!(
+            "{} has {turns} turns, so it has no turn {}",
+            t.title,
+            chosen.unwrap_or(1)
+        )
+    })?;
+    let mut note = String::new();
+    if found.running && chosen.is_none() && turns > 1 {
+        note = format!(
+            "[Turn 2 of {turns}, the latest that finished. Turn 1 is still running; threads.read without final shows its steps so far.]\n\n"
+        );
+        found = locate(hub, t, 2)
+            .await?
+            .1
+            .ok_or_else(|| anyhow!("couldn't read turn 2 of {}", t.title))?;
+    }
+    let back = found.back;
+    if found.running {
+        bail!(
+            "turn {back} of {} is still running; read it without final for its steps so far",
+            t.title
+        );
+    }
+    let said = hub
+        .db()
+        .last_message_between(t.id, found.start.seq, found.before)
+        .await?
+        .ok_or_else(|| anyhow!("turn {back} of {} ended without a message", t.title))?;
+    Ok(Value::String(note + &said))
+}
+
+pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
+    let key = super::text(input, "thread")?;
+    let t = find_thread_scoped(hub, &key, from, Reach::Read).await?;
+    if input["final"].as_bool().unwrap_or(false) {
+        return final_message(hub, &t, input).await;
+    }
+    let back = input["turn"].as_i64().unwrap_or(1).max(1);
+    let (turns, found) = locate(hub, &t, back).await?;
+    let Some(Turn {
+        start,
+        before,
+        ended,
+        running,
+        ..
+    }) = found
+    else {
+        if turns == 0 && back == 1 {
+            return Ok(header(hub, caller, &t, 0, 0).await);
+        }
+        bail!("{} has {turns} turns, so it has no turn {back}", t.title);
+    };
+    let Event::TurnStarted { input: ask, .. } = &start.event else {
+        bail!("couldn't read that turn");
+    };
     let said = if running {
         None
     } else {
@@ -93,17 +163,6 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             .last_message_between(t.id, start.seq, before)
             .await?
     };
-    if input["final"].as_bool().unwrap_or(false) {
-        if running {
-            bail!(
-                "turn {back} of {} is still running; read it without final for its steps so far",
-                t.title
-            );
-        }
-        return said
-            .map(Value::String)
-            .ok_or_else(|| anyhow!("turn {back} of {} ended without a message", t.title));
-    }
     let mut v = header(hub, caller, &t, turns, back).await;
     v["asked"] = json!(asked(ask));
     let total = hub.db().steps_between(t.id, start.seq, before).await?;
