@@ -406,7 +406,8 @@ SQL, so the hub's memory doesn't grow with the history: totals, each agent's cos
 month, the agents, models and projects, and the 50 most expensive threads. A filter by agent, model or project narrows
 all of it but its own list, which still offers the others, and narrows the usage limits to the agents it leaves; each
 limit window starts from its last reading before the range. Cost an agent reported, cost estimated from list prices and
-tokens of a model with no price stay apart, so tokens with no price never show as free.
+tokens of a model with no price stay apart, so tokens with no price never show as free. A thread's title call counts in
+the cost but isn't a turn, so the cost of an average turn leaves it out.
 
 A thread used after its prompt cache expires reads its whole history again at full price. Each agent's `HarnessInfo`
 records its compact command and how long its cache lasts: Claude's about an hour on a subscription and five minutes

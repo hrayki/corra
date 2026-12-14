@@ -249,6 +249,34 @@ async fn a_filter_narrows_everything_but_its_own_list() {
 }
 
 #[tokio::test]
+async fn a_title_call_counts_in_the_cost_but_not_as_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
+    let (a, _, _) = usage_fixture(&db, &path, now_ms()).await;
+    let before = usage(&db, app::UsageRange::All).await.totals;
+    crate::usage_stats::record_aside(
+        &Connection::open(&path).unwrap(),
+        a,
+        now_ms(),
+        AgentKind::Claude,
+        &[ModelUsage {
+            model: "claude-haiku-5-5".into(),
+            input_tokens: 1200,
+            output_tokens: 15,
+            cost_usd: Some(0.02),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let after = usage(&db, app::UsageRange::All).await.totals;
+    assert_eq!(after.turns, before.turns);
+    assert!((after.reported_usd - before.reported_usd - 0.02).abs() < 1e-9);
+    assert!((after.calls_usd - 0.02).abs() < 1e-9, "{}", after.calls_usd);
+    assert_eq!(before.calls_usd, 0.0);
+}
+
+#[tokio::test]
 async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
     for (mode, checkpointed) in [
         (Checkpoints::Sqlite, true),

@@ -356,6 +356,7 @@ const SUMS: &str = "COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_toke
     COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_write_tokens), 0),
     COALESCE(SUM(u.reasoning_tokens), 0), TOTAL(u.cost_usd),
     TOTAL(CASE WHEN u.cost_usd IS NULL THEN u.estimate_usd END),
+    TOTAL(CASE WHEN u.turn LIKE 'title:%' THEN COALESCE(u.cost_usd, u.estimate_usd) END),
     COALESCE(SUM(CASE WHEN u.cost_usd IS NULL AND u.estimate_usd IS NULL
         THEN u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens END), 0),
     COALESCE(SUM(u.turns), 0), COALESCE(SUM(CASE WHEN u.duration_ms > 0 THEN u.turns END), 0),
@@ -375,11 +376,12 @@ fn totals_at(r: &rusqlite::Row, at: usize) -> rusqlite::Result<UsageTotals> {
         reasoning_tokens: n(4)?,
         reported_usd: r.get(at + 5)?,
         estimated_usd: r.get(at + 6)?,
-        unpriced_tokens: n(7)?,
-        turns: n(8)?,
-        timed_turns: n(9)?,
-        duration_ms: n(10)?,
-        compactions: n(11)?,
+        calls_usd: r.get(at + 7)?,
+        unpriced_tokens: n(8)?,
+        turns: n(9)?,
+        timed_turns: n(10)?,
+        duration_ms: n(11)?,
+        compactions: n(12)?,
     })
 }
 

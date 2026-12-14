@@ -92,7 +92,7 @@ export function costNote(t: UsageTotals, by = 'the agents'): string {
 
 export const perTurn = (t: UsageTotals) => ({
   ms: t.timed_turns > 0 ? t.duration_ms / t.timed_turns : undefined,
-  usd: t.turns > 0 && cost(t) > 0 ? cost(t) / t.turns : undefined,
+  usd: t.turns > 0 && cost(t) - t.calls_usd > 0 ? (cost(t) - t.calls_usd) / t.turns : undefined,
 })
 
 export type FilterKey = keyof UsageFilter

@@ -634,6 +634,7 @@ pub struct UsageTotals {
     pub reasoning_tokens: u64,
     pub reported_usd: f64,
     pub estimated_usd: f64,
+    pub calls_usd: f64,
     pub unpriced_tokens: u64,
     pub turns: u64,
     pub timed_turns: u64,

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { costNote, limitLines, modelName, money, moneyAxis, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
+import { costNote, limitLines, modelName, money, moneyAxis, perTurn, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
 import type { LimitReading } from '../src/proto/LimitReading.ts'
 import type { UsageTotals } from '../src/proto/UsageTotals.ts'
 
@@ -12,6 +12,7 @@ const base: UsageTotals = {
   reasoning_tokens: 0,
   reported_usd: 0,
   estimated_usd: 0,
+  calls_usd: 0,
   unpriced_tokens: 0,
   turns: 1,
   timed_turns: 1,
@@ -58,6 +59,12 @@ test('a cost says how much of it is reported, estimated, or has no price, and un
   assert.equal(priceText({ ...base, estimated_usd: 1.5 }), '$1.50 est.')
   assert.equal(priceText({ ...base, reported_usd: 1, estimated_usd: 0.5 }), '$1.50')
   assert.equal(priceText(base), '$0')
+})
+
+test('the average cost of a turn leaves out title calls, which have no turn of their own', () => {
+  const t = { ...base, reported_usd: 2.1, calls_usd: 0.1, turns: 4, timed_turns: 4, duration_ms: 400_000 }
+  assert.deepEqual(perTurn(t), { ms: 100_000, usd: 0.5 })
+  assert.equal(perTurn({ ...base, reported_usd: 0.1, calls_usd: 0.1, turns: 0, timed_turns: 0 }).usd, undefined)
 })
 
 test('clicking a filter value picks it, and clicking it again drops only that part', () => {
