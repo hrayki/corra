@@ -163,8 +163,20 @@ impl Hub {
             .ok()
             .flatten()
             .is_some_and(|f| f.project == t.project);
-        if let Event::TurnCompleted { outcome, .. } = event {
+        if let Event::TurnCompleted { outcome, turn, .. } = event {
             if crate::schedule::take_quiet_turn(self, thread) {
+                return;
+            }
+            let command = t.agent.harness().compaction.command;
+            if self
+                .db
+                .compact_turn(thread, command, turn)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(%thread, "couldn't tell whether the turn compacted: {e:#}");
+                    false
+                })
+            {
                 return;
             }
             let asked = self.quiet_stops.lock().unwrap().remove(&thread);
