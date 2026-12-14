@@ -591,7 +591,17 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
         None
     } else {
         Some(mcp::serve(
-            mcp::Tools::new(ctx.spec.thread, ctx.spec.tools.clone(), ctx.hub.clone()),
+            mcp::Tools::new(
+                ctx.spec.thread,
+                ctx.spec.tools.clone(),
+                ctx.hub.clone(),
+                mcp::Looks {
+                    out: ctx.out.clone(),
+                    agent: ctx.spec.agent,
+                    model: ctx.spec.settings.model.clone(),
+                    shelf: crate::images::Shelf::here(),
+                },
+            ),
             turn.clone(),
             &mcp::socket_dir(),
         )?)

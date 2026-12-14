@@ -175,57 +175,10 @@ pub async fn serve(
     if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some((thread, path)) = s.hub.downloads().lookup(&ticket) else {
-        return (
-            StatusCode::NOT_FOUND,
-            "that download link expired; try again",
-        )
-            .into_response();
+    let (meta, body) = match open(&s.hub, &ticket).await {
+        Ok(opened) => opened,
+        Err((status, why)) => return (status, why).into_response(),
     };
-    let (_, machine) = match s.hub.machine_for_thread(thread).await {
-        Ok(pair) => pair,
-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
-    };
-    let (transfer, meta_rx, chunk_rx) = s.hub.downloads().open(machine);
-    let hub: HubRef = s.hub.clone();
-    let transfer_bg = transfer.clone();
-    tokio::spawn(async move {
-        let req = RunnerRequest::StreamFile {
-            transfer: transfer_bg.clone(),
-            path,
-        };
-        if let Err(e) = hub
-            .runner_request_timeout(machine, req, Duration::from_secs(30))
-            .await
-        {
-            hub.downloads().fail(&transfer_bg, format!("{e:#}"));
-        }
-    });
-
-    let meta = match tokio::time::timeout(WAIT_META, meta_rx).await {
-        Ok(Ok(Ok(m))) => m,
-        Ok(Ok(Err(e))) => return (StatusCode::NOT_FOUND, e).into_response(),
-        Ok(Err(_)) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                "the machine stopped before sending the file",
-            )
-                .into_response();
-        }
-        Err(_) => {
-            s.hub.downloads().fail(&transfer, "timed out".into());
-            return (
-                StatusCode::GATEWAY_TIMEOUT,
-                "the machine didn't start sending the file in time",
-            )
-                .into_response();
-        }
-    };
-
-    let body = Body::from_stream(futures_util::stream::unfold(
-        chunk_rx,
-        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
-    ));
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, &meta.content_type)
@@ -239,6 +192,60 @@ pub async fn serve(
     }
     resp.body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+pub async fn open(
+    hub: &HubRef,
+    ticket: &str,
+) -> std::result::Result<(DownloadMeta, Body), (StatusCode, String)> {
+    let Some((thread, path)) = hub.downloads().lookup(ticket) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "that download link expired; try again".into(),
+        ));
+    };
+    let (_, machine) = hub
+        .machine_for_thread(thread)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let (transfer, meta_rx, chunk_rx) = hub.downloads().open(machine);
+    let bg = hub.clone();
+    let transfer_bg = transfer.clone();
+    tokio::spawn(async move {
+        let req = RunnerRequest::StreamFile {
+            transfer: transfer_bg.clone(),
+            path,
+        };
+        if let Err(e) = bg
+            .runner_request_timeout(machine, req, Duration::from_secs(30))
+            .await
+        {
+            bg.downloads().fail(&transfer_bg, format!("{e:#}"));
+        }
+    });
+
+    let meta = match tokio::time::timeout(WAIT_META, meta_rx).await {
+        Ok(Ok(Ok(m))) => m,
+        Ok(Ok(Err(e))) => return Err((StatusCode::NOT_FOUND, e)),
+        Ok(Err(_)) => {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "the machine stopped before sending the file".into(),
+            ));
+        }
+        Err(_) => {
+            hub.downloads().fail(&transfer, "timed out".into());
+            return Err((
+                StatusCode::GATEWAY_TIMEOUT,
+                "the machine didn't start sending the file in time".into(),
+            ));
+        }
+    };
+    let body = Body::from_stream(futures_util::stream::unfold(
+        chunk_rx,
+        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+    ));
+    Ok((meta, body))
 }
 
 pub async fn receive(

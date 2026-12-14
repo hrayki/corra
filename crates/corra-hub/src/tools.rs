@@ -194,6 +194,28 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
             &["path"],
         ),
         tool(
+            "files.list",
+            &format!(
+                "List a folder on the machine of a thread {any}: names, sizes and which are folders."
+            ),
+            json!({
+                "thread": thread,
+                "path": { "type": "string", "description": "The folder, absolute or inside the thread's folder. Defaults to the thread's folder." }
+            }),
+            &["thread"],
+        ),
+        tool(
+            "files.fetch",
+            &format!(
+                "Copy a file, or a folder as a zip, from the machine of a thread {any} to this machine. Returns where it landed; an image also comes back for you to look at."
+            ),
+            json!({
+                "thread": thread,
+                "path": { "type": "string", "description": "The file or folder, absolute or inside the thread's folder." }
+            }),
+            &["thread", "path"],
+        ),
+        tool(
             "github.pr.list",
             "List pull requests in one of the project's GitHub repos.",
             json!({ "repo": repo, "state": { "type": "string", "enum": ["open", "closed", "all"] } }),
@@ -362,6 +384,9 @@ pub async fn call_routed(
     if action.starts_with("threads.") {
         return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;
     }
+    if matches!(action, "files.list" | "files.fetch") {
+        return crate::manage::files::run(hub, &t, &p, machine, action, &input).await;
+    }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call(exa_tool, input).await;
     }
@@ -459,16 +484,6 @@ async fn secret_request(
     store_secret(hub, machine, name, value).await
 }
 
-fn resolve_path(cwd: &str, path: &str) -> String {
-    if path.starts_with('/') || path.starts_with('~') {
-        path.to_string()
-    } else if path.is_empty() || path == "." {
-        cwd.to_string()
-    } else {
-        format!("{}/{}", cwd.trim_end_matches('/'), path)
-    }
-}
-
 async fn share_download(
     hub: &HubRef,
     machine: MachineId,
@@ -485,7 +500,7 @@ async fn share_download(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let full = resolve_path(&t.cwd, raw);
+    let full = crate::hub::browse::resolve(&t.cwd, raw);
     let info = hub
         .runner_request_timeout(
             machine,

@@ -1,5 +1,6 @@
 mod approvals;
 mod blobs;
+pub mod browse;
 mod env;
 mod inline;
 mod moving;

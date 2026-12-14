@@ -788,17 +788,7 @@ async fn list_dir(hub: &HubRef, call: AppCall) -> Result<DirListing> {
     let AppCall::ListDir { thread, path } = call else {
         return Err(misrouted());
     };
-    Ok({
-        let (t, m) = hub.machine_for_thread(thread).await?;
-        ask(
-            hub,
-            m,
-            RunnerRequest::ListDir {
-                path: resolve(&t.cwd, &path),
-            },
-        )
-        .await?
-    })
+    hub.list_dir(thread, &path).await
 }
 
 async fn read_file(hub: &HubRef, call: AppCall) -> Result<FileContent> {
@@ -811,7 +801,7 @@ async fn read_file(hub: &HubRef, call: AppCall) -> Result<FileContent> {
             hub,
             m,
             RunnerRequest::ReadFile {
-                path: resolve(&t.cwd, &path),
+                path: crate::hub::browse::resolve(&t.cwd, &path),
                 max_bytes: 4 << 20,
             },
         )
@@ -823,16 +813,9 @@ async fn prepare_download(hub: &HubRef, call: AppCall) -> Result<Download> {
     let AppCall::PrepareDownload { thread, path } = call else {
         return Err(misrouted());
     };
-    Ok({
-        let t = hub
-            .db()
-            .thread(thread)
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
-        let ticket = hub.downloads().prepare(thread, resolve(&t.cwd, &path));
-        Download {
-            url: format!("/download/{ticket}"),
-        }
+    let ticket = hub.prepare_download(thread, &path).await?;
+    Ok(Download {
+        url: format!("/download/{ticket}"),
     })
 }
 
@@ -967,14 +950,4 @@ async fn usage_stats(hub: &HubRef, call: AppCall) -> Result<UsageReport> {
     hub.db()
         .usage_report(range, filter, thread, zone, now_ms())
         .await
-}
-
-fn resolve(cwd: &str, path: &str) -> String {
-    if path.starts_with('/') || path.starts_with('~') {
-        path.to_string()
-    } else if path.is_empty() || path == "." {
-        cwd.to_string()
-    } else {
-        format!("{}/{}", cwd.trim_end_matches('/'), path)
-    }
 }

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::hub::{Approved, HubRef};
 
+pub mod files;
 pub mod read;
 pub mod start;
 

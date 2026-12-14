@@ -462,6 +462,12 @@ settle threads in other projects, within the limits on manager projects and mach
 which keeps manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session
 and a fork pass `admit_thread` too.
 
+`files.list` and `files.fetch` reach the machine of any thread the caller may control, under the same rules as
+`threads.send`. They call the hub functions the app's Files panel and download button call: `list_dir` lists a folder,
+and `files.fetch` takes a download ticket and streams the file, or a folder as a zip, from that machine through the hub
+into the caller's `~/.corra/uploads/<thread>/`, never holding it whole. A fetched image also reaches the agent as an
+image, which the caller's runner sizes for its agent as it does any other.
+
 `threads.start` starts one thread, or up to 12 at once that work in parallel, each with any agent, model and effort. A
 new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise in
 its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's

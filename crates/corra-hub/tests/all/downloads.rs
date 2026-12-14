@@ -267,3 +267,181 @@ async fn files_download_tool_stats_path_and_emits_download_card_event() {
         } if turn == "turn-1" && path == "/tmp/out/report.csv" && name == "report.csv" && label == "Monthly report"
     )));
 }
+
+type Runner = (Thread, MachineId, String, mpsc::UnboundedReceiver<HubMsg>);
+
+async fn served() -> (tempfile::TempDir, corra_hub::hub::HubRef, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            panic!("the test hub stopped: {e}");
+        }
+    });
+    (dir, hub, base)
+}
+
+async fn runner_with_thread(hub: &corra_hub::hub::HubRef, name: &str, trusted: bool) -> Runner {
+    let token = new_token("cm");
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: format!("m-{name}"),
+            provider: "modal".into(),
+            project: None,
+            size: "4x8".into(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: Some("vm".into()),
+        })
+        .await
+        .unwrap();
+    let p = hub
+        .create_project(NewProject {
+            name: name.into(),
+            provider: Some("modal".into()),
+            trusted,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: format!("{name} thread"),
+        agent: AgentKind::Claude,
+        machine: Some(m.id),
+        session_id: None,
+        cwd: "/work".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.attach_runner(m.id, tx, Default::default()).await;
+    (t, m.id, token, rx)
+}
+
+fn send_file(
+    hub: &corra_hub::hub::HubRef,
+    base: &str,
+    from: Runner,
+    bytes: Vec<u8>,
+) -> tokio::task::JoinHandle<()> {
+    let (hub, base) = (hub.clone(), base.to_string());
+    let (_, machine, token, mut rx) = from;
+    tokio::spawn(async move {
+        let Some(HubMsg::Request {
+            id,
+            body: RunnerRequest::StreamFile { transfer, path },
+        }) = rx.recv().await
+        else {
+            panic!("expected StreamFile");
+        };
+        assert_eq!(path, "/work/shots/home.png");
+        hub.resolve_pending(machine, id, Ok(serde_json::json!({ "ok": true })));
+        let put = reqwest::Client::new()
+            .put(format!("{base}/runner/download/{transfer}"))
+            .bearer_auth(&token)
+            .header("content-type", "image/png")
+            .header("content-length", bytes.len())
+            .header("x-corra-filename", "home.png")
+            .body(bytes)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), 204);
+    })
+}
+
+fn take_file(
+    hub: &corra_hub::hub::HubRef,
+    base: &str,
+    to: Runner,
+) -> tokio::task::JoinHandle<Vec<u8>> {
+    let (hub, base) = (hub.clone(), base.to_string());
+    let (t, machine, token, mut rx) = to;
+    tokio::spawn(async move {
+        let Some(HubMsg::Request {
+            id,
+            body:
+                RunnerRequest::ReceiveUpload {
+                    transfer,
+                    thread,
+                    name,
+                },
+        }) = rx.recv().await
+        else {
+            panic!("expected ReceiveUpload");
+        };
+        assert_eq!((thread, name.as_str()), (t.id, "home.png"));
+        let got = reqwest::Client::new()
+            .get(format!("{base}/runner/upload/{transfer}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        hub.resolve_pending(
+            machine,
+            id,
+            Ok(serde_json::json!({ "name": "home.png", "path": "/landed/home.png", "size": got.len() })),
+        );
+        got.to_vec()
+    })
+}
+
+#[tokio::test]
+async fn fetching_a_file_streams_it_from_one_machine_to_another_within_the_access_rules() {
+    let (_dir, hub, base) = served().await;
+    let worker = runner_with_thread(&hub, "worker", false).await;
+    let caller = runner_with_thread(&hub, "caller", false).await;
+    let (ops, ..) = runner_with_thread(&hub, "ops", true).await;
+    let (worker_id, caller_id, caller_m) = (worker.0.id, caller.0.id, caller.1);
+
+    let shot: Vec<u8> = (0..(3 << 20)).map(|i| (i % 253) as u8).collect();
+    let source = send_file(&hub, &base, worker, shot.clone());
+    let target = take_file(&hub, &base, caller);
+    let call = |action: &'static str, thread: ThreadId| {
+        let hub = hub.clone();
+        let input = serde_json::json!({ "thread": thread.to_string(), "path": "shots/home.png" });
+        async move { corra_hub::tools::call(&hub, caller_m, caller_id, "t1", action, input).await }
+    };
+
+    let fetched = call("files.fetch", worker_id).await.unwrap();
+    source.await.unwrap();
+    assert_eq!(target.await.unwrap(), shot);
+    assert_eq!(fetched["path"], "/landed/home.png");
+    assert_eq!(fetched["image"]["path"], "/landed/home.png");
+    assert_eq!(fetched["size"], shot.len());
+
+    for action in ["files.fetch", "files.list"] {
+        let refused = call(action, ops.id).await.unwrap_err();
+        assert!(refused.to_string().contains("manager"), "{refused}");
+    }
+}

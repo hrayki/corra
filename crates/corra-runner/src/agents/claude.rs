@@ -446,7 +446,17 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         deferred: None,
         anchor: None,
         permissions: Asks::default(),
-        mcp: mcp::Tools::new(ctx.spec.thread, ctx.spec.tools.clone(), ctx.hub.clone()),
+        mcp: mcp::Tools::new(
+            ctx.spec.thread,
+            ctx.spec.tools.clone(),
+            ctx.hub.clone(),
+            mcp::Looks {
+                out: ctx.out.clone(),
+                agent: ctx.spec.agent,
+                model: ctx.spec.settings.model.clone(),
+                shelf: crate::images::Shelf::here(),
+            },
+        ),
         tools: HashMap::new(),
         streams: HashMap::new(),
         message_blocks: HashMap::new(),
