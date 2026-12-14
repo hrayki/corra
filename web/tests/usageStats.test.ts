@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { costNote, limitLines, modelName, money, moneyAxis, perTurn, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
+import { costNote, limitLines, money, moneyAxis, perTurn, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
 import type { LimitReading } from '../src/proto/LimitReading.ts'
 import type { UsageTotals } from '../src/proto/UsageTotals.ts'
 
@@ -30,18 +30,6 @@ test('money keeps cents under $100, hides them above, and never shows a tiny cos
     [1234.56, '$1,235'],
   ]
   for (const [usd, shown] of cases) assert.equal(money(usd), shown)
-})
-
-test('modelName names the models each agent reports', () => {
-  const cases: [string, string][] = [
-    ['claude-opus-5-5', 'Opus 5.5'],
-    ['claude-haiku-4-5-20251001', 'Haiku 4.5'],
-    ['gemini-4-neon', 'Gemini 4 Neon'],
-    ['gemini-3.1-pro', 'Gemini 3.1 Pro'],
-    ['gpt-oss-120b-medium', 'gpt-oss-120b-medium'],
-    ['unknown', 'Unknown model'],
-  ]
-  for (const [id, name] of cases) assert.equal(modelName(id), name)
 })
 
 test('a cost says how much of it is reported, estimated, or has no price, and unpriced tokens never show as free', () => {

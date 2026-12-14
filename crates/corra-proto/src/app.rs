@@ -647,6 +647,9 @@ pub struct UsageTotals {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageGroup {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub name: Option<String>,
     pub totals: UsageTotals,
 }
 

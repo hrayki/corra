@@ -546,7 +546,7 @@ async fn priced(hub: &HubRef) -> Vec<(String, f64, u64)> {
 #[tokio::test]
 async fn a_turn_keeps_the_price_it_was_given_and_unknown_models_are_priced_once_listed() {
     let doc = r#"{"opencode":{"models":{"big-pickle":{"cost":{"input":0,"output":0}}}},
-        "google":{"models":{"gemini-4-neon":{"cost":{"input":4,"output":16,"cache_read":0.2}}}},
+        "google":{"models":{"gemini-4-neon":{"name":"Gemini 4 Neon","cost":{"input":4,"output":16,"cache_read":0.2}}}},
         "elsewhere":{"models":{"gemini-4-neon":{"cost":{"input":99,"output":99}}}}}"#;
     let app =
         axum::Router::new().route("/api.json", axum::routing::get(move || async move { doc }));
@@ -584,10 +584,30 @@ async fn a_turn_keeps_the_price_it_was_given_and_unknown_models_are_priced_once_
     assert_eq!(prices.of("opencode/big-pickle").unwrap().output, 0.0);
     assert_eq!(prices.of("claude-mythos-5").unwrap().input, 10.0);
     turn(&hub, thread, "t3", "gemini-4-neon-high").await;
+    let mut names: Vec<(String, Option<String>)> = everything(&hub, None)
+        .await
+        .models
+        .into_iter()
+        .map(|g| (g.key, g.name))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("claude-mythos-5-20261001".into(), None),
+            (
+                "gemini-4-neon-high".into(),
+                Some("Gemini 4 Neon (high)".into())
+            ),
+            ("mystery-1".into(), None),
+        ],
+        "a model takes models.dev's name and keeps its variant; one models.dev doesn't name keeps its id"
+    );
 
     let gone = vec![corra_hub::model_prices::Listed {
         provider: "opencode".into(),
         model: "mystery-1".into(),
+        name: None,
         price: corra_hub::model_prices::Price {
             input: 2.0,
             output: 2.0,

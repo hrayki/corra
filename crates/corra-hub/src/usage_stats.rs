@@ -219,7 +219,15 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
         thread: ask.thread,
     };
     let totals = scope.totals(c)?;
-    let models = scope.groups(c, Dim::Model)?;
+    let prices = Prices::load_named(c)?;
+    let models = scope
+        .groups(c, Dim::Model)?
+        .into_iter()
+        .map(|g| UsageGroup {
+            name: prices.name(&g.key),
+            ..g
+        })
+        .collect();
     let mut report = UsageReport {
         range: ask.range,
         filter: ask.filter.clone(),
@@ -464,6 +472,7 @@ impl Scope<'_> {
         st.query_map(params_from_iter(args), |r| {
             Ok(UsageGroup {
                 key: r.get(0)?,
+                name: None,
                 totals: totals_at(r, 1)?,
             })
         })?
@@ -500,6 +509,7 @@ impl Scope<'_> {
                 r.get::<_, i64>(0)?,
                 UsageGroup {
                     key: r.get(1)?,
+                    name: None,
                     totals: totals_at(r, 2)?,
                 },
             ))

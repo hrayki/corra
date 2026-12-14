@@ -156,6 +156,7 @@ const MIGRATIONS: &[Migration] = &[
     limit_causes,
     limit_threads,
     price_estimates,
+    model_names,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1293,6 +1294,14 @@ fn price_estimates(tx: &Transaction) -> Result<()> {
            ('corra-seed', 'gemini-3.1-pro', 2.0, 12.0, 0.20, 2.0);",
     )?;
     crate::model_prices::estimate_unpriced(tx)?;
+    Ok(())
+}
+
+fn model_names(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE model_prices ADD COLUMN name TEXT;
+         UPDATE hub SET prices_at = NULL;",
+    )?;
     Ok(())
 }
 

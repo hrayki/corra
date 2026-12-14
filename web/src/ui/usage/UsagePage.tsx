@@ -9,6 +9,7 @@ import { prefs } from '../../lib/prefs'
 import { RANGES, allTokens, filtered, isAgent, modelName, money, perTurn, toggled, type FilterKey } from '../../lib/usageStats'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { UsageFilter } from '../../proto/UsageFilter'
+import type { UsageGroup } from '../../proto/UsageGroup'
 import type { UsageRange } from '../../proto/UsageRange'
 import type { UsageReport } from '../../proto/UsageReport'
 import type { ThreadUsage } from '../../proto/ThreadUsage'
@@ -78,7 +79,12 @@ export function UsagePage() {
           <Segmented label="Time range" value={range()} options={RANGES} onChange={setRange} />
         </header>
         <Show when={filtered(filter())}>
-          <FilterBar filter={filter()} onRemove={(k) => setFilter(toggled(filter(), k, filter()[k] ?? ''))} onClear={() => setFilter({})} />
+          <FilterBar
+            filter={filter()}
+            models={data.latest?.models ?? []}
+            onRemove={(k) => setFilter(toggled(filter(), k, filter()[k] ?? ''))}
+            onClear={() => setFilter({})}
+          />
         </Show>
         <Switch>
           <Match when={view().kind === 'offline'}>
@@ -124,12 +130,12 @@ function Skeleton() {
   )
 }
 
-function FilterBar(props: { filter: UsageFilter; onRemove: (key: FilterKey) => void; onClear: () => void }) {
+function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove: (key: FilterKey) => void; onClear: () => void }) {
   const chips = () => {
     const f = props.filter
     const out: { key: FilterKey; label: string; agent?: AgentKind }[] = []
     if (f.agent) out.push({ key: 'agent', label: harnessOf(f.agent).name, agent: f.agent })
-    if (f.model) out.push({ key: 'model', label: modelName(f.model) })
+    if (f.model) out.push({ key: 'model', label: modelName(props.models.find((m) => m.key === f.model) ?? { key: f.model }) })
     if (f.project) out.push({ key: 'project', label: projectName(f.project) })
     return out
   }
@@ -208,7 +214,7 @@ function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFi
           <Section title="By agent">
             <Breakdown
               groups={r().agents}
-              name={agentName}
+              name={(g) => agentName(g.key)}
               icon={(k) => (isAgent(k) ? <AgentIcon agent={k} /> : undefined)}
               detail={(g) => {
                 const t = perTurn(g.totals)
@@ -233,7 +239,7 @@ function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFi
           <Section title="By project">
             <Breakdown
               groups={r().projects}
-              name={projectName}
+              name={(g) => projectName(g.key)}
               picked={props.filter.project}
               onPick={(k) => props.pick('project', k)}
               pickLabel="Show only this project"

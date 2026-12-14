@@ -93,7 +93,7 @@ function Figure(props: { label: string; value: string; detail: string }) {
 
 export function Breakdown(props: {
   groups: UsageGroup[]
-  name: (key: string) => string
+  name: (g: UsageGroup) => string
   icon?: (key: string) => JSX.Element
   detail?: (g: UsageGroup) => string | undefined
   picked?: string
@@ -113,7 +113,7 @@ export function Breakdown(props: {
               <div class="flex items-center gap-2">
                 <Show when={props.icon}>{(icon) => icon()(g.key)}</Show>
                 <span class="min-w-0 flex-1 truncate text-[13.5px] text-ink" title={g.key}>
-                  {props.name(g.key)}
+                  {props.name(g)}
                 </span>
                 <Price totals={g.totals} class="text-[13.5px] font-medium text-ink" />
                 <span class="num w-12 shrink-0 text-right text-[12px] text-faint">{tokens(allTokens(g.totals))}</span>

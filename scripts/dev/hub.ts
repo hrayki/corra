@@ -1143,20 +1143,28 @@ function threadEvents(t, now) {
 }
 
 const PRICES = {
-  "claude-opus-5-5": [4, 20, 0.2, 5],
-  "claude-sonnet-5-5": [2, 10, 0.1, 2.5],
-  "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.125],
-  "gpt-6": [1.25, 10, 0.125, 0],
-  "gpt-6-luna": [0.25, 2, 0.025, 0],
-  "gemini-4-neon": [3, 15, 0.15, 3],
-  "gemini-4-hydrogen": [1.5, 7.5, 0.075, 1.5],
-  "opencode-go/kimi-k3": [0.6, 2.5, 0.15, 0],
+  "claude-opus-5-5": ["anthropic", "Claude Opus 5.5", 4, 20, 0.2, 5],
+  "claude-sonnet-5-5": ["anthropic", "Claude Sonnet 5.5", 2, 10, 0.1, 2.5],
+  "claude-haiku-5-5": ["anthropic", "Claude Haiku 5.5", 0.1, 0.5, 0.01, 0.125],
+  "gpt-6-sol": ["openai", "GPT-6 Sol", 2, 10, 0.2, 2.5],
+  "gpt-6-luna": ["openai", "GPT-6 Luna", 0.1, 0.5, 0.01, 0.125],
+  "gemini-4-neon": ["google", "Gemini 4 Neon", 3, 15, 0.15, 3],
+  "gemini-4-hydrogen": ["google", "Gemini 4 Hydrogen", 1.5, 7.5, 0.075, 1.5],
+  "opencode-go/kimi-k3": ["opencode-go", "Kimi K3", 3, 15, 0.3, 3],
 };
+
+function putPrices(db) {
+  const put = db.prepare(
+    "INSERT OR REPLACE INTO model_prices (provider, model, name, input, output, cache_read, cache_write) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const [model, [provider, name, ...price]] of Object.entries(PRICES))
+    put.run(provider, model.replace(`${provider}/`, ""), name, ...price);
+}
 
 const REPORTS_COST = { claude: true, opencode: true };
 
 const priceOf = (m) => {
-  const price = PRICES[m.model];
+  const price = PRICES[m.model]?.slice(2);
   return price
     ? (m.input_tokens * price[0] +
         m.output_tokens * price[1] +
@@ -1207,7 +1215,7 @@ function seedUsage(t, salt) {
       ...(rnd() < 0.4 ? [part("claude-haiku-5-5", 0.3)] : []),
     ],
     codex: () => [
-      part("gpt-6", 1.4),
+      part("gpt-6-sol", 1.4),
       ...(rnd() < 0.5 ? [part("gpt-6-luna", 0.4)] : []),
     ],
     antigravity: () => [part("gemini-4-neon", 1)],
@@ -1518,6 +1526,7 @@ function seed() {
     db.prepare("DELETE FROM usage_turns WHERE thread = ?").run(id("c", gone.n));
     putHistory(db, gone, id("c", gone.n), now);
     putLimits(db, now);
+    putPrices(db);
     db.exec("COMMIT");
     fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   } catch (e) {

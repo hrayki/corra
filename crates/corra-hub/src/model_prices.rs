@@ -35,64 +35,105 @@ impl Price {
 pub struct Listed {
     pub provider: String,
     pub model: String,
+    pub name: Option<String>,
     pub price: Price,
+}
+
+struct Entry {
+    id: String,
+    name: Option<String>,
+    price: Price,
 }
 
 #[derive(Default)]
 pub struct Prices {
-    by_provider: HashMap<String, Vec<(String, Price)>>,
+    by_provider: HashMap<String, Vec<Entry>>,
 }
 
 impl Prices {
     pub fn load(c: &Connection) -> rusqlite::Result<Prices> {
-        let mut st = c.prepare(
-            "SELECT provider, model, input, output, cache_read, cache_write FROM model_prices",
-        )?;
+        Self::read(c, "NULL")
+    }
+
+    pub fn load_named(c: &Connection) -> rusqlite::Result<Prices> {
+        Self::read(c, "name")
+    }
+
+    fn read(c: &Connection, name: &str) -> rusqlite::Result<Prices> {
+        let mut st = c.prepare(&format!(
+            "SELECT provider, model, {name}, input, output, cache_read, cache_write FROM model_prices"
+        ))?;
         let mut prices = Prices::default();
         for row in st.query_map([], |r| {
             Ok(Listed {
                 provider: r.get(0)?,
                 model: r.get(1)?,
+                name: r.get(2)?,
                 price: Price {
-                    input: r.get(2)?,
-                    output: r.get(3)?,
-                    cache_read: r.get(4)?,
-                    cache_write: r.get(5)?,
+                    input: r.get(3)?,
+                    output: r.get(4)?,
+                    cache_read: r.get(5)?,
+                    cache_write: r.get(6)?,
                 },
             })
         })? {
-            let l = row?;
-            prices
-                .by_provider
-                .entry(l.provider)
-                .or_default()
-                .push((l.model, l.price));
+            prices.add(row?);
         }
         Ok(prices)
     }
 
+    fn add(&mut self, l: Listed) {
+        self.by_provider.entry(l.provider).or_default().push(Entry {
+            id: l.model,
+            name: l.name,
+            price: l.price,
+        });
+    }
+
     pub fn of(&self, model: &str) -> Option<Price> {
+        self.find(model).map(|(e, _)| e.price)
+    }
+
+    pub fn name(&self, model: &str) -> Option<String> {
+        let (e, end) = self.find(model)?;
+        let name = e.name.as_deref()?;
+        let variant: Vec<&str> = model[end..]
+            .split(['-', '/', '[', ']'])
+            .filter(|w| !w.is_empty() && !dated(w))
+            .collect();
+        Some(if variant.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} ({})", variant.join(" "))
+        })
+    }
+
+    fn find(&self, model: &str) -> Option<(&Entry, usize)> {
         let model = model.split('[').next().unwrap_or(model);
         if let Some((provider, rest)) = model.split_once('/') {
             if let Some(listed) = self.by_provider.get(provider) {
-                return best(listed, rest);
+                return best(listed, rest).map(|e| (e, provider.len() + 1 + e.id.len()));
             }
-            return self.of(provider);
+            return self.find(provider);
         }
         PROVIDERS
             .iter()
             .chain([&SEED])
             .filter_map(|p| self.by_provider.get(*p))
             .find_map(|listed| best(listed, model))
+            .map(|e| (e, e.id.len()))
     }
 }
 
-fn best(listed: &[(String, Price)], model: &str) -> Option<Price> {
+fn best<'a>(listed: &'a [Entry], model: &str) -> Option<&'a Entry> {
     listed
         .iter()
-        .filter(|(id, _)| names(model, id))
-        .max_by_key(|(id, _)| id.len())
-        .map(|(_, p)| *p)
+        .filter(|e| names(model, &e.id))
+        .max_by_key(|e| e.id.len())
+}
+
+fn dated(word: &str) -> bool {
+    word.len() == 8 && word.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn names(model: &str, id: &str) -> bool {
@@ -103,8 +144,7 @@ fn names(model: &str, id: &str) -> bool {
         return rest.is_empty();
     };
     let first = rest.split('-').next().unwrap_or("");
-    let dated = first.len() == 8 && first.bytes().all(|b| b.is_ascii_digit());
-    dated || first.starts_with(|c: char| c.is_ascii_alphabetic())
+    dated(first) || first.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
 pub fn due(c: &Connection, now: i64) -> rusqlite::Result<bool> {
@@ -145,13 +185,14 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<Listed>> {
 pub fn save(c: &Connection, listed: &[Listed], now: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM model_prices WHERE provider != ?1", [SEED])?;
     let mut put = c.prepare(
-        "INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT OR REPLACE INTO model_prices (provider, model, name, input, output, cache_read, cache_write)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for l in listed {
         put.execute(params![
             l.provider,
             l.model,
+            l.name,
             l.price.input,
             l.price.output,
             l.price.cache_read,
@@ -199,6 +240,7 @@ struct Provider {
 
 #[derive(Deserialize)]
 struct Model {
+    name: Option<String>,
     cost: Option<Cost>,
 }
 
@@ -237,6 +279,7 @@ impl<'de> Visitor<'de> for Wanted {
                 out.push(Listed {
                     provider: provider.clone(),
                     model,
+                    name: m.name.filter(|n| !n.trim().is_empty()),
                     price: Price {
                         input,
                         output,
@@ -255,25 +298,24 @@ impl<'de> Visitor<'de> for Wanted {
 mod tests {
     use super::*;
 
-    fn listed(provider: &str, model: &str, input: f64) -> (String, (String, Price)) {
-        (
-            provider.into(),
-            (
-                model.into(),
-                Price {
-                    input,
-                    output: input * 5.0,
-                    cache_read: input / 10.0,
-                    cache_write: input * 1.25,
-                },
-            ),
-        )
+    fn listed(provider: &str, model: &str, input: f64) -> Listed {
+        Listed {
+            provider: provider.into(),
+            model: model.into(),
+            name: None,
+            price: Price {
+                input,
+                output: input * 5.0,
+                cache_read: input / 10.0,
+                cache_write: input * 1.25,
+            },
+        }
     }
 
     #[test]
     fn a_model_gets_its_own_price_and_not_a_neighbours() {
         let mut prices = Prices::default();
-        for (p, l) in [
+        for l in [
             listed("anthropic", "claude-opus-5-5", 4.0),
             listed("anthropic", "claude-opus-5", 5.0),
             listed("anthropic", "claude-haiku-4-5", 1.0),
@@ -285,7 +327,7 @@ mod tests {
             listed("opencode", "big-pickle", 0.0),
             listed("opencode", "claude-opus-5-5", 9.0),
         ] {
-            prices.by_provider.entry(p).or_default().push(l);
+            prices.add(l);
         }
         let input = |m: &str| prices.of(m).map(|p| p.input);
         assert_eq!(input("claude-opus-5-5"), Some(4.0));
@@ -325,6 +367,7 @@ mod tests {
                 Listed {
                     provider: "google".into(),
                     model: "gemini-4-neon".into(),
+                    name: None,
                     price: Price {
                         input: 3.0,
                         output: 15.0,
@@ -335,6 +378,7 @@ mod tests {
                 Listed {
                     provider: "openai".into(),
                     model: "gpt-6.2-sol".into(),
+                    name: Some("GPT".into()),
                     price: Price {
                         input: 2.0,
                         output: 10.0,
@@ -344,5 +388,50 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_model_is_named_as_models_dev_names_it_with_its_variant_kept() {
+        let mut prices = Prices::default();
+        let named = |provider: &str, model: &str, name: &str| Listed {
+            name: Some(name.into()),
+            ..listed(provider, model, 1.0)
+        };
+        for l in [
+            named("anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
+            named("anthropic", "claude-haiku-4-5", "Claude Haiku 4.5 (latest)"),
+            named("anthropic", "claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
+            named("anthropic", "claude-opus-4-6", "Claude Opus 4.6"),
+            named("openai", "gpt-6-sol", "GPT-6 Sol"),
+            named("google", "gemini-4-neon", "Gemini 4 Neon"),
+            named("opencode-go", "kimi-k3", "Kimi K3"),
+            listed(SEED, "claude-fable-5-2", 8.0),
+        ] {
+            prices.add(l);
+        }
+        let name = |m: &str| prices.name(m);
+        assert_eq!(name("claude-opus-5-5").as_deref(), Some("Claude Opus 5.5"));
+        assert_eq!(
+            name("claude-haiku-4-5-20251001").as_deref(),
+            Some("Claude Haiku 4.5")
+        );
+        assert_eq!(
+            name("claude-haiku-4-5").as_deref(),
+            Some("Claude Haiku 4.5 (latest)")
+        );
+        assert_eq!(
+            name("claude-opus-4-6[1m]").as_deref(),
+            Some("Claude Opus 4.6 (1m)")
+        );
+        assert_eq!(name("gpt-6-sol").as_deref(), Some("GPT-6 Sol"));
+        assert_eq!(name("gpt-6-sol/high").as_deref(), Some("GPT-6 Sol (high)"));
+        assert_eq!(
+            name("gemini-4-neon-high").as_deref(),
+            Some("Gemini 4 Neon (high)")
+        );
+        assert_eq!(name("opencode-go/kimi-k3").as_deref(), Some("Kimi K3"));
+        assert_eq!(name("claude-fable-5-2"), None);
+        assert_eq!(name("lmstudio/qwen3-coder-30b"), None);
+        assert_eq!(name("unknown"), None);
     }
 }

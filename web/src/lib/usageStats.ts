@@ -1,4 +1,3 @@
-import { modelLabel } from './choices.ts'
 import { tokens } from './format.ts'
 import type { AgentKind } from '../proto/AgentKind.ts'
 import type { LimitReading } from '../proto/LimitReading.ts'
@@ -28,12 +27,7 @@ export function money(usd: number): string {
   return `$${Math.round(usd).toLocaleString('en-US')}`
 }
 
-export function modelName(id: string): string {
-  if (id === 'unknown') return 'Unknown model'
-  const gemini = /^gemini-(.+)$/.exec(id)
-  if (gemini) return `Gemini ${gemini[1].replace(/-/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase())}`
-  return modelLabel(id) ?? id
-}
+export const modelName = (g: { key: string; name?: string }) => g.name ?? (g.key === 'unknown' ? 'Unknown model' : g.key)
 
 export const cost = (t: UsageTotals) => t.reported_usd + t.estimated_usd
 
