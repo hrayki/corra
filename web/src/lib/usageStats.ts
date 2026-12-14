@@ -170,3 +170,17 @@ export function limitLines(readings: LimitReading[], since: number, until: numbe
   }
   return all
 }
+
+export type Cluster<T> = { items: T[]; x0: number; x1: number }
+
+export function clusters<T>(items: T[], x: (item: T) => number, gap: number): Cluster<T>[] {
+  const out: Cluster<T>[] = []
+  for (const [item, at] of items.map((i) => [i, x(i)] as const).sort((a, b) => a[1] - b[1])) {
+    const last = out.at(-1)
+    if (last && at - last.x1 < gap) {
+      last.items.push(item)
+      last.x1 = at
+    } else out.push({ items: [item], x0: at, x1: at })
+  }
+  return out
+}

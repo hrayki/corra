@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import { harnessOf, state } from '../../lib/state'
 import { href } from '../../lib/route'
 import { activeWindows, windowTone, windowValue } from '../../lib/usage'
-import { bySeries, limitLines, seriesColor, type LimitEvent, type LimitLine } from '../../lib/usageStats'
+import { bySeries, clusters, limitLines, seriesColor, type Cluster, type LimitEvent, type LimitLine } from '../../lib/usageStats'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { LimitReading } from '../../proto/LimitReading'
 import { AgentIcon } from '../icons'
@@ -10,6 +10,8 @@ import { TEXT_TONE } from '../UsagePopover'
 import { width } from './parts'
 
 const H = 44
+const LANE = 16
+const GAP = 18
 const SHOWN_EVENTS = 3
 
 const when = (at: number) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -90,7 +92,9 @@ function WindowRow(props: { line: LimitLine; since: number; until: number; now?:
   const w = width(() => box)
   const x = (at: number) =>
     ((Math.min(Math.max(at, props.since), props.until) - props.since) / Math.max(1, props.until - props.since)) * w()
-  const y = (pct: number) => 3 + (1 - Math.min(100, Math.max(0, pct)) / 100) * (H - 6)
+  const top = () => (props.line.hits.length ? LANE : 0)
+  const height = () => top() + H + (props.line.resumes.length ? LANE : 0)
+  const y = (pct: number) => top() + 3 + (1 - Math.min(100, Math.max(0, pct)) / 100) * (H - 6)
   const last = () => {
     const p = props.line.points.findLast((q) => q.pct !== undefined)
     return p && { used_pct: p.pct, blocked: p.blocked }
@@ -125,9 +129,9 @@ function WindowRow(props: { line: LimitLine; since: number; until: number; now?:
           </div>
         )}
       </Show>
-      <div ref={box} class="relative h-11 w-full sm:flex-1" role="img" aria-label={summary(props.line)}>
+      <div ref={box} class="relative w-full sm:flex-1" style={{ height: `${height()}px` }} role="img" aria-label={summary(props.line)}>
         <Show when={w() > 0}>
-          <svg width={w()} height={H} class="absolute inset-0 overflow-visible">
+          <svg width={w()} height={height()} class="absolute inset-0 overflow-visible">
             <line x1="0" x2={w()} y1={y(100)} y2={y(100)} class="stroke-ink/[0.08]" stroke-width="1" shape-rendering="crispEdges" />
             <line x1="0" x2={w()} y1={y(0)} y2={y(0)} class="stroke-ink/20" stroke-width="1" shape-rendering="crispEdges" />
             <For each={runs()}>
@@ -141,8 +145,8 @@ function WindowRow(props: { line: LimitLine; since: number; until: number; now?:
                 </>
               )}
             </For>
-            <For each={props.line.resumes}>{(e) => <Marker event={e} x={x(e.at)} y={y(0)} />}</For>
-            <For each={props.line.hits}>{(e) => <Marker event={e} x={x(e.at)} y={y(100)} />}</For>
+            <Lane events={props.line.hits} x={x} y={LANE / 2} />
+            <Lane events={props.line.resumes} x={x} y={top() + H + LANE / 2} />
           </svg>
         </Show>
       </div>
@@ -154,6 +158,54 @@ function summary(line: LimitLine): string {
   const peak = Math.max(0, ...line.points.map((p) => p.pct ?? 0))
   const hits = line.hits.length
   return `${line.label}: peaked at ${Math.round(peak)}%${hits ? `, hit the limit ${hits === 1 ? 'once' : `${hits} times`}` : ''}`
+}
+
+function Lane(props: { events: LimitEvent[]; x: (at: number) => number; y: number }) {
+  const bunched = createMemo(() => clusters(props.events, (e) => props.x(e.at), GAP))
+  return (
+    <For each={bunched()}>
+      {(c) => (
+        <Show when={c.items.length > 1} fallback={<Marker event={c.items[0]} x={c.x0} y={props.y} />}>
+          <Bunch cluster={c} y={props.y} />
+        </Show>
+      )}
+    </For>
+  )
+}
+
+function Bunch(props: { cluster: Cluster<LimitEvent>; y: number }) {
+  const hit = () => props.cluster.items[0].kind === 'hit'
+  const title = () => {
+    const c = props.cluster
+    const n = c.items.length
+    const span = `${when(c.items[0].at)} to ${when(c.items[n - 1].at)}`
+    return hit() ? `Hit the limit ${n} times, ${span}` : `Continued after the reset ${n} times, ${span}`
+  }
+  return (
+    <g>
+      <title>{title()}</title>
+      <rect
+        x={props.cluster.x0 - 7}
+        y={props.y - 7}
+        width={props.cluster.x1 - props.cluster.x0 + 14}
+        height="14"
+        rx="7"
+        stroke-width="2"
+        class={hit() ? 'fill-bad stroke-raised' : 'fill-raised stroke-ink/70'}
+      />
+      <text
+        x={(props.cluster.x0 + props.cluster.x1) / 2}
+        y={props.y}
+        dy="0.35em"
+        text-anchor="middle"
+        font-size="10"
+        font-weight="600"
+        class={`num ${hit() ? 'fill-raised' : 'fill-ink'}`}
+      >
+        {props.cluster.items.length}
+      </text>
+    </g>
+  )
 }
 
 function Marker(props: { event: LimitEvent; x: number; y: number }) {
@@ -168,7 +220,7 @@ function Marker(props: { event: LimitEvent; x: number; y: number }) {
       <circle
         cx={props.x}
         cy={props.y}
-        r="4"
+        r="5"
         stroke-width="2"
         class={props.event.kind === 'hit' ? 'fill-bad stroke-raised' : 'fill-raised stroke-ink/70'}
       />

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { costNote, limitLines, money, moneyAxis, perTurn, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
+import { clusters, costNote, limitLines, money, moneyAxis, perTurn, priceText, ticks, toggled } from '../src/lib/usageStats.ts'
 import type { LimitReading } from '../src/proto/LimitReading.ts'
 import type { UsageTotals } from '../src/proto/UsageTotals.ts'
 
@@ -139,5 +139,23 @@ test('a limit line drops to zero at its reset, starts at the range, and pairs a 
       [2, 20],
       [5, undefined],
     ],
+  )
+})
+
+test('markers closer than the gap merge into one cluster, and clusters never come closer than the gap', () => {
+  const at = [40, 0, 10, 52, 20, 100, 115.9, 131.8]
+  const got = clusters(at, (x) => x, 16)
+  assert.deepEqual(
+    got.map((c) => [c.x0, c.x1, c.items.length]),
+    [
+      [0, 20, 3],
+      [40, 52, 2],
+      [100, 131.8, 3],
+    ],
+  )
+  for (let i = 1; i < got.length; i++) assert.ok(got[i].x0 - got[i - 1].x1 >= 16)
+  assert.deepEqual(
+    clusters([], (x: number) => x, 16),
+    [],
   )
 })
