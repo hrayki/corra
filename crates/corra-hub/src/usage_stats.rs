@@ -297,15 +297,18 @@ fn plan(range: UsageRange, zone: &TimeZone, now: i64, first: Option<i64>) -> (Us
     };
     let mut edges = vec![ms(&at)];
     while edges.len() <= MAX_BUCKETS {
-        let Some(next) = at
-            .checked_add(match step {
-                UsageStep::Hour => 1.hour(),
-                UsageStep::Day => 1.day(),
-                UsageStep::Week => 1.week(),
-                UsageStep::Month => 1.month(),
+        let Some(next) = (1..=2)
+            .filter_map(|n: i64| {
+                at.checked_add(match step {
+                    UsageStep::Hour => n.hours(),
+                    UsageStep::Day => n.days(),
+                    UsageStep::Week => n.weeks(),
+                    UsageStep::Month => n.months(),
+                })
+                .ok()
+                .and_then(|n| start_of(&n, step))
             })
-            .ok()
-            .and_then(|n| start_of(&n, step))
+            .find(|n| *n > at)
         else {
             break;
         };
@@ -590,5 +593,19 @@ mod tests {
 
         let (_, none) = plan(UsageRange::All, &st_johns, now, None);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn hours_move_on_when_the_clock_goes_back_half_an_hour() {
+        let lord_howe = TimeZone::get("Australia/Lord_Howe").unwrap();
+        let now = at("2026-04-05T12:10:00+10:30[Australia/Lord_Howe]");
+        let (_, edges) = plan(UsageRange::Day, &lord_howe, now, None);
+        assert!(edges.windows(2).all(|w| w[0] < w[1]), "{edges:?}");
+        assert!(edges.len() <= 26, "{}", edges.len());
+        assert!(*edges.last().unwrap() > now);
+        assert_eq!(
+            edges[0],
+            at("2026-04-04T13:00:00+11:00[Australia/Lord_Howe]")
+        );
     }
 }
