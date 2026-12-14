@@ -339,11 +339,21 @@ function callCorra(name, args) {
   return new Promise((resolve) =>
     asks.set(id, (r) => {
       const result = r?.mcp_response?.result;
+      const blocks = result?.content || [];
       const text =
-        (result?.content || []).map((c) => c.text).join("\n") ||
+        blocks
+          .filter((c) => c.type === "text")
+          .map((c) => c.text)
+          .join("\n") ||
         r?.message ||
         "No answer.";
-      resolve({ ok: !!result && !result.isError, text });
+      const images = blocks
+        .filter((c) => c.type === "image")
+        .map((c) => ({
+          type: "image",
+          source: { type: "base64", media_type: c.mimeType, data: c.data },
+        }));
+      resolve({ ok: !!result && !result.isError, text, images });
     }),
   );
 }
@@ -610,7 +620,9 @@ function toolResult(tid, name, r, interruptedNow) {
       {
         type: "tool_result",
         tool_use_id: tid,
-        content: r.text || `(${name} completed with no output)`,
+        content: r.images?.length
+          ? [{ type: "text", text: r.text }, ...r.images]
+          : r.text || `(${name} completed with no output)`,
         is_error: !r.ok,
       },
     ],
