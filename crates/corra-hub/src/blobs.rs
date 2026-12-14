@@ -250,8 +250,15 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn unreferenced(sha: &str) -> String {
+    let waiting = |table: &str| {
+        format!(
+            "NOT EXISTS (SELECT 1 FROM {table}, json_each({table}.input) p WHERE json_extract(p.value, '$.hub_copy') = {sha})"
+        )
+    };
     format!(
-        "NOT EXISTS (SELECT 1 FROM event_blobs WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM session_chunks WHERE blob = {sha})"
+        "NOT EXISTS (SELECT 1 FROM event_blobs WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM session_chunks WHERE blob = {sha}) AND {} AND {}",
+        waiting("queue"),
+        waiting("deliveries")
     )
 }
 

@@ -142,3 +142,176 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
     assert!(body["path"].as_str().unwrap().contains(".corra/uploads/"));
     runner_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_back() {
+    use corra_hub::blobs::{GRACE_MS, sha256_hex};
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let app = corra_hub::finish(built.router);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let machine_token = new_token("cm");
+    let machine = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: EXISTING_PROVIDER.into(),
+            token_hash: hash_token(&machine_token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    let p = hub
+        .create_project(NewProject {
+            name: "proj".into(),
+            provider: Some(EXISTING_PROVIDER.into()),
+            machine: Some(machine.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let thread = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(machine.id),
+        session_id: None,
+        cwd: "/work".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&thread).await.unwrap();
+
+    let picture: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
+    let sha = sha256_hex(&picture);
+    let landed: serde_json::Value = reqwest::Client::new()
+        .post(format!("{base}/upload/{}?name=shot.png", thread.id))
+        .body(picture.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(landed["hub_copy"].as_str(), Some(sha.as_str()));
+    hub.enqueue(
+        thread.id,
+        vec![
+            InputPart::Text {
+                text: "look".into(),
+            },
+            InputPart::File {
+                name: landed["name"].as_str().unwrap().into(),
+                path: landed["path"].as_str().unwrap().into(),
+                size: landed["size"].as_u64().unwrap(),
+                media_type: Some("image/png".into()),
+                hub_copy: Some(sha.clone()),
+            },
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    let now = now_ms();
+    hub.sweep_blobs(now).await.unwrap();
+    assert_eq!(
+        hub.sweep_blobs(now + 2 * GRACE_MS).await.unwrap(),
+        0,
+        "the queued message still needs the hub's copy"
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    hub.attach_runner(machine.id, tx, Default::default()).await;
+    hub.mark_prepared(machine.id, p.id);
+    let ended = Event::TurnCompleted {
+        turn: "t0".into(),
+        outcome: TurnOutcome::Completed,
+        usage: None,
+        error: None,
+        resets_at: None,
+        anchor: None,
+    };
+    hub.append(thread.id, None, now, ended).await.unwrap();
+
+    let landed_at = format!("/home/me/.corra/uploads/{}/0a1b2c3d-shot.png", thread.id);
+    let prompt = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await.expect("the hub stays attached") {
+                HubMsg::Request {
+                    id,
+                    body:
+                        RunnerRequest::ReceiveUpload {
+                            transfer, name, ..
+                        },
+                } => {
+                    assert_eq!(name, "shot.png");
+                    let got = reqwest::Client::new()
+                        .get(format!("{base}/runner/upload/{transfer}"))
+                        .bearer_auth(&machine_token)
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap()
+                        .bytes()
+                        .await
+                        .unwrap();
+                    assert_eq!(got.as_ref(), picture.as_slice());
+                    hub.resolve_pending(
+                        machine.id,
+                        id,
+                        Ok(serde_json::json!({
+                            "name": "shot.png",
+                            "path": landed_at,
+                            "size": got.len(),
+                        })),
+                    );
+                }
+                HubMsg::Prompt { input, .. } => return input,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the queued message reached the computer");
+    assert_eq!(
+        prompt[1],
+        InputPart::File {
+            name: "shot.png".into(),
+            path: landed_at.clone(),
+            size: picture.len() as u64,
+            media_type: Some("image/png".into()),
+            hub_copy: None,
+        }
+    );
+}

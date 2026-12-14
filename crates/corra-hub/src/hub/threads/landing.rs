@@ -26,7 +26,30 @@ fn gone(status: MachineStatus) -> bool {
     )
 }
 
+pub enum UploadTarget {
+    Machine(MachineId),
+    Hub(String),
+}
+
 impl Hub {
+    fn offline_paired(&self, m: &Machine) -> bool {
+        self.paired(m) && (!self.runner_connected(m.id) || self.providers.is_starting(m.id))
+    }
+
+    pub async fn upload_target(self: &Arc<Self>, thread: ThreadId) -> Result<UploadTarget> {
+        let t = self
+            .db
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        if let Landing::Own(m) = self.landing(t.machine).await?
+            && self.offline_paired(&m)
+        {
+            return Ok(UploadTarget::Hub(m.name));
+        }
+        self.machine_for_upload(thread).await.map(UploadTarget::Machine)
+    }
+
     pub(crate) async fn landing(&self, machine: Option<MachineId>) -> Result<Landing> {
         let Some(id) = machine else {
             return Ok(Landing::Project);
@@ -108,10 +131,10 @@ impl Hub {
             }
             Landing::Own(m) => {
                 self.may_land(approved, m.id).await?;
+                if self.offline_paired(&m) {
+                    bail!("{} is offline", m.name);
+                }
                 if !self.runner_connected(m.id) || self.providers.is_starting(m.id) {
-                    if self.paired(&m) {
-                        bail!("{} is offline", m.name);
-                    }
                     if let Err(e) = self.providers.wake_own(self, &p, &m).await {
                         if self.providers.ours(&p, &m)
                             && matches!(self.landing(Some(m.id)).await?, Landing::Project)

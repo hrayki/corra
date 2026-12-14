@@ -17,7 +17,7 @@ use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 mod landing;
 mod titles;
 
-pub use landing::Approved;
+pub use landing::{Approved, UploadTarget};
 pub(crate) use landing::Landing;
 
 const STRAY_AFTER_MS: i64 = 60_000;
@@ -911,6 +911,7 @@ impl Hub {
         self.github_recheck().await;
         self.current_runner(machine, t.project).await?;
         self.touch_machine(machine);
+        let input = self.hand_over_copies(machine, thread, input).await?;
         if let Some(log) = self.take_setup_failed(t.project).await? {
             self.hub_notice(
                 thread,

@@ -533,6 +533,7 @@ mod tests {
             path: path.to_string_lossy().to_string(),
             size: std::fs::metadata(&path).unwrap().len(),
             media_type: Some("image/png".into()),
+            hub_copy: None,
         }
     }
 
@@ -555,6 +556,7 @@ mod tests {
             path: dir.path().join("notes.txt").to_string_lossy().to_string(),
             size: 3,
             media_type: None,
+            hub_copy: None,
         };
         let broken_path = dir.path().join("broken.png");
         std::fs::write(&broken_path, b"not a picture").unwrap();
@@ -563,6 +565,7 @@ mod tests {
             path: broken_path.to_string_lossy().to_string(),
             size: 13,
             media_type: Some("image/png".into()),
+            hub_copy: None,
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let out = session::Out::new(tx);

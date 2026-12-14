@@ -1,4 +1,4 @@
-export type Uploaded = { name: string; path: string; size: number; media_type?: string }
+export type Uploaded = { name: string; path: string; size: number; media_type?: string; hub_copy?: string }
 export type Outgoing = { name: string; blob: Blob; media_type?: string }
 
 export const blobSrc = (sha256: string, mediaType: string) => `/blob/${sha256}?type=${encodeURIComponent(mediaType)}`
@@ -84,12 +84,13 @@ function post(
     }
     xhr.onload = () => {
       done()
-      let body: { error?: string; name?: string; path?: string; size?: number } = {}
+      let body: { error?: string; name?: string; path?: string; size?: number; hub_copy?: string } = {}
       try {
         body = JSON.parse(xhr.responseText)
       } catch {}
       if (xhr.status >= 200 && xhr.status < 300 && body.path) {
-        resolve({ name: body.name ?? name, path: body.path, size: body.size ?? item.blob.size })
+        const held = body.hub_copy ? { hub_copy: body.hub_copy } : {}
+        resolve({ name: body.name ?? name, path: body.path, size: body.size ?? item.blob.size, ...held })
         return
       }
       reject(new Error(body.error ? `Couldn't upload ${name}: ${body.error}` : `Couldn't upload ${name} (${xhr.status})`))

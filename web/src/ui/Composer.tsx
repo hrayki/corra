@@ -547,7 +547,7 @@ export function Composer(props: { thread: Thread }) {
         .then((got) => input.setImages((xs) => [...xs, ...got.flatMap((f) => picked(f) ?? [])]))
         .catch((e) => setError(errorText(e)))
     const savedFiles = parts.flatMap((p) =>
-      p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type }] : [],
+      p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type, hub_copy: p.hub_copy }] : [],
     )
     if (savedFiles.length) input.setUploaded((xs) => [...xs, ...savedFiles])
     requestAnimationFrame(() => {

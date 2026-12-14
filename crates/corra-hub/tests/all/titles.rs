@@ -204,6 +204,7 @@ async fn a_thread_made_before_its_attachments_waits_for_its_first_message_and_is
         path: "~/shots/glacier.jpg".into(),
         size: 18_616_096,
         media_type: Some("image/jpeg".into()),
+        hub_copy: None,
     }];
     input.extend(text(first));
     hub.send(t.id, input, None, false).await.unwrap();

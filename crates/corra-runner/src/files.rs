@@ -339,21 +339,6 @@ pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {
     }
 }
 
-fn safe_upload_name(raw: &str) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-    let clean: String = base
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\'))
-        .take(180)
-        .collect();
-    let trimmed = clean.trim().trim_start_matches('.');
-    if trimmed.is_empty() {
-        "file".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 async fn receive_upload(
     hub_url: &str,
     token: &str,
@@ -364,7 +349,7 @@ async fn receive_upload(
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    let name = safe_upload_name(raw_name);
+    let name = corra_proto::files::safe_upload_name(raw_name);
     let dir = upload_dir(thread);
     tokio::fs::create_dir_all(&dir).await?;
     #[cfg(unix)]
