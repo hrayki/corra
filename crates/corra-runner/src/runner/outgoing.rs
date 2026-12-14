@@ -47,6 +47,7 @@ impl Outgoing {
 
     pub(super) fn reconnected(&mut self) {
         self.held.clear();
+        self.there.clear();
     }
 }
 
@@ -91,6 +92,7 @@ impl Runner {
             let sent = Sent {
                 here: blobs,
                 lost: vec![],
+                refused: vec![],
             };
             if done.send((thread, Ok(sent))).is_err() {
                 tracing::debug!("the runner stopped before its images were sent");
@@ -111,7 +113,11 @@ impl Runner {
         let o = &mut self.outgoing;
         o.sending.remove(&thread);
         match sent {
-            Ok(Sent { here, lost }) => {
+            Ok(Sent {
+                here,
+                lost,
+                refused,
+            }) => {
                 if !lost.is_empty() {
                     tracing::warn!(
                         %thread,
@@ -121,6 +127,7 @@ impl Runner {
                 }
                 o.there.extend(here);
                 o.there.extend(lost);
+                o.there.extend(refused);
             }
             Err(e) => {
                 tracing::warn!(%thread, "couldn't send an event's images to the hub, trying again: {e:#}");

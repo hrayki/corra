@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::{AppState, request_authorized};
+use crate::hub::Refused;
 
 async fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::MachineId> {
     s.hub.auth_machine_bearer(headers).await
@@ -148,10 +149,18 @@ pub async fn put_image(
     if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    match s.hub.put_image_blob(&sha256, body).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    }
+    let Err(e) = s.hub.put_image_blob(&sha256, body).await else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let status = match e.downcast_ref::<Refused>() {
+        Some(Refused::TooBig) => StatusCode::PAYLOAD_TOO_LARGE,
+        Some(Refused::NotItsHash) => StatusCode::BAD_REQUEST,
+        None => {
+            tracing::warn!(%thread, "couldn't keep image {sha256}: {e:#}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    (status, e.to_string()).into_response()
 }
 
 pub async fn get_chunk(

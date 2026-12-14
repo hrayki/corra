@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use approvals::Approval;
+pub use blobs::{IMAGE_BLOB_BYTES, Refused};
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;

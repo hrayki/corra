@@ -211,10 +211,13 @@ async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_i
     let sha = shelf.put(&bytes).unwrap();
     let never = "b".repeat(64);
     let stranger = corra_runner::images::upload::Sender::new(&rig.url, &rig.second, shelf.clone());
-    assert!(
-        stranger.send(rig.thread, vec![sha.clone()]).await.is_err(),
+    let refused = stranger.send(rig.thread, vec![sha.clone()]).await.unwrap();
+    assert_eq!(
+        (refused.here, refused.refused),
+        (vec![], vec![sha.clone()]),
         "another machine sent a thread's images"
     );
+    assert!(rig.hub.blob(&sha).await.is_err());
     let owner = corra_runner::images::upload::Sender::new(&rig.url, &rig.first, shelf);
     let sent = owner
         .send(rig.thread, vec![sha.clone(), never.clone()])
@@ -248,4 +251,68 @@ async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_i
         .unwrap();
     let kept = rig.hub.db().events_after(rig.thread, 0, 10).await.unwrap();
     assert_eq!(kept[0].event, said);
+}
+
+#[tokio::test]
+async fn images_the_hub_wont_keep_are_given_up_on_and_their_event_shows_a_notice() {
+    let rig = rig().await;
+    let shelf_dir = tempfile::tempdir().unwrap();
+    let shelf = corra_runner::images::Shelf::at(shelf_dir.path().to_path_buf());
+    let huge = shelf
+        .put(&noise((corra_hub::hub::IMAGE_BLOB_BYTES + 1) as usize, 8))
+        .unwrap();
+    let broken = shelf.put(&noise(1000, 9)).unwrap();
+    std::fs::write(shelf.path(&broken).unwrap(), b"not what it was").unwrap();
+    let fine = noise(1000, 10);
+    let fine_sha = shelf.put(&fine).unwrap();
+    let owner = corra_runner::images::upload::Sender::new(&rig.url, &rig.first, shelf);
+    let mut sent = owner
+        .send(rig.thread, vec![huge.clone(), broken.clone(), fine_sha.clone()])
+        .await
+        .expect("a refusal is final, not an error to retry");
+    sent.refused.sort();
+    let mut gave_up = vec![huge.clone(), broken.clone()];
+    gave_up.sort();
+    assert_eq!((sent.here, sent.refused), (vec![fine_sha.clone()], gave_up));
+    assert_eq!(rig.hub.blob(&fine_sha).await.unwrap(), fine);
+
+    let image = |sha: &str| {
+        InputPart::StoredImage(corra_proto::images::ImageRef {
+            media_type: "image/png".into(),
+            sha256: sha.into(),
+            size: 1000,
+            name: Some("shot.png".into()),
+            width: None,
+            height: None,
+            path: None,
+            thumb: None,
+        })
+    };
+    let said = Event::ItemCompleted {
+        turn: "t1".into(),
+        item: Item {
+            id: "t1:input".into(),
+            parent: None,
+            body: ItemBody::UserMessage {
+                content: vec![image(&huge), image(&fine_sha)],
+            },
+        },
+    };
+    rig.hub.append(rig.thread, Some(1), 1, said).await.unwrap();
+    let kept = rig.hub.db().events_after(rig.thread, 0, 10).await.unwrap();
+    let Event::ItemCompleted { item, .. } = &kept[0].event else {
+        panic!("{:?}", kept[0].event);
+    };
+    let ItemBody::UserMessage { content } = &item.body else {
+        panic!("{:?}", item.body);
+    };
+    assert_eq!(
+        content,
+        &vec![
+            InputPart::Text {
+                text: "[shot.png didn't reach the hub, so it can't be shown]".into()
+            },
+            image(&fine_sha),
+        ]
+    );
 }

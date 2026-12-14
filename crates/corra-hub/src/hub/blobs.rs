@@ -12,6 +12,23 @@ use crate::storage::BlobUpload;
 const SWEEP_BATCH: usize = 500;
 pub const IMAGE_BLOB_BYTES: u64 = 64 << 20;
 
+#[derive(Debug)]
+pub enum Refused {
+    TooBig,
+    NotItsHash,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::TooBig => write!(f, "an image blob is at most {IMAGE_BLOB_BYTES} bytes"),
+            Refused::NotItsHash => write!(f, "the image doesn't match its hash"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
 impl Hub {
     pub async fn put_blob(&self, bytes: Vec<u8>) -> Result<String> {
         let sha = sha256_hex(&bytes);
@@ -177,10 +194,10 @@ impl Hub {
 
     pub async fn put_image_blob(&self, sha256: &str, bytes: Bytes) -> Result<()> {
         if bytes.len() as u64 > IMAGE_BLOB_BYTES {
-            bail!("an image blob is at most {IMAGE_BLOB_BYTES} bytes");
+            return Err(Refused::TooBig.into());
         }
         if sha256_hex(&bytes) != sha256 {
-            bail!("the image doesn't match its hash");
+            return Err(Refused::NotItsHash.into());
         }
         self.put_blob_as(sha256, bytes).await
     }

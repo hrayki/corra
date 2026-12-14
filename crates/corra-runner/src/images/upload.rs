@@ -13,6 +13,15 @@ const PARALLEL: usize = 4;
 pub struct Sent {
     pub here: Vec<String>,
     pub lost: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+fn refused(status: reqwest::StatusCode) -> bool {
+    status.is_client_error()
+        && !matches!(
+            status,
+            reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
+        )
 }
 
 #[derive(Clone)]
@@ -48,7 +57,11 @@ impl Sender {
         let (here, lost): (Vec<String>, Vec<String>) =
             blobs.into_iter().partition(|sha| self.inner.shelf.has(sha));
         if here.is_empty() {
-            return Ok(Sent { here, lost });
+            return Ok(Sent {
+                here,
+                lost,
+                refused: vec![],
+            });
         }
         let me = &self.inner;
         let r = me
@@ -60,6 +73,14 @@ impl Sender {
             })
             .send()
             .await?;
+        if refused(r.status()) {
+            tracing::warn!(%thread, "the hub refused this thread's images with {}; it shows a notice in their place", r.status());
+            return Ok(Sent {
+                here: vec![],
+                lost,
+                refused: here,
+            });
+        }
         if !r.status().is_success() {
             bail!("the hub answered {} for the images it lacks", r.status());
         }
@@ -74,22 +95,37 @@ impl Sender {
                 (sha, link)
             })
             .collect();
-        futures_util::stream::iter(jobs)
+        let refused: Vec<String> = futures_util::stream::iter(jobs)
             .map(|(sha, link)| {
                 let me = self.clone();
                 async move { me.put(thread, sha, link).await }
             })
             .buffer_unordered(PARALLEL)
-            .try_collect::<()>()
+            .try_filter_map(|r| async move { Ok(r) })
+            .try_collect()
             .await?;
-        Ok(Sent { here, lost })
+        let here = here.into_iter().filter(|s| !refused.contains(s)).collect();
+        Ok(Sent {
+            here,
+            lost,
+            refused,
+        })
     }
 
-    async fn put(&self, thread: ThreadId, sha: String, link: Option<Upload>) -> Result<()> {
+    async fn put(&self, thread: ThreadId, sha: String, link: Option<Upload>) -> Result<Option<String>> {
         let me = &self.inner;
         let shelf = me.shelf.clone();
         let wanted = sha.clone();
-        let bytes = tokio::task::spawn_blocking(move || shelf.read(&wanted)).await??;
+        let bytes = match tokio::task::spawn_blocking(move || shelf.read(&wanted)).await? {
+            Ok(bytes) => bytes,
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() != std::io::ErrorKind::NotFound) => {
+                return Err(e);
+            }
+            Err(e) => {
+                tracing::warn!(%thread, "image {sha} can't be read from the shelf, so it shows a notice in its place: {e:#}");
+                return Ok(Some(sha));
+            }
+        };
         let r = match link {
             Some(up) => {
                 let mut req = me.bucket.put(&up.url).body(bytes);
@@ -107,9 +143,13 @@ impl Sender {
                     .await?
             }
         };
-        if !r.status().is_success() && r.status() != reqwest::StatusCode::PRECONDITION_FAILED {
-            bail!("uploading image {sha} got {}", r.status());
+        if r.status().is_success() || r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Ok(None);
         }
-        Ok(())
+        if refused(r.status()) {
+            tracing::warn!(%thread, "the hub refused image {sha} with {}; it shows a notice in its place", r.status());
+            return Ok(Some(sha));
+        }
+        bail!("uploading image {sha} got {}", r.status());
     }
 }
