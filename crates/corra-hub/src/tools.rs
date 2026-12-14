@@ -49,6 +49,8 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
     let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
+    let mut agent_or_all = crate::manage::agent_names();
+    agent_or_all.push("all");
     let (any, other) = if manager {
         ("in any project", "any other")
     } else {
@@ -217,6 +219,14 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
                 "path": { "type": "string", "description": "The file or folder, absolute or inside the thread's folder." }
             }),
             &["thread", "path"],
+        ),
+        tool(
+            "usage.limits",
+            "Read the usage limits of this thread's agent, or of every agent: how much of each window is used, when it resets and whether it's hit. Check before heavy work.",
+            json!({
+                "agent": { "type": "string", "enum": agent_or_all, "description": "Defaults to this thread's agent." }
+            }),
+            &[],
         ),
         tool(
             "github.pr.list",
@@ -389,6 +399,9 @@ pub async fn call_routed(
     }
     if matches!(action, "files.list" | "files.fetch") {
         return crate::manage::files::run(hub, &t, &p, machine, action, &input).await;
+    }
+    if action == "usage.limits" {
+        return usage_limits(hub, &t, &input).await;
     }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call(exa_tool, input).await;
@@ -598,6 +611,43 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
         a if a.starts_with("github.") => crate::github::run(hub, p, a, &input).await,
         _ => bail!("unknown tool {action}"),
     }
+}
+
+async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> {
+    let agents = match input["agent"].as_str() {
+        Some("all") => AgentKind::ALL.to_vec(),
+        name => vec![crate::manage::agent_named(name, t.agent)?],
+    };
+    let now = now_ms();
+    let mut out = vec![];
+    for agent in agents {
+        let Some(u) = crate::usage::load(hub, agent, now).await else {
+            out.push(json!({ "agent": agent, "windows": [], "note": "corra has no reading of its limits" }));
+            continue;
+        };
+        let windows: Vec<Value> = u
+            .windows
+            .iter()
+            .map(|w| {
+                let mut v = json!({ "window": w.label });
+                if let Some(pct) = w.used_pct {
+                    v["used_pct"] = json!((pct * 10.0).round() / 10.0);
+                }
+                if let Some(at) = w.resets_at {
+                    v["resets"] = json!(crate::manage::when(at));
+                }
+                if w.blocked {
+                    v["hit"] = json!(true);
+                }
+                if let Some(d) = &w.detail {
+                    v["detail"] = json!(d);
+                }
+                v
+            })
+            .collect();
+        out.push(json!({ "agent": agent, "read": crate::manage::when(u.updated_at), "windows": windows }));
+    }
+    Ok(json!(out))
 }
 
 pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {

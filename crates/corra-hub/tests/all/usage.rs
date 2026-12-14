@@ -889,3 +889,84 @@ async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_i
         "a hit with no window of its own stays through a full reading"
     );
 }
+
+#[tokio::test]
+async fn a_thread_reads_its_own_agents_limits_or_every_agents_before_heavy_work() {
+    let (_dir, hub) = test_hub().await;
+    let reset = now_ms() + 3_600_000;
+    let week = window("seven_day", "Weekly", 97.64, reset);
+    let mut hit = window("five_hour", "5-hour", 100.0, reset);
+    hit.blocked = true;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            agent: AgentKind::Antigravity,
+            ..reading(vec![week, hit])
+        },
+    )
+    .await;
+    let p = hub
+        .create_project(NewProject {
+            name: "demo".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "agy thread".into(),
+        agent: AgentKind::Antigravity,
+        machine: None,
+        session_id: None,
+        cwd: "/tmp".into(),
+        settings: Default::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let read = |input: serde_json::Value| {
+        let hub = hub.clone();
+        async move {
+            corra_hub::tools::call(&hub, new_id(), t.id, "t1", "usage.limits", input)
+                .await
+                .unwrap()
+        }
+    };
+
+    let own = read(json!({})).await;
+    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(own[0]["agent"], "antigravity");
+    let windows = own[0]["windows"].as_array().unwrap();
+    let named = |n: &str| windows.iter().find(|w| w["window"] == n).unwrap();
+    assert_eq!(named("Weekly")["used_pct"].as_f64(), Some(97.6));
+    assert!(named("Weekly").get("hit").is_none() && named("Weekly")["resets"].is_string());
+    assert_eq!(named("5-hour")["hit"], true);
+
+    let all = read(json!({ "agent": "all" })).await;
+    let agents: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["agent"].as_str().unwrap())
+        .collect();
+    assert_eq!(agents.len(), AgentKind::ALL.len());
+    let claude = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    assert!(claude["windows"].as_array().unwrap().is_empty() && claude["note"].is_string());
+}

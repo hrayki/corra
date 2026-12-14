@@ -209,7 +209,8 @@ and runners reject P-256 CA certificate chains.
 Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests with their reviews and inline review
 comments, checks, re-running a workflow run, issues, merging, and creating a repo, which joins the thread's project at
 once so its machine can push to it), `secret.request`, the thread tools, one-shot reminders (`reminders.set`,
-`reminders.list`, `reminders.cancel`), and Exa web search tools when `exa.api_key` is saved in Settings. A requested
+`reminders.list`, `reminders.cancel`), `usage.limits`, which reads the same limit windows as the sidebar's usage
+popover for the thread's agent or every agent, and Exa web search tools when `exa.api_key` is saved in Settings. A requested
 secret goes straight to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything
 else an agent does is governed by the harness's own permission mode, picked per thread; corra adds no approvals of its
 own. A thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same
