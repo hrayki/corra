@@ -68,8 +68,12 @@ async fn mock_exa(
                             "name": "web_search_advanced_exa",
                             "description": "Advanced Exa web search",
                             "inputSchema": {
+                                "$schema": "http://json-schema.org/draft-07/schema#",
                                 "type": "object",
-                                "properties": { "query": { "type": "string" } },
+                                "properties": {
+                                    "query": { "type": "string" },
+                                    "highlightsPerUrl": { "type": "number", "description": "Deprecated and ignored. Use highlightsMaxCharacters instead." }
+                                },
                                 "required": ["query"]
                             }
                         },
@@ -288,6 +292,14 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     assert_eq!(search_def.mcp_name(), "exa_web_search_exa");
     assert_eq!(search_def.description, "Search the web via Exa");
     assert_eq!(search_def.input_schema["required"], json!(["query"]));
+    let advanced = defs
+        .iter()
+        .find(|d| d.action == "exa.web_search_advanced_exa")
+        .unwrap();
+    assert_eq!(
+        advanced.input_schema,
+        json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] })
+    );
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
 
     let _cached = corra_hub::tools::defs_for_async(&hub, &project).await;

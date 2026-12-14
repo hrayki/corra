@@ -161,6 +161,37 @@ async fn post_rpc(
     parse_rpc_response(status, &content_type, &body, id)
 }
 
+fn slim(mut schema: Value) -> Value {
+    let Some(top) = schema.as_object_mut() else {
+        return schema;
+    };
+    top.remove("$schema");
+    let dropped: Vec<String> = top
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| {
+            props
+                .iter()
+                .filter(|(_, p)| {
+                    p["description"]
+                        .as_str()
+                        .is_some_and(|d| d.starts_with("Deprecated"))
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(props) = top.get_mut("properties").and_then(Value::as_object_mut) {
+        for k in &dropped {
+            props.remove(k);
+        }
+    }
+    if let Some(required) = top.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|r| r.as_str().is_none_or(|r| !dropped.iter().any(|d| d == r)));
+    }
+    schema
+}
+
 fn parse_tool_defs(result: &Value) -> Vec<ToolDef> {
     let Some(list) = result["tools"].as_array() else {
         return Vec::new();
@@ -171,12 +202,18 @@ fn parse_tool_defs(result: &Value) -> Vec<ToolDef> {
             if !valid_tool_name(name) {
                 return None;
             }
-            let description = item["description"].as_str().unwrap_or("").to_string();
+            let description = item["description"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join("\n");
             let input_schema = item
                 .get("inputSchema")
                 .cloned()
                 .filter(Value::is_object)
-                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                .map_or_else(|| json!({ "type": "object", "properties": {} }), slim);
             Some(ToolDef {
                 action: format!("exa.{name}"),
                 description,
