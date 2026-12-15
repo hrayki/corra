@@ -371,7 +371,7 @@ function Block(props: {
     <>
       <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
       <Show when={props.trusted}>
-        <span class="flex shrink-0 text-warn" title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage corra">
+        <span class="flex shrink-0 text-warn" title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra">
           <KeyRound size={12} aria-hidden="true" />
           <span class="sr-only">Manager</span>
         </span>

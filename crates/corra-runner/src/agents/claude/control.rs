@@ -56,7 +56,7 @@ pub(super) async fn on_control_request(
         other => {
             proc.write(&json!({
                 "type": "control_response",
-                "response": { "subtype": "error", "request_id": id, "error": format!("corra doesn't handle {other}") }
+                "response": { "subtype": "error", "request_id": id, "error": format!("Corra doesn't handle {other}") }
             }))
             .await?;
         }
@@ -186,7 +186,7 @@ pub(super) async fn on_mcp(
             tokio::spawn(async move {
                 let v = wrap(answer.await);
                 if deferred.is_none_or(|d| d.send(v).is_err()) {
-                    tracing::debug!("Claude Code went away before a corra tool answered");
+                    tracing::debug!("Claude Code went away before a Corra tool answered");
                 }
             });
         }

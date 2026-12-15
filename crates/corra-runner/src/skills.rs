@@ -138,14 +138,14 @@ fn link(corra: &Path, folder: &Path, store: &Path, names: &[&str], log: &mut Vec
             }
             Ok(_) => {
                 log.push(format!(
-                    "Left {} as it is, since corra didn't make it",
+                    "Left {} as it is, since Corra didn't make it",
                     path.display()
                 ));
                 continue;
             }
             Err(_) if path.symlink_metadata().is_ok() => {
                 log.push(format!(
-                    "Left {} as it is, since corra didn't make it",
+                    "Left {} as it is, since Corra didn't make it",
                     path.display()
                 ));
                 continue;

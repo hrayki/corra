@@ -1077,7 +1077,7 @@ pub struct ProviderInfo {
 pub const EXISTING_PROVIDER: &str = "existing";
 pub const EXISTING_LABEL: &str = "Paired machine";
 pub const EXISTING_ABOUT: &str =
-    "Any Linux computer running corra's runner. Corra never starts or stops it.";
+    "Any Linux computer running Corra's runner. Corra never starts or stops it.";
 
 impl ProviderInfo {
     pub fn existing() -> Self {

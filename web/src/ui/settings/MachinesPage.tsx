@@ -161,7 +161,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         }
         detail={
           <span class="block">
-            <Show when={!gone()} fallback={`From ${m().provider}, no longer in corra`}>
+            <Show when={!gone()} fallback={`From ${m().provider}, no longer in Corra`}>
               {personal() ? 'Personal computer' : providerLabel(m().provider)}
               <Show when={project()}>
                 {(p) => (
@@ -225,7 +225,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
             confirmLabel="Remove"
             danger
             class="max-md:h-10"
-            title="Signs its runner out and removes it from corra. Its threads keep their history."
+            title="Signs its runner out and removes it from Corra. Its threads keep their history."
             onConfirm={() => run(call({ op: 'remove_machine', machine: m().id }))}
           />
         </Show>
@@ -233,7 +233,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           <Btn
             small
             kind="ghost"
-            title="Removes it from corra. Anything it left on its provider stays there."
+            title="Removes it from Corra. Anything it left on its provider stays there."
             onClick={() => void run(call({ op: 'destroy_machine', machine: m().id }))}
           >
             Forget
@@ -252,11 +252,11 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Row
           inset
           indent
-          title="Apply corra's setup on this computer"
-          detail="Projects' tools, packages and setup scripts, and the shared skills. Off, corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs."
+          title="Apply Corra's setup on this computer"
+          detail="Projects' tools, packages and setup scripts, and the shared skills. Off, Corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs."
         >
           <Toggle
-            label="Apply corra's setup on this computer"
+            label="Apply Corra's setup on this computer"
             on={m().apply_setup}
             disabled={saving.busy()}
             onChange={(v) => void setPref({ apply_setup: v })}

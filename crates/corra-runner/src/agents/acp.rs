@@ -930,14 +930,14 @@ async fn on_message(
             ctx.out.notice(
                 NoticeLevel::Info,
                 format!(
-                    "{} asked something corra can't show yet: {}",
+                    "{} asked something Corra can't show yet: {}",
                     st.agent.kind().name(),
                     msg["params"]["message"].as_str().unwrap_or("")
                 ),
             );
         }
         (Some(other), Some(id)) => {
-            acp.write(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("corra doesn't handle {other}") } }))
+            acp.write(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Corra doesn't handle {other}") } }))
                 .await?;
         }
         (Some(method), None) => {

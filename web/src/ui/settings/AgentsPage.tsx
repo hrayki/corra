@@ -57,7 +57,7 @@ export function AgentsPage() {
   return (
     <Page
       title="Agents"
-      subtitle="What every agent gets in corra's threads. Skills reach a paired computer only while it applies corra's setup."
+      subtitle="What every agent gets in Corra's threads. Skills reach a paired computer only while it applies Corra's setup."
     >
       <Section title="Sign-in">
         <Card>
@@ -116,7 +116,7 @@ function Skills() {
   const note = () => {
     const files = reaching('skills', 'files')
     return files
-      ? `${files.text} ${files.one ? 'reads' : 'read'} skills only from a folder in the home folder, so corra links them there.`
+      ? `${files.text} ${files.one ? 'reads' : 'read'} skills only from a folder in the home folder, so Corra links them there.`
       : undefined
   }
   return (

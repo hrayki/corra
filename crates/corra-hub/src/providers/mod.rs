@@ -838,7 +838,7 @@ impl Providers {
         }
         if active.len() >= cap_total {
             bail!(
-                "corra already has {} temporary machines running (limit {cap_total}); settle or delete one first",
+                "Corra already has {} temporary machines running (limit {cap_total}); settle or delete one first",
                 active.len()
             );
         }
@@ -902,7 +902,7 @@ impl Providers {
     pub async fn wake_own(&self, hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<MachineId> {
         let key = m
             .project
-            .ok_or_else(|| anyhow!("{} belongs to no project, so corra can't wake it", m.name))?;
+            .ok_or_else(|| anyhow!("{} belongs to no project, so Corra can't wake it", m.name))?;
         let up = || (hub.runner_connected(m.id) && !self.is_starting(m.id)).then_some(m.id);
         for _ in 0..3 {
             match self.project_starts.turn(key, async { Ok(up()) }).await? {

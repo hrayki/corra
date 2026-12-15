@@ -78,7 +78,7 @@ async fn own_project(hub: &HubRef, input: &Value) -> Result<(Machine, ProjectId)
     let m = find_machine(hub, &text(input, "machine")?).await?;
     if hub.paired(&m) {
         bail!(
-            "{} is a paired computer, which corra doesn't sleep or wake",
+            "{} is a paired computer, which Corra doesn't sleep or wake",
             m.name
         );
     }
@@ -120,7 +120,7 @@ pub async fn sleep(hub: &HubRef, input: &Value) -> Result<Value> {
         MachineStatus::Destroying | MachineStatus::Destroyed
     ) {
         done["note"] = json!(
-            "corra removed it rather than putting it to sleep; machines.wake starts a new machine"
+            "Corra removed it rather than putting it to sleep; machines.wake starts a new machine"
         );
         return Ok(done);
     }

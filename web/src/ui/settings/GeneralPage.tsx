@@ -435,7 +435,7 @@ function DesktopApp() {
       case 'verifying':
         return { tone: 'accent', text: 'Checking the release signature…' }
       case 'restarting':
-        return { tone: 'accent', text: 'Restarting corra…' }
+        return { tone: 'accent', text: 'Restarting Corra…' }
       case 'up_to_date':
         return { tone: 'ok', text: 'Up to date' }
       case 'error':

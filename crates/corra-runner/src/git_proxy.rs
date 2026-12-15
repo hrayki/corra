@@ -152,7 +152,7 @@ async fn forward(
             tracing::warn!("git proxy request failed: {e}");
             return Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
-                .body(Body::from(format!("corra git proxy: {e}\n")))
+                .body(Body::from(format!("Corra git proxy: {e}\n")))
                 .unwrap();
         }
     };

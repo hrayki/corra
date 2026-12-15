@@ -36,7 +36,7 @@ async fn awake(hub: &HubRef, machine: MachineId) -> Result<()> {
         .machine(machine)
         .await?
         .map_or_else(|| "That machine".to_string(), |m| m.name);
-    bail!("{name} isn't running, so corra can't see its sessions; wake it or pick another machine")
+    bail!("{name} isn't running, so Corra can't see its sessions; wake it or pick another machine")
 }
 
 pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<AgentSessions> {

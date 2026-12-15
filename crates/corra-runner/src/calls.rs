@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 pub type Reply = oneshot::Sender<Result<Value, String>>;
 
-pub const LOST: &str = "lost the connection to corra's hub";
+pub const LOST: &str = "lost the connection to Corra's hub";
 
 struct Call {
     thread: ThreadId,

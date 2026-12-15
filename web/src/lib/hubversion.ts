@@ -28,7 +28,7 @@ export function versionName(
 export const when = (ms: number) => (ago(ms) === 'now' ? 'just now' : `${ago(ms)} ago`)
 
 export function runningLine(i: HubVersion): { text: string; bad?: boolean } {
-  if (!i.managed) return { text: "Running. This hub isn't run by corra's launcher, so it's updated by deploying it again." }
+  if (!i.managed) return { text: "Running. This hub isn't run by Corra's launcher, so it's updated by deploying it again." }
   if (i.trial && i.previous) return { text: "Just updated. If it stops in its first minute, it's rolled back." }
   if (i.check_error) return { text: `Running. Couldn't check for a newer version: ${i.check_error}`, bad: true }
   if (i.update) return { text: 'Running' }

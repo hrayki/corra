@@ -81,7 +81,7 @@ export function ProjectPage(props: { id: string }) {
     const parts: string[] = []
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
     if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
-    parts.push(makes() ? 'sleeps after 15 idle minutes' : 'paired by hand, so corra never starts or stops it')
+    parts.push(makes() ? 'sleeps after 15 idle minutes' : 'paired by hand, so Corra never starts or stops it')
     return parts.join(' · ')
   }
   const openThreads = createMemo(() =>
@@ -115,7 +115,7 @@ export function ProjectPage(props: { id: string }) {
             <Show when={p()!.trusted}>
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[12px] font-medium text-warn"
-                title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage corra"
+                title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra"
               >
                 <KeyRound size={12} />
                 Manager

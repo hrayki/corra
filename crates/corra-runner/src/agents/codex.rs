@@ -115,7 +115,7 @@ impl AcpAgent for Codex {
                     cmd.env(CONFIG, config);
                 }
                 None => tracing::warn!(
-                    "{CONFIG} isn't a JSON object, so Codex runs without corra's sign-in and shared agent settings"
+                    "{CONFIG} isn't a JSON object, so Codex runs without Corra's sign-in and shared agent settings"
                 ),
             }
         }

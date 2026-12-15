@@ -78,7 +78,7 @@ impl Store {
                     return Ok(());
                 }
                 bail!(
-                    "the storage bucket accepts objects that don't match the sha256 they're sent with, so corra keeps no blobs in it"
+                    "the storage bucket accepts objects that don't match the sha256 they're sent with, so Corra keeps no blobs in it"
                 )
             })
             .await

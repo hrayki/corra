@@ -243,7 +243,7 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
         .unwrap_or(Ok(()))
         .and_then(|_| std::fs::write(&path, super::runtime_context(ctx)));
     if let Err(e) = written {
-        tracing::warn!("couldn't write OpenCode's corra context: {e}");
+        tracing::warn!("couldn't write OpenCode's Corra context: {e}");
         return;
     }
     let existing = ctx
@@ -264,7 +264,7 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
             cmd.env(CONFIG, config);
         }
         None => {
-            tracing::warn!("{CONFIG} isn't a JSON object, so OpenCode runs without corra's context")
+            tracing::warn!("{CONFIG} isn't a JSON object, so OpenCode runs without Corra's context")
         }
     }
 }

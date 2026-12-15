@@ -117,7 +117,7 @@ pub fn poll_step(v: &Value, interval: u64, now: i64) -> Poll {
             "GitHub refused the sign-in: {}",
             v["error_description"].as_str().unwrap_or(other)
         )),
-        None => Poll::Failed("GitHub sent an answer corra couldn't read.".into()),
+        None => Poll::Failed("GitHub sent an answer Corra couldn't read.".into()),
     }
 }
 

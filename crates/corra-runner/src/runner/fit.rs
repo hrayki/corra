@@ -10,7 +10,7 @@ fn mebibytes(n: usize) -> String {
 
 fn left_out(n: usize) -> String {
     format!(
-        "[corra left out {} here: a message to the hub carries at most {} MiB]",
+        "[Corra left out {} here: a message to the hub carries at most {} MiB]",
         mebibytes(n),
         MAX_MESSAGE >> 20
     )

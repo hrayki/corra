@@ -49,7 +49,7 @@ export default function App() {
         <div class="flex h-full items-center justify-center bg-bg p-6 text-center text-ink">
           <div class="w-full max-w-sm">
             <img src="/favicon.svg" alt="" class="mx-auto mb-4 size-8" />
-            <p class="text-[15px] font-medium">Can&apos;t reach corra.</p>
+            <p class="text-[15px] font-medium">Can&apos;t reach Corra.</p>
             <Show when={desktop() && hubOrigin()}>
               <p class="mt-1 truncate font-mono text-[12px] text-mute">{hubOrigin()}</p>
             </Show>

@@ -186,7 +186,7 @@ pub struct Wanted<'a> {
 }
 
 pub fn take(want: &Wanted, shelf: &Shelf) -> Result<ImageRef> {
-    let source = sniff(want.path).ok_or_else(|| anyhow!("it isn't an image corra reads"))?;
+    let source = sniff(want.path).ok_or_else(|| anyhow!("it isn't an image Corra reads"))?;
     let decoded = decode::decode(want.path, source, want.share.fit)?;
     let (dw, dh) = (decoded.image.width(), decoded.image.height());
     let (w, h) = want.share.fit.size(dw, dh);

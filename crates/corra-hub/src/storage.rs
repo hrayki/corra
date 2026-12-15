@@ -510,7 +510,7 @@ pub async fn run_under_litestream(
         .fallback(|| async {
             (
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "corra is starting",
+                "Corra is starting",
             )
         });
     let server = tokio::spawn(async move {

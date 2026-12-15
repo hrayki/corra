@@ -501,7 +501,7 @@ impl Hub {
                 self.hub_notice(
                     thread,
                     NoticeLevel::Warning,
-                    "The agent stopped working on this turn without ending it, so corra ended it.",
+                    "The agent stopped working on this turn without ending it, so Corra ended it.",
                 )
                 .await;
             }
@@ -1539,8 +1539,8 @@ mod tests {
 const NUDGE_EVERY: Duration = Duration::from_secs(15);
 const RECONNECT_WAIT: Duration = Duration::from_secs(120);
 
-const GITHUB_SHARED: &str = "gh has no GitHub sign-in here: this machine also runs threads of projects that aren't managers, and corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads. Settle those threads and let their turns end, or move them to another machine.";
-const GITHUB_NO_MANAGER: &str = "gh has no GitHub sign-in here: corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads, and no open manager thread runs on this machine.";
+const GITHUB_SHARED: &str = "gh has no GitHub sign-in here: this machine also runs threads of projects that aren't managers, and Corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads. Settle those threads and let their turns end, or move them to another machine.";
+const GITHUB_NO_MANAGER: &str = "gh has no GitHub sign-in here: Corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads, and no open manager thread runs on this machine.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {

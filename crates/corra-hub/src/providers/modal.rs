@@ -256,7 +256,7 @@ impl Provider for Modal {
                 Kind {
                     name: "container",
                     label: "Container",
-                    about: "A lighter gVisor container: Docker runs only with --network host, no FUSE or systemd, and no GPUs in corra yet.",
+                    about: "A lighter gVisor container: Docker runs only with --network host, no FUSE or systemd, and no GPUs in Corra yet.",
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,

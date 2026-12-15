@@ -19,7 +19,7 @@ use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-const UNREACHABLE: &str = "corra's hub is unreachable right now";
+const UNREACHABLE: &str = "Corra's hub is unreachable right now";
 
 enum Frame {
     Welcomed,

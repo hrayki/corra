@@ -7,7 +7,7 @@ use anyhow::Result;
 use corra_proto::runner::{GhSignIn, GithubAccount};
 
 pub const NOT_GIVEN: &str =
-    "gh has no GitHub sign-in here: corra hasn't given this machine the hub's GitHub sign-in.";
+    "gh has no GitHub sign-in here: Corra hasn't given this machine the hub's GitHub sign-in.";
 
 fn wrapper() -> String {
     format!(

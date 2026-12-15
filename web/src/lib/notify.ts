@@ -51,10 +51,10 @@ export const pushSupported = () => canServiceWorker() && 'PushManager' in window
 const isBrave = () => 'brave' in navigator
 
 export function openOnlyReason() {
-  if (!pushSupported()) return "This browser can't receive push, so they show only while corra is open in a tab."
+  if (!pushSupported()) return "This browser can't receive push, so they show only while Corra is open in a tab."
   if (isBrave())
-    return 'Brave keeps its push service off, so they show only while corra is open in a tab. To get them with corra closed, turn on “Use Google services for push messaging” in brave://settings/privacy and relaunch Brave.'
-  return "This browser's push service didn't answer, so they show only while corra is open in a tab."
+    return 'Brave keeps its push service off, so they show only while Corra is open in a tab. To get them with Corra closed, turn on “Use Google services for push messaging” in brave://settings/privacy and relaunch Brave.'
+  return "This browser's push service didn't answer, so they show only while Corra is open in a tab."
 }
 
 function keyBytes(b64url: string) {

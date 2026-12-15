@@ -164,7 +164,7 @@ async fn tell(hub: &Hub) {
 }
 
 async fn ask(req: Ask, wait: Duration) -> Result<Answer> {
-    let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by corra's launcher"))?;
+    let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by Corra's launcher"))?;
     let req = serde_json::to_string(&req)?;
     let talk = async {
         let mut s = tokio::net::UnixStream::connect(&path).await?;

@@ -12,7 +12,7 @@ export function agentVersions(m: Machine, known: Pick<HarnessInfo, 'kind' | 'nam
     if (u?.state === 'failed') return [{ name, note: a.version ? 'update failed' : 'install failed', failed: true, title: u.error }]
     if (!a.version) return []
     if (u?.state === 'updating' && awake) return [{ name, note: `updating to ${u.to}` }]
-    if (u?.state === 'outdated') return [{ name, note: `${u.latest} is out`, title: "Installed outside corra, so corra doesn't update it" }]
+    if (u?.state === 'outdated') return [{ name, note: `${u.latest} is out`, title: "Installed outside Corra, so Corra doesn't update it" }]
     return [{ name }]
   })
 }

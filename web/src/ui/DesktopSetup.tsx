@@ -107,7 +107,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
         <div class="mb-6 flex items-center justify-between">
           <div class="flex items-center gap-2.5">
             <img src="/favicon.svg" alt="" class="size-7" />
-            <span class="text-[16px] font-semibold tracking-tight">corra</span>
+            <span class="text-[16px] font-semibold tracking-tight">Corra</span>
           </div>
           <Show when={props.canBack && props.onBack}>
             <button

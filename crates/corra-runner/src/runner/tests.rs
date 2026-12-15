@@ -307,7 +307,7 @@ async fn an_event_over_the_hubs_limit_goes_without_its_largest_part_and_the_next
         sent.iter()
             .all(|t| t.len() <= corra_proto::runner::MAX_MESSAGE)
     );
-    assert!(sent[0].contains("corra left out") && sent[0].contains("cat big.log"));
+    assert!(sent[0].contains("Corra left out") && sent[0].contains("cat big.log"));
     assert!(sent[1].contains("after"));
     let kept = serde_json::to_vec(&r.log.unsent()[0].3).unwrap();
     assert!(

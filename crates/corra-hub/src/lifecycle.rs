@@ -281,12 +281,12 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
                 if ends_within(Duration::from_secs(5 * 60)) {
                     tracing::info!(machine = %m.name, "the machine's time is nearly up");
-                    rest(hub, &m, Some("This machine reached its provider's time limit, so corra put it to sleep. Send a message to wake it."), true).await;
+                    rest(hub, &m, Some("This machine reached its provider's time limit, so Corra put it to sleep. Send a message to wake it."), true).await;
                 } else if !running
                     && (now - last > limit || ends_within(Duration::from_secs(30 * 60)))
                 {
                     tracing::info!(machine = %m.name, "an idle machine goes to sleep");
-                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so corra put the machine to sleep. Send a message to wake it."), false).await;
+                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."), false).await;
                 }
             }
             MachineStatus::Offline => {
@@ -608,7 +608,7 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     retire(
         hub,
         machine,
-        Some("Its machine was removed from corra, so the agent stopped."),
+        Some("Its machine was removed from Corra, so the agent stopped."),
     )
     .await?;
     tracing::info!(machine = %m.name, "removed a paired machine");

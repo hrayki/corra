@@ -112,7 +112,7 @@ impl Hub {
         }
         let name = found.map_or_else(|| m.to_string(), |x| x.name);
         bail!(
-            "the thread would now run on {name}, which isn't the machine another thread's message was checked for, so corra didn't send it; send it again to have it checked there"
+            "the thread would now run on {name}, which isn't the machine another thread's message was checked for, so Corra didn't send it; send it again to have it checked there"
         )
     }
 

@@ -117,7 +117,7 @@ async fn token_for(given: &str, asks: &mpsc::UnboundedSender<Ask>) -> Result<Str
 pub async fn fetch(agent: &str, path: &str) -> Result<String> {
     let stream = UnixStream::connect(path)
         .await
-        .map_err(|e| anyhow!("couldn't reach corra's runner at {path}: {e}"))?;
+        .map_err(|e| anyhow!("couldn't reach Corra's runner at {path}: {e}"))?;
     let (read, mut write) = stream.into_split();
     let mut ask = json!({ "agent": agent }).to_string();
     ask.push('\n');
@@ -126,13 +126,13 @@ pub async fn fetch(agent: &str, path: &str) -> Result<String> {
         BufReader::new(read).lines().next_line().await
     })
     .await
-    .map_err(|_| anyhow!("corra's runner took too long to answer"))??
-    .ok_or_else(|| anyhow!("corra's runner hung up"))?;
+    .map_err(|_| anyhow!("Corra's runner took too long to answer"))??
+    .ok_or_else(|| anyhow!("Corra's runner hung up"))?;
     let v: Value = serde_json::from_str(&line)?;
     if let Some(token) = v["token"].as_str().filter(|t| !t.is_empty()) {
         return Ok(token.to_string());
     }
-    bail!("{}", v["error"].as_str().unwrap_or("corra gave no token"))
+    bail!("{}", v["error"].as_str().unwrap_or("Corra gave no token"))
 }
 
 #[cfg(test)]

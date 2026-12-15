@@ -111,7 +111,7 @@ function Version() {
   return (
     <Section
       title="Version"
-      note={managed() ? "From corra's releases on GitHub. A version that doesn't start is rolled back automatically." : undefined}
+      note={managed() ? "From Corra's releases on GitHub. A version that doesn't start is rolled back automatically." : undefined}
     >
       <Card>
         <Row
@@ -339,7 +339,7 @@ function Devices() {
             <div class="min-w-0 flex-1 basis-56">
               <div class="text-[13.5px] font-medium">Add a device</div>
               <p class="mt-1 text-[12.5px] text-mute">
-                Scan this with the phone's camera, or open corra on it, choose Use a pairing code and type the code. It works once, within
+                Scan this with the phone's camera, or open Corra on it, choose Use a pairing code and type the code. It works once, within
                 10 minutes.
               </p>
               <div class="num mt-2.5 font-mono text-[18px] tracking-[0.3em]">{code()}</div>

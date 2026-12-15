@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "corra-runner",
     version,
-    about = "Runs corra's agents on a machine",
+    about = "Runs Corra's agents on a machine",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {

@@ -146,7 +146,7 @@ pub trait Harness: Sync {
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
         let name = self.kind().name();
-        Box::pin(async move { bail!("{name} doesn't report its usage to corra") })
+        Box::pin(async move { bail!("{name} doesn't report its usage to Corra") })
     }
 }
 
@@ -387,7 +387,7 @@ pub async fn prepare_input(
                 tracing::warn!("couldn't make {path} into an image for the agent: {e:#}");
                 out.notice(
                     NoticeLevel::Warning,
-                    format!("{name} went to the agent as a file, not an image: corra couldn't read it as one ({e})."),
+                    format!("{name} went to the agent as a file, not an image: Corra couldn't read it as one ({e})."),
                 );
                 parts.push(part);
             }

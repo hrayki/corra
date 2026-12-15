@@ -439,7 +439,7 @@ pub async fn ensure_repos_with_proxy(
         let existed = match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
             Ok(false) => {
                 problems.push(format!(
-                    "{} already holds files and isn't a clone of {gh}, so corra left it alone; move it away to have {gh} cloned there",
+                    "{} already holds files and isn't a clone of {gh}, so Corra left it alone; move it away to have {gh} cloned there",
                     dir.display()
                 ));
                 continue;
@@ -447,7 +447,7 @@ pub async fn ensure_repos_with_proxy(
             Ok(true) => true,
             Err(_) if dir.symlink_metadata().is_ok() => {
                 problems.push(format!(
-                    "{} isn't a folder, so corra didn't clone {gh} there",
+                    "{} isn't a folder, so Corra didn't clone {gh} there",
                     dir.display()
                 ));
                 continue;

@@ -276,7 +276,7 @@ impl Provider for Daytona {
     fn describe(&self) -> Description {
         Description {
             label: "Daytona",
-            about: "Cloud microVMs built from corra's base image.",
+            about: "Cloud microVMs built from Corra's base image.",
             keys_url: Some("https://app.daytona.com/dashboard/keys"),
             credentials: &[
                 Credential {
@@ -363,13 +363,13 @@ impl Provider for Daytona {
             match v["status"].as_str().unwrap_or_default() {
                 "ready" => break,
                 "failed" => bail!(
-                    "Daytona couldn't build corra's base image: {}",
+                    "Daytona couldn't build Corra's base image: {}",
                     v["error"].as_str().unwrap_or("no reason given")
                 ),
                 _ => {}
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("Daytona took too long to build corra's base image");
+                bail!("Daytona took too long to build Corra's base image");
             }
             tokio::time::sleep(self.waits.poll).await;
         }

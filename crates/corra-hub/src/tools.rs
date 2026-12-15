@@ -395,7 +395,7 @@ pub async fn call_routed(
             .map(ToolDef::mcp_name)
             .collect();
         bail!(
-            "This thread has no tool {}. If it had when this turn began, corra's tools changed since: its next turn gets the current ones, and reminders.set can start that turn. Its tools now: {}.",
+            "This thread has no tool {}. If it had when this turn began, Corra's tools changed since: its next turn gets the current ones, and reminders.set can start that turn. Its tools now: {}.",
             action.replace('.', "_"),
             now.join(", ")
         );
@@ -628,7 +628,7 @@ async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> 
     let mut out = vec![];
     for agent in agents {
         let Some(u) = crate::usage::load(hub, agent, now).await else {
-            out.push(json!({ "agent": agent, "windows": [], "note": "corra has no reading of its limits" }));
+            out.push(json!({ "agent": agent, "windows": [], "note": "Corra has no reading of its limits" }));
             continue;
         };
         let windows: Vec<Value> = u
