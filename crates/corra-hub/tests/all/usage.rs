@@ -188,7 +188,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
             turn: "t1".into(),
             outcome: TurnOutcome::Failed,
             usage: None,
-            error: Some("Antigravity refused or ran out of quota for this request.".into()),
+            error: Some("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2s.".into()),
             anchor: None,
             resets_at: None,
             summary: None,

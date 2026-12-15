@@ -38,6 +38,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "limit reached · resets",
             "exhausted your capacity on this model",
             "you exceeded your current quota",
+            "subscription_sharing_usage_limit_exceeded",
         ],
     ),
     (
@@ -174,8 +175,20 @@ impl Event {
     }
 }
 
+fn lowered(raw: &str) -> String {
+    raw.to_lowercase().replace('\u{2019}', "'")
+}
+
+pub fn hits_a_limit(raw: &str) -> bool {
+    let lower = lowered(raw);
+    matches!(
+        cause(&lower, status(&lower)),
+        Some(Cause::UsageLimit | Cause::RateLimited)
+    )
+}
+
 pub fn summary(harness: &HarnessInfo, raw: &str) -> Option<String> {
-    let lower = raw.to_lowercase().replace('\u{2019}', "'");
+    let lower = lowered(raw);
     let code = status(&lower);
     let p = match harness.model_provider.as_str() {
         "" => "the model's provider",
@@ -284,6 +297,7 @@ mod tests {
                 "5-hour limit reached · resets 6am (Asia/Seoul) · /upgrade to Max 20x or turn on /extra-usage",
                 "Claude usage limit reached. Your limit will reset at 3pm (America/Santiago).",
                 "Claude AI usage limit reached|1765900800",
+                r#"{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}"#,
             ],
             "You've hit Claude Code's usage limit. Try again once it resets.",
         );
@@ -321,6 +335,7 @@ mod tests {
             &[
                 "You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:12 PM.",
                 "You\u{2019}ve hit your usage limit. Try again later.",
+                r#"{"message":"The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded"}"#,
             ],
             "You've hit Codex's usage limit. Try again once it resets.",
         );
@@ -443,6 +458,29 @@ mod tests {
             "Exit code 503 from the deploy script",
         ] {
             assert_eq!(summary(&Claude.harness(), raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn only_a_usage_or_rate_limit_counts_as_a_limit_hit() {
+        for raw in [
+            "You've hit your limit · resets 1pm (UTC)",
+            "Claude AI usage limit reached|1765900800",
+            r#"{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}"#,
+            r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
+            r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
+        ] {
+            assert!(hits_a_limit(raw), "{raw}");
+        }
+        for raw in [
+            "EDQUOT: disk quota exceeded, write '/home/me/.claude/projects/-home-me-app/1.jsonl'",
+            "No space left on device: /home/me/build-429/out.o",
+            "GitHub API rate limit exceeded for 203.0.113.7.",
+            r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+            "Exit code 1",
+        ] {
+            assert!(!hits_a_limit(raw), "{raw}");
         }
     }
 }

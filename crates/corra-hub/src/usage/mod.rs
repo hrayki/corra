@@ -298,26 +298,6 @@ pub async fn note_turn_completed(hub: &Hub, agent: AgentKind) {
     }
 }
 
-pub fn is_quota_error(error: Option<&str>) -> bool {
-    let Some(e) = error else {
-        return false;
-    };
-    let lower = e.to_ascii_lowercase();
-    [
-        "quota",
-        "rate limit",
-        "rate_limit",
-        "resource_exhausted",
-        "too many requests",
-        "usage limit",
-        "usage_limit",
-        "hit your limit",
-        "429",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
 pub async fn refresh_for(
     hub: &HubRef,
     agent: Option<AgentKind>,

@@ -425,7 +425,9 @@ sentence from `corra_proto::turn_error`, which the hub adds as the event's `summ
 and never stores, so older turns get the same words. It is known only by the shapes each provider's errors take, such
 as a status code after `API Error:` or an error type like `overloaded_error`, so a tool's own 401 or a full disk stays
 as it came. The app shows the sentence with the raw error under Details, push and Desktop notifications show the
-sentence, and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came.
+sentence, and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came. A
+failed turn with no reset time marks its agent Limited on the Usage page only when the same classifier calls it a usage
+limit or a rate limit.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With Auto-resume after usage limit off in Settings, the hub plans no continues and

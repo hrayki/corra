@@ -315,7 +315,9 @@ impl Hub {
                 error,
                 ..
             } => {
-                if crate::usage::is_quota_error(error.as_deref())
+                if error
+                    .as_deref()
+                    .is_some_and(corra_proto::turn_error::hits_a_limit)
                     && let Ok(Some(t)) = self.db.thread(thread).await
                 {
                     crate::usage::record_limit_hit(self, t.agent, thread, None, error.as_deref())
