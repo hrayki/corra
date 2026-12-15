@@ -1024,11 +1024,6 @@ impl Hub {
         status.map(Value::Object)
     }
 
-    #[cfg(test)]
-    pub(crate) async fn agent_env(&self, agent: AgentKind) -> Result<Vec<(String, String)>> {
-        self.agent_env_with_keys(agent, true).await
-    }
-
     async fn agent_env_with_keys(
         &self,
         agent: AgentKind,

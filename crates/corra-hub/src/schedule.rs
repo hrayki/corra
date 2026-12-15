@@ -422,7 +422,7 @@ mod tests {
         let hub = built.state.hub;
         let given = |hub: &HubRef, agent: AgentKind| {
             let hub = hub.clone();
-            async move { hub.agent_env(agent).await.unwrap() }
+            async move { hub.agent_env_for_machine(agent, new_id()).await.unwrap() }
         };
         let compact = |v: &str| vec![(corra_proto::AUTO_COMPACT_VAR.to_string(), v.to_string())];
 
@@ -550,8 +550,32 @@ mod tests {
         .await
         .unwrap();
         let hub = built.state.hub;
+        let laptop = |use_hub_logins: bool| {
+            let hub = hub.clone();
+            async move {
+                let machine = hub
+                    .db()
+                    .insert_machine(crate::db::NewMachine {
+                        name: "laptop".into(),
+                        provider: "existing".into(),
+                        project: None,
+                        size: String::new(),
+                        token_hash: new_id().to_string(),
+                        provider_ref: None,
+                        status: corra_proto::MachineStatus::Connected,
+                        kind: None,
+                    })
+                    .await
+                    .unwrap();
+                let mut prefs = hub.machine_prefs(machine.id).await;
+                prefs.use_hub_logins = use_hub_logins;
+                hub.set_machine_prefs(machine.id, prefs).await.unwrap();
+                machine.id
+            }
+        };
+        let (on, off) = (laptop(true).await, laptop(false).await);
         let env = async |agent| {
-            let mut e = hub.agent_env(agent).await.unwrap();
+            let mut e = hub.agent_env_for_machine(agent, on).await.unwrap();
             e.sort();
             e
         };
@@ -593,23 +617,9 @@ mod tests {
                 .contains(&pair("OPENCODE_API_KEY", "zen"))
         );
 
-        let machine = hub
-            .db()
-            .insert_machine(crate::db::NewMachine {
-                name: "laptop".into(),
-                provider: "existing".into(),
-                project: None,
-                size: String::new(),
-                token_hash: "tok".into(),
-                provider_ref: None,
-                status: corra_proto::MachineStatus::Connected,
-                kind: None,
-            })
-            .await
-            .unwrap();
         for agent in [AgentKind::Codex, AgentKind::Opencode] {
             assert!(
-                hub.agent_env_for_machine(agent, machine.id)
+                hub.agent_env_for_machine(agent, off)
                     .await
                     .unwrap()
                     .is_empty()
