@@ -107,8 +107,12 @@ impl Hub {
         self.shrink_once_moved().await
     }
 
+    pub async fn shrink_database(&self) -> Result<Shrink> {
+        self.db.shrink(self.connected_machines()).await
+    }
+
     async fn shrink_once_moved(&self) -> Result<bool> {
-        match self.db.shrink().await? {
+        match self.shrink_database().await? {
             Shrink::NotNeeded => {}
             Shrink::TurnRunning => {
                 tracing::info!(

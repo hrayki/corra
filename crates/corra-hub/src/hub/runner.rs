@@ -909,6 +909,10 @@ pub struct RunnerConn {
 }
 
 impl RunnerConn {
+    pub(super) fn welcomed(&self) -> bool {
+        self.ready
+    }
+
     pub(super) fn send(&self, msg: HubMsg) -> Result<()> {
         self.tx
             .send(msg)

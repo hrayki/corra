@@ -362,7 +362,7 @@ pub enum Shrink {
     Done(std::time::Duration),
 }
 
-fn shrink(conn: &mut Connection, checkpoints: Checkpoints) -> Result<Shrink> {
+fn shrink(conn: &mut Connection, checkpoints: Checkpoints, connected: &str) -> Result<Shrink> {
     let (pages, free, page): (i64, i64, i64) = conn.query_row(
         "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
         [],
@@ -372,8 +372,8 @@ fn shrink(conn: &mut Connection, checkpoints: Checkpoints) -> Result<Shrink> {
         return Ok(Shrink::NotNeeded);
     }
     let running: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM threads WHERE status IN ('starting', 'running'))",
-        [],
+        "SELECT EXISTS (SELECT 1 FROM threads WHERE status IN ('starting', 'running') AND machine IN (SELECT value FROM json_each(?1)))",
+        [connected],
         |r| r.get(0),
     )?;
     if running {
@@ -1455,10 +1455,11 @@ impl Db {
         .await
     }
 
-    pub async fn shrink(&self) -> Result<Shrink> {
+    pub async fn shrink(&self, connected: Vec<MachineId>) -> Result<Shrink> {
         let checkpoints = self.pool.checkpoints;
+        let connected = serde_json::to_string(&connected)?;
         self.pool
-            .on_writer(move |conn| shrink(conn, checkpoints))
+            .on_writer(move |conn| shrink(conn, checkpoints, &connected))
             .await
     }
 

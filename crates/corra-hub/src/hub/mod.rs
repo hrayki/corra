@@ -648,6 +648,16 @@ impl Hub {
         }
     }
 
+    pub(crate) fn connected_machines(&self) -> Vec<MachineId> {
+        self.runners
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, c)| c.welcomed())
+            .map(|(m, _)| *m)
+            .collect()
+    }
+
     pub(crate) async fn busy_machine(&self, machine: MachineId) -> bool {
         let threads = match self.db.threads_on_machine(machine).await {
             Ok(threads) => threads,

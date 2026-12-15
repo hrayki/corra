@@ -453,7 +453,7 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     )
     .unwrap();
     let full = std::fs::metadata(&db).unwrap().len();
-    assert_eq!(hub.db().shrink().await.unwrap(), Shrink::NotNeeded);
+    assert_eq!(hub.shrink_database().await.unwrap(), Shrink::NotNeeded);
     big.execute_batch("DROP TABLE ballast; PRAGMA wal_checkpoint(TRUNCATE);")
         .unwrap();
     big.execute("UPDATE threads SET status = 'idle'", [])
@@ -467,14 +467,27 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     };
 
     running("running");
-    assert_eq!(hub.db().shrink().await.unwrap(), Shrink::TurnRunning);
+    let machine = hub
+        .db()
+        .thread(old.thread)
+        .await
+        .unwrap()
+        .unwrap()
+        .machine
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    assert_eq!(hub.shrink_database().await.unwrap(), Shrink::TurnRunning);
     assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
-    running("idle");
-    assert!(matches!(hub.db().shrink().await.unwrap(), Shrink::Done(_)));
+    hub.detach_runner(machine);
+    assert!(matches!(
+        hub.shrink_database().await.unwrap(),
+        Shrink::Done(_)
+    ));
     let small = std::fs::metadata(&db).unwrap().len();
     assert!(small < full / 10, "{full} -> {small}");
     files_read_back(&hub, &old).await;
-    assert_eq!(hub.db().shrink().await.unwrap(), Shrink::NotNeeded);
+    assert_eq!(hub.shrink_database().await.unwrap(), Shrink::NotNeeded);
 }
 
 struct Rig {
