@@ -5,18 +5,18 @@ use std::time::Instant;
 use anyhow::Result;
 use corra_host::{Priority, Rank};
 use corra_proto::files::SessionFile;
-use corra_proto::{Event, ThreadId, now_ms};
-use serde_json::Value;
+use corra_proto::{ThreadId, now_ms};
 use tokio::sync::OwnedMutexGuard;
 
-use super::Hub;
+use super::{Hub, blobs};
 use crate::blobs::{Content, sha256_hex};
 use crate::schema;
 use crate::session_files as files;
 use crate::shrink::{Shrink, shrink};
 
-const UPGRADE_BATCH: usize = 200;
+const RENAME_BYTES: usize = 4 << 20;
 const MOVED_BATCH: u64 = 16 << 20;
+const BATCH_HOLDS: u64 = 3;
 
 #[derive(Default)]
 pub(super) struct Hurried(std::sync::Mutex<HashMap<ThreadId, usize>>);
@@ -61,14 +61,11 @@ impl Drop for Hurry<'_> {
 
 impl Hub {
     pub(super) async fn files_lock(&self, thread: ThreadId) -> OwnedMutexGuard<()> {
-        let lock: Arc<tokio::sync::Mutex<()>> = self
-            .session_locks
-            .lock()
-            .unwrap()
-            .entry(thread)
-            .or_default()
-            .clone();
-        lock.lock_owned().await
+        thread_lock(&self.session_locks, thread).await
+    }
+
+    async fn ready_lock(&self, thread: ThreadId) -> OwnedMutexGuard<()> {
+        thread_lock(&self.readying, thread).await
     }
 
     pub async fn move_old_data(&self) -> Result<bool> {
@@ -124,12 +121,7 @@ impl Hub {
             if *shutdown.borrow() {
                 break;
             }
-            match self.upgrade_thread_tool_calls(thread.clone()).await {
-                Ok(()) => done += 1,
-                Err(e) => {
-                    tracing::warn!(%thread, "couldn't bring the thread's tool calls up to date: {e:#}")
-                }
-            }
+            done += usize::from(self.upgrade_thread_tool_calls(&thread).await);
         }
         tracing::info!(
             "brought the tool calls of {done} threads up to date in {:.1} s",
@@ -138,32 +130,63 @@ impl Hub {
         Ok(())
     }
 
-    async fn upgrade_thread_tool_calls(&self, thread: String) -> Result<()> {
-        let id = thread.clone();
-        let changes = self
+    async fn upgrade_thread_tool_calls(&self, thread: &str) -> bool {
+        let Ok(id) = thread.parse::<ThreadId>() else {
+            tracing::warn!(
+                thread,
+                "a thread waiting for its tool calls to be renamed has no usable id"
+            );
+            return false;
+        };
+        let _ready = self.ready_lock(id).await;
+        match self.rename_tool_calls(id).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't bring the thread's tool calls up to date: {e:#}");
+                false
+            }
+        }
+    }
+
+    async fn rename_tool_calls(&self, thread: ThreadId) -> Result<()> {
+        let id = thread.to_string();
+        let asked = id.clone();
+        if !self
             .db
-            .read(move |c| schema::thread_tool_call_changes(c, &id))
-            .await?;
-        for batch in changes.chunks(UPGRADE_BATCH) {
-            let batch = batch.to_vec();
-            self.db
-                .write(move |tx| schema::apply_tool_call_changes(tx, &batch))
-                .await?;
+            .read(move |c| schema::tool_calls_waiting(c, &asked))
+            .await?
+        {
+            return Ok(());
+        }
+        for kind in schema::TOOL_CALL_KINDS {
+            let mut after = 0;
+            loop {
+                let asked = id.clone();
+                let page = self
+                    .db
+                    .read(move |c| schema::tool_call_page(c, &asked, kind, after, RENAME_BYTES))
+                    .await?;
+                let next = page.next;
+                if !page.changes.is_empty() {
+                    self.db
+                        .write(move |tx| schema::apply_tool_call_changes(tx, &page.changes))
+                        .await?;
+                }
+                match next {
+                    Some(seq) => after = seq,
+                    None => break,
+                }
+            }
         }
         self.db
-            .write(move |tx| schema::tool_calls_upgraded(tx, &thread))
+            .write(move |tx| schema::tool_calls_upgraded(tx, &id))
             .await
     }
 
     pub async fn thread_ready(&self, thread: ThreadId) -> Result<()> {
-        let id = thread.to_string();
-        if self
-            .db
-            .read(move |c| schema::tool_calls_waiting(c, &id))
-            .await?
-        {
-            self.upgrade_thread_tool_calls(thread.to_string()).await?;
-        }
+        let _hurry = self.hurried.hurry(thread);
+        let _ready = self.ready_lock(thread).await;
+        self.rename_tool_calls(thread).await?;
         if !self
             .db
             .read(move |c| files::waiting_to_move(c, thread))
@@ -171,7 +194,6 @@ impl Hub {
         {
             return Ok(());
         }
-        let _hurry = self.hurried.hurry(thread);
         self.move_old_images(thread, Priority::Waited)
             .await
             .map(drop)
@@ -202,7 +224,10 @@ impl Hub {
         let began = Instant::now();
         let rank = background(self.hurried.clone());
         let files = self.move_old_files(thread, rank.clone()).await?;
-        let images = self.move_old_images(thread, rank).await?;
+        let images = {
+            let _ready = self.ready_lock(thread).await;
+            self.move_old_images(thread, rank).await?
+        };
         self.db
             .write(move |c| files::done_moving(c, thread))
             .await?;
@@ -312,49 +337,47 @@ impl Hub {
     async fn move_old_images(&self, thread: ThreadId, rank: impl Rank) -> Result<usize> {
         let mut after = 0;
         let mut changed = 0;
-        let most = self.host.budget();
+        let whole = self.host.budget();
+        let share = whole / 4;
         loop {
+            let mut room = self.image_room.acquire_many(kib(share)).await?;
             let events = self
                 .db
-                .read(move |c| files::image_events(c, thread, after, most))
+                .read(move |c| files::image_events(c, thread, after, share / BATCH_HOLDS))
                 .await?;
             let Some(&(last, _)) = events.last() else {
                 break;
             };
             after = last;
-            let (mut seqs, mut was, mut values) = (vec![], vec![], vec![]);
-            for (seq, data) in events {
-                match serde_json::from_str::<Value>(&data) {
-                    Ok(v) => {
-                        seqs.push(seq);
-                        was.push(data);
-                        values.push(v);
-                    }
-                    Err(_) => tracing::warn!(
-                        %thread,
-                        seq,
-                        "an event naming old images isn't JSON, so it stays as it was"
-                    ),
-                }
+            let text: u64 = events.iter().map(|(_, data)| data.len() as u64).sum();
+            if text * BATCH_HOLDS > share {
+                drop(room);
+                room = self
+                    .image_room
+                    .acquire_many(kib((text * BATCH_HOLDS).min(whole)))
+                    .await?;
             }
-            let kept = self.keep_images_seen_in(&mut values, rank.clone()).await?;
-            let mut replaced = vec![];
-            for (((seq, was), v), kept) in seqs.into_iter().zip(was).zip(values).zip(kept) {
-                if kept == 0 {
-                    continue;
-                }
-                match serde_json::from_value::<Event>(v) {
-                    Ok(event) => replaced.push((seq, was, event)),
-                    Err(e) => tracing::warn!(
-                        %thread,
-                        seq,
-                        "an event with old images doesn't read even with its images moved, so it stays as it was: {e}"
-                    ),
-                }
+            let (replaced, images) =
+                tokio::task::spawn_blocking(move || blobs::event_images(thread, events)).await?;
+            self.put_blobs(images, rank.clone()).await?;
+            if !replaced.is_empty() {
+                changed += self.db.replace_events(thread, replaced).await?;
             }
-            changed += self.db.replace_events(thread, replaced).await?;
+            drop(room);
         }
         self.db.recount_held_images(thread).await?;
         Ok(changed)
     }
+}
+
+fn kib(bytes: u64) -> u32 {
+    u32::try_from(bytes >> 10).unwrap_or(u32::MAX).max(1)
+}
+
+async fn thread_lock(
+    locks: &std::sync::Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
+    thread: ThreadId,
+) -> OwnedMutexGuard<()> {
+    let lock = locks.lock().unwrap().entry(thread).or_default().clone();
+    lock.lock_owned().await
 }

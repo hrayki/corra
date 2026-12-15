@@ -12,6 +12,7 @@ use super::Hub;
 use crate::blobs::{self, Content, GRACE_MS, Reading, Spooled, sha256_hex};
 use crate::storage::BlobUpload;
 
+pub(super) use inline::event_images;
 pub(super) use storing::Sending;
 
 const SWEEP_BATCH: usize = 500;

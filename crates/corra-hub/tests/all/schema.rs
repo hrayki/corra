@@ -1747,3 +1747,103 @@ async fn deleting_a_thread_leaves_no_row_that_names_it() {
     hub.delete_thread(lead.id).await.unwrap();
     assert_eq!(naming(&crate::db_file(dir.path())), BTreeMap::new());
 }
+
+fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    let (tid, last): (String, i64) = c
+        .query_row(
+            "SELECT id, last_seq FROM threads WHERE title = 'lead the fixture work'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    for (i, d) in data.iter().enumerate() {
+        let seq = last + 1 + i as i64;
+        c.execute(
+            "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, 'item_completed', ?4)",
+            rusqlite::params![tid, seq, 1_764_000_010_000 + seq, d],
+        )
+        .unwrap();
+    }
+    c.execute(
+        "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
+        rusqlite::params![tid, last + data.len() as i64],
+    )
+    .unwrap();
+    (tid, last)
+}
+
+fn called(name: &str) -> String {
+    json!({
+        "kind": "item_completed",
+        "turn": "t1",
+        "item": { "id": name, "type": "tool_call", "name": name, "input": {}, "status": "completed" }
+    })
+    .to_string()
+}
+
+fn name_at(path: &std::path::Path, thread: &str, seq: i64) -> Option<String> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT CASE WHEN json_valid(data) THEN json_extract(data, '$.item.name') END FROM events WHERE thread = ?1 AND seq = ?2",
+            rusqlite::params![thread, seq],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_rename_leaves_an_event_that_took_over_its_seq_after_a_rewind() {
+    let dir = fixture_of("corra-v18.db");
+    let path = dir.path().join("corra.db");
+    let (tid, last) = old_tool_calls(&path, &[called("acp:read"), called("acp:execute")]);
+    let hub = open(dir.path()).await.unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let page =
+        corra_hub::schema::tool_call_page(&c, &tid, "item_completed", 0, usize::MAX).unwrap();
+    assert_eq!(page.changes.len(), 2);
+    c.execute(
+        "DELETE FROM events WHERE thread = ?1 AND seq > ?2",
+        rusqlite::params![tid, last + 1],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, 'item_completed', ?4)",
+        rusqlite::params![tid, last + 2, corra_proto::now_ms(), called("Read")],
+    )
+    .unwrap();
+    let changed = corra_hub::schema::apply_tool_call_changes(&c, &page.changes).unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(name_at(&path, &tid, last + 1).as_deref(), Some("Read"));
+    assert_eq!(name_at(&path, &tid, last + 2).as_deref(), Some("Read"));
+    drop(hub);
+}
+
+#[tokio::test]
+async fn an_unreadable_event_keeps_its_thread_readable_and_stays_as_it_was() {
+    let dir = fixture_of("corra-v18.db");
+    let path = dir.path().join("corra.db");
+    let broken = r#"{"kind":"item_completed","item":{"type":"tool_call","name":"acp:read""#;
+    let (tid, last) = old_tool_calls(
+        &path,
+        &[
+            called("acp:execute"),
+            broken.to_string(),
+            called("acp:read"),
+        ],
+    );
+    let hub = open(dir.path()).await.unwrap();
+    hub.thread_ready(tid.parse().unwrap()).await.unwrap();
+    assert_eq!(name_at(&path, &tid, last + 1).as_deref(), Some("Bash"));
+    assert_eq!(name_at(&path, &tid, last + 3).as_deref(), Some("Read"));
+    let kept: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT data FROM events WHERE thread = ?1 AND seq = ?2",
+            rusqlite::params![tid, last + 2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, broken);
+}

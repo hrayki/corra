@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use corra_host::{Priority, Rank};
-use corra_proto::InputPart;
+use corra_host::Priority;
 use corra_proto::files::hub_copy_path;
 use corra_proto::images::ImageRef;
 use corra_proto::inline::{self, Inline};
+use corra_proto::{Event, InputPart, ThreadId};
 use rusqlite::params;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -15,91 +15,112 @@ use crate::hub::Hub;
 
 const WAITING: [&str; 2] = ["queue", "deliveries"];
 
-impl Hub {
-    pub async fn keep_seen_images(&self, v: &mut Value) -> Result<usize> {
-        let kept = self
-            .keep_images_seen_in(std::slice::from_mut(v), Priority::Waited)
-            .await?;
-        Ok(kept.iter().sum())
-    }
+#[derive(Clone, Copy)]
+enum Kept {
+    Seen,
+    Sent,
+}
 
-    pub(in crate::hub) async fn keep_images_seen_in(
-        &self,
-        values: &mut [Value],
-        rank: impl Rank,
-    ) -> Result<Vec<usize>> {
-        let mut slots = vec![];
-        let mut found = vec![];
-        let mut counts = vec![0; values.len()];
-        for (i, v) in values.iter_mut().enumerate() {
-            for slot in inline::inline_images(v) {
-                if let Some(image) = inline::read(slot) {
-                    slots.push(slot);
-                    found.push(image);
-                    counts[i] += 1;
-                }
-            }
+type Blobs = HashMap<String, Content>;
+type Replaced = Vec<(i64, String, Event)>;
+
+fn take_images(v: &mut Value, kept: Kept, blobs: &mut Blobs) -> Result<usize> {
+    let mut n = 0;
+    for slot in inline::inline_images(v) {
+        let Some(image) = inline::read(slot) else {
+            continue;
+        };
+        n += 1;
+        if !image.readable {
+            tracing::warn!(
+                "an old inline image isn't base64, so its blob keeps the text exactly as it was"
+            );
         }
-        let kept = self.keep_inline(found, rank).await?;
-        for (slot, (media_type, sha256, size)) in slots.iter_mut().zip(kept) {
-            **slot = serde_json::to_value(InputPart::StoredImage(ImageRef {
+        let sha256 = sha256_hex(&image.bytes);
+        let size = image.bytes.len() as u64;
+        let name = image.name(n);
+        let Inline {
+            media_type, bytes, ..
+        } = image;
+        *slot = serde_json::to_value(match kept {
+            Kept::Seen => InputPart::StoredImage(ImageRef {
                 media_type,
-                sha256,
+                sha256: sha256.clone(),
                 size,
                 name: None,
                 width: None,
                 height: None,
                 path: None,
                 thumb: None,
-            }))?;
-        }
-        Ok(counts)
-    }
-
-    pub async fn keep_sent_images(&self, v: &mut Value) -> Result<usize> {
-        let mut slots = inline::inline_images(v);
-        let mut found = vec![];
-        let mut names = vec![];
-        slots.retain(|slot| {
-            let Some(image) = inline::read(slot) else {
-                return false;
-            };
-            names.push(image.name(names.len() + 1));
-            found.push(image);
-            true
-        });
-        let kept = self.keep_inline(found, Priority::Waited).await?;
-        for ((slot, name), (media_type, sha256, size)) in slots.iter_mut().zip(names).zip(kept) {
-            **slot = serde_json::to_value(InputPart::File {
+            }),
+            Kept::Sent => InputPart::File {
                 path: hub_copy_path(&name, &sha256),
                 name,
                 size,
                 media_type: Some(media_type),
-                hub_copy: Some(sha256),
-            })?;
+                hub_copy: Some(sha256.clone()),
+            },
+        })?;
+        blobs.insert(sha256, Content::Bytes(bytes.into()));
+    }
+    Ok(n)
+}
+
+pub(in crate::hub) fn event_images(
+    thread: ThreadId,
+    events: Vec<(i64, String)>,
+) -> (Replaced, Vec<(String, Content)>) {
+    let mut blobs = HashMap::new();
+    let mut replaced = vec![];
+    for (seq, was) in events {
+        let Ok(mut v) = serde_json::from_str::<Value>(&was) else {
+            tracing::warn!(%thread, seq, "an event naming old images isn't JSON, so it stays as it was");
+            continue;
+        };
+        match take_images(&mut v, Kept::Seen, &mut blobs) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(%thread, seq, "an event's old images couldn't be taken out, so it stays as it was: {e}");
+                continue;
+            }
         }
-        Ok(slots.len())
+        match serde_json::from_value::<Event>(v) {
+            Ok(event) => replaced.push((seq, was, event)),
+            Err(e) => tracing::warn!(
+                %thread,
+                seq,
+                "an event with old images doesn't read even with its images moved, so it stays as it was: {e}"
+            ),
+        }
+    }
+    (replaced, blobs.into_iter().collect())
+}
+
+impl Hub {
+    pub async fn keep_seen_images(&self, v: &mut Value) -> Result<usize> {
+        self.keep_images(v, Kept::Seen).await
     }
 
-    async fn keep_inline(
-        &self,
-        found: Vec<Inline>,
-        rank: impl Rank,
-    ) -> Result<Vec<(String, String, u64)>> {
-        let mut kept = Vec::with_capacity(found.len());
-        let mut blobs = HashMap::new();
-        for image in found {
-            if !image.readable {
-                tracing::warn!(
-                    "an old inline image isn't base64, so its blob keeps the text exactly as it was"
-                );
-            }
-            let sha256 = sha256_hex(&image.bytes);
-            kept.push((image.media_type, sha256.clone(), image.bytes.len() as u64));
-            blobs.insert(sha256, Content::Bytes(image.bytes.into()));
+    pub async fn keep_sent_images(&self, v: &mut Value) -> Result<usize> {
+        self.keep_images(v, Kept::Sent).await
+    }
+
+    async fn keep_images(&self, v: &mut Value, kept: Kept) -> Result<usize> {
+        let mut owned = std::mem::take(v);
+        let (owned, taken, blobs) = tokio::task::spawn_blocking(move || {
+            let mut blobs = HashMap::new();
+            let taken = take_images(&mut owned, kept, &mut blobs);
+            (owned, taken, blobs)
+        })
+        .await?;
+        *v = owned;
+        let taken = taken?;
+        if taken > 0 {
+            self.put_blobs(blobs.into_iter().collect(), Priority::Waited)
+                .await?;
         }
-        self.put_blobs(blobs.into_iter().collect(), rank).await?;
-        Ok(kept)
+        Ok(taken)
     }
 
     pub async fn read_seen<T: DeserializeOwned>(&self, text: &str) -> Result<T> {

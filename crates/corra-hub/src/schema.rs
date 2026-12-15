@@ -307,14 +307,21 @@ fn rewrite_table(tx: &Transaction, name: &str, sql: &str) -> Result<()> {
 }
 
 fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
-    let requests = tool_call_changes(
-        tx,
-        "(SELECT DISTINCT thread FROM events) t
-         JOIN events e INDEXED BY events_by_kind ON e.thread = t.thread AND e.kind = 'request'
-         WHERE json_extract(e.data, '$.request.type') = 'tool_approval'",
-        [],
+    let mut rows = tx.prepare(
+        "SELECT e.thread, e.seq, e.data FROM (SELECT DISTINCT thread FROM events) t
+         JOIN events e INDEXED BY events_by_kind ON e.thread = t.thread AND e.kind = 'request'",
     )?;
-    apply_tool_call_changes(tx, &requests)?;
+    let mut changes = vec![];
+    let mut found = rows.query([])?;
+    while let Some(r) = found.next()? {
+        changes.extend(tool_call_change(
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            Asked::Approval,
+        ));
+    }
+    apply_tool_call_changes(tx, &changes)?;
     tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
     Ok(())
 }
@@ -323,44 +330,142 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
 pub struct ToolCallChange {
     thread: String,
     seq: i64,
+    was: String,
     path: &'static str,
     name: Option<String>,
     subagent: Option<String>,
 }
 
-pub fn thread_tool_call_changes(c: &Connection, thread: &str) -> Result<Vec<ToolCallChange>> {
-    tool_call_changes(
-        c,
-        "events e INDEXED BY events_by_kind
-         WHERE e.thread = ?1 AND e.kind IN ('item_started', 'item_completed')
-           AND json_extract(e.data, '$.item.type') = 'tool_call'",
-        [thread],
-    )
+pub const TOOL_CALL_KINDS: [&str; 2] = ["item_started", "item_completed"];
+
+pub struct ToolCallPage {
+    pub changes: Vec<ToolCallChange>,
+    pub next: Option<i64>,
 }
 
-pub fn apply_tool_call_changes(c: &Connection, changes: &[ToolCallChange]) -> Result<()> {
-    let mut rename = c.prepare_cached(
-        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2",
+pub fn tool_call_page(
+    c: &Connection,
+    thread: &str,
+    kind: &str,
+    after: i64,
+    most_bytes: usize,
+) -> Result<ToolCallPage> {
+    let mut rows = c.prepare_cached(
+        "SELECT seq, data FROM events INDEXED BY events_by_kind
+         WHERE thread = ?1 AND kind = ?2 AND seq > ?3 ORDER BY seq",
     )?;
-    let mut add_subagent = c.prepare_cached(
-        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2",
-    )?;
-    for ch in changes {
-        if let Some(name) = &ch.name {
-            rename.execute(params![ch.thread, ch.seq, ch.path, name])?;
+    let mut found = rows.query(params![thread, kind, after])?;
+    let mut page = ToolCallPage {
+        changes: vec![],
+        next: None,
+    };
+    let mut bytes = 0;
+    while let Some(r) = found.next()? {
+        let seq: i64 = r.get(0)?;
+        if let Some(change) = tool_call_change(thread.to_string(), seq, r.get(1)?, Asked::Item) {
+            bytes += change.was.len();
+            page.changes.push(change);
         }
-        if let Some(subagent) = &ch.subagent {
-            add_subagent.execute(params![ch.thread, ch.seq, subagent])?;
+        if bytes >= most_bytes {
+            page.next = Some(seq);
+            break;
         }
     }
-    Ok(())
+    Ok(page)
 }
 
-fn tool_call_changes(
-    c: &Connection,
-    candidates: &str,
-    args: impl rusqlite::Params,
-) -> Result<Vec<ToolCallChange>> {
+pub fn apply_tool_call_changes(c: &Connection, changes: &[ToolCallChange]) -> Result<usize> {
+    let mut rename = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2 AND data = ?5",
+    )?;
+    let mut add_subagent = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2 AND data = ?4",
+    )?;
+    let mut both = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, ?3, ?4, '$.item.subagent', json(?5)) WHERE thread = ?1 AND seq = ?2 AND data = ?6",
+    )?;
+    let mut changed = 0;
+    for ch in changes {
+        let (thread, seq, was) = (&ch.thread, ch.seq, &ch.was);
+        changed += match (&ch.name, &ch.subagent) {
+            (Some(name), Some(sub)) => {
+                both.execute(params![thread, seq, ch.path, name, sub, was])?
+            }
+            (Some(name), None) => rename.execute(params![thread, seq, ch.path, name, was])?,
+            (None, Some(sub)) => add_subagent.execute(params![thread, seq, sub, was])?,
+            (None, None) => 0,
+        };
+    }
+    Ok(changed)
+}
+
+#[derive(Clone, Copy)]
+enum Asked {
+    Item,
+    Approval,
+}
+
+fn text<'a>(v: &'a Value, at: &str) -> Option<&'a str> {
+    v.pointer(at).and_then(Value::as_str)
+}
+
+fn tool_call_change(thread: String, seq: i64, was: String, asked: Asked) -> Option<ToolCallChange> {
+    let v: Value = match serde_json::from_str(&was) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                thread,
+                seq,
+                "an event isn't JSON, so its tool call keeps the name it has: {e}"
+            );
+            return None;
+        }
+    };
+    let wanted = match asked {
+        Asked::Item => text(&v, "/item/type") == Some("tool_call"),
+        Asked::Approval => text(&v, "/request/type") == Some("tool_approval"),
+    };
+    if !wanted {
+        return None;
+    }
+    let item_name = text(&v, "/item/name");
+    let is_item = item_name.is_some();
+    let name = item_name
+        .or_else(|| text(&v, "/request/tool"))
+        .unwrap_or("");
+    let at = if is_item {
+        "/item/input"
+    } else {
+        "/request/input"
+    };
+    let title = text(&v, &format!("{at}/title"));
+    let to = renamed_v19(name, title);
+    let named = to.as_deref().unwrap_or(name);
+    let needs_subagent = text(&v, "/item/type") == Some("tool_call")
+        && v.pointer("/item/subagent").is_none_or(Value::is_null)
+        && matches!(named, "Agent" | "Task");
+    let subagent = needs_subagent.then(|| {
+        let input = v.pointer(at).cloned().unwrap_or(Value::Null);
+        json(&SubagentV19::of(&input))
+    });
+    if to.is_none() && subagent.is_none() {
+        return None;
+    }
+    Some(ToolCallChange {
+        thread,
+        seq,
+        was,
+        path: if is_item {
+            "$.item.name"
+        } else {
+            "$.request.tool"
+        },
+        name: to,
+        subagent,
+    })
+}
+
+fn renamed_v19(name: &str, title: Option<&str>) -> Option<String> {
     let acp = |kind: &str| match kind {
         "execute" => Some("Bash"),
         "read" => Some("Read"),
@@ -373,72 +478,18 @@ fn tool_call_changes(
         "switch_mode" => Some("SwitchMode"),
         _ => None,
     };
-    let renamed = |name: &str, title: Option<&str>| {
-        let to = match name.strip_prefix("acp:") {
-            Some(kind) => acp(kind).map_or_else(
-                || {
-                    title
-                        .filter(|t| !t.trim().is_empty())
-                        .map_or_else(|| "Tool".to_string(), tool_name_v19)
-                },
-                str::to_string,
-            ),
-            None => tool_name_v19(name),
-        };
-        (to != name).then_some(to)
-    };
-    let mut rows = c.prepare(&format!(
-        "SELECT thread, seq, item_name IS NOT NULL, COALESCE(item_name, request_tool, ''), title, needs_subagent FROM (
-           SELECT e.thread, e.seq,
-             CASE WHEN json_type(e.data, '$.item.name') = 'text' THEN json_extract(e.data, '$.item.name') END AS item_name,
-             CASE WHEN json_type(e.data, '$.request.tool') = 'text' THEN json_extract(e.data, '$.request.tool') END AS request_tool,
-             CASE WHEN json_type(e.data, '$.item.name') = 'text'
-               THEN CASE WHEN json_type(e.data, '$.item.input.title') = 'text' THEN json_extract(e.data, '$.item.input.title') END
-               ELSE CASE WHEN json_type(e.data, '$.request.input.title') = 'text' THEN json_extract(e.data, '$.request.input.title') END
-             END AS title,
-             json_extract(e.data, '$.item.type') IS 'tool_call' AND COALESCE(json_type(e.data, '$.item.subagent'), 'null') = 'null' AS needs_subagent
-           FROM {candidates}
-         )"
-    ))?;
-    let mut input_of = c.prepare(
-        "SELECT CASE WHEN json_type(data, '$.item.name') = 'text' THEN json_extract(data, '$.item.input') ELSE json_extract(data, '$.request.input') END
-         FROM events WHERE thread = ?1 AND seq = ?2",
-    )?;
-    let mut changes = vec![];
-    let mut found = rows.query(args)?;
-    while let Some(r) = found.next()? {
-        let (thread, seq): (String, i64) = (r.get(0)?, r.get(1)?);
-        let (is_item, name, title, needs_subagent): (bool, String, Option<String>, bool) =
-            (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
-        let to = renamed(&name, title.as_deref());
-        let named = to.as_deref().unwrap_or(&name);
-        let subagent = if needs_subagent && matches!(named, "Agent" | "Task") {
-            let input: Option<String> = input_of.query_row(params![thread, seq], |r| r.get(0))?;
-            let input: serde_json::Value = match input {
-                Some(s) => serde_json::from_str(&s)
-                    .with_context(|| format!("reading event {seq} of thread {thread}"))?,
-                None => serde_json::Value::Null,
-            };
-            Some(json(&SubagentV19::of(&input)))
-        } else {
-            None
-        };
-        if to.is_none() && subagent.is_none() {
-            continue;
-        }
-        changes.push(ToolCallChange {
-            thread,
-            seq,
-            path: if is_item {
-                "$.item.name"
-            } else {
-                "$.request.tool"
+    let to = match name.strip_prefix("acp:") {
+        Some(kind) => acp(kind).map_or_else(
+            || {
+                title
+                    .filter(|t| !t.trim().is_empty())
+                    .map_or_else(|| "Tool".to_string(), tool_name_v19)
             },
-            name: to,
-            subagent,
-        });
-    }
-    Ok(changes)
+            str::to_string,
+        ),
+        None => tool_name_v19(name),
+    };
+    (to != name).then_some(to)
 }
 
 fn tool_name_v19(raw: &str) -> String {
