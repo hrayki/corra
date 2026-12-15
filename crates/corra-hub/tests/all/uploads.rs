@@ -439,19 +439,19 @@ async fn a_message_to_an_idle_thread_on_an_offline_computer_waits_and_goes_when_
                 Some(Ok(_)) => continue,
                 other => panic!("the hub hung up: {other:?}"),
             };
-            match serde_json::from_str::<HubMsg>(&text).unwrap() {
-                HubMsg::Prompt { input, .. } => return input,
-                HubMsg::Request { id, .. } => {
-                    let done = corra_proto::runner::RunnerMsg::Reply {
-                        id,
-                        ok: Some(serde_json::json!({ "ok": true, "log": "" })),
-                        err: None,
-                    };
-                    ws.send(Message::Text(serde_json::to_string(&done).unwrap().into()))
-                        .await
-                        .unwrap();
-                }
-                _ => {}
+            let msg = serde_json::from_str::<HubMsg>(&text).unwrap();
+            if let HubMsg::Prompt { input, .. } = msg {
+                return input;
+            }
+            if let HubMsg::Request { id, .. } = msg {
+                let done = corra_proto::runner::RunnerMsg::Reply {
+                    id,
+                    ok: Some(serde_json::json!({ "ok": true, "log": "" })),
+                    err: None,
+                };
+                ws.send(Message::Text(serde_json::to_string(&done).unwrap().into()))
+                    .await
+                    .unwrap();
             }
         }
     })

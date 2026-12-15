@@ -113,13 +113,17 @@ async fn shown_request(hub: &HubRef, thread: ThreadId) -> (String, Value) {
             .await
             .unwrap()
             .into_iter()
-            .find_map(|e| match e.event {
-                Event::Request {
+            .find_map(|e| {
+                if let Event::Request {
                     id,
                     request: AgentRequest::HubAction { input, .. },
                     ..
-                } => Some((id, input)),
-                _ => None,
+                } = e.event
+                {
+                    Some((id, input))
+                } else {
+                    None
+                }
             })
     }
     crate::until(hub, "the merge asking", move || async move {

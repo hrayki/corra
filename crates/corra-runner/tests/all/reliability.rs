@@ -440,7 +440,6 @@ async fn git_sends_both_scoped_auth_header_and_thread_header_from_env() {
         String::from_utf8_lossy(&req).to_string()
     });
 
-    // Init a local git repo and configure the scoped git token via ensure_repos
     let repo_dir = dir.path().join("r");
     let status = tokio::process::Command::new("git")
         .arg("init")

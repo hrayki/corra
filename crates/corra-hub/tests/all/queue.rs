@@ -504,7 +504,6 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         "compacted after the cache expired"
     );
 
-    // 5-minute API-key TTL uses a 90s lead window (3m30s..4m45s) and marks offline machines compact_woke
     hub.secrets()
         .set("anthropic.api_key", "sk-ant-test")
         .await
@@ -532,7 +531,6 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         "didn't compact inside 5m TTL 3m30s..4m45s window"
     );
     assert!(hub.awake_only_to_compact(offline_machine));
-    // Real user message clears compact_woke
     hub.send(thread, text("real prompt"), None, false)
         .await
         .unwrap();

@@ -140,12 +140,6 @@
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
     "crates/corra-runner/tests/all/reliability.rs": 1
   },
-  "comment": {
-    "crates/corra-hub/src/gitproxy.rs": 1,
-    "crates/corra-hub/tests/all/queue.rs": 2,
-    "crates/corra-hub/tests/all/security.rs": 14,
-    "crates/corra-runner/tests/all/reliability.rs": 1
-  },
   "corra-dir-literal": {
     "crates/corra-hub/tests/all/restart.rs": 2,
     "crates/corra-hub/tests/all/uploads.rs": 2,
@@ -237,26 +231,17 @@
   },
   "test-elapsed": {
     "crates/corra-hub/tests/all/deliveries.rs": 1,
-    "crates/corra-hub/tests/all/lease.rs": 1,
     "crates/corra-hub/tests/all/sandboxes.rs": 3,
     "crates/corra-hub/tests/all/wake.rs": 1
   },
   "test-sleep": {
     "crates/corra-hub/tests/all/deliveries.rs": 1,
-    "crates/corra-hub/tests/all/fresh_machines.rs": 3,
-    "crates/corra-hub/tests/all/github_signin.rs": 2,
-    "crates/corra-hub/tests/all/kinds.rs": 1,
-    "crates/corra-hub/tests/all/lease.rs": 3,
-    "crates/corra-hub/tests/all/local_sync.rs": 1,
+    "crates/corra-hub/tests/all/lease.rs": 1,
     "crates/corra-hub/tests/all/locking.rs": 1,
-    "crates/corra-hub/tests/all/merge.rs": 1,
-    "crates/corra-hub/tests/all/queue.rs": 6,
-    "crates/corra-hub/tests/all/restart.rs": 5,
-    "crates/corra-hub/tests/all/secret.rs": 1,
-    "crates/corra-hub/tests/all/settle.rs": 1,
-    "crates/corra-hub/tests/all/status.rs": 2,
-    "crates/corra-hub/tests/all/strays.rs": 1,
-    "crates/corra-hub/tests/all/titles.rs": 2,
+    "crates/corra-hub/tests/all/queue.rs": 5,
+    "crates/corra-hub/tests/all/restart.rs": 3,
+    "crates/corra-hub/tests/all/status.rs": 1,
+    "crates/corra-hub/tests/all/titles.rs": 1,
     "crates/corra-hub/tests/all/wake.rs": 6,
     "crates/corra-launcher/src/main.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,

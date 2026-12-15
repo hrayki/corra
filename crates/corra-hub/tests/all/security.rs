@@ -110,7 +110,6 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
     );
 
     let client = reqwest::Client::new();
-    // Every non-git runner endpoint MUST reject the scoped git token with 401
     for path in [
         format!("/runner/files/{thread}"),
         "/dist/runner".to_string(),
@@ -145,7 +144,6 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
             .contains("isn't signed in to GitHub")
     );
 
-    // Rotating the machine's token immediately invalidates old cg_ tokens
     let new_runner_token = new_token("cm");
     hub.db()
         .set_machine_token(m.id, &hash_token(&new_runner_token))
@@ -162,7 +160,6 @@ async fn scoped_git_token_works_only_for_git_and_is_rejected_on_runner_endpoints
         Some(m.id)
     );
 
-    // Destroying the machine invalidates cg_ tokens
     hub.db()
         .move_machine(m.id, MachineStatus::Destroyed)
         .await
@@ -234,14 +231,12 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
     let t_newer = mk_thread(m1, 2000, "turn-new").await;
     let t_other_machine = mk_thread(m2, 3000, "turn-other").await;
 
-    // Without header, falls back to most recently updated running thread
     let empty = axum::http::HeaderMap::new();
     assert_eq!(
         corra_hub::gitproxy::asking_thread(&state, m1, &empty).await,
         Some((t_newer, "turn-new".into()))
     );
 
-    // With X-Corra-Thread pointing to t_older, picks t_older even though t_newer is newer
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("x-corra-thread", t_older.to_string().parse().unwrap());
     assert_eq!(
@@ -249,7 +244,6 @@ async fn x_corra_thread_header_selects_the_exact_thread_and_rejects_foreign_mach
         Some((t_older, "turn-old".into()))
     );
 
-    // Forging a thread from another machine falls back to m1's own thread
     let mut foreign = axum::http::HeaderMap::new();
     foreign.insert(
         "x-corra-thread",
@@ -271,7 +265,6 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
     };
 
     let client = reqwest::Client::new();
-    // Spoofing the leftmost X-Forwarded-For IP cannot dodge rate limiting on the rightmost IP
     for i in 0..10 {
         let r = client
             .post(format!("{url}/auth/key"))
@@ -291,7 +284,6 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
         .unwrap();
     assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    // Real sign-in from a different rightmost IP succeeds
     let login = client
         .post(format!("{url}/auth/key"))
         .header("x-forwarded-for", "198.51.100.1, 203.0.113.77")
@@ -317,7 +309,6 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
     subscribe(&state.hub, &sid).await;
     assert!(corra_hub::notify::subscribed(&state.hub, &sid).await);
 
-    // Logout must delete BOTH session and push subscription AND expire cookie with Path=/
     let out = client
         .post(format!("{url}/auth/logout"))
         .header("cookie", &cookie)
@@ -337,7 +328,6 @@ async fn logout_clears_push_subscription_and_sets_root_cookie_path_and_xff_uses_
     assert!(signed_in(&state.hub).await.is_empty());
     assert!(!corra_hub::notify::subscribed(&state.hub, &sid).await);
 
-    // Rotating CORRA_ACCESS_KEY signs every session out and drops their push subscriptions
     corra_hub::auth::create_device_session(state.hub.db(), "phone")
         .await
         .unwrap();
@@ -390,7 +380,6 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     let hub = &state.hub;
 
     let client = reqwest::Client::new();
-    // Normal JSON routes reject > 2 MB bodies with 413 Payload Too Large
     let big = vec![b'x'; 3 << 20];
     let res = client
         .post(format!("{url}/auth/key"))
@@ -401,7 +390,6 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
-    // /dist/runner streams binary without gzip re-compression even with Accept-Encoding: gzip
     let runner_token = new_token("cm");
     let m = hub
         .db()
@@ -451,7 +439,6 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
         bin_bytes.as_slice()
     );
 
-    // Streaming git-receive-pack rejects bad gzip cleanly via the HTTP route
     crate::sign_in_to_github(hub, "ghp_fake").await;
     let git_token = hub.git_token(m.id).await.unwrap();
     let bad_gz = client
@@ -465,7 +452,6 @@ async fn body_limits_and_compression_and_streaming_push_guard() {
     assert_eq!(bad_gz.status(), StatusCode::FORBIDDEN);
     assert!(bad_gz.text().await.unwrap().contains("couldn't unpack"));
 
-    // Streaming gzipped push to refs/heads/main is parsed and guarded (rejected cleanly without a thread)
     crate::seed_default_branch(dir.path(), "acme/app", "main");
     let raw_main = std::fs::read(format!(
         "{}/tests/pushes/main.bin",
