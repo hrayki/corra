@@ -33,7 +33,7 @@ function ProjectCard(props: { p: Project }) {
       <ProviderIcon provider={props.p.provider} size={16} class="shrink-0 text-mute" />
       <span class="min-w-0 flex-1">
         <span class="block truncate text-[13.5px] font-medium">{props.p.name}</span>
-        <span class="block truncate text-[12px] text-mute">
+        <span class="block text-[12px] text-mute">
           {where()}
           <Show when={m()}>
             {(mm) => (

@@ -160,7 +160,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           </>
         }
         detail={
-          <span class="block truncate">
+          <span class="block">
             <Show when={!gone()} fallback={`From ${m().provider}, no longer in corra`}>
               {personal() ? 'Personal computer' : providerLabel(m().provider)}
               <Show when={project()}>
@@ -206,6 +206,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Show when={!personal() && !gone() && m().status !== 'destroying'}>
           <InlineConfirm
             label="Delete"
+            kind="danger-ghost"
             confirmLabel="Delete machine"
             danger
             class="max-md:h-10"
@@ -220,6 +221,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Show when={personal() && !gone()}>
           <InlineConfirm
             label="Remove"
+            kind="danger-ghost"
             confirmLabel="Remove"
             danger
             class="max-md:h-10"
@@ -293,7 +295,7 @@ function Projects() {
                   </>
                 }
                 detail={
-                  <span class="block truncate">
+                  <span class="block">
                     {paired(p.provider) ? (m()?.name ?? 'Personal computer') : providerLabel(p.provider)}
                     {' · '}
                     {open() ? `${open()} open ${open() === 1 ? 'thread' : 'threads'}` : 'No open threads'}

@@ -136,7 +136,14 @@ function Skills() {
               title={<span class="truncate font-mono text-[13px]">{s.name}</span>}
               detail={`${s.files} ${s.files === 1 ? 'file' : 'files'} · ${size(s.bytes)}`}
             >
-              <InlineConfirm label="Remove" confirmLabel="Remove" danger disabled={busy()} onConfirm={() => remove(s.name)} />
+              <InlineConfirm
+                label="Remove"
+                kind="danger-ghost"
+                confirmLabel="Remove"
+                danger
+                disabled={busy()}
+                onConfirm={() => remove(s.name)}
+              />
             </Row>
           )}
         </For>
