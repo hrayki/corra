@@ -208,7 +208,7 @@ export function UpdateButton() {
             style={style()}
             class="z-50 rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
           >
-            <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">
+            <div class="text-[11.5px] font-medium text-faint">
               {updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}
             </div>
 

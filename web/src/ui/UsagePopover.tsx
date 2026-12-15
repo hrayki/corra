@@ -82,7 +82,7 @@ export function UsageMeter() {
               style={style()}
               class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">Usage limits</div>
+              <div class="text-[11.5px] font-medium text-faint">Usage limits</div>
 
               <Show when={!providers().length}>
                 <p class="mt-2.5 text-[12.5px] leading-relaxed text-mute">No agent has reported a usage limit yet.</p>

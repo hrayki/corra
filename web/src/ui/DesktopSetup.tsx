@@ -151,7 +151,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
 
         <Show when={hubs().length > 0}>
           <div class="mt-6">
-            <div class="mb-2 text-[11.5px] font-medium tracking-wide text-faint uppercase">Saved hubs</div>
+            <div class="mb-2 text-[11.5px] font-medium text-faint">Saved hubs</div>
             <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
               <For each={hubs()}>
                 {(h) => (
