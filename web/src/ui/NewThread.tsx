@@ -248,20 +248,16 @@ export function NewThread(props: { project?: string }) {
               </Menu>
               <span class="flex min-w-0 items-center gap-1.5 text-[13px]">
                 <span class="text-mute max-md:hidden">on</span>
-                <Show
-                  when={machine()}
-                  fallback={
-                    <span class="flex min-w-0 items-center gap-1 text-mute">
-                      <ProviderIcon provider={project()?.provider ?? ''} mono size={14} class="shrink-0" />
-                      <span class="truncate">{makes() ? `${providerLabel(project()?.provider)} machine` : 'no computer'}</span>
-                    </span>
-                  }
-                >
+                <ProviderIcon provider={machine()?.provider ?? project()?.provider ?? ''} mono size={14} class="shrink-0 text-mute" />
+                <span class="truncate" classList={{ 'text-mute': !makes() && !machine(), 'max-md:hidden': !!machine() }}>
+                  {makes() ? `${providerLabel(project()?.provider)} machine` : (machine()?.name ?? 'no computer')}
+                </span>
+                <Show when={machine()}>
                   {(m) => (
-                    <span class={`flex min-w-0 items-center gap-1 font-medium ${toneText[machineLook(m()).tone]}`}>
-                      <ProviderIcon provider={m().provider} mono size={14} class="shrink-0" />
-                      <span class="truncate">{makes() || m().name === project()?.name ? machineLook(m()).word : m().name}</span>
-                    </span>
+                    <>
+                      <span class="text-faint max-md:hidden">·</span>
+                      <span class={`shrink-0 ${toneText[machineLook(m()).tone]}`}>{machineLook(m()).word}</span>
+                    </>
                   )}
                 </Show>
               </span>
