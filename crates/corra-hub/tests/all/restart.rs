@@ -692,6 +692,18 @@ async fn pushed_before_restart(rig: &Rig, url: &str, hub: HubRef) -> (String, St
 }
 
 #[tokio::test]
+async fn a_push_that_comes_in_while_the_hub_shuts_down_is_told_to_run_again() {
+    let (rig, url, hub) = rig().await;
+    crate::seed_default_branch(rig.dir.path(), "o/r", "main");
+    hub.begin_shutdown();
+    let said = tokio::time::timeout(Duration::from_secs(5), push(&rig, &url))
+        .await
+        .expect("the push waited past the shutdown")
+        .unwrap();
+    assert!(said.contains("the hub is restarting"), "{said}");
+}
+
+#[tokio::test]
 async fn a_yes_after_a_hub_restart_lets_the_same_push_through() {
     let (rig, url, hub) = rig().await;
     let (request, _, hub) = pushed_before_restart(&rig, &url, hub).await;
