@@ -17,6 +17,12 @@ function hide() {
   setHints(null)
 }
 
+const ctrlHeld = (e: KeyboardEvent | PointerEvent) => e.ctrlKey || e.getModifierState('Control')
+
+const hideUnlessCtrl = (e: PointerEvent) => {
+  if ((hints() || timer) && !ctrlHeld(e)) hide()
+}
+
 const jumpTo = (e: KeyboardEvent) => {
   const n = /^Digit([1-9])$/.exec(e.code)
   return n && e.ctrlKey && !e.altKey && !e.metaKey && (e.shiftKey || !jumpNeedsShift()) ? Number(n[1]) : null
@@ -47,11 +53,15 @@ export function jumpKeys(order: () => string[], go: (id: string) => void) {
     return true
   })
   const up = (e: KeyboardEvent) => {
-    if (e.key === 'Control') hide()
+    if (e.key === 'Control' || !ctrlHeld(e)) hide()
     else if (e.key === 'Shift' && hints() === 'ctrl-shift') setHints('ctrl')
   }
   const unwatch = watchKeys(down)
   window.addEventListener('keyup', up, true)
+  window.addEventListener('pointermove', hideUnlessCtrl, true)
+  window.addEventListener('pointerdown', hideUnlessCtrl, true)
+  window.addEventListener('focusin', hide, true)
+  window.addEventListener('focus', hide)
   window.addEventListener('blur', hide)
   document.addEventListener('visibilitychange', hide)
   return () => {
@@ -59,6 +69,10 @@ export function jumpKeys(order: () => string[], go: (id: string) => void) {
     unwatch()
     unbind()
     window.removeEventListener('keyup', up, true)
+    window.removeEventListener('pointermove', hideUnlessCtrl, true)
+    window.removeEventListener('pointerdown', hideUnlessCtrl, true)
+    window.removeEventListener('focusin', hide, true)
+    window.removeEventListener('focus', hide)
     window.removeEventListener('blur', hide)
     document.removeEventListener('visibilitychange', hide)
   }
