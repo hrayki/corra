@@ -15,6 +15,13 @@ pub fn clip(text: &str, max: usize) -> String {
     s
 }
 
+pub fn failure(error: Option<&str>, summary: Option<&str>) -> Option<String> {
+    match (summary, error) {
+        (Some(said), Some(raw)) => Some(format!("{said} The agent's error: {raw}")),
+        (said, raw) => said.or(raw).map(String::from),
+    }
+}
+
 pub fn line(t: &Thread, project: &str, what: &str) -> String {
     let end = if what.ends_with("```") { "" } else { "." };
     format!(
@@ -31,7 +38,7 @@ pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Opt
             summary,
             ..
         } => {
-            let what = match (outcome, summary.as_ref().or(error.as_ref())) {
+            let what = match (outcome, failure(error.as_deref(), summary.as_deref())) {
                 (TurnOutcome::Completed, _) => "finished its turn".to_string(),
                 (TurnOutcome::Interrupted, _) => "was stopped mid-turn".to_string(),
                 (TurnOutcome::Failed, Some(e)) => format!("stopped with an error: {e}"),

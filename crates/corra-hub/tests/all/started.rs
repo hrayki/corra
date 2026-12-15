@@ -338,8 +338,10 @@ async fn an_error_wakes_a_batch_early_and_each_wakes_per_thread() {
         .unwrap();
     assert!(
         early.contains(&b.to_string())
-            && early.contains("Anthropic is overloaded right now (529). Try again in a minute.")
-            && !early.contains("overloaded_error"),
+            && early.contains(
+                "stopped with an error: Anthropic is overloaded right now (529). Try again in a minute. The agent's error: API Error: 529"
+            )
+            && early.contains("overloaded_error"),
         "{early}"
     );
     assert!(early.contains("still working"), "{early}");

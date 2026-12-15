@@ -11,126 +11,137 @@ enum Cause {
     Network,
 }
 
-const WORDS: &[(Cause, &[&str])] = &[
-    (
-        Cause::SignIn,
-        &[
-            "authentication_error",
-            "authentication_failed",
-            "invalid api key",
-            "invalid_api_key",
-            "incorrect api key",
-            "api key not valid",
-            "invalid x-api-key",
-            "token has expired",
-            "token expired",
-            "token_expired",
-            "token has been expired",
-            "token has been revoked",
-            "oauth token revoked",
-            "invalid bearer token",
-            "could not be refreshed",
-            "invalid_grant",
-            "unauthenticated",
-            "unauthorized",
-            "please run /login",
-            "not logged in",
-        ],
-    ),
+const SHAPES: &[(Cause, &[&str])] = &[
     (
         Cause::TooLong,
         &[
             "prompt is too long",
+            "input is too long for requested model",
+            "context limit reached",
             "context_length_exceeded",
-            "context window",
-            "context length",
-            "maximum context",
-            "exceed context limit",
-            "input is too long",
-            "exceeds the maximum number of tokens",
+            "exceeds the context window of this model",
+            "ran out of room in the model's context window",
+            "exceeds the maximum number of tokens allowed",
+            "request_too_large",
         ],
     ),
     (
         Cause::UsageLimit,
         &[
-            "usage limit",
-            "usage_limit",
-            "hit your limit",
-            "hour limit",
-            "weekly limit",
-            "quota",
-            "resource_exhausted",
-            "exhausted your capacity",
+            "usage limit reached",
+            "you've hit your session limit",
+            "you've hit your weekly limit",
+            "you've hit your opus limit",
+            "you've hit your sonnet limit",
+            "you've hit your limit",
+            "you've hit your usage limit",
+            "limit reached · resets",
+            "exhausted your capacity on this model",
+            "you exceeded your current quota",
+        ],
+    ),
+    (
+        Cause::SignIn,
+        &[
+            "\"authentication_error\"",
+            "authentication_failed",
+            "please run /login",
+            "invalid api key ·",
+            "oauth token revoked",
+            "oauth access token has expired",
+            "oauth token has expired",
+            "invalid authentication credentials",
+            "oauth session expired",
+            "login reached its time limit",
+            "incorrect api key provided",
+            "\"invalid_api_key\"",
+            "api key not valid",
+            "provided authentication token is expired",
+        ],
+    ),
+    (
+        Cause::Overloaded,
+        &[
+            "overloaded_error",
+            "529 overloaded",
+            "the model is overloaded",
+            "is experiencing high load",
+            "no capacity available for model",
+            "model_capacity_exhausted",
+            "selected model is at capacity",
+            "experiencing high demand",
         ],
     ),
     (
         Cause::RateLimited,
-        &["rate_limit", "rate limit", "too many requests", "slow_down"],
+        &[
+            "rate_limit_error",
+            "\"rate_limit_exceeded\"",
+            "server is temporarily limiting requests",
+            "request rejected (429)",
+            "resource_exhausted",
+            "before completion: too many requests",
+        ],
     ),
-    (Cause::Overloaded, &["overloaded"]),
     (
         Cause::ServerError,
         &[
-            "internal server error",
-            "internal_error",
-            "api_error",
-            "server_error",
-            "server error",
-            "bad gateway",
-            "service unavailable",
-            "gateway timeout",
+            "\"api_error\"",
+            "\"server_error\"",
+            "api error: 500 internal server error",
+            "server error mid-response",
+            "api error: no response from api",
         ],
     ),
     (
         Cause::Network,
         &[
-            "connection error",
+            "api error: connection error",
+            "api error (connection error",
+            "api error: request timed out",
+            "api error (request timed out",
+            "connection lost before a response",
+            "error sending request for url",
+            "stream disconnected before completion",
+            "unable to connect. is the computer able to access the url",
+            "fetch failed",
             "econnreset",
             "econnrefused",
             "etimedout",
             "enotfound",
             "eai_again",
-            "getaddrinfo",
-            "fetch failed",
-            "socket hang up",
-            "network error",
-            "network is unreachable",
-            "dns error",
-            "error sending request",
-            "connection refused",
-            "connection reset",
-            "stream disconnected",
-            "request timed out",
         ],
     ),
 ];
 
-const STATUS_AFTER: &[&str] = &["api error", "status", "code", "error", "http"];
+const CODE_AFTER: &[&str] = &[
+    "api error: ",
+    "api error (",
+    "unexpected status ",
+    "last status: ",
+    "(code ",
+    "\"code\":",
+    "\"code\": ",
+];
 
 fn status(lower: &str) -> Option<u16> {
-    let bytes = lower.as_bytes();
-    (0..bytes.len().saturating_sub(2)).find_map(|i| {
-        let digits = &bytes[i..i + 3];
-        let standalone = digits.iter().all(u8::is_ascii_digit)
-            && matches!(digits[0], b'4' | b'5')
-            && (i == 0 || !bytes[i - 1].is_ascii_digit())
-            && bytes.get(i + 3).is_none_or(|b| !b.is_ascii_digit());
-        if !standalone {
-            return None;
-        }
-        let before = lower[..i].trim_end_matches([' ', ':', '(', '=', '[']);
-        STATUS_AFTER
-            .iter()
-            .any(|w| before.ends_with(w))
-            .then(|| lower[i..i + 3].parse().ok())
-            .flatten()
+    CODE_AFTER.iter().find_map(|shape| {
+        lower.match_indices(shape).find_map(|(at, _)| {
+            let rest = &lower[at + shape.len()..];
+            let digits = rest.get(..3)?;
+            let alone = rest.as_bytes().get(3).is_none_or(|b| !b.is_ascii_digit());
+            (alone && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| digits.parse().ok())
+                .flatten()
+                .filter(|c| (400..600).contains(c))
+        })
     })
 }
 
 fn cause(lower: &str, code: Option<u16>) -> Option<Cause> {
-    WORDS
+    SHAPES
         .iter()
-        .find(|(_, words)| words.iter().any(|w| lower.contains(w)))
+        .find(|(_, shapes)| shapes.iter().any(|w| lower.contains(w)))
         .map(|(c, _)| *c)
         .or_else(|| match code? {
             401 => Some(Cause::SignIn),
@@ -164,7 +175,7 @@ impl Event {
 }
 
 pub fn summary(harness: &HarnessInfo, raw: &str) -> Option<String> {
-    let lower = raw.to_lowercase();
+    let lower = raw.to_lowercase().replace('\u{2019}', "'");
     let code = status(&lower);
     let p = match harness.model_provider.as_str() {
         "" => "the model's provider",
@@ -207,142 +218,231 @@ mod tests {
         summary(&agent.harness(), raw).unwrap_or_else(|| format!("(raw) {raw}"))
     }
 
+    fn all_say(agent: AgentKind, raws: &[&str], said: &str) {
+        for raw in raws {
+            assert_eq!(says(agent, raw), said, "for {raw}");
+        }
+    }
+
+    const SIGN_IN_CLAUDE: &str =
+        "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings → Agents.";
+    const TOO_LONG: &str =
+        "The conversation is too long for the model. Compact it or start a new thread.";
+
     #[test]
-    fn claude_code_api_errors_read_as_one_plain_sentence() {
-        assert_eq!(
-            says(
-                Claude,
-                r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011CV"}"#
-            ),
-            "Anthropic is overloaded right now (529). Try again in a minute."
+    fn claude_code_errors_read_as_one_plain_sentence() {
+        all_say(
+            Claude,
+            &[
+                r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011CV"}"#,
+                r#"API Error: 529 {"type": "error","error":{"type":"overloaded_error","message":"Overloaded""}}"#,
+            ],
+            "Anthropic is overloaded right now (529). Try again in a minute.",
         );
-        assert_eq!(
-            says(
-                Claude,
-                r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#
-            ),
-            "Anthropic is getting too many requests from this account (429). Try again in a minute."
+        all_say(
+            Claude,
+            &[
+                "API Error: Repeated 529 Overloaded errors",
+                "Opus is experiencing high load",
+            ],
+            "Anthropic is overloaded right now. Try again in a minute.",
         );
-        assert_eq!(
-            says(
-                Claude,
-                r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."}}"#
-            ),
-            "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings → Agents."
+        all_say(
+            Claude,
+            &[
+                r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
+            ],
+            "Anthropic is getting too many requests from this account (429). Try again in a minute.",
         );
-        assert_eq!(
-            says(Claude, "Invalid API key · Please run /login"),
-            "Claude Code's sign-in has expired or isn't valid. Sign in again in Settings → Agents."
+        all_say(
+            Claude,
+            &[
+                "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
+            ],
+            "Anthropic is getting too many requests from this account. Try again in a minute.",
         );
-        assert_eq!(
-            says(
-                Claude,
-                r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 215000 tokens > 200000 maximum"}}"#
-            ),
-            "The conversation is too long for the model. Compact it or start a new thread."
+        all_say(
+            Claude,
+            &[
+                r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."}}"#,
+                "Not logged in · Please run /login",
+                "Invalid API key · Fix external API key",
+                "OAuth token revoked · Please run /login",
+                "Please run /login · API Error: 401 OAuth access token has expired",
+                "Failed to authenticate. API Error: 401 OAuth access token has expired",
+                "Failed to authenticate: OAuth session expired and could not be refreshed",
+                "API Error: 401 Invalid authentication credentials",
+            ],
+            SIGN_IN_CLAUDE,
         );
-        assert_eq!(
-            says(
-                Claude,
-                r#"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#
-            ),
-            "Anthropic had a server error (500). Try again in a minute."
+        all_say(
+            Claude,
+            &[
+                "You've hit your session limit · resets 3:45pm",
+                "You've hit your weekly limit · resets Mon 12:00am",
+                "You've hit your limit · resets 4pm (Asia/Kuala_Lumpur)",
+                "5-hour limit reached · resets 6am (Asia/Seoul) · /upgrade to Max 20x or turn on /extra-usage",
+                "Claude usage limit reached. Your limit will reset at 3pm (America/Santiago).",
+                "Claude AI usage limit reached|1765900800",
+            ],
+            "You've hit Claude Code's usage limit. Try again once it resets.",
         );
-        assert_eq!(
-            says(Claude, "API Error: Connection error."),
-            "Couldn't reach Anthropic. Check the machine's network and try again."
+        all_say(
+            Claude,
+            &[
+                r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 209375 tokens > 200000 maximum"}}"#,
+                "Prompt is too long",
+                "Context limit reached · /compact or /clear to continue",
+            ],
+            TOO_LONG,
         );
-        assert_eq!(
-            says(Claude, "Claude AI usage limit reached|1765900800"),
-            "You've hit Claude Code's usage limit. Try again once it resets."
+        all_say(
+            Claude,
+            &[
+                r#"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#,
+                "API Error: 500 Internal server error",
+            ],
+            "Anthropic had a server error (500). Try again in a minute.",
+        );
+        all_say(
+            Claude,
+            &[
+                "API Error: Connection error.",
+                "API Error: Request timed out.",
+            ],
+            "Couldn't reach Anthropic. Check the machine's network and try again.",
         );
     }
 
     #[test]
-    fn codex_antigravity_and_opencode_errors_name_their_provider() {
-        assert_eq!(
-            says(
-                Codex,
-                "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again in 2 days 3 hours."
-            ),
-            "You've hit Codex's usage limit. Try again once it resets."
+    fn codex_errors_name_openai() {
+        all_say(
+            Codex,
+            &[
+                "You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:12 PM.",
+                "You\u{2019}ve hit your usage limit. Try again later.",
+            ],
+            "You've hit Codex's usage limit. Try again once it resets.",
         );
-        assert_eq!(
-            says(
-                Codex,
-                "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)"
-            ),
-            "Couldn't reach OpenAI. Check the machine's network and try again."
+        all_say(
+            Codex,
+            &[
+                "exceeded retry limit, last status: 429 Too Many Requests, request id: d0e5aabb-6065-4d13-87e0-5486415b9bde",
+            ],
+            "OpenAI is getting too many requests from this account (429). Try again in a minute.",
         );
-        assert_eq!(
-            says(
-                Codex,
-                "unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again."
-            ),
-            "Codex's sign-in has expired or isn't valid. Sign in again in Settings → Agents."
+        all_say(
+            Codex,
+            &["stream disconnected before completion: Too Many Requests"],
+            "OpenAI is getting too many requests from this account. Try again in a minute.",
         );
-        assert_eq!(
-            says(Codex, "unexpected status 502 Bad Gateway: upstream"),
-            "OpenAI had a server error (502). Try again in a minute."
+        all_say(
+            Codex,
+            &[
+                "exceeded retry limit, last status: 401 Unauthorized",
+                "unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again.",
+            ],
+            "Codex's sign-in has expired or isn't valid. Sign in again in Settings → Agents.",
         );
-        assert_eq!(
-            says(
-                Codex,
-                "Your input exceeds the context window of this model. Please adjust your input and try again."
-            ),
-            "The conversation is too long for the model. Compact it or start a new thread."
+        all_say(
+            Codex,
+            &[
+                "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+                "stream disconnected before completion: Your input exceeds the context window of this model. Please adjust your input and try again.",
+            ],
+            TOO_LONG,
         );
-        assert_eq!(
-            says(
-                Antigravity,
-                "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s."
-            ),
-            "You've hit Antigravity's usage limit. Try again once it resets."
+        all_say(
+            Codex,
+            &[
+                "Selected model is at capacity. Please try a different model.",
+                "We\u{2019}re currently experiencing high demand, which may cause temporary errors.",
+            ],
+            "OpenAI is overloaded right now. Try again in a minute.",
         );
-        assert_eq!(
-            says(
-                Antigravity,
-                r#"[API Error: got status: 503 Service Unavailable. {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}]"#
-            ),
-            "Google is overloaded right now (503). Try again in a minute."
+        all_say(
+            Codex,
+            &[
+                "unexpected status 502 Bad Gateway: upstream connect error, url: https://chatgpt.com/backend-api/codex/responses",
+            ],
+            "OpenAI had a server error (502). Try again in a minute.",
         );
-        assert_eq!(
-            says(Opencode, "AI_APICallError: Overloaded"),
-            "The model's provider is overloaded right now. Try again in a minute."
-        );
-        assert_eq!(
-            says(Opencode, "fetch failed"),
-            "Couldn't reach the model's provider. Check the machine's network and try again."
+        all_say(
+            Codex,
+            &[
+                "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+                "stream disconnected before completion: stream closed before response.completed",
+            ],
+            "Couldn't reach OpenAI. Check the machine's network and try again.",
         );
     }
 
     #[test]
-    fn unknown_errors_and_stray_numbers_stay_raw() {
-        assert_eq!(
-            summary(&Claude.harness(), "API Error: Request was aborted."),
-            None
+    fn antigravity_and_opencode_errors_name_their_provider() {
+        all_say(
+            Antigravity,
+            &[
+                "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2s.",
+            ],
+            "You've hit Antigravity's usage limit. Try again once it resets.",
         );
-        assert_eq!(
-            summary(
-                &Claude.harness(),
-                "The machine stopped before the turn ended."
-            ),
-            None
+        all_say(
+            Antigravity,
+            &[
+                "model unreachable: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).: model api cannot be reached",
+            ],
+            "Google is getting too many requests from this account (429). Try again in a minute.",
         );
-        assert_eq!(
-            summary(&Codex.harness(), "exit status 1 at line 500 of build.log"),
-            None
+        all_say(
+            Antigravity,
+            &[
+                "agent executor error: model unreachable: UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-high on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-high on the server",
+                r#"[API Error: got status: UNAVAILABLE. {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}]"#,
+            ],
+            "Google is overloaded right now (503). Try again in a minute.",
         );
-        assert_eq!(
-            summary(
-                &Claude.harness(),
-                "Your credit balance is too low to access the Anthropic API."
-            ),
-            None
+        all_say(
+            Antigravity,
+            &[
+                r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#,
+            ],
+            "Antigravity's sign-in has expired or isn't valid. Sign in again in Settings → Agents.",
         );
-        assert_eq!(
-            says(Claude, "API Error: 503 upstream connect error"),
-            "Anthropic had a server error (503). Try again in a minute."
+        all_say(
+            Opencode,
+            &["[AI_APICallError]: The model is overloaded. Please try again later."],
+            "The model's provider is overloaded right now. Try again in a minute.",
         );
+        all_say(
+            Opencode,
+            &[
+                r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
+            ],
+            "You've hit OpenCode's usage limit. Try again once it resets.",
+        );
+        all_say(
+            Opencode,
+            &["Unable to connect. Is the computer able to access the url?"],
+            "Couldn't reach the model's provider. Check the machine's network and try again.",
+        );
+    }
+
+    #[test]
+    fn errors_that_only_look_like_provider_errors_stay_raw() {
+        for raw in [
+            "EDQUOT: disk quota exceeded, write '/home/me/.claude/projects/-home-me-app/1.jsonl'",
+            "Could not refresh your login: the disk that holds the Claude Code config directory (~/.claude by default), or your disk quota on it, is full",
+            "npm error code E401\nnpm error 401 Unauthorized - GET https://registry.npmjs.org/@acme%2fui - authentication token not provided",
+            "fatal: unable to access 'https://github.com/acme/app.git/': The requested URL returned error: 403",
+            "The dev server answered 500 Internal Server Error for /api/users",
+            "GitHub API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit.)",
+            "The context window of the preview pane is too small to show the diff.",
+            "Unauthorized: the database rejected the user app_reader",
+            "API Error: Request was aborted.",
+            "The machine stopped before the turn ended.",
+            "Exit code 503 from the deploy script",
+        ] {
+            assert_eq!(summary(&Claude.harness(), raw), None, "{raw}");
+        }
     }
 }

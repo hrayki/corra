@@ -64,7 +64,7 @@ impl Hub {
         {
             let tail = self.db.events_tail(thread, 200).await.ok();
             (
-                plain.clone().or_else(|| error.clone()),
+                crate::follow::failure(error.as_deref(), plain.as_deref()),
                 tail.and_then(|tail| crate::follow::last_message(&tail, turn)),
             )
         } else {

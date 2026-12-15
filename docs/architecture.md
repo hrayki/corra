@@ -404,8 +404,10 @@ as stopped.
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain
 sentence from `corra_proto::turn_error`, which the hub adds as the event's `summary` whenever it reads or appends one
-and never stores, so older turns get the same words. The app shows the sentence with the raw error under Details, and
-push and Desktop notifications and the notes other threads get use the sentence; anything unknown shows as it came.
+and never stores, so older turns get the same words. It is known only by the shapes each provider's errors take, such
+as a status code after `API Error:` or an error type like `overloaded_error`, so a tool's own 401 or a full disk stays
+as it came. The app shows the sentence with the raw error under Details, push and Desktop notifications show the
+sentence, and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row. With Auto-resume after usage limit off in Settings, the hub plans no continues and
