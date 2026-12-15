@@ -179,6 +179,23 @@ pub async fn keep(
     }
 }
 
+pub async fn holding<T>(
+    st: &dyn LeaseStore,
+    holder: &str,
+    t: Timing,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    tokio::select! {
+        done = work => done,
+        lost = keep(st, holder, t, &never) => match lost {
+            Some(Lost::TakenBy(other)) => bail!("another hub ({other}) took the storage lease while this one was starting"),
+            Some(Lost::Unreachable) => bail!("the storage lease couldn't be renewed while this hub was starting"),
+            None => bail!("the storage lease was let go while this hub was starting"),
+        },
+    }
+}
+
 pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
     let Some((l, tag)) = st.get().await? else {
         return Ok(());
@@ -531,7 +548,14 @@ pub async fn run_under_litestream(
     let config = std::env::temp_dir().join("corra-litestream.yml");
     std::fs::write(&config, st.litestream_config(&db))?;
     starting.phase("restoring the database from the bucket");
-    if let Err(e) = restore(&config, &db, starting).await {
+    if let Err(e) = holding(
+        st.as_ref(),
+        &holder,
+        TIMING,
+        restore(&config, &db, starting),
+    )
+    .await
+    {
         let _ = release(st.as_ref(), &holder).await;
         return Err(e);
     }
@@ -572,6 +596,7 @@ async fn restore(config: &Path, db: &Path, starting: &crate::starting::Starting)
         .arg(config)
         .args(["-if-db-not-exists", "-if-replica-exists"])
         .arg(db)
+        .kill_on_drop(true)
         .output();
     let mut running = std::pin::pin!(running);
     let mut seen = restored_bytes(db);

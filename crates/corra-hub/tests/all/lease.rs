@@ -4,12 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use corra_hub::storage::{Cond, Lease, LeaseStore, Lost, Put, Timing, keep, release, take};
+use corra_hub::storage::{
+    Cond, Lease, LeaseStore, Lost, Put, Timing, holding, keep, release, take,
+};
 
 #[derive(Default)]
 struct Bucket {
     object: Mutex<Option<(Lease, String)>>,
     down: AtomicBool,
+    puts: tokio::sync::watch::Sender<usize>,
 }
 
 fn content_tag(lease: &Lease) -> String {
@@ -42,6 +45,7 @@ impl LeaseStore for Bucket {
             return Ok(Put::Conflict);
         }
         *obj = Some((lease.clone(), content_tag(lease)));
+        self.puts.send_modify(|n| *n += 1);
         Ok(Put::Done)
     }
 }
@@ -153,6 +157,52 @@ async fn two_hubs_starting_at_once_get_one_lease() {
     while let Some(won) = trials.join_next().await {
         assert_eq!(won.unwrap(), 1);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_renews_its_lease_while_it_restores() {
+    let b = Arc::new(Bucket::default());
+    take(b.as_ref(), "one", FAST).await.unwrap();
+    let mut puts = b.puts.subscribe();
+    let taken = *puts.borrow_and_update();
+    let restored = Arc::new(tokio::sync::Notify::new());
+    let restoring = {
+        let (b, restored) = (b.clone(), restored.clone());
+        tokio::spawn(async move {
+            holding(b.as_ref(), "one", FAST, async {
+                restored.notified().await;
+                Ok(())
+            })
+            .await
+        })
+    };
+    let renewals = 20;
+    puts.wait_for(|n| *n >= taken + renewals).await.unwrap();
+    assert!(!restoring.is_finished());
+    restored.notify_one();
+    restoring.await.unwrap().unwrap();
+    assert_eq!(holder(&b).as_deref(), Some("one"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restore_stops_when_another_hub_takes_the_lease() {
+    let b = Arc::new(Bucket::default());
+    take(b.as_ref(), "one", FAST).await.unwrap();
+    let restoring = {
+        let b = b.clone();
+        tokio::spawn(async move {
+            holding(
+                b.as_ref(),
+                "one",
+                FAST,
+                std::future::pending::<Result<()>>(),
+            )
+            .await
+        })
+    };
+    left_stale(&b, "two");
+    let stopped = restoring.await.unwrap().unwrap_err();
+    assert!(stopped.to_string().contains("two"), "{stopped:#}");
 }
 
 #[tokio::test]
