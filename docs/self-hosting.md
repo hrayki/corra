@@ -2,10 +2,11 @@
 
 ## Running the hub
 
-The hub is one container, built from the `Dockerfile`. The image holds only a small launcher. The launcher is bare
-bones: its job is to fetch the hub, with the Litestream that comes with it, and update it when you press Update in
-Settings › Hub or the sidebar. A version that doesn't come up is rolled back on its own, and Settings says why. The
-launcher itself, if changed (rare), still needs a redeploy.
+The hub is one container: pull `ghcr.io/hrayki/corra:latest`, which every release publishes, or build it from the
+`Dockerfile` on a machine larger than the hub needs, since that compiles the launcher. The image holds only a small
+launcher. The launcher is bare bones: its job is to fetch the hub, with the Litestream that comes with it, and update it
+when you press Update in Settings › Hub or the sidebar. A version that doesn't come up is rolled back on its own, and
+Settings says why. The launcher itself, if changed (rare), still needs a redeploy that pulls the image again.
 
 It needs:
 

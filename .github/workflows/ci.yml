@@ -272,3 +272,31 @@ jobs:
           newest=--latest
           if [[ -n "$latest" && ! "$v" > "$latest" ]]; then newest=--latest=false; fi
           gh release create "$v" dist/* --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)" "$newest"
+
+  launcher-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build and publish the launcher image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v=$(scripts/release version)
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$v" \
+            -t "$image:$v" .
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$v"
+          if [[ "$(gh release view --json tagName -q .tagName)" == "$v" ]]; then
+            docker tag "$image:$v" "$image:latest"
+            docker push "$image:latest"
+          fi
