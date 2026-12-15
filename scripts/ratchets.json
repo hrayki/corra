@@ -4,11 +4,9 @@
     "crates/corra-proto/src/lib.rs": 4
   },
   "cfg-test-hook": {
-    "crates/corra-hub/src/hub/mod.rs": 1,
     "crates/corra-runner/src/agents/acp.rs": 1,
     "crates/corra-runner/src/agents/child.rs": 1,
-    "crates/corra-runner/src/agents/claude.rs": 2,
-    "crates/corra-runner/src/agents/record.rs": 3
+    "crates/corra-runner/src/agents/claude.rs": 2
   },
   "clippy::allow_attributes_without_reason": {
     "crates/corra-hub/src/hub/approvals.rs": 1,
@@ -31,7 +29,7 @@
     "crates/corra-hub/src/hub/mod.rs": 2,
     "crates/corra-hub/src/hub/runner.rs": 3,
     "crates/corra-hub/src/hub/threads.rs": 6,
-    "crates/corra-hub/src/lib.rs": 2,
+    "crates/corra-hub/src/lib.rs": 1,
     "crates/corra-hub/src/lifecycle.rs": 3,
     "crates/corra-hub/src/main.rs": 6,
     "crates/corra-hub/src/notify.rs": 1,
@@ -60,7 +58,6 @@
     "crates/corra-runner/src/files.rs": 3,
     "crates/corra-runner/src/git.rs": 9,
     "crates/corra-runner/src/git_proxy.rs": 4,
-    "crates/corra-runner/src/lib.rs": 1,
     "crates/corra-runner/src/main.rs": 1,
     "crates/corra-runner/src/secrets.rs": 2,
     "crates/corra-runner/src/term.rs": 7,
@@ -133,7 +130,6 @@
     "crates/corra-runner/src/agents/antigravity.rs": 4,
     "crates/corra-runner/src/agents/claude/import.rs": 2,
     "crates/corra-runner/src/agents/mod.rs": 2,
-    "crates/corra-runner/src/agents/record.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 21,
     "crates/corra-runner/src/local/socket.rs": 1,
     "crates/corra-runner/src/local/store.rs": 5,
@@ -229,20 +225,14 @@
   "landmines/no-test-doubles": {
     "web/tests/conn.test.ts": 1
   },
-  "test-elapsed": {
-    "crates/corra-hub/tests/all/deliveries.rs": 1,
-    "crates/corra-hub/tests/all/sandboxes.rs": 3,
-    "crates/corra-hub/tests/all/wake.rs": 1
-  },
   "test-sleep": {
-    "crates/corra-hub/tests/all/deliveries.rs": 1,
     "crates/corra-hub/tests/all/lease.rs": 1,
     "crates/corra-hub/tests/all/locking.rs": 1,
     "crates/corra-hub/tests/all/queue.rs": 5,
     "crates/corra-hub/tests/all/restart.rs": 3,
     "crates/corra-hub/tests/all/status.rs": 1,
     "crates/corra-hub/tests/all/titles.rs": 1,
-    "crates/corra-hub/tests/all/wake.rs": 6,
+    "crates/corra-hub/tests/all/wake.rs": 4,
     "crates/corra-launcher/src/main.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 2,

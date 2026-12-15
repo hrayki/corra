@@ -118,7 +118,6 @@ async fn a_message_the_runner_hasnt_taken_goes_again_when_it_reconnects() {
     assert_eq!(delivery_of(&again).as_deref(), Some(id.as_str()));
 
     hub.took(&id).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(hub.deliveries().await.is_empty());
     assert!(!hub.delivering(thread).await);
 }
@@ -173,7 +172,7 @@ async fn a_prompt_keeps_resume_at_until_the_runner_takes_it() {
     assert_eq!(resume_at, None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stop_session_awaits_runner_stop_request_without_sleeping() {
     use corra_proto::runner::RunnerRequest;
     let dir = tempfile::tempdir().unwrap();
@@ -192,10 +191,10 @@ async fn stop_session_awaits_runner_stop_request_without_sleeping() {
             hub2.resolve_pending(machine, id, Ok(serde_json::json!({})));
         }
     });
-    let began = std::time::Instant::now();
-    hub.stop_session(machine, thread).await;
+    tokio::time::timeout(Duration::from_secs(1), hub.stop_session(machine, thread))
+        .await
+        .expect("stop_session returns once the runner answers");
     responder.await.unwrap();
-    assert!(began.elapsed() < Duration::from_secs(1));
 }
 
 #[tokio::test]

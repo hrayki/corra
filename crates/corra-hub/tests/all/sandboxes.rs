@@ -649,23 +649,18 @@ async fn daytona_waits_long_for_an_image_build_and_briefly_for_a_sandbox() {
         },
     );
 
-    let built = std::time::Instant::now();
     assert_eq!(p.base_image(&hub).await.unwrap(), "img_1");
-    assert!(built.elapsed() > Duration::from_millis(200));
     assert_eq!(*polls.lock().unwrap(), 40);
 
-    let started = std::time::Instant::now();
-    let err = p
-        .wake(&hub, "sb-1", req("corra-p-abc123", "4x8"))
-        .await
-        .unwrap_err()
-        .to_string();
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        p.wake(&hub, "sb-1", req("corra-p-abc123", "4x8")),
+    )
+    .await
+    .expect("the sandbox wait is the short one")
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("didn't become running in time"), "{err}");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "waited {:?} for the sandbox",
-        started.elapsed()
-    );
     let waits: Vec<String> = take(&log)
         .iter()
         .filter(|r| r.line() == "GET /sandboxes/sb-1")

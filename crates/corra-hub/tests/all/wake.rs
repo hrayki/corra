@@ -21,6 +21,7 @@ struct Fake {
     calls: Mutex<Vec<String>>,
     naps: Mutex<bool>,
     nap: tokio::sync::Notify,
+    asked: std::sync::atomic::AtomicUsize,
 }
 
 fn machine_token(req: CreateRequest) -> Option<String> {
@@ -80,6 +81,7 @@ impl Provider for Fake {
         Ok(())
     }
     async fn status(&self, _hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.gone.lock().unwrap().iter().any(|r| r == provider_ref) {
             return Ok(ProviderStatus::Gone);
         }
@@ -113,6 +115,7 @@ async fn build(
         calls: Mutex::new(vec![]),
         naps: Mutex::new(false),
         nap: tokio::sync::Notify::new(),
+        asked: Default::default(),
     });
     hub.providers().add(fake.clone());
     hub.providers().set_status_every(Duration::from_millis(50));
@@ -252,9 +255,8 @@ async fn a_wake_whose_runner_never_connects_goes_back_to_its_last_sleep() {
 async fn a_new_machine_that_dies_during_boot_fails_in_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, _fake, p) = setup(dir.path(), ProviderStatus::Gone).await;
-    let began = std::time::Instant::now();
     let err = tokio::time::timeout(
-        Duration::from_secs(15),
+        Duration::from_secs(5),
         hub.providers().start_for_project(&hub, &p),
     )
     .await
@@ -265,7 +267,6 @@ async fn a_new_machine_that_dies_during_boot_fails_in_seconds() {
             .contains("stopped before its runner connected"),
         "{err}"
     );
-    assert!(began.elapsed() < Duration::from_secs(10));
 }
 
 async fn serve(dir: &std::path::Path) -> (String, HubRef, Arc<Fake>, Project) {
@@ -358,6 +359,14 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("{what} never happened");
+}
+
+async fn asked_twice(fake: &Fake) {
+    let from = fake.asked.load(std::sync::atomic::Ordering::SeqCst);
+    until("the provider asked twice", async || {
+        fake.asked.load(std::sync::atomic::Ordering::SeqCst) >= from + 2
+    })
+    .await;
 }
 
 type Ws =
@@ -527,7 +536,10 @@ async fn a_message_waits_for_its_offline_machine_instead_of_making_another() {
             thread_status(&hub, t).await == ThreadStatus::Starting
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        until("the hub waiting for the machine", async || {
+            hub.project_stage(p.id).as_deref() == Some("Waiting for the machine to reconnect…")
+        })
+        .await;
         assert_eq!(machines(&hub).await, 1, "{was:?}");
 
         let mut ws = fresh_runner(&url, &token).await;
@@ -556,7 +568,7 @@ async fn a_running_machine_offline_for_minutes_is_waited_for_not_destroyed() {
         thread_status(&hub, t).await == ThreadStatus::Starting
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    asked_twice(&fake).await;
     assert_eq!(
         *fake.calls.lock().unwrap(),
         Vec::<String>::new(),
