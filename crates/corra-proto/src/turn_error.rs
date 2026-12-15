@@ -23,6 +23,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "ran out of room in the model's context window",
             "exceeds the maximum number of tokens allowed",
             "request_too_large",
+            "the input or output tokens must be reduced",
         ],
     ),
     (
@@ -82,6 +83,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "request rejected (429)",
             "resource_exhausted",
             "before completion: too many requests",
+            "rate limit reached for",
         ],
     ),
     (
@@ -92,6 +94,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "api error: 500 internal server error",
             "server error mid-response",
             "api error: no response from api",
+            "an error occurred while processing your request",
         ],
     ),
     (
@@ -348,7 +351,11 @@ mod tests {
         );
         all_say(
             Codex,
-            &["stream disconnected before completion: Too Many Requests"],
+            &[
+                "stream disconnected before completion: Too Many Requests",
+                "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s. Visit https://platform.openai.com/account/rate-limits to learn more.",
+                "stream disconnected before completion: Rate limit reached for organization org-abc123 on requests per min (RPM): Limit 3000, Used 3000, Requested 1. Please try again in 20ms. Visit https://platform.openai.com/account/rate-limits to learn more.",
+            ],
             "OpenAI is getting too many requests from this account. Try again in a minute.",
         );
         all_say(
@@ -364,6 +371,7 @@ mod tests {
             &[
                 "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
                 "stream disconnected before completion: Your input exceeds the context window of this model. Please adjust your input and try again.",
+                "stream disconnected before completion: Request too large for gpt-5 in organization org-abc123 on tokens per min (TPM): Limit 30000, Requested 30237. The input or output tokens must be reduced in order to run successfully. Visit https://platform.openai.com/account/rate-limits to learn more.",
             ],
             TOO_LONG,
         );
@@ -381,6 +389,13 @@ mod tests {
                 "unexpected status 502 Bad Gateway: upstream connect error, url: https://chatgpt.com/backend-api/codex/responses",
             ],
             "OpenAI had a server error (502). Try again in a minute.",
+        );
+        all_say(
+            Codex,
+            &[
+                "stream disconnected before completion: An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID 0123456789abcdef-IAD in your message.",
+            ],
+            "OpenAI had a server error. Try again in a minute.",
         );
         all_say(
             Codex,
@@ -466,6 +481,7 @@ mod tests {
         for raw in [
             "You've hit your limit · resets 1pm (UTC)",
             "Claude AI usage limit reached|1765900800",
+            "stream disconnected before completion: Rate limit reached for gpt-5.2-codex in organization org-abc123 on tokens per min (TPM): Limit 500000, Used 455052, Requested 65637.\nPlease try again in 2.482s.",
             r#"{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}"#,
             r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#,
             r#"[API Error: {"error":{"message":"{\n \"error\": {\n \"code\": 429,\n \"message\": \"You exceeded your current quota, please check your plan and billing details.\",\n \"status\": \"RESOURCE_EXHAUSTED\"\n }\n}\n","code":429,"status":"Too Many Requests"}}]"#,
@@ -479,6 +495,7 @@ mod tests {
             r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
             "OAuth token has expired. Please obtain a new token or refresh your existing token.",
             "Exit code 1",
+            "stream disconnected before completion: Request too large for gpt-5 in organization org-abc123 on tokens per min (TPM): Limit 30000, Requested 30237. The input or output tokens must be reduced in order to run successfully.",
         ] {
             assert!(!hits_a_limit(raw), "{raw}");
         }
