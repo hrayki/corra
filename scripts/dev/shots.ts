@@ -10,17 +10,19 @@ const die = (text) => {
   process.exit(2);
 };
 const usage = () =>
-  die(`usage: scripts/shots [--app URL] [--key-file FILE] [--wait MS] [--no-reset] ROUTE...
+  die(`usage: scripts/shots [--app URL] [--key-file FILE] [--wait MS] [--full] [--no-reset] ROUTE...
   ROUTE is an app route like '#/', 'settings', 't/THREAD_ID' or 'project/PROJECT_ID', or a whole URL
   --app       the app to open; defaults to the dev hub's app (scripts/dev-hub up)
   --key-file  a file holding the hub's access key, for a hub that needs signing in
   --wait      how long each page settles before its screenshot, default 2000
+  --full      make the window tall enough that nothing scrolls, so the shot holds every pane whole
   --no-reset  don't put the dev hub's seeded machines back before each page`);
 
 let app = null;
 let keyFile = null;
 let wait = 2000;
 let reset = true;
+let full = false;
 const routes = [];
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
@@ -29,6 +31,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--key-file") keyFile = argv[++i];
   else if (a === "--wait") wait = Number(argv[++i]);
   else if (a === "--no-reset") reset = false;
+  else if (a === "--full") full = true;
   else if (a === "-h" || a === "--help" || a.startsWith("--")) usage();
   else routes.push(a);
 }
@@ -175,6 +178,31 @@ function measure(W) {
   };
 }
 
+function hidden() {
+  let most = 0;
+  for (const el of document.body.querySelectorAll("*")) {
+    if (el instanceof HTMLTextAreaElement) continue;
+    if (!/auto|scroll/.test(getComputedStyle(el).overflowY)) continue;
+    if (!el.getClientRects().length) continue;
+    most = Math.max(most, el.scrollHeight - el.clientHeight);
+  }
+  return most;
+}
+
+const TALLEST = 12000;
+async function grow(page, size) {
+  let height = size.height;
+  for (let round = 0; round < 6 && height < TALLEST; round++) {
+    const more = await page.evaluate(hidden);
+    if (more <= 1) return;
+    height = Math.min(TALLEST, height + more);
+    await page.setViewportSize({ width: size.width, height });
+    await page.waitForTimeout(300);
+  }
+  if ((await page.evaluate(hidden)) > 1)
+    return `still scrolls at ${height}px tall`;
+}
+
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "corra-shots-"));
 console.log(out);
 const sizes = [
@@ -220,6 +248,8 @@ for (const [i, r] of routes.entries()) {
           );
         for (const c of m.cut) found.push(`cut off at the screen's edge: ${c}`);
         if (m.more) found.push(`and ${m.more} more cut off`);
+        const short = full && (await grow(page, size));
+        if (short) found.push(short);
         await page.screenshot({ path: path.join(out, file) });
       } catch (e) {
         found.push(`couldn't load it: ${e.message.split("\n")[0]}`);

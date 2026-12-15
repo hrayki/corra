@@ -47,7 +47,8 @@ TypeScript that Node runs as is, typed against `web/src/proto` and checked with 
 
 `scripts/shots` saves into a new folder, prints it, and flags page errors and anything wider than the screen. It takes
 routes like `'#/'`, `settings` or `t/ID` (`scripts/dev-hub routes` lists the seeded ones), and `--app URL` with
-`--key-file FILE` for another hub. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded
+`--key-file FILE` for another hub. Since the page itself never scrolls, `--full` makes the window as tall as the longest
+pane, so one shot holds every pane whole. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded
 machines back.
 
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
