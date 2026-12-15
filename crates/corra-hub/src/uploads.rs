@@ -21,7 +21,7 @@ use crate::auth::{AppState, request_authorized};
 use crate::hub::new_token;
 use crate::hub::threads::UploadTarget;
 
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(1800);
+const UPLOAD_STALL: Duration = Duration::from_secs(120);
 const HUB_COPY_BYTES: u64 = 64 << 20;
 
 type ChunkItem = std::result::Result<Bytes, io::Error>;
@@ -136,14 +136,18 @@ impl crate::hub::Hub {
         body: Body,
     ) -> anyhow::Result<Landed> {
         let (transfer, chunk_tx) = self.uploads().open(machine);
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = moved.clone();
         let pump = tokio::spawn(async move {
             let mut stream = body.into_data_stream();
             while let Some(next) = stream.next().await {
                 match next {
                     Ok(chunk) if !chunk.is_empty() => {
+                        let n = chunk.len() as u64;
                         if chunk_tx.send(Ok(chunk)).await.is_err() {
                             break;
                         }
+                        counted.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                     }
                     Ok(_) => {}
                     Err(e) => {
@@ -156,14 +160,17 @@ impl crate::hub::Hub {
             }
         });
         let res = self
-            .runner_request_timeout(
+            .runner_request_until(
                 machine,
                 RunnerRequest::ReceiveUpload {
                     transfer: transfer.clone(),
                     thread,
                     name,
                 },
-                UPLOAD_TIMEOUT,
+                stalled(
+                    move || moved.load(std::sync::atomic::Ordering::Relaxed),
+                    UPLOAD_STALL,
+                ),
             )
             .await;
         self.uploads().cancel(&transfer);
@@ -235,4 +242,48 @@ pub async fn serve_to_runner(
         .header("content-type", "application/octet-stream")
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn stalled(moved: impl Fn() -> u64, limit: Duration) {
+    let mut seen = moved();
+    let mut since = tokio::time::Instant::now();
+    let mut tick = tokio::time::interval(limit / 8);
+    loop {
+        tick.tick().await;
+        let now = moved();
+        if now != seen {
+            seen = now;
+            since = tokio::time::Instant::now();
+        } else if since.elapsed() >= limit {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_gives_up_only_once_its_bytes_stop_moving() {
+        let moved = Arc::new(AtomicU64::new(0));
+        let reading = moved.clone();
+        let limit = Duration::from_secs(120);
+        let watching = tokio::spawn(stalled(move || reading.load(Ordering::Relaxed), limit));
+        let began = tokio::time::Instant::now();
+        for _ in 0..70 {
+            tokio::time::advance(Duration::from_secs(30)).await;
+            moved.fetch_add(1 << 20, Ordering::Relaxed);
+            assert!(!watching.is_finished());
+        }
+        let last = tokio::time::Instant::now();
+        assert!(last - began > Duration::from_secs(1800));
+        tokio::time::advance(limit - Duration::from_secs(16)).await;
+        tokio::task::yield_now().await;
+        assert!(!watching.is_finished());
+        tokio::time::advance(Duration::from_secs(32)).await;
+        watching.await.unwrap();
+    }
 }

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-pub const UP_WITHIN: Duration = Duration::from_secs(180);
+pub const STALL: Duration = Duration::from_secs(120);
 pub const STAY_UP: Duration = Duration::from_secs(60);
 
 pub use corra_proto::HubFailure as Failure;
@@ -135,10 +135,21 @@ pub enum Verdict {
     Bad(String),
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct Health {
+    pub version: Option<String>,
+    pub schema: Option<i64>,
+    pub step: Option<String>,
+    pub progress: Option<u64>,
+}
+
 pub struct Run {
-    pub started: Instant,
-    pub up: Option<Instant>,
-    pub answered_as: Option<String>,
+    started: Instant,
+    up: Option<Instant>,
+    answered_as: Option<String>,
+    step: Option<String>,
+    progress: Option<u64>,
+    moved: Instant,
 }
 
 impl Run {
@@ -147,23 +158,51 @@ impl Run {
             started: now,
             up: None,
             answered_as: None,
+            step: None,
+            progress: None,
+            moved: now,
         }
+    }
+
+    pub fn is_up(&self) -> bool {
+        self.up.is_some()
+    }
+
+    pub fn up_for(&self, now: Instant) -> Duration {
+        self.up.map(|u| now.duration_since(u)).unwrap_or_default()
+    }
+
+    pub fn saw(&mut self, now: Instant, me: &str, h: &Health) -> bool {
+        if h.version.as_deref() == Some(me) {
+            self.up = Some(now);
+            return true;
+        }
+        self.answered_as = Some(h.version.clone().unwrap_or_default());
+        self.step = h.step.clone();
+        if h.progress.is_some() && h.progress != self.progress {
+            self.progress = h.progress;
+            self.moved = now;
+        }
+        false
     }
 
     pub fn judge(&self, now: Instant) -> Verdict {
         match self.up {
             Some(u) if now.duration_since(u) >= STAY_UP => Verdict::Good,
             Some(_) => Verdict::Wait,
-            None if now.duration_since(self.started) >= UP_WITHIN => {
-                let secs = UP_WITHIN.as_secs();
-                Verdict::Bad(match self.answered_as.as_deref() {
-                    Some("") => format!(
-                        "it was still starting, or waiting for the storage lease, after {secs} seconds"
+            None if now.duration_since(self.moved) >= STALL => {
+                let secs = STALL.as_secs();
+                Verdict::Bad(match (self.answered_as.as_deref(), self.step.as_deref()) {
+                    (None, _) => format!("it didn't answer /healthz for {secs} seconds"),
+                    (Some(""), Some(step)) => {
+                        format!("it made no progress for {secs} seconds while {step}")
+                    }
+                    (Some(""), None) => format!(
+                        "it was still starting, or waiting for the storage lease, with no progress for {secs} seconds"
                     ),
-                    Some(v) => format!(
+                    (Some(v), _) => format!(
                         "it answered /healthz as version {v}, not as itself, for {secs} seconds"
                     ),
-                    None => format!("it didn't answer /healthz within {secs} seconds"),
                 })
             }
             None => Verdict::Wait,
@@ -345,27 +384,88 @@ mod tests {
     #[test]
     fn the_rollback_rule() {
         let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
         let mut r = Run::new(t0);
-        assert_eq!(r.judge(t0 + Duration::from_secs(10)), Verdict::Wait);
-        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("didn't answer")));
-        r.answered_as = Some(String::new());
-        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("still starting")));
-        r.answered_as = Some("other".into());
-        assert!(
-            matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("as version other"))
+        assert_eq!(r.judge(at(10)), Verdict::Wait);
+        assert!(matches!(r.judge(t0 + STALL), Verdict::Bad(m) if m.contains("didn't answer")));
+        r.saw(at(1), "me", &Health::default());
+        assert!(matches!(r.judge(t0 + STALL), Verdict::Bad(m) if m.contains("still starting")));
+        r.saw(
+            at(2),
+            "me",
+            &Health {
+                version: Some("other".into()),
+                ..Health::default()
+            },
         );
-        r.up = Some(t0 + Duration::from_secs(20));
-        assert_eq!(r.judge(t0 + Duration::from_secs(70)), Verdict::Wait);
-        assert_eq!(
-            r.judge(t0 + Duration::from_secs(20) + STAY_UP),
-            Verdict::Good
-        );
-        let why = r.exited(t0 + Duration::from_secs(50), "exited with status 1");
+        assert!(matches!(r.judge(t0 + STALL), Verdict::Bad(m) if m.contains("as version other")));
+        assert!(r.saw(
+            at(20),
+            "me",
+            &Health {
+                version: Some("me".into()),
+                ..Health::default()
+            }
+        ));
+        assert_eq!(r.judge(at(70)), Verdict::Wait);
+        assert_eq!(r.judge(at(20) + STAY_UP), Verdict::Good);
+        let why = r.exited(at(50), "exited with status 1");
         assert_eq!(
             why,
             "it exited with status 1 30 seconds after it started answering"
         );
-        let early = Run::new(t0).exited(t0 + Duration::from_secs(2), "was killed by signal 9");
+        let early = Run::new(t0).exited(at(2), "was killed by signal 9");
         assert!(early.contains("before it answered"));
+    }
+
+    fn starting(step: &str, progress: u64) -> Health {
+        Health {
+            step: Some(step.into()),
+            progress: Some(progress),
+            ..Health::default()
+        }
+    }
+
+    #[test]
+    fn a_hub_that_keeps_reporting_progress_is_kept_past_the_old_three_minutes() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        for s in (0..=600).step_by(10) {
+            let now = t0 + Duration::from_secs(s);
+            r.saw(now, "me", &starting("opening the database", s));
+            assert_eq!(r.judge(now + STALL - Duration::from_secs(1)), Verdict::Wait);
+        }
+        let ready = t0 + Duration::from_secs(605);
+        assert!(r.saw(
+            ready,
+            "me",
+            &Health {
+                version: Some("me".into()),
+                ..Health::default()
+            }
+        ));
+        assert_eq!(r.judge(ready + STAY_UP), Verdict::Good);
+    }
+
+    #[test]
+    fn a_hub_that_stops_reporting_progress_is_rolled_back() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        for s in 0..=40 {
+            r.saw(
+                t0 + Duration::from_secs(s),
+                "me",
+                &starting("opening the database", s / 10),
+            );
+        }
+        let last_move = t0 + Duration::from_secs(40);
+        assert_eq!(
+            r.judge(last_move + STALL - Duration::from_secs(1)),
+            Verdict::Wait
+        );
+        assert!(matches!(
+            r.judge(last_move + STALL),
+            Verdict::Bad(m) if m == "it made no progress for 120 seconds while opening the database"
+        ));
     }
 }

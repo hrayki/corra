@@ -17,10 +17,12 @@ use anyhow::{Context, Result};
 
 use control::{Answer, Ask, Event};
 use corra_proto::launcher::Storage;
-use corra_proto::launcher::{NEWER_DATABASE, SCHEMA_HEADER, VERSION_HEADER};
+use corra_proto::launcher::{
+    NEWER_DATABASE, PROGRESS_HEADER, SCHEMA_HEADER, STARTING_HEADER, VERSION_HEADER,
+};
 use corra_sign::release::{Policy, valid_version};
 use fetch::{Http, Releases};
-use state::{Run, State, Transitions, Verdict};
+use state::{Health, Run, State, Transitions, Verdict};
 use store::{Blobs, Disk, S3};
 
 #[macro_export]
@@ -32,15 +34,16 @@ pub const RELEASES: &str = "https://github.com/hrayki/corra/releases";
 const STOP_WAIT: Duration = Duration::from_secs(45);
 const TICK: Duration = Duration::from_millis(200);
 const TAIL: usize = 40;
-const FETCH_WITHIN: Duration = Duration::from_secs(600);
+const STALL: Duration = Duration::from_secs(60);
 const TOO_OLD: &str = "its database was changed by a newer version, and the hub can't roll back past a database change";
 
-pub fn http_agent() -> ureq::Agent {
+pub fn http_agent(stall: Duration) -> ureq::Agent {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_per_read(Some(stall))
+        .timeout_per_write(Some(stall))
         .user_agent("corra-launcher")
         .build()
         .into()
@@ -197,12 +200,6 @@ fn tee(from: impl Read + Send + 'static, mut to: impl Write + Send + 'static, ta
     });
 }
 
-#[derive(Debug, PartialEq)]
-struct Health {
-    version: Option<String>,
-    schema: Option<i64>,
-}
-
 fn probe(addr: SocketAddr) -> Option<Health> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
@@ -227,10 +224,7 @@ fn parse_health(text: &str) -> Option<Health> {
     if status != "200" {
         return None;
     }
-    let mut h = Health {
-        version: None,
-        schema: None,
-    };
+    let mut h = Health::default();
     for l in lines {
         let Some((k, v)) = l.split_once(':') else {
             continue;
@@ -240,6 +234,10 @@ fn parse_health(text: &str) -> Option<Health> {
             h.version = Some(v.to_string());
         } else if k.eq_ignore_ascii_case(SCHEMA_HEADER) {
             h.schema = v.parse().ok();
+        } else if k.eq_ignore_ascii_case(STARTING_HEADER) {
+            h.step = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case(PROGRESS_HEADER) {
+            h.progress = v.parse().ok();
         }
     }
     Some(h)
@@ -260,26 +258,7 @@ fn lines(tail: &Tail) -> Vec<String> {
 
 struct Fetch {
     version: String,
-    since: Instant,
     waiting: Vec<Sender<Answer>>,
-    late: bool,
-}
-
-impl Fetch {
-    fn overdue(&mut self, now: Instant) -> bool {
-        if !self.late && now.duration_since(self.since) >= FETCH_WITHIN {
-            self.late = true;
-            let msg = Answer::refused(format!(
-                "{} took more than {} minutes to download, so the hub didn't switch",
-                self.version,
-                FETCH_WITHIN.as_secs() / 60
-            ));
-            for w in self.waiting.drain(..) {
-                let _ = w.send(msg.clone());
-            }
-        }
-        self.late
-    }
 }
 
 enum Got {
@@ -498,15 +477,11 @@ impl Launcher {
         r: std::result::Result<bool, String>,
         live: bool,
     ) -> bool {
-        let Some(mut f) = self.fetching.take() else {
+        let Some(f) = self.fetching.take() else {
             return false;
         };
         if f.version != version {
             self.fetching = Some(f);
-            return false;
-        }
-        if f.overdue(Instant::now()) {
-            log!("{version} came after the hub gave up on it, so it isn't switched to");
             return false;
         }
         let answer = match r {
@@ -573,10 +548,6 @@ impl Launcher {
         }
         match &mut self.fetching {
             Some(f) if f.version == version => {
-                if f.late {
-                    f.late = false;
-                    f.since = Instant::now();
-                }
                 f.waiting.push(reply);
                 return;
             }
@@ -591,9 +562,7 @@ impl Launcher {
         }
         self.fetching = Some(Fetch {
             version: version.clone(),
-            since: Instant::now(),
             waiting: vec![reply],
-            late: false,
         });
         let (local, bucket, releases, policy, tx) = (
             self.cfg.local.clone(),
@@ -635,7 +604,7 @@ impl Launcher {
                     if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == NEWER_DATABASE {
                         return Outcome::Refused(lines(&child.tail));
                     }
-                    let up_for = run.up.map(|u| u.elapsed()).unwrap_or_default();
+                    let up_for = run.up_for(Instant::now());
                     if !confirmed {
                         return Outcome::Failed(
                             run.exited(Instant::now(), &how),
@@ -664,9 +633,6 @@ impl Launcher {
                 }
             }
             let now = Instant::now();
-            if let Some(f) = self.fetching.as_mut() {
-                f.overdue(now);
-            }
             if switch_at.is_some_and(|at| now >= at) {
                 self.stop(&child);
                 return if self.term {
@@ -675,18 +641,15 @@ impl Launcher {
                     Outcome::Switched
                 };
             }
-            if run.up.is_none() && now >= next_probe {
+            if !run.is_up() && now >= next_probe {
                 next_probe = now + Duration::from_secs(1);
-                match probe(self.cfg.probe) {
-                    Some(h) if h.version.as_deref() == Some(version) => {
-                        run.up = Some(now);
-                        log!("hub {version} is up");
-                        if let Some(schema) = h.schema {
-                            self.saw_schema(version, schema);
-                        }
+                if let Some(h) = probe(self.cfg.probe)
+                    && run.saw(now, version, &h)
+                {
+                    log!("hub {version} is up");
+                    if let Some(schema) = h.schema {
+                        self.saw_schema(version, schema);
                     }
-                    Some(h) => run.answered_as = Some(h.version.unwrap_or_default()),
-                    None => {}
                 }
             }
             if !confirmed && switch_at.is_none() {
@@ -920,14 +883,21 @@ mod tests {
             parse_health(ok),
             Some(Health {
                 version: Some("2026.11.26-1432-6793d3e".into()),
-                schema: Some(13)
+                schema: Some(13),
+                ..Health::default()
             })
         );
         assert_eq!(
             parse_health("HTTP/1.1 200 OK\r\n\r\nok"),
+            Some(Health::default())
+        );
+        let starting = "HTTP/1.1 200 OK\r\nx-corra-starting: opening the database\r\nx-corra-progress: 812\r\n\r\nstarting";
+        assert_eq!(
+            parse_health(starting),
             Some(Health {
-                version: None,
-                schema: None
+                step: Some("opening the database".into()),
+                progress: Some(812),
+                ..Health::default()
             })
         );
         assert_eq!(
@@ -1112,32 +1082,6 @@ mod tests {
     }
 
     #[test]
-    fn a_download_past_its_deadline_doesnt_switch() {
-        let t = tempfile::tempdir().unwrap();
-        let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
-        releases.publish("b", None);
-        let mut l = launcher(t.path(), None, releases);
-        set(&mut l, |s| {
-            s.start_with("a");
-            s.confirm("a");
-        });
-        let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("b".into(), "a", reply);
-        l.fetching
-            .as_mut()
-            .unwrap()
-            .overdue(Instant::now() + FETCH_WITHIN);
-        let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(refusal(&told).contains("didn't switch"), "{told:?}");
-        assert!(!fetched(&mut l));
-        assert!(l.fetching.is_none());
-        assert_eq!(
-            store::load(&*l.state).unwrap().0.current.as_deref(),
-            Some("a")
-        );
-    }
-
-    #[test]
     fn a_rollback_across_a_schema_change_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
@@ -1183,7 +1127,7 @@ mod tests {
 
     #[test]
     fn tls_prefers_hybrid_post_quantum_key_exchange() {
-        let _ = http_agent();
+        let _ = http_agent(STALL);
         let provider = rustls::crypto::CryptoProvider::get_default()
             .expect("http_agent installs the default crypto provider");
         assert_eq!(

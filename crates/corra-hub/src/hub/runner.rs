@@ -126,17 +126,29 @@ impl Hub {
         body: RunnerRequest,
         timeout: Duration,
     ) -> Result<Value> {
+        self.runner_request_until(machine, body, tokio::time::sleep(timeout))
+            .await
+    }
+
+    pub async fn runner_request_until(
+        &self,
+        machine: MachineId,
+        body: RunnerRequest,
+        give_up: impl std::future::Future<Output = ()>,
+    ) -> Result<Value> {
         let id = self.next_id();
         let rx = self.requests.send_runner(id, machine);
         if let Err(e) = self.send_runner(machine, HubMsg::Request { id, body }) {
             self.requests.drop_runner(id);
             return Err(e);
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok(v))) => Ok(v),
-            Ok(Ok(Err(e))) => Err(anyhow!(e)),
-            Ok(Err(_)) => Err(anyhow!("machine disconnected")),
-            Err(_) => {
+        tokio::select! {
+            answer = rx => match answer {
+                Ok(Ok(v)) => Ok(v),
+                Ok(Err(e)) => Err(anyhow!(e)),
+                Err(_) => Err(anyhow!("machine disconnected")),
+            },
+            () = give_up => {
                 self.requests.drop_runner(id);
                 Err(anyhow!("machine did not answer in time"))
             }

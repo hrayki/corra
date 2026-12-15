@@ -24,7 +24,7 @@ impl Http {
     pub fn new(base: &str) -> Http {
         Http {
             base: base.trim_end_matches('/').to_string(),
-            agent: crate::http_agent(),
+            agent: crate::http_agent(crate::STALL),
         }
     }
 
@@ -394,6 +394,7 @@ mod tests {
     use super::testing::Fake;
     use super::*;
     use crate::store::Disk;
+    use std::time::Duration;
 
     struct Dirs {
         _t: tempfile::TempDir,
@@ -413,6 +414,61 @@ mod tests {
             bucket,
             releases,
         }
+    }
+
+    fn serve_once(
+        body: &'static [u8],
+        gap: Duration,
+        stall_after: usize,
+    ) -> (String, std::sync::mpsc::Sender<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            assert!(s.read(&mut req).unwrap() > 0);
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            for (i, b) in body.iter().enumerate() {
+                if i == stall_after {
+                    assert!(finished.recv().is_err());
+                    return;
+                }
+                s.write_all(&[*b]).unwrap();
+                s.flush().unwrap();
+                if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                    finished.recv_timeout(gap)
+                {
+                    return;
+                }
+            }
+        });
+        (base, done)
+    }
+
+    #[test]
+    fn a_download_fails_only_once_it_stops_moving() {
+        let stall = Duration::from_millis(1000);
+        let body: &[u8] = b"a release that arrives one byte at a time";
+        let (base, _done) = serve_once(body, Duration::from_millis(50), usize::MAX);
+        let slow = Http {
+            base,
+            agent: crate::http_agent(stall),
+        };
+        assert_eq!(slow.get("v", "corra-hub").unwrap(), body);
+        let (base, done) = serve_once(body, Duration::from_millis(50), 5);
+        let stuck = Http {
+            base,
+            agent: crate::http_agent(stall),
+        };
+        assert!(stuck.get("v", "corra-hub").is_err());
+        drop(done);
     }
 
     #[test]

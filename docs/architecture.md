@@ -379,9 +379,11 @@ install-desktop.sh checks VERSION against SHA256SUMS but not the signature.
 
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
 one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads and checks the new version while
-the old hub runs, stops the old hub, which hands over the lease as on a deploy, and starts the new one on trial. It must
-answer `/healthz` with its own version within 3 minutes and stay up a minute, or the launcher goes back to the one
-before and records why. A hub won't open a database whose schema is newer than its own, so the launcher also refuses to
+the old hub runs (a download fails only when no bytes arrive for a minute, however long it takes), stops the old hub,
+which hands over the lease as on a deploy, and starts the new one on trial. The new hub must keep its start-up count in
+`x-corra-progress` moving until it answers `/healthz` with its own version, then stay up a minute; if the count stands
+still for 2 minutes or the hub exits, the launcher goes back to the one before and records why. Launchers from before
+this read no count and give a start 3 minutes, so a migration must stay well inside that. A hub won't open a database whose schema is newer than its own, so the launcher also refuses to
 roll back to a version with an older schema. The launcher keeps its state and the current and previous versions in the
 bucket, or in the data folder without one.
 

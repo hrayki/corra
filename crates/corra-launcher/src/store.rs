@@ -50,7 +50,7 @@ impl S3 {
             bucket,
             creds: Credentials::new(e.access_key.clone(), e.secret_key.clone()),
             prefix: format!("{}/launcher", e.prefix.trim_end_matches('/')),
-            agent: crate::http_agent(),
+            agent: crate::http_agent(crate::STALL),
         })
     }
 
