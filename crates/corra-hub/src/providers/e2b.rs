@@ -310,11 +310,11 @@ pub fn frame_outcome(flags: u8, msg: &Value) -> Frame {
     }
 }
 
-pub fn status_from(state: &str) -> ProviderStatus {
+fn status_from(state: &str) -> Option<ProviderStatus> {
     match state {
-        "running" => ProviderStatus::Running,
-        "paused" => ProviderStatus::Stopped,
-        _ => ProviderStatus::Gone,
+        "running" => Some(ProviderStatus::Running),
+        "paused" => Some(ProviderStatus::Stopped),
+        _ => None,
     }
 }
 
@@ -509,8 +509,10 @@ impl Provider for E2b {
             )
             .await,
         )?;
-        Ok(found.map_or(ProviderStatus::Gone, |v| {
-            status_from(v["state"].as_str().unwrap_or_default())
-        }))
+        let Some(v) = found else {
+            return Ok(ProviderStatus::Gone);
+        };
+        let s = v["state"].as_str().unwrap_or_default();
+        status_from(s).ok_or_else(|| anyhow!("E2B sent a sandbox state Corra doesn't know: {s:?}"))
     }
 }

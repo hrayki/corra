@@ -241,11 +241,12 @@ pub fn toolbox_url(proxy: &str, id: &str, path: &str) -> String {
     }
 }
 
-pub fn status_from(s: &str) -> ProviderStatus {
+fn status_from(s: &str) -> Option<ProviderStatus> {
     match s {
-        "queued" | "pending" | "assigned" | "booting" | "running" => ProviderStatus::Running,
-        "pausing" | "paused" | "stopping" | "stopped" => ProviderStatus::Stopped,
-        _ => ProviderStatus::Gone,
+        "queued" | "pending" | "assigned" | "booting" | "running" => Some(ProviderStatus::Running),
+        "pausing" | "paused" | "stopping" | "stopped" => Some(ProviderStatus::Stopped),
+        "deleting" | "deleted" | "failed" | "lost" => Some(ProviderStatus::Gone),
+        _ => None,
     }
 }
 
@@ -476,8 +477,11 @@ impl Provider for Daytona {
             )
             .await,
         )?;
-        Ok(found.map_or(ProviderStatus::Gone, |v| {
-            status_from(v["status"].as_str().unwrap_or_default())
-        }))
+        let Some(v) = found else {
+            return Ok(ProviderStatus::Gone);
+        };
+        let s = v["status"].as_str().unwrap_or_default();
+        status_from(s)
+            .ok_or_else(|| anyhow!("Daytona sent a sandbox status Corra doesn't know: {s:?}"))
     }
 }

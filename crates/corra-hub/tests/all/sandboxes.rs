@@ -308,6 +308,53 @@ async fn only_a_missing_or_deleting_sprite_counts_as_gone() {
     );
 }
 
+fn sandbox_reply(r: &Req, field: &str) -> Response {
+    match r.path.rsplit('/').next().unwrap_or_default() {
+        "page" => (StatusCode::OK, "<html>down for maintenance</html>").into_response(),
+        "missing" => status(404, json!({ "message": "not found" })),
+        id => ok(json!({ "id": id, field: id })),
+    }
+}
+
+#[tokio::test]
+async fn only_a_missing_or_ended_sandbox_counts_as_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(
+        dir.path(),
+        &[("daytona.api_key", "dtn_key"), ("e2b.api_key", "e2b_key")],
+    )
+    .await;
+    let (daytona, _) = fake(|r| sandbox_reply(r, "status")).await;
+    let daytona = Daytona::with_api(&daytona, quick_waits());
+    let (e2b, _) = fake(|r| sandbox_reply(r, "state")).await;
+    let e2b = E2b::with_api(&e2b, &e2b);
+    for (provider, id, want) in [
+        (
+            &daytona as &dyn Provider,
+            "running",
+            Some(ProviderStatus::Running),
+        ),
+        (&daytona, "booting", Some(ProviderStatus::Running)),
+        (&daytona, "paused", Some(ProviderStatus::Stopped)),
+        (&daytona, "stopped", Some(ProviderStatus::Stopped)),
+        (&daytona, "deleting", Some(ProviderStatus::Gone)),
+        (&daytona, "deleted", Some(ProviderStatus::Gone)),
+        (&daytona, "failed", Some(ProviderStatus::Gone)),
+        (&daytona, "lost", Some(ProviderStatus::Gone)),
+        (&daytona, "missing", Some(ProviderStatus::Gone)),
+        (&daytona, "migrating", None),
+        (&daytona, "page", None),
+        (&e2b, "running", Some(ProviderStatus::Running)),
+        (&e2b, "paused", Some(ProviderStatus::Stopped)),
+        (&e2b, "missing", Some(ProviderStatus::Gone)),
+        (&e2b, "snapshotting", None),
+        (&e2b, "page", None),
+    ] {
+        let got = provider.status(&hub, id).await;
+        assert_eq!(got.as_ref().ok(), want.as_ref(), "{id}: {got:?}");
+    }
+}
+
 #[tokio::test]
 async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
     let dir = tempfile::tempdir().unwrap();
