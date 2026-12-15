@@ -2,14 +2,17 @@ import { produce } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
 import { authState, clearDeviceToken, deviceToken, setHubOrigin } from './auth'
 import { desktop } from './bridge'
+import { cacheScope, clearCache, loadCachedSnapshot, saveCachedSnapshot, type SnapshotMessage } from './cache'
 import { Conn, deviceQuery } from './conn'
-import { receiveFeed, resubscribe } from './feed'
-import { isLocalThread, reduce, type HubPhase, type Source } from './model'
+import { dropThreadCache, receiveFeed, resubscribe } from './feed'
+import { hydrateSnapshot, isLocalThread, reduce, type HubPhase, type Source, type StateMessage } from './model'
 import { setState, state } from './state'
 import { useConn } from './transport'
 import { checkBuild } from './version'
 
-const RETRY_MS = 5000
+const NOTICE_GRACE_MS = 1_500
+const SNAPSHOT_SAVE_MS = 300
+const SW_REGISTER_MS = 500
 
 const noticeListeners = new Set<(n: unknown) => void>()
 export function listenNotices(f: (n: unknown) => void) {
@@ -31,11 +34,112 @@ export function b64bytes(s: string): Uint8Array {
   return out
 }
 
+type QueuedMsg = { m: StateMessage; source: Source }
+let queuedMsgs: QueuedMsg[] = []
+let flushScheduled = false
+let snapSaveTimer: ReturnType<typeof setTimeout> | undefined
+let activeScope = ''
+let swRegistered = false
+
+function plain<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v))
+}
+
+function isCacheable(m: StateMessage): boolean {
+  switch (m.t) {
+    case 'snapshot':
+    case 'project':
+    case 'project_removed':
+    case 'project_status':
+    case 'machine':
+    case 'thread':
+    case 'thread_removed':
+    case 'settings':
+    case 'picks':
+    case 'usage':
+    case 'sent':
+      return true
+    case 'delta':
+    case 'status':
+    case 'working':
+    case 'hub_update':
+    case 'github_auth':
+    case 'chatgpt_auth':
+    case 'queue':
+    case 'not_sent':
+      return false
+  }
+}
+
+function scheduleSnapshotSave(immediate = false) {
+  const scope = activeScope
+  if (!scope) return
+  clearTimeout(snapSaveTimer)
+  snapSaveTimer = setTimeout(
+    () => {
+      const hub = state.sources.hub
+      if (!hub) return
+      const snapshot: SnapshotMessage = plain({
+        t: 'snapshot',
+        projects: hub.projects,
+        machines: hub.machines,
+        threads: hub.threads,
+        settings: state.settings ?? undefined,
+        providers: state.providers,
+        picks: Object.values(state.picks).filter((p): p is NonNullable<typeof p> => !!p),
+        harnesses: state.harnesses,
+      })
+      void saveCachedSnapshot(scope, {
+        snapshot,
+        sent: plain(state.sent),
+        usage: plain(state.usage),
+        projectStatus: plain(state.projectStatus),
+      })
+    },
+    immediate ? 0 : SNAPSHOT_SAVE_MS,
+  )
+}
+
+function registerAssetSw() {
+  if (swRegistered || desktop() || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return
+  swRegistered = true
+  setTimeout(() => {
+    void navigator.serviceWorker.register('/sw.js').catch((e) => console.warn("couldn't register the service worker", e))
+  }, SW_REGISTER_MS)
+}
+
+function flushQueued() {
+  flushScheduled = false
+  if (!queuedMsgs.length) return
+  const batch = queuedMsgs
+  queuedMsgs = []
+  let localSnap = false
+  let hubSnap = false
+  let hubChanged = false
+  const removed: string[] = []
+  setState(
+    produce((s) => {
+      for (const { m, source } of batch) {
+        reduce(s, m, source)
+        if (m.t === 'snapshot' && source === 'local') localSnap = true
+        if (m.t === 'snapshot' && source === 'hub') hubSnap = true
+        if (source === 'hub' && isCacheable(m)) hubChanged = true
+        if (source === 'hub' && m.t === 'thread_removed') removed.push(m.thread)
+      }
+    }),
+  )
+  for (const id of removed) dropThreadCache(id)
+  if (hubChanged) scheduleSnapshotSave(hubSnap)
+  if (localSnap) resubscribe((t, loaded) => isLocalThread(state, t) && !loaded)
+}
+
 function receive(m: HubToApp, source: Source) {
   switch (m.t) {
     case 'events':
     case 'window':
     case 'reset':
+      flushQueued()
       return receiveFeed(m)
     case 'notify':
       for (const f of noticeListeners) f(m.notice)
@@ -49,26 +153,71 @@ function receive(m: HubToApp, source: Source) {
     case 'reply':
       return
   }
-  if (m.t === 'snapshot' && source === 'hub') checkBuild(m.build)
-  setState(produce((s) => reduce(s, m, source)))
-  if (m.t === 'snapshot' && source === 'local') resubscribe((t, loaded) => isLocalThread(state, t) && !loaded)
+  if (m.t === 'snapshot' && source === 'hub') {
+    checkBuild(m.build)
+    registerAssetSw()
+  }
+  queuedMsgs.push({ m, source })
+  if (!flushScheduled) {
+    flushScheduled = true
+    queueMicrotask(flushQueued)
+  }
 }
 
 let connGen = 0
-let retryTimer: number | undefined
+let downTimer: ReturnType<typeof setTimeout> | undefined
+let offlineListening = false
 
 const setHub = (phase: HubPhase) => setState('hub', phase)
+
+function clearDownNotice() {
+  clearTimeout(downTimer)
+  downTimer = undefined
+  setState('connDown', false)
+}
+
+function armDownNotice(gen: number) {
+  if (gen !== connGen) return
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    clearTimeout(downTimer)
+    downTimer = undefined
+    setState('connDown', true)
+    return
+  }
+  if (downTimer !== undefined || state.connDown) return
+  downTimer = setTimeout(() => {
+    downTimer = undefined
+    if (gen === connGen && state.conn !== 'open' && (state.hubLoaded || state.hubFailed)) {
+      setState('connDown', true)
+    }
+  }, NOTICE_GRACE_MS)
+}
+
+function listenOffline() {
+  if (offlineListening || typeof window === 'undefined') return
+  offlineListening = true
+  window.addEventListener('offline', () => {
+    if (state.conn !== 'open' && (state.hubLoaded || state.hubFailed)) setState('connDown', true)
+  })
+}
 
 function wsOriginFrom(httpOrigin: string): string {
   const u = new URL(httpOrigin)
   return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`
 }
 
-function startConn(wsBase: string) {
+function startConn(wsBase: string, scope: string, retry: boolean) {
   const gen = ++connGen
+  activeScope = scope
+  listenOffline()
+  clearDownNotice()
   setState('conn', 'connecting')
+  let checkingAuth = false
   const signedOut = () => {
+    clearTimeout(snapSaveTimer)
+    clearDownNotice()
     clearDeviceToken()
+    void clearCache(scope)
     setHub('signin')
   }
   const conn = new Conn(
@@ -78,48 +227,79 @@ function startConn(wsBase: string) {
       return `${wsBase}/app?${query}${token ? `&token=${encodeURIComponent(token)}` : ''}`
     },
     (m) => receive(m, 'hub'),
-    () => resubscribe((t) => !isLocalThread(state, t) || !state.local.connected),
     () => {
+      if (gen !== connGen) return
+      clearDownNotice()
+      setState('hubFailed', false)
+      resubscribe((t) => !isLocalThread(state, t) || !state.local.connected)
+      setHub('open')
+    },
+    () => {
+      if (gen !== connGen || checkingAuth) return
+      checkingAuth = true
       void authState()
         .then((a) => {
+          if (gen !== connGen) return
           if (a.signed_in) return
           useConn(null)
           signedOut()
         })
-        .catch((e) => console.warn("couldn't check the sign-in after the hub refused the connection", e))
+        .catch((e) => {
+          if (gen !== connGen) return
+          console.warn("couldn't check the sign-in after the hub refused the connection", e)
+          setState('hubFailed', true)
+          if (!state.hubLoaded) {
+            setHub('unreachable')
+            if (!retry) useConn(null)
+          } else {
+            setState('connDown', true)
+          }
+        })
+        .finally(() => {
+          checkingAuth = false
+        })
     },
     (s) => {
       if (gen !== connGen) return
       setState('conn', s)
-      if (s === 'closed') setState('hubFailed', true)
+      if (s === 'open') {
+        clearDownNotice()
+        setState('hubFailed', false)
+      } else if (s === 'closed') {
+        setState('hubFailed', true)
+        armDownNotice(gen)
+      } else if (state.hubLoaded || state.hubFailed) {
+        armDownNotice(gen)
+      }
     },
     signedOut,
   )
   useConn(conn)
+  return gen
 }
 
-async function connectHub(httpOrigin: string, retry: boolean): Promise<void> {
-  clearTimeout(retryTimer)
-  let signedIn: boolean
-  try {
-    signedIn = (await authState()).signed_in
-  } catch {
-    setState('hubFailed', true)
-    setHub('unreachable')
-    if (retry) retryTimer = window.setTimeout(() => void connectHub(httpOrigin, true), RETRY_MS)
-    return
-  }
-  if (!signedIn) {
-    clearDeviceToken()
-    setHub('signin')
-    return
-  }
-  startConn(wsOriginFrom(httpOrigin))
-  setHub('open')
+function connectHub(httpOrigin: string, retry: boolean) {
+  const scope = cacheScope(httpOrigin)
+  const gen = startConn(wsOriginFrom(httpOrigin), scope, retry)
+  void loadCachedSnapshot(scope).then((cached) => {
+    if (!cached || gen !== connGen || state.hubLoaded) return
+    if (state.hub === 'signin' || state.hub === 'unreachable') return
+    setState(
+      produce((s) =>
+        hydrateSnapshot(s, cached.snapshot, {
+          sent: cached.sent,
+          usage: cached.usage,
+          projectStatus: cached.projectStatus,
+        }),
+      ),
+    )
+    if (state.hub === 'checking') setHub('open')
+    if (state.conn !== 'open') armDownNotice(gen)
+  })
 }
 
 export function enterOfflineMode() {
-  clearTimeout(retryTimer)
+  clearDownNotice()
   setState({ hubFailed: true, offline: true, setupOpen: false })
 }
 
@@ -135,7 +315,7 @@ export async function boot() {
   const d = desktop()
   if (!d) {
     setHubOrigin('')
-    await connectHub(location.origin, false)
+    connectHub(location.origin, false)
     return
   }
   d.local.onMessage((m) => receive(m, 'local'))
@@ -153,5 +333,5 @@ export async function boot() {
     return
   }
   setHubOrigin(origin)
-  await connectHub(origin, true)
+  connectHub(origin, true)
 }

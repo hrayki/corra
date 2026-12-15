@@ -4,6 +4,8 @@ import type { HubToApp } from '../proto/HubToApp'
 import type { InputPart } from '../proto/InputPart'
 import type { ItemBody } from '../proto/ItemBody'
 import type { StoredEvent } from '../proto/StoredEvent'
+import { hubOrigin } from './auth'
+import { cacheScope, deleteCachedThread, loadCachedThread, saveCachedThread } from './cache'
 import * as model from './model'
 import type { DraftRestore } from './model'
 import { setState, state } from './state'
@@ -12,12 +14,58 @@ import { call } from './transport'
 
 const TAIL = 4
 const STOP_RETURNS = 60_000
+const CACHE_SAVE_MS = 250
 
 const raw = new Map<string, StoredEvent[]>()
 const subscribed = new Set<string>()
+const subSent = new Set<string>()
+const hydrating = new Map<string, Promise<void>>()
+const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const catching = new Map<string, StoredEvent[]>()
 const stoppedAt = new Map<string, number>()
 let pendingId = 0
+
+function scheduleSave(thread: string, immediate = false) {
+  const prev = persistTimers.get(thread)
+  if (prev !== undefined) clearTimeout(prev)
+  persistTimers.set(
+    thread,
+    setTimeout(
+      () => {
+        persistTimers.delete(thread)
+        const list = raw.get(thread)
+        if (!list) return
+        void saveCachedThread(cacheScope(hubOrigin()), thread, list, state.earlier[thread] ?? null)
+      },
+      immediate ? 0 : CACHE_SAVE_MS,
+    ),
+  )
+}
+
+export function dropThreadCache(thread: string) {
+  const prev = persistTimers.get(thread)
+  if (prev !== undefined) {
+    clearTimeout(prev)
+    persistTimers.delete(thread)
+  }
+  raw.delete(thread)
+  void deleteCachedThread(cacheScope(hubOrigin()), thread)
+}
+
+function transportReady(id: string): boolean {
+  return state.conn === 'open' || (model.isLocalThread(state, id) && state.local.connected)
+}
+
+function hydrateThread(id: string) {
+  if (raw.has(id) || hydrating.has(id)) return
+  const p = loadCachedThread(cacheScope(hubOrigin()), id)
+    .then((cached) => {
+      if (!cached || raw.has(id) || !subscribed.has(id)) return
+      showHistory(id, cached.events, cached.earlier, false)
+    })
+    .finally(() => hydrating.delete(id))
+  hydrating.set(id, p)
+}
 
 export const eventsOf = (id: string) => raw.get(id) ?? []
 
@@ -88,9 +136,10 @@ function addEvents(thread: string, events: StoredEvent[]) {
   raw.set(thread, list)
   setState(produce((s) => model.takeEvents(s, thread, seen, fresh)))
   returnUnread(thread, fresh)
+  scheduleSave(thread)
 }
 
-function showHistory(thread: string, events: StoredEvent[], from: number | null) {
+function showHistory(thread: string, events: StoredEvent[], from: number | null, persist = true) {
   raw.set(thread, events)
   const hadTurn = events.some((e) => e.kind === 'turn_started' || (e.kind === 'item_completed' && e.item.type === 'user_message'))
   batch(() => {
@@ -99,14 +148,24 @@ function showHistory(thread: string, events: StoredEvent[], from: number | null)
     setState('loading', thread, false)
     if (hadTurn && state.pending[thread]?.length) setState('pending', thread, (l) => (l ?? []).filter((p) => p.queued))
   })
+  if (persist) scheduleSave(thread, true)
 }
 
-function subscribe(id: string) {
+async function subscribe(id: string) {
+  if (subSent.has(id)) return
+  subSent.add(id)
+  const pending = hydrating.get(id)
+  if (pending) await pending
+  if (!subscribed.has(id)) {
+    subSent.delete(id)
+    return
+  }
   if (!raw.has(id)) {
     catching.set(id, [])
     setState('loading', id, true)
   }
-  void call({ op: 'subscribe', thread: id, after_seq: raw.get(id)?.at(-1)?.seq ?? 0, tail: TAIL })
+  const after = raw.get(id)?.at(-1)?.seq ?? 0
+  void call({ op: 'subscribe', thread: id, after_seq: after, tail: TAIL })
     .then(() => {
       const caught = catching.get(id)
       catching.delete(id)
@@ -116,23 +175,33 @@ function subscribe(id: string) {
           id,
           caught.sort((a, b) => a.seq - b.seq),
         )
-      else if (!raw.has(id)) showHistory(id, [], null)
+      else if (!raw.has(id)) showHistory(id, [], null, false)
     })
-    .catch(() => catching.delete(id))
+    .catch((e) => {
+      console.warn(`couldn't subscribe to ${id}`, e)
+      catching.delete(id)
+      subSent.delete(id)
+    })
     .finally(() => setState('loading', id, false))
 }
 
 export function resubscribe(which: (thread: string, loaded: boolean) => boolean) {
-  for (const t of subscribed) if (which(t, !!raw.get(t)?.length)) subscribe(t)
+  for (const t of subscribed) {
+    if (!which(t, !!raw.get(t)?.length)) continue
+    subSent.delete(t)
+    void subscribe(t)
+  }
 }
 
 export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'reset' }>) {
   switch (m.t) {
     case 'reset':
+      dropThreadCache(m.thread)
       raw.set(m.thread, [])
       setState('views', m.thread, emptyView())
       setState('earlier', m.thread, null)
-      if (subscribed.has(m.thread)) subscribe(m.thread)
+      subSent.delete(m.thread)
+      if (subscribed.has(m.thread) && transportReady(m.thread)) void subscribe(m.thread)
       return
     case 'events':
       if (catching.has(m.thread)) catching.get(m.thread)!.push(...m.events)
@@ -147,12 +216,29 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
 export function openThread(id: string) {
   if (subscribed.has(id)) return
   subscribed.add(id)
-  subscribe(id)
+  hydrateThread(id)
+  if (transportReady(id)) {
+    void subscribe(id)
+    return
+  }
+  if (!raw.has(id)) {
+    const wait = hydrating.get(id)
+    if (wait) {
+      void wait.then(() => {
+        if (subscribed.has(id) && !raw.has(id) && !state.views[id]) setState('loading', id, true)
+      })
+    } else {
+      setState('loading', id, true)
+    }
+  }
 }
 
 export function closeThread(id: string) {
   if (!subscribed.delete(id)) return
-  void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn(`couldn't unsubscribe from ${id}`, e))
+  const wasSent = subSent.delete(id)
+  if (wasSent && transportReady(id)) {
+    void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn(`couldn't unsubscribe from ${id}`, e))
+  }
 }
 
 const fetchingDetail = new Map<string, Promise<void>>()

@@ -54,6 +54,7 @@ export type State = {
   offline: boolean
   setupOpen: boolean
   conn: ConnState | 'none'
+  connDown: boolean
   hubLoaded: boolean
   hubFailed: boolean
   localLoaded: boolean
@@ -89,6 +90,7 @@ export function initialState(): State {
     offline: false,
     setupOpen: false,
     conn: 'none',
+    connDown: false,
     hubLoaded: false,
     hubFailed: false,
     localLoaded: false,
@@ -195,6 +197,22 @@ export function restoreDraft(s: State, thread: string, texts: string[], replace 
 
 export function dropPending(s: State, thread: string, id: number) {
   s.pending[thread] = (s.pending[thread] ?? []).filter((p) => p.id !== id)
+}
+
+export function hydrateSnapshot(
+  s: State,
+  snapshot: Extract<HubToApp, { t: 'snapshot' }>,
+  extras?: {
+    sent?: Record<string, number>
+    usage?: Partial<Record<AgentKind, AgentUsage>>
+    projectStatus?: Record<string, { stage?: string; setup?: SetupLog }>
+  },
+) {
+  if (s.hubLoaded) return
+  reduce(s, snapshot, 'hub')
+  if (extras?.sent) for (const [k, v] of Object.entries(extras.sent)) s.sent[k] = v
+  if (extras?.usage) for (const u of Object.values(extras.usage)) if (u) merge(s.usage, u.agent, u)
+  if (extras?.projectStatus) for (const [k, v] of Object.entries(extras.projectStatus)) merge(s.projectStatus, k, v)
 }
 
 export function reduce(s: State, m: StateMessage, source: Source) {

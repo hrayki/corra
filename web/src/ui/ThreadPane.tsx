@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
+import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
@@ -9,6 +9,8 @@ import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
 import { liveStatus, loaded, state, threadHarness } from '../lib/state'
+import { isLocalThread } from '../lib/model'
+import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
@@ -24,7 +26,6 @@ import { Menu, type MenuItem } from './menus'
 import { ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { Thumbs } from './pictures'
-import { SidePanel } from './Panel'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
 import { prOf, primaryBranch, refreshChanges, totals as changeTotals } from '../lib/changes'
@@ -35,6 +36,8 @@ import { ThreadUsage } from './ThreadUsage'
 import { statusTone, statusWord, toneText } from '../lib/status'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
+
+const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -247,8 +250,15 @@ export function ThreadPane(props: { id: string }) {
 
   createEffect(
     on(
-      () => [props.id, view()?.turns.filter((t) => t.outcome).length ?? 0] as const,
-      ([id]) => void refreshChanges(id),
+      () => {
+        const v = view()
+        const connected = state.conn === 'open' || (state.local.connected && isLocalThread(state, props.id))
+        if (!connected || !awake() || !v) return null
+        return [props.id, v.turns.filter((t) => t.outcome).length] as const
+      },
+      (req) => {
+        if (req) void refreshChanges(req[0])
+      },
     ),
   )
 
@@ -538,7 +548,9 @@ export function ThreadPane(props: { id: string }) {
           <Composer thread={thread()!} waiting={waiting()} />
         </div>
         <Show when={panel()}>
-          <SidePanel thread={props.id} />
+          <Suspense>
+            <SidePanel thread={props.id} />
+          </Suspense>
         </Show>
       </div>
     </Show>

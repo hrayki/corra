@@ -27,7 +27,7 @@ export const hubConfigured = () => state.hub !== 'unset'
 
 export const loaded = () => state.hubLoaded || (state.hubFailed && state.localLoaded)
 
-export const hubDown = () => state.conn !== 'open' && (state.hubLoaded || state.hubFailed)
+export const hubDown = () => state.connDown || (state.conn !== 'open' && state.hubFailed && !state.hubLoaded)
 
 export const thisComputer = () => computerLink(state.sources.hub, state.sources.local, state.local.hubUrl, hubOrigin())
 

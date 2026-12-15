@@ -1,4 +1,4 @@
-import { Show, createResource, createRoot, createSignal, type JSX } from 'solid-js'
+import { Show, createResource, createRoot, createSignal, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import { call } from '../../lib/transport'
 import { state } from '../../lib/state'
@@ -8,14 +8,20 @@ import { Row } from '../kit'
 import { Dot } from '../status'
 import { useAction } from '../../lib/action'
 
+const [wanted, setWanted] = createSignal(false)
 const [secretNames, secretsRes] = createRoot(() =>
   createResource(
-    () => state.conn === 'open',
+    () => wanted() && state.conn === 'open',
     (up) => (up ? call({ op: 'list_secrets' }) : Promise.resolve([] as string[])),
   ),
 )
 
-export const hasSecret = (n: string) => !!secretNames()?.includes(n)
+export const hasSecret = (n: string) => {
+  untrack(() => {
+    if (!wanted()) setWanted(true)
+  })
+  return !!secretNames()?.includes(n)
+}
 export const refreshKeys = () => {
   void secretsRes.refetch()
   refreshCatalog()

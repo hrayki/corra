@@ -1,4 +1,5 @@
 import { desktop } from './bridge'
+import { cacheScope, clearCache } from './cache'
 import { prefs } from './prefs'
 
 let activeHubOrigin = ''
@@ -68,5 +69,6 @@ export async function newPairingCode(): Promise<string> {
 
 export async function signOut() {
   clearDeviceToken()
-  await post('/auth/logout', {}).catch(() => {})
+  void clearCache(cacheScope(activeHubOrigin))
+  await post('/auth/logout', {}).catch((e) => console.warn("couldn't sign out on the hub", e))
 }

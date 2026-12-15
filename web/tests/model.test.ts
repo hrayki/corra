@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { initialState, isLocalThread, reduce, takeEvents, userMessages, type State, type StateMessage } from '../src/lib/model.ts'
+import {
+  hydrateSnapshot,
+  initialState,
+  isLocalThread,
+  reduce,
+  takeEvents,
+  userMessages,
+  type State,
+  type StateMessage,
+} from '../src/lib/model.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { Project } from '../src/proto/Project.ts'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
@@ -181,4 +190,25 @@ test('a user message arriving settles the oldest message still sending', () => {
     s.pending['t'].map((p) => p.id),
     [1, 3],
   )
+})
+
+test('cached snapshot hydrates before live data arrives and never overwrites a live snapshot', () => {
+  const s = initialState()
+  const cachedSnap = snapshot(
+    [project('p-cached')],
+    [machine('m-cached', 'offline')],
+    [thread('t-cached', 'p-cached', 'm-cached', 'idle', 2)],
+  )
+  if (cachedSnap.t !== 'snapshot') throw new Error('expected snapshot')
+  hydrateSnapshot(s, cachedSnap, { sent: { 't-cached': 99 } })
+  assert.equal(s.hubLoaded, true)
+  assert.equal(s.threads['t-cached'].last_seq, 2)
+  assert.equal(s.sent['t-cached'], 99)
+
+  const staleSnap = snapshot([project('p-stale')], [], [])
+  if (staleSnap.t !== 'snapshot') throw new Error('expected snapshot')
+  hydrateSnapshot(s, staleSnap, { sent: { 't-cached': 1 } })
+  assert.equal(s.projects['p-stale'], undefined)
+  assert.equal(s.projects['p-cached']?.id, 'p-cached')
+  assert.equal(s.sent['t-cached'], 99)
 })

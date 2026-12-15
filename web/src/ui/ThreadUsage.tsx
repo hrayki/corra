@@ -7,8 +7,16 @@ import { Breakdown, UsageFigures, usageReport } from './usage/parts'
 import { escapeCloses } from '../lib/keymap'
 
 export function ThreadUsage(props: { thread: string }) {
-  const finished = createMemo(() => state.views[props.thread]?.turns.filter((t) => t.outcome).length ?? 0)
-  const ask = createMemo(() => (state.conn === 'open' ? { thread: props.thread, turns: finished() } : null))
+  const finished = createMemo(() => {
+    const v = state.views[props.thread]
+    return v ? v.turns.filter((t) => t.outcome).length : null
+  })
+  const ask = createMemo(() => {
+    const turns = finished()
+    if (state.conn !== 'open' || turns === null) return null
+    if (turns === 0 && state.earlier[props.thread] == null) return null
+    return { thread: props.thread, turns }
+  })
   const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
   const report = () => (data.state === 'errored' ? undefined : data.latest)
   const totals = () => report()?.totals
