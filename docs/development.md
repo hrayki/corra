@@ -86,9 +86,10 @@ A new hub database starts at schema version 18 (`SCHEMA` in `crates/corra-hub/sr
 is a function in `MIGRATIONS` there that moves the stored data forward and stays. Write a migration with SQL and code of
 its own in `schema.rs`, never the hub's live code, so a later change to the hub can't break a database that hasn't
 reached it yet; work that needs the hub's own code, like pricing old turns, runs at each start after the migrations and
-is safe to repeat. A schema bump needs
-`crates/corra-hub/tests/old/corra-v{N}.db`: make it with `cargo test -p corra-hub --test all make_the_schema_fixture --
---ignored`, after adding rows for what the new version stores.
+is safe to repeat. The runner's local store follows the same rule in `crates/corra-runner/src/local/schema.rs`. A
+schema bump needs `crates/corra-hub/tests/old/corra-v{N}.db`: make it with
+`cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
+stores.
 
 What a thread keeps (its events, files, queue, messages on their way, reminders and approvals) references the thread's
 row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the same,

@@ -198,19 +198,34 @@ async fn a_local_thread_with_old_inline_images_keeps_them_on_the_shelf() {
         store.append_event(id, 1, 1, &said).unwrap();
     }
     let picture = b"an old picture".to_vec();
+    let mut photo = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        800,
+        400,
+        image::Rgb([200, 40, 40]),
+    ))
+    .write_to(
+        &mut std::io::Cursor::new(&mut photo),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
     let c = rusqlite::Connection::open(&path).unwrap();
     let row: String = c
         .query_row("SELECT event FROM events WHERE seq = 1", [], |r| r.get(0))
         .unwrap();
     let mut event: serde_json::Value = serde_json::from_str(&row).unwrap();
-    event["input"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
+    event["input"].as_array_mut().unwrap().extend([
+        serde_json::json!({
             "type": "image",
             "media_type": "image/png",
             "data": base64::engine::general_purpose::STANDARD.encode(&picture),
-        }));
+        }),
+        serde_json::json!({
+            "type": "image",
+            "media_type": "image/png",
+            "data": base64::engine::general_purpose::STANDARD.encode(&photo),
+        }),
+    ]);
     c.execute(
         "UPDATE events SET event = ?1 WHERE seq = 1",
         [event.to_string()],
@@ -234,4 +249,24 @@ async fn a_local_thread_with_old_inline_images_keeps_them_on_the_shelf() {
     let shelf = corra_runner::images::Shelf::here();
     let kept = std::fs::read(shelf.path(&image.sha256).unwrap()).unwrap();
     assert_eq!(kept, picture);
+    assert_eq!((image.width, image.thumb.as_ref()), (None, None));
+    let InputPart::StoredImage(photo_ref) = &input[2] else {
+        panic!("{:?}", input[2]);
+    };
+    assert_eq!(
+        (photo_ref.width, photo_ref.height, photo_ref.size),
+        (Some(800), Some(400), photo.len() as u64)
+    );
+    assert_eq!(
+        std::fs::read(shelf.path(&photo_ref.sha256).unwrap()).unwrap(),
+        photo
+    );
+    let thumb = photo_ref.thumb.as_ref().unwrap();
+    let small =
+        image::load_from_memory(&std::fs::read(shelf.path(&thumb.sha256).unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(
+        (thumb.media_type.as_str(), small.width(), small.height()),
+        ("image/jpeg", 384, 192)
+    );
 }

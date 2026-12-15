@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
-use corra_proto::app::{HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
+use corra_proto::app::{AutoCompact, HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -40,7 +40,9 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
                 auto_resume: r.get(2)?,
                 compact_idle: r.get(3)?,
                 compact_over: r.get::<_, i64>(4)? as u64,
-                auto_compact_window: crate::schema::compact_window_of(r.get(5)?),
+                auto_compact_window: AutoCompact::from_limit(
+                    r.get::<_, Option<i64>>(5)?.map(|n| n as u64),
+                ),
                 notify: corra_proto::app::NotifyKinds {
                     needs: r.get(6)?,
                     done: r.get(7)?,
@@ -501,7 +503,7 @@ impl Db {
                     next.auto_resume,
                     next.compact_idle,
                     next.compact_over as i64,
-                    crate::schema::compact_window_column(next.auto_compact_window),
+                    next.auto_compact_window.limit().map(|n| n as i64),
                     next.notify.needs,
                     next.notify.done,
                     next.notify.failed,

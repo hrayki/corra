@@ -1,8 +1,6 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use corra_proto::app::{AutoCompact, HubSettings, MIN_AUTO_COMPACT_WINDOW, NotifyKinds};
-use corra_proto::*;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -313,11 +311,11 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
                 || {
                     title
                         .filter(|t| !t.trim().is_empty())
-                        .map_or_else(|| "Tool".to_string(), canonical_tool_name)
+                        .map_or_else(|| "Tool".to_string(), tool_name_v19)
                 },
                 str::to_string,
             ),
-            None => canonical_tool_name(name),
+            None => tool_name_v19(name),
         };
         (to != name).then_some(to)
     };
@@ -388,13 +386,66 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
                     .with_context(|| format!("reading event {seq} of thread {thread}"))?,
                 None => serde_json::Value::Null,
             };
-            if let Some(sub) = Subagent::of_agent_call(name, &input) {
-                add_subagent.execute(params![thread, seq, json(&sub)])?;
-            }
+            add_subagent.execute(params![thread, seq, json(&SubagentV19::of(&input))])?;
         }
     }
     tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
     Ok(())
+}
+
+fn tool_name_v19(raw: &str) -> String {
+    let name = raw.trim();
+    let name = name
+        .strip_prefix("Run ")
+        .filter(|n| n.starts_with("mcp_"))
+        .unwrap_or(name);
+    if let Some(rest) = name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("{server}.{tool}");
+    }
+    if let Some(rest) = name.strip_prefix("mcp_")
+        && let Some((server, tool)) = rest.split_once('_')
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("{server}.{tool}");
+    }
+    name.to_string()
+}
+
+#[derive(serde::Serialize)]
+struct SubagentV19 {
+    description: String,
+    prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    background: bool,
+}
+
+impl SubagentV19 {
+    fn of(input: &Value) -> SubagentV19 {
+        let s = |k: &str| {
+            input[k]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        };
+        SubagentV19 {
+            description: s("description").unwrap_or_else(|| "Agent".into()),
+            prompt: s("prompt").unwrap_or_default(),
+            kind: s("subagent_type"),
+            model: s("model"),
+            effort: s("effort"),
+            background: input["run_in_background"] == true,
+        }
+    }
 }
 
 fn upgrade_sessions(tx: &Transaction) -> Result<()> {
@@ -410,7 +461,7 @@ fn upgrade_sessions(tx: &Transaction) -> Result<()> {
         }
         let name = v["name"].as_str().unwrap_or_default().to_string();
         let (method, browser, os, form, name) = if name.starts_with("Mozilla/") {
-            let d = crate::ua::parse_ua(&name);
+            let d = device_v20(&name);
             (
                 "pair",
                 d.browser.map(String::from),
@@ -449,6 +500,55 @@ fn upgrade_sessions(tx: &Transaction) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+struct DeviceV20 {
+    browser: Option<&'static str>,
+    os: Option<&'static str>,
+    form: Option<&'static str>,
+}
+
+fn device_v20(ua: &str) -> DeviceV20 {
+    let has = |s: &str| ua.contains(s);
+    let full = has("Chrome/") || has("Firefox/") || has("Safari/") || has("Mobile");
+    let (os, form) = if has("iPhone") || has("iPod") {
+        (Some("iPhone"), Some("phone"))
+    } else if has("iPad") {
+        (Some("iPad"), Some("tablet"))
+    } else if has("Android") {
+        let tablet = full && !has("Mobile");
+        (
+            Some("Android"),
+            Some(if tablet { "tablet" } else { "phone" }),
+        )
+    } else if has("CrOS") {
+        (Some("ChromeOS"), Some("desktop"))
+    } else if has("Windows") {
+        (Some("Windows"), Some("desktop"))
+    } else if has("Macintosh") || has("Mac OS X") {
+        (Some("macOS"), Some("desktop"))
+    } else if has("Linux") || has("X11") {
+        (Some("Linux"), Some("desktop"))
+    } else {
+        (None, None)
+    };
+    let ios = matches!(os, Some("iPhone" | "iPad"));
+    let browser = if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
+        Some("Edge")
+    } else if has("OPR/") || has("OPiOS/") {
+        Some("Opera")
+    } else if has("SamsungBrowser/") {
+        Some("Samsung Internet")
+    } else if has("Firefox/") || has("FxiOS/") {
+        Some("Firefox")
+    } else if has("CriOS/") || has("Chrome/") || has("Chromium/") {
+        Some("Chrome")
+    } else if has("Safari/") || (ios && has("AppleWebKit/")) {
+        Some("Safari")
+    } else {
+        None
+    };
+    DeviceV20 { browser, os, form }
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -785,7 +885,7 @@ fn hub_settings(tx: &Transaction) -> Result<()> {
             s.auto_resume,
             s.compact_idle,
             s.compact_over as i64,
-            compact_window_column(s.auto_compact_window),
+            s.auto_compact_window.column(),
             setup_repo,
             s.notify.needs,
             s.notify.done,
@@ -946,14 +1046,14 @@ fn computer_projects(tx: &Transaction) -> Result<()> {
     tx.execute_batch(COMPUTER_PROJECTS)?;
     let alone: Vec<(String, String)> = tx
         .prepare(
-            "SELECT id, name FROM machines WHERE provider = ?1 AND status NOT IN ('destroying', 'destroyed')
+            "SELECT id, name FROM machines WHERE provider = 'existing' AND status NOT IN ('destroying', 'destroyed')
                AND id NOT IN (SELECT computer FROM projects WHERE computer IS NOT NULL)
              ORDER BY created_at",
         )?
-        .query_map([EXISTING_PROVIDER], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (machine, computer) in alone {
-        let base = computer_project_name(&computer);
+        let base = project_name_v26(&computer);
         let mut name = base.clone();
         let mut i = 2;
         while tx
@@ -969,11 +1069,30 @@ fn computer_projects(tx: &Transaction) -> Result<()> {
             i += 1;
         }
         tx.execute(
-            "INSERT INTO projects (id, name, default_machine, computer, provider, size, created_at, path) VALUES (?1, ?2, ?3, ?3, ?4, '4x8', ?5, '~')",
-            params![new_id().to_string(), name, machine, EXISTING_PROVIDER, now_ms()],
+            "INSERT INTO projects (id, name, default_machine, computer, provider, size, created_at, path)
+             VALUES (?1, ?2, ?3, ?3, 'existing', '4x8', CAST(unixepoch('subsec') * 1000 AS INTEGER), '~')",
+            params![uuid::Uuid::now_v7().to_string(), name, machine],
         )?;
     }
     Ok(())
+}
+
+fn project_name_v26(computer: &str) -> String {
+    let name: String = computer
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.trim_matches('-').is_empty() {
+        "computer".into()
+    } else {
+        name
+    }
 }
 
 const PROJECT_SETUPS: &str = r#"
@@ -1322,24 +1441,57 @@ fn held_images(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn compact_window_column(w: AutoCompact) -> Option<i64> {
-    match w {
-        AutoCompact::Auto => None,
-        AutoCompact::Off => Some(0),
-        AutoCompact::Tokens(n) => Some(n as i64),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowV23 {
+    Auto,
+    Off,
+    Tokens(u64),
+}
+
+impl WindowV23 {
+    fn column(self) -> Option<i64> {
+        match self {
+            WindowV23::Auto => None,
+            WindowV23::Off => Some(0),
+            WindowV23::Tokens(n) => Some(n as i64),
+        }
     }
 }
 
-pub(crate) fn compact_window_of(column: Option<i64>) -> AutoCompact {
-    match column {
-        None => AutoCompact::Auto,
-        Some(0) => AutoCompact::Off,
-        Some(n) => AutoCompact::Tokens(n as u64),
-    }
+#[derive(Debug, PartialEq, Eq)]
+struct SettingsV23 {
+    retention_days: Option<u32>,
+    auto_settle_days: Option<u32>,
+    auto_resume: bool,
+    compact_idle: bool,
+    compact_over: u64,
+    auto_compact_window: WindowV23,
+    notify: NotifyV23,
 }
 
-fn settings_of(old: &Value) -> HubSettings {
-    let d = HubSettings::default();
+#[derive(Debug, PartialEq, Eq)]
+struct NotifyV23 {
+    needs: bool,
+    done: bool,
+    failed: bool,
+}
+
+const DEFAULTS_V23: SettingsV23 = SettingsV23 {
+    retention_days: Some(30),
+    auto_settle_days: Some(3),
+    auto_resume: true,
+    compact_idle: true,
+    compact_over: 200_000,
+    auto_compact_window: WindowV23::Auto,
+    notify: NotifyV23 {
+        needs: true,
+        done: true,
+        failed: true,
+    },
+};
+
+fn settings_of(old: &Value) -> SettingsV23 {
+    let d = DEFAULTS_V23;
     let days = |key: &str, default: Option<u32>| {
         let v = &old[key];
         if v.is_null() {
@@ -1351,7 +1503,7 @@ fn settings_of(old: &Value) -> HubSettings {
             .and_then(|d| u32::try_from(d).ok())
     };
     let on = |key: &str| old["notify"][key].as_bool().unwrap_or(true);
-    HubSettings {
+    SettingsV23 {
         retention_days: days("retention_days", d.retention_days),
         auto_settle_days: days("auto_settle_days", d.auto_settle_days),
         auto_resume: old["auto_resume"].as_bool().unwrap_or(d.auto_resume),
@@ -1370,27 +1522,26 @@ fn settings_of(old: &Value) -> HubSettings {
             .filter(|n| *n > 0)
             .unwrap_or(d.compact_over),
         auto_compact_window: old_auto_compact(&old["auto_compact_window"]),
-        notify: NotifyKinds {
+        notify: NotifyV23 {
             needs: on("needs"),
             done: on("done"),
             failed: on("failed"),
         },
-        ..d
     }
 }
 
-fn old_auto_compact(v: &Value) -> AutoCompact {
+fn old_auto_compact(v: &Value) -> WindowV23 {
     let tokens = |n: Option<u64>| {
-        n.filter(|n| *n >= MIN_AUTO_COMPACT_WINDOW)
-            .map_or(AutoCompact::Auto, AutoCompact::Tokens)
+        n.filter(|n| *n >= 100_000)
+            .map_or(WindowV23::Auto, WindowV23::Tokens)
     };
     match v {
-        Value::Bool(false) => AutoCompact::Off,
+        Value::Bool(false) => WindowV23::Off,
         Value::Number(n) => tokens(n.as_u64()),
         Value::String(s) => {
             let s = s.trim().to_ascii_lowercase();
             if s == "off" || s == "never" {
-                return AutoCompact::Off;
+                return WindowV23::Off;
             }
             let digits: String = s
                 .chars()
@@ -1404,7 +1555,7 @@ fn old_auto_compact(v: &Value) -> AutoCompact {
                 digits.parse().ok()
             })
         }
-        Value::Null | Value::Bool(true) | Value::Array(_) | Value::Object(_) => AutoCompact::Auto,
+        Value::Null | Value::Bool(true) | Value::Array(_) | Value::Object(_) => WindowV23::Auto,
     }
 }
 
@@ -1433,17 +1584,17 @@ mod tests {
     fn settings_saved_in_any_old_shape_read_as_typed_values() {
         use serde_json::json;
         let windows = [
-            (json!(null), AutoCompact::Auto),
-            (json!("auto"), AutoCompact::Auto),
-            (json!("off"), AutoCompact::Off),
-            (json!("Never"), AutoCompact::Off),
-            (json!(false), AutoCompact::Off),
-            (json!(400_000), AutoCompact::Tokens(400_000)),
-            (json!("1m"), AutoCompact::Tokens(1_000_000)),
-            (json!("350k"), AutoCompact::Tokens(350_000)),
-            (json!("250,000"), AutoCompact::Tokens(250_000)),
-            (json!(50_000), AutoCompact::Auto),
-            (json!("bogus"), AutoCompact::Auto),
+            (json!(null), WindowV23::Auto),
+            (json!("auto"), WindowV23::Auto),
+            (json!("off"), WindowV23::Off),
+            (json!("Never"), WindowV23::Off),
+            (json!(false), WindowV23::Off),
+            (json!(400_000), WindowV23::Tokens(400_000)),
+            (json!("1m"), WindowV23::Tokens(1_000_000)),
+            (json!("350k"), WindowV23::Tokens(350_000)),
+            (json!("250,000"), WindowV23::Tokens(250_000)),
+            (json!(50_000), WindowV23::Auto),
+            (json!("bogus"), WindowV23::Auto),
         ];
         for (v, want) in windows {
             assert_eq!(old_auto_compact(&v), want, "{v}");
@@ -1458,21 +1609,20 @@ mod tests {
         }));
         assert_eq!(
             s,
-            HubSettings {
+            SettingsV23 {
                 retention_days: None,
                 auto_settle_days: Some(3),
                 auto_resume: true,
                 compact_idle: false,
                 compact_over: 150_000,
-                auto_compact_window: AutoCompact::Tokens(600_000),
-                notify: NotifyKinds {
+                auto_compact_window: WindowV23::Tokens(600_000),
+                notify: NotifyV23 {
                     needs: true,
                     done: false,
-                    failed: true
+                    failed: true,
                 },
-                ..HubSettings::default()
             }
         );
-        assert_eq!(settings_of(&Value::Null), HubSettings::default());
+        assert_eq!(settings_of(&Value::Null), DEFAULTS_V23);
     }
 }

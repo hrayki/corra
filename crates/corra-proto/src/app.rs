@@ -557,6 +557,24 @@ pub enum SettingChange {
 
 pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
 
+impl AutoCompact {
+    pub fn limit(self) -> Option<u64> {
+        match self {
+            AutoCompact::Auto => None,
+            AutoCompact::Off => Some(0),
+            AutoCompact::Tokens(n) => Some(n),
+        }
+    }
+
+    pub fn from_limit(limit: Option<u64>) -> AutoCompact {
+        match limit {
+            None => AutoCompact::Auto,
+            Some(0) => AutoCompact::Off,
+            Some(n) => AutoCompact::Tokens(n),
+        }
+    }
+}
+
 impl HubSettings {
     pub fn change(&mut self, change: SettingChange) -> Result<(), String> {
         let days = |d: Option<u32>| match d {

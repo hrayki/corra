@@ -1,3 +1,4 @@
+mod schema;
 pub mod socket;
 pub mod store;
 

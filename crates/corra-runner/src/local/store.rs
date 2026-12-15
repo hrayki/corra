@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use corra_proto::app::{FindHit, Found};
 use corra_proto::*;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,160 +60,6 @@ impl LocalThread {
     }
 }
 
-const SCHEMA: &str = "
-CREATE TABLE meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE threads (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    agent TEXT NOT NULL,
-    cwd TEXT NOT NULL,
-    settings TEXT NOT NULL,
-    session_id TEXT,
-    status TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    last_seq INTEGER NOT NULL DEFAULT 0,
-    synced_thread INTEGER NOT NULL DEFAULT 0,
-    pinned_at INTEGER,
-    settled_at INTEGER,
-    hidden_at INTEGER
-);
-CREATE TABLE events (
-    thread_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    ts INTEGER NOT NULL,
-    event TEXT NOT NULL,
-    synced INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (thread_id, seq)
-);
-CREATE INDEX idx_events_unsynced ON events(synced, thread_id, seq);
-CREATE TABLE folders (
-    path TEXT PRIMARY KEY,
-    last_used INTEGER NOT NULL
-);
-";
-
-type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[upgrade_tool_calls, keep_inline_images];
-
-fn migrate(conn: &mut Connection) -> Result<()> {
-    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let newest = MIGRATIONS.len() as i64 + 1;
-    if found > newest {
-        tracing::warn!(
-            "the local store is at version {found}, which a newer runner made; this one knows up to {newest}"
-        );
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut at = found;
-    if at == 0 {
-        let empty: bool = tx.query_row(
-            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'threads')",
-            [],
-            |r| r.get(0),
-        )?;
-        if empty {
-            tx.execute_batch(SCHEMA)?;
-        }
-        at = 1;
-    }
-    for (migration, to) in MIGRATIONS.iter().zip(2..) {
-        if at < to {
-            migration(&tx).with_context(|| format!("moving the local store to version {to}"))?;
-            at = to;
-        }
-    }
-    if at != found {
-        tx.pragma_update(None, "user_version", at)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
-    let rows: Vec<(String, i64, String)> = tx
-        .prepare(
-            "SELECT thread_id, seq, event FROM events
-             WHERE (json_extract(event, '$.kind') IN ('item_started', 'item_completed') AND json_extract(event, '$.item.type') = 'tool_call')
-                OR (json_extract(event, '$.kind') = 'request' AND json_extract(event, '$.request.type') = 'tool_approval')",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut update = tx.prepare(
-        "UPDATE events SET event = json_set(event, ?3, ?4) WHERE thread_id = ?1 AND seq = ?2",
-    )?;
-    let mut add_subagent = tx.prepare(
-        "UPDATE events SET event = json_set(event, '$.item.subagent', json(?3)) WHERE thread_id = ?1 AND seq = ?2",
-    )?;
-    for (thread, seq, event) in rows {
-        let v: serde_json::Value = serde_json::from_str(&event)
-            .with_context(|| format!("reading event {seq} of thread {thread}"))?;
-        let (path, name) = match v["item"]["name"].as_str() {
-            Some(name) => ("$.item.name", name),
-            None => (
-                "$.request.tool",
-                v["request"]["tool"].as_str().unwrap_or_default(),
-            ),
-        };
-        let to = canonical_tool_name(name);
-        if to != name {
-            update.execute(params![thread, seq, path, to])?;
-        }
-        if v["item"]["type"] == "tool_call"
-            && v["item"]["subagent"].is_null()
-            && let Some(sub) = Subagent::of_agent_call(&to, &v["item"]["input"])
-        {
-            add_subagent.execute(params![thread, seq, serde_json::to_string(&sub)?])?;
-        }
-    }
-    Ok(())
-}
-
-fn keep_inline_images(tx: &Transaction) -> Result<()> {
-    let shelf = crate::images::Shelf::here();
-    let rows: Vec<(String, i64)> = tx
-        .prepare("SELECT thread_id, seq FROM events WHERE event LIKE '%\"type\":\"image\"%'")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (thread, seq) in rows {
-        let event: String = tx.query_row(
-            "SELECT event FROM events WHERE thread_id = ?1 AND seq = ?2",
-            params![thread, seq],
-            |r| r.get(0),
-        )?;
-        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&event) else {
-            continue;
-        };
-        let mut kept = 0;
-        for slot in corra_proto::inline::inline_images(&mut v) {
-            let Some(found) = corra_proto::inline::read(slot) else {
-                continue;
-            };
-            if !found.readable {
-                tracing::warn!(
-                    thread,
-                    seq,
-                    "an old inline image isn't base64, so its blob keeps the text exactly as it was"
-                );
-            }
-            let image = crate::images::keep(&found.bytes, &found.media_type, &shelf)?;
-            *slot = serde_json::to_value(InputPart::StoredImage(image))?;
-            kept += 1;
-        }
-        if kept > 0 {
-            tx.execute(
-                "UPDATE events SET event = ?3 WHERE thread_id = ?1 AND seq = ?2",
-                params![thread, seq, v.to_string()],
-            )?;
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone)]
 pub struct LocalStore {
     conn: Arc<Mutex<Connection>>,
@@ -230,7 +76,7 @@ impl LocalStore {
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;",
         )?;
-        migrate(&mut conn)?;
+        super::schema::migrate(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -238,7 +84,7 @@ impl LocalStore {
 
     pub fn in_memory() -> Result<Self> {
         let mut conn = Connection::open_in_memory()?;
-        migrate(&mut conn)?;
+        super::schema::migrate(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
