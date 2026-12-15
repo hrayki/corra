@@ -21,6 +21,7 @@ import { InlineConfirm, Segmented, Toggle } from '../controls'
 import type { Tone } from '../../lib/status'
 import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
 import type { NotifyKinds } from '../../proto/NotifyKinds'
+import type { Compaction } from '../../proto/Compaction'
 import { useAction, type Action } from '../../lib/action'
 
 export function GeneralPage() {
@@ -124,6 +125,24 @@ function Notifications() {
   )
 }
 
+function harnessNames(pick: (c: Compaction) => boolean, last: 'and' | 'or'): string {
+  const list = state.harnesses.filter((h) => pick(h.compaction)).map((h) => h.name)
+  return list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} ${last} ${list[list.length - 1]}`
+}
+
+function autoCompactDetail(): string {
+  const custom = harnessNames((c) => c.auto_window, 'and')
+  const off = harnessNames((c) => c.auto_off, 'and')
+  return custom && off
+    ? `Compacts a long thread on its own. Custom applies to ${custom}, Off to ${off}.`
+    : 'Compacts a long thread on its own.'
+}
+
+function idleDetail(): string {
+  const which = harnessNames((c) => !!c.command && !!c.cache_minutes, 'or')
+  return `Sends /compact to a ${which ? `${which} ` : ''}thread just before its prompt cache expires, while the summary is cheap.`
+}
+
 function Threads() {
   const [error, setError] = createSignal('')
   return (
@@ -216,10 +235,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   ]
   return (
     <>
-      <Row
-        title="Auto-compact"
-        detail="Compacts a long thread on its own. A window applies to Claude Code and Codex, and Off to Claude Code and OpenCode."
-      >
+      <Row title="Auto-compact" detail={autoCompactDetail()}>
         <Segmented label="Auto-compact" value={mode()} options={options} onChange={setMode} />
       </Row>
       <Show when={mode() === 'custom'}>
@@ -290,10 +306,7 @@ function CompactIdle(props: { onError: (e: string) => void }) {
     })
   }
   return (
-    <Row
-      title="Compact idle threads"
-      detail="Sends /compact to a Claude Code or Codex thread just before its prompt cache expires, while the summary is cheap."
-    >
+    <Row title="Compact idle threads" detail={idleDetail()}>
       <span class="text-mute" classList={{ 'opacity-40': !enabled() }}>
         over
       </span>
