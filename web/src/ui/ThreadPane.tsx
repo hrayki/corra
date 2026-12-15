@@ -157,7 +157,7 @@ export function ThreadPane(props: { id: string }) {
   }
   const [fetching, setFetching] = createSignal(false)
   const earlier = () => (state.earlier[props.id] ?? null) !== null
-  const nearTop = () => !!scroller && scroller.scrollTop < 800 && (!stick() || scroller.scrollHeight <= scroller.clientHeight + 1)
+  const nearTop = () => !!scroller && !stick() && scroller.scrollTop < 800
   const more = async () => {
     if (!earlier() || fetching()) return
     setFetching(true)
