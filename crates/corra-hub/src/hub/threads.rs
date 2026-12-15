@@ -457,7 +457,11 @@ impl Hub {
             })
             .await?;
         if seen {
-            bail!("no such thread");
+            return self
+                .db
+                .thread(tid)
+                .await?
+                .ok_or_else(|| anyhow!("no such thread"));
         }
         n.id = tid;
         let t = match self.add_thread(n, &input).await {
