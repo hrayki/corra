@@ -77,6 +77,59 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default()).await;
 
+    let payload: Vec<u8> = (0..(6 << 20)).map(|i| (i % 251) as u8).collect();
+    let payload_send = payload.clone();
+    let hub_bg = hub.clone();
+    let base_bg = base.clone();
+    let runner_task = tokio::spawn(async move {
+        let Some(HubMsg::Request {
+            id,
+            body: RunnerRequest::StreamFile { path, .. },
+        }) = rx.recv().await
+        else {
+            panic!("expected StreamFile request");
+        };
+        assert_eq!(path, "/work/missing.txt");
+        hub_bg.resolve_pending(
+            machine.id,
+            id,
+            Err("reading /work/missing.txt: No such file or directory (os error 2)".into()),
+        );
+        for _ in 0..2 {
+            let Some(HubMsg::Request {
+                id,
+                body: RunnerRequest::StreamFile { transfer, path },
+            }) = rx.recv().await
+            else {
+                panic!("expected StreamFile request");
+            };
+            assert_eq!(path, "/work/artifacts/big.bin");
+            hub_bg.resolve_pending(machine.id, id, Ok(serde_json::json!({ "ok": true })));
+            let put = reqwest::Client::new()
+                .put(format!("{base_bg}/runner/download/{transfer}"))
+                .bearer_auth(&machine_token)
+                .header("content-type", "application/octet-stream")
+                .header("content-length", payload_send.len())
+                .header("x-corra-filename", "big.bin")
+                .body(payload_send.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(put.status(), 204);
+        }
+    });
+
+    let missing = corra_hub::calls::exec_call(
+        &hub,
+        AppCall::PrepareDownload {
+            thread: thread.id,
+            path: "missing.txt".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(missing.to_string().contains("No such file"), "{missing:#}");
+
     let prepared = corra_hub::calls::exec_call(
         &hub,
         AppCall::PrepareDownload {
@@ -96,33 +149,6 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     let session_tok = corra_hub::auth::create_device_session(hub.db(), "test")
         .await
         .unwrap();
-
-    let payload: Vec<u8> = (0..(6 << 20)).map(|i| (i % 251) as u8).collect();
-    let payload_send = payload.clone();
-    let hub_bg = hub.clone();
-    let base_bg = base.clone();
-    let runner_task = tokio::spawn(async move {
-        let Some(HubMsg::Request {
-            id,
-            body: RunnerRequest::StreamFile { transfer, path },
-        }) = rx.recv().await
-        else {
-            panic!("expected StreamFile request");
-        };
-        assert_eq!(path, "/work/artifacts/big.bin");
-        hub_bg.resolve_pending(machine.id, id, Ok(serde_json::json!({ "ok": true })));
-        let put = reqwest::Client::new()
-            .put(format!("{base_bg}/runner/download/{transfer}"))
-            .bearer_auth(&machine_token)
-            .header("content-type", "application/octet-stream")
-            .header("content-length", payload_send.len())
-            .header("x-corra-filename", "big.bin")
-            .body(payload_send)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(put.status(), 204);
-    });
 
     let resp = client
         .get(&dl_url)
@@ -146,6 +172,15 @@ async fn streaming_download_requires_auth_and_streams_large_files_from_runner() 
     let got = resp.bytes().await.unwrap();
     assert_eq!(got.len(), payload.len());
     assert_eq!(got.as_ref(), payload.as_slice());
+
+    let again = client
+        .get(&dl_url)
+        .header("cookie", format!("corra_session={session_tok}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 200);
+    assert_eq!(again.bytes().await.unwrap().as_ref(), payload.as_slice());
     runner_task.await.unwrap();
 }
 

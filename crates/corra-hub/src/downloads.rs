@@ -3,6 +3,7 @@ use std::io;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use anyhow::{Result, bail};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -17,13 +18,8 @@ use crate::auth::{AppState, request_authorized};
 use crate::hub::{HubRef, new_token};
 
 const TICKET_TTL: Duration = Duration::from_secs(5 * 60);
+const PICKUP: Duration = Duration::from_secs(60);
 const WAIT_META: Duration = Duration::from_secs(30);
-
-struct Ticket {
-    thread: ThreadId,
-    path: String,
-    expires: Instant,
-}
 
 pub struct DownloadMeta {
     pub filename: String,
@@ -39,6 +35,23 @@ struct Inflight {
     chunk_tx: mpsc::Sender<ChunkItem>,
 }
 
+struct Started {
+    meta: DownloadMeta,
+    chunks: mpsc::Receiver<ChunkItem>,
+}
+
+struct Ticket {
+    thread: ThreadId,
+    path: String,
+    expires: Instant,
+    started: Option<Started>,
+}
+
+enum Redeemed {
+    Started(Started),
+    Again { thread: ThreadId, path: String },
+}
+
 #[derive(Default)]
 pub struct Downloads {
     tickets: Mutex<HashMap<String, Ticket>>,
@@ -46,7 +59,7 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    pub fn prepare(&self, thread: ThreadId, path: String) -> String {
+    fn issue(&self, thread: ThreadId, path: String, started: Started) -> String {
         let now = Instant::now();
         let token = new_token("dl");
         let mut tickets = self.tickets.lock().unwrap();
@@ -57,16 +70,30 @@ impl Downloads {
                 thread,
                 path,
                 expires: now + TICKET_TTL,
+                started: Some(started),
             },
         );
         token
     }
 
-    fn lookup(&self, token: &str) -> Option<(ThreadId, String)> {
+    fn redeem(&self, ticket: &str) -> Option<Redeemed> {
         let now = Instant::now();
         let mut tickets = self.tickets.lock().unwrap();
         tickets.retain(|_, t| t.expires > now);
-        tickets.get(token).map(|t| (t.thread, t.path.clone()))
+        let t = tickets.get_mut(ticket)?;
+        Some(match t.started.take() {
+            Some(started) => Redeemed::Started(started),
+            None => Redeemed::Again {
+                thread: t.thread,
+                path: t.path.clone(),
+            },
+        })
+    }
+
+    fn let_go(&self, ticket: &str) {
+        if let Some(t) = self.tickets.lock().unwrap().get_mut(ticket) {
+            t.started = None;
+        }
     }
 
     fn open(
@@ -175,9 +202,19 @@ pub async fn serve(
     if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let (meta, body) = match open(&s.hub, &ticket).await {
-        Ok(opened) => opened,
-        Err((status, why)) => return (status, why).into_response(),
+    let Started { meta, chunks } = match s.hub.downloads().redeem(&ticket) {
+        Some(Redeemed::Started(started)) => started,
+        Some(Redeemed::Again { thread, path }) => match start(&s.hub, thread, &path).await {
+            Ok(started) => started,
+            Err(e) => return (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+        },
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                "That download link has expired. Download the file again.",
+            )
+                .into_response();
+        }
     };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
@@ -190,25 +227,35 @@ pub async fn serve(
     if let Some(len) = meta.content_length {
         resp = resp.header(header::CONTENT_LENGTH, len);
     }
-    resp.body(body)
+    resp.body(body(chunks))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-pub async fn open(
-    hub: &HubRef,
-    ticket: &str,
-) -> std::result::Result<(DownloadMeta, Body), (StatusCode, String)> {
-    let Some((thread, path)) = hub.downloads().lookup(ticket) else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            "that download link expired; try again".into(),
-        ));
-    };
-    let (_, machine) = hub
-        .machine_for_thread(thread)
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
-    let (transfer, meta_rx, chunk_rx) = hub.downloads().open(machine);
+pub async fn prepare(hub: &HubRef, thread: ThreadId, path: &str) -> Result<String> {
+    let started = start(hub, thread, path).await?;
+    let ticket = hub.downloads().issue(thread, path.to_string(), started);
+    let (bg, unclaimed) = (hub.clone(), ticket.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(PICKUP).await;
+        bg.downloads().let_go(&unclaimed);
+    });
+    Ok(ticket)
+}
+
+pub async fn fetch(hub: &HubRef, thread: ThreadId, path: &str) -> Result<(DownloadMeta, Body)> {
+    let Started { meta, chunks } = start(hub, thread, path).await?;
+    Ok((meta, body(chunks)))
+}
+
+fn body(chunks: mpsc::Receiver<ChunkItem>) -> Body {
+    Body::from_stream(futures_util::stream::unfold(chunks, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }))
+}
+
+async fn start(hub: &HubRef, thread: ThreadId, path: &str) -> Result<Started> {
+    let (path, machine) = hub.file_source(thread, path).await?;
+    let (transfer, meta_rx, chunks) = hub.downloads().open(machine);
     let bg = hub.clone();
     let transfer_bg = transfer.clone();
     tokio::spawn(async move {
@@ -216,36 +263,20 @@ pub async fn open(
             transfer: transfer_bg.clone(),
             path,
         };
-        if let Err(e) = bg
-            .runner_request_timeout(machine, req, Duration::from_secs(30))
-            .await
-        {
+        if let Err(e) = bg.runner_request_timeout(machine, req, WAIT_META).await {
             bg.downloads().fail(&transfer_bg, format!("{e:#}"));
         }
     });
-
     let meta = match tokio::time::timeout(WAIT_META, meta_rx).await {
         Ok(Ok(Ok(m))) => m,
-        Ok(Ok(Err(e))) => return Err((StatusCode::NOT_FOUND, e)),
-        Ok(Err(_)) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                "the machine stopped before sending the file".into(),
-            ));
-        }
+        Ok(Ok(Err(e))) => bail!(e),
+        Ok(Err(_)) => bail!("The machine stopped before sending the file."),
         Err(_) => {
             hub.downloads().fail(&transfer, "timed out".into());
-            return Err((
-                StatusCode::GATEWAY_TIMEOUT,
-                "the machine didn't start sending the file in time".into(),
-            ));
+            bail!("The machine didn't start sending the file within 30 seconds.")
         }
     };
-    let body = Body::from_stream(futures_util::stream::unfold(
-        chunk_rx,
-        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
-    ));
-    Ok((meta, body))
+    Ok(Started { meta, chunks })
 }
 
 pub async fn receive(

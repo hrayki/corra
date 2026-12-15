@@ -7,7 +7,7 @@ import FolderIcon from 'lucide-solid/icons/folder'
 import Search from 'lucide-solid/icons/search'
 import { call } from '../../lib/transport'
 import { state } from '../../lib/state'
-import { pushToast } from '../../lib/toast'
+import { download, downloadStarting, startingLabel } from '../../lib/download'
 import { panel } from '../../lib/panel'
 import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../controls'
@@ -21,18 +21,22 @@ import type { FileContent } from '../../proto/FileContent'
 
 type Opened = { path: string; line?: number; find?: boolean }
 
-async function downloadPath(thread: string, path: string) {
-  try {
-    const { url } = await call({ op: 'prepare_download', thread, path })
-    const a = document.createElement('a')
-    a.href = url
-    a.download = ''
-    document.body.append(a)
-    a.click()
-    a.remove()
-  } catch (e) {
-    pushToast(errorText(e))
-  }
+function DownloadButton(props: { thread: string; path: string; label: string; size: number; class: string }) {
+  const busy = () => downloadStarting(props.thread, props.path)
+  const label = () => (busy() ? startingLabel(props.thread) : props.label)
+  return (
+    <button
+      type="button"
+      aria-label={label()}
+      title={label()}
+      disabled={busy()}
+      class={props.class}
+      classList={{ 'opacity-100! text-ink': busy() }}
+      onClick={() => void download(props.thread, props.path)}
+    >
+      <Download size={props.size} class={busy() ? 'pulse' : undefined} />
+    </button>
+  )
 }
 
 export function FilesPanel(props: { thread: string }) {
@@ -138,15 +142,13 @@ function FindBox(props: { thread: string; q: string; setQ: (q: string) => void; 
             onKeyDown={key}
           />
         </div>
-        <button
-          type="button"
-          aria-label="Download folder as zip"
-          title="Download folder as zip"
+        <DownloadButton
+          thread={props.thread}
+          path="."
+          label="Download folder as zip"
+          size={14}
           class="flex size-8 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
-          onClick={() => void downloadPath(props.thread, '.')}
-        >
-          <Download size={14} />
-        </button>
+        />
       </div>
       <Show when={props.q.trim()}>
         <div class="min-h-0 flex-1 overflow-auto py-1.5">
@@ -281,15 +283,13 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
             {props.e.name}
           </span>
         </button>
-        <button
-          type="button"
-          aria-label={props.e.dir ? `Download ${props.e.name}.zip` : `Download ${props.e.name}`}
-          title={props.e.dir ? `Download ${props.e.name}.zip` : `Download ${props.e.name}`}
+        <DownloadButton
+          thread={props.thread}
+          path={props.path}
+          label={props.e.dir ? `Download ${props.e.name}.zip` : `Download ${props.e.name}`}
+          size={12}
           class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-70"
-          onClick={() => void downloadPath(props.thread, props.path)}
-        >
-          <Download size={12} />
-        </button>
+        />
       </div>
       <Show when={props.e.dir && expanded()}>
         <Dir thread={props.thread} path={props.path} depth={props.depth + 1} onOpen={props.onOpen} selected={props.selected} />
@@ -362,15 +362,13 @@ function FileView(props: {
           <ArrowLeft size={15} />
         </button>
         <Crumbs path={path()} onReveal={props.onReveal} />
-        <button
-          type="button"
-          aria-label="Download file"
-          title="Download file"
+        <DownloadButton
+          thread={props.thread}
+          path={path()}
+          label="Download file"
+          size={14}
           class="flex size-7 shrink-0 items-center justify-center rounded-md text-mute hover:bg-ink/5 hover:text-ink"
-          onClick={() => void downloadPath(props.thread, path())}
-        >
-          <Download size={14} />
-        </button>
+        />
       </div>
       <Switch fallback={<p class="p-4 text-[13px] text-mute">Loading</p>}>
         <Match when={file.state === 'errored'}>
@@ -405,10 +403,15 @@ function FileView(props: {
                   fallback={
                     <div class="space-y-3 p-4">
                       <p class="text-[13px] text-mute">A binary file, {f().size.toLocaleString()} bytes.</p>
-                      <Btn small onClick={() => void downloadPath(props.thread, path())}>
-                        <Download size={13} />
-                        Download
-                      </Btn>
+                      <div class="flex items-center gap-3">
+                        <Btn small disabled={downloadStarting(props.thread, path())} onClick={() => void download(props.thread, path())}>
+                          <Download size={13} />
+                          Download
+                        </Btn>
+                        <Show when={downloadStarting(props.thread, path())}>
+                          <span class="pulse text-[12px] text-mute">{startingLabel(props.thread)}</span>
+                        </Show>
+                      </div>
                     </div>
                   }
                 >

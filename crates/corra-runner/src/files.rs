@@ -264,9 +264,12 @@ async fn stat_file(path: &Path) -> Result<Value> {
 }
 
 async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) -> Result<Value> {
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .with_context(|| format!("reading {}", path.display()))?;
+    let meta = match tokio::fs::metadata(&path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("There's no {} on the machine.", path.display())
+        }
+        found => found.with_context(|| format!("reading {}", path.display()))?,
+    };
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())

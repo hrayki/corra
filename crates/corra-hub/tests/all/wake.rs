@@ -996,3 +996,70 @@ async fn sleeping_a_machine_with_nothing_to_sleep_to_says_it_was_removed() {
     assert!(slept["note"].as_str().unwrap().contains("machines.wake"));
     assert_eq!(status(&hub, m).await, MachineStatus::Destroyed);
 }
+
+#[tokio::test]
+async fn a_download_wakes_its_sleeping_machine_and_answers_once_the_file_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = machine(&hub, &p, MachineStatus::Asleep, &new_token("cm")).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let t = thread(&hub, &p, m).await;
+    fake.release.notify_one();
+    let prepared = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            corra_hub::calls::exec_call(
+                &hub,
+                corra_proto::app::AppCall::PrepareDownload {
+                    thread: t,
+                    path: "out/report.csv".into(),
+                },
+            )
+            .await
+        })
+    };
+
+    until("the wake", async || fake.token.lock().unwrap().is_some()).await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut ws = fresh_runner(&url, &token).await;
+    let (id, transfer, path) = loop {
+        let HubMsg::Request { id, body } = heard(&mut ws).await else {
+            continue;
+        };
+        if matches!(body, RunnerRequest::Prepare { .. }) {
+            set_up(&mut ws, id).await;
+        } else if let RunnerRequest::StreamFile { transfer, path } = body {
+            break (id, transfer, path);
+        }
+    };
+    assert_eq!(path, "~/projects/p/out/report.csv");
+    assert!(!prepared.is_finished());
+    set_up(&mut ws, id).await;
+    let base = url.replace("ws://", "http://").replace("/runner", "");
+    let sent = tokio::spawn(async move {
+        reqwest::Client::new()
+            .put(format!("{base}/runner/download/{transfer}"))
+            .bearer_auth(&token)
+            .header("content-length", 4)
+            .header("x-corra-filename", "report.csv")
+            .body("a,b\n")
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    let reply = tokio::time::timeout(Duration::from_secs(10), prepared)
+        .await
+        .expect("the download never started")
+        .unwrap()
+        .unwrap();
+    assert!(
+        reply["url"].as_str().unwrap().starts_with("/download/"),
+        "{reply}"
+    );
+    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
+    assert_eq!(sent.await.unwrap(), 204);
+}

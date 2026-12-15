@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -45,10 +45,7 @@ async fn fetch(
     if path.is_empty() {
         bail!("path is required");
     }
-    let ticket = hub.prepare_download(t.id, path).await?;
-    let (meta, body) = crate::downloads::open(hub, &ticket)
-        .await
-        .map_err(|(_, why)| anyhow!(why))?;
+    let (meta, body) = crate::downloads::fetch(hub, t.id, path).await?;
     let image = meta.content_type.starts_with("image/");
     let landed = hub
         .pass_upload(here, caller.id, meta.filename, body)

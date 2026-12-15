@@ -813,7 +813,7 @@ async fn prepare_download(hub: &HubRef, call: AppCall) -> Result<Download> {
     let AppCall::PrepareDownload { thread, path } = call else {
         return Err(misrouted());
     };
-    let ticket = hub.prepare_download(thread, &path).await?;
+    let ticket = crate::downloads::prepare(hub, thread, &path).await?;
     Ok(Download {
         url: format!("/download/{ticket}"),
     })

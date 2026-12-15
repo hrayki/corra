@@ -34,6 +34,7 @@ import { RequestCard } from './Requests'
 import { holdsTurn } from '../lib/status'
 import { go } from '../lib/nav'
 import { errorText } from '../lib/action'
+import { download, downloadStarting, startingLabel } from '../lib/download'
 
 export { Markdown }
 
@@ -716,9 +717,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
 }
 
 function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], { type: 'download' }>; cwd?: string }) {
-  const [busy, setBusy] = createSignal(false)
   const filename = () => (props.item.dir ? `${props.item.name}.zip` : props.item.name)
   const title = () => props.item.label || filename()
+  const busy = () => !!props.thread && downloadStarting(props.thread, props.item.path)
   const meta = () => {
     const parts: string[] = []
     if (props.item.label) parts.push(filename())
@@ -728,23 +729,6 @@ function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], 
     if (p && p !== title() && p !== filename()) parts.push(p)
     return parts.join(' · ')
   }
-  const download = async () => {
-    if (!props.thread || busy()) return
-    setBusy(true)
-    try {
-      const { url } = await call({ op: 'prepare_download', thread: props.thread, path: props.item.path })
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename()
-      document.body.append(a)
-      a.click()
-      a.remove()
-    } catch (e) {
-      pushToast(errorText(e))
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <div class="my-2 flex items-center gap-3 rounded-xl border border-line bg-raised px-3.5 py-2.5" title={props.item.path}>
       <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
@@ -752,13 +736,22 @@ function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], 
       </span>
       <div class="min-w-0 flex-1 leading-snug">
         <div class="truncate text-[13px] font-medium text-ink">{title()}</div>
-        <Show when={meta()}>
-          <div class="truncate text-[12px] text-mute">{meta()}</div>
+        <Show when={busy() ? startingLabel(props.thread!) : meta()}>
+          {(line) => (
+            <div class="truncate text-[12px] text-mute" classList={{ pulse: busy() }}>
+              {line()}
+            </div>
+          )}
         </Show>
       </div>
-      <Btn small kind="primary" disabled={busy() || !props.thread} onClick={() => void download()}>
+      <Btn
+        small
+        kind="primary"
+        disabled={busy() || !props.thread}
+        onClick={() => props.thread && void download(props.thread, props.item.path)}
+      >
         <Download size={13} />
-        {busy() ? 'Preparing…' : 'Download'}
+        Download
       </Btn>
     </div>
   )
