@@ -155,7 +155,7 @@ export function TurnBlock(props: {
                     </Show>
                   )}
                 </For>
-                <Show when={props.last && segments().heads.length === 0}>
+                <Show when={props.last && segments().heads.length === 0 && state.threads[props.thread]?.status !== 'starting'}>
                   <Show when={compactOnly()} fallback={<Working />}>
                     <CompactionLine running since={props.turn.started} />
                   </Show>
@@ -252,8 +252,7 @@ export function TurnBlock(props: {
         <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">
           <Show when={firstFold() < 0 && took()}>
             <span>
-              {props.turn.outcome === 'interrupted' ? 'Stopped · ' : ''}
-              {took()}
+              {props.turn.outcome === 'interrupted' ? 'Stopped after' : 'Worked for'} {took()}
             </span>
           </Show>
           <Show when={props.turn.ended}>

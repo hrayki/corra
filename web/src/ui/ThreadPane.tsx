@@ -31,7 +31,7 @@ import { limitedNow } from '../lib/usage'
 import { paired } from '../lib/catalog'
 import { FindBar, createFind } from './Find'
 import { ThreadUsage } from './ThreadUsage'
-import { statusWord, toneText } from '../lib/status'
+import { statusTone, statusWord, toneText } from '../lib/status'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
 
@@ -69,6 +69,21 @@ export function ThreadPane(props: { id: string }) {
   }
   const project = () => (thread() ? state.projects[thread()!.project] : undefined)
   const machine = () => threadMachine(props.id)
+  const awake = () => {
+    const m = machine()
+    return !!m && machineLook(m).tone === 'ok'
+  }
+  const word = () => {
+    const t = thread()
+    if (!t) return ''
+    const w = statusWord(liveStatus(t), {
+      limited: limitedNow(state.usage[t.agent]),
+      compacting: compacting(),
+      waited: liveStatus(t) === 'background' ? waitingWord(t) : undefined,
+    })
+    const m = machine()
+    return m && !paired(m.provider) && machineLook(m).word === w ? '' : w
+  }
   const cwd = () => {
     const c = thread()?.cwd ?? ''
     const home = machine()?.info?.home
@@ -231,11 +246,15 @@ export function ThreadPane(props: { id: string }) {
                 <StatusMark status={liveStatus(thread()!)} />
                 <h1 class="truncate text-[14px] font-semibold">{thread()!.title}</h1>
               </div>
-              <div class="flex items-center gap-1.5 truncate pl-[22px] text-[12px] text-mute">
-                <span title={thread()!.cwd}>{threadPlace(thread()!)}</span>
-                <span class="text-faint">·</span>
-                <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
+              <div class="flex items-center gap-1.5 overflow-hidden pl-[22px] text-[12px] whitespace-nowrap text-mute [&>*]:shrink-0">
+                <span class="min-w-0 shrink! truncate" title={thread()!.cwd}>
+                  {threadPlace(thread()!)}
+                </span>
                 <span class="text-faint max-sm:hidden">·</span>
+                <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
+                <span class="text-faint" classList={{ 'max-sm:hidden': awake() }}>
+                  ·
+                </span>
                 <Show
                   when={machine()}
                   fallback={
@@ -248,6 +267,7 @@ export function ThreadPane(props: { id: string }) {
                   {(m) => (
                     <span
                       class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
+                      classList={{ 'max-sm:hidden': awake() }}
                       title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
                     >
                       <ProviderIcon provider={m().provider} mono size={12} />
@@ -295,15 +315,9 @@ export function ThreadPane(props: { id: string }) {
                     </a>
                   )}
                 </Show>
-                <Show when={statusWord(liveStatus(thread()!))}>
+                <Show when={word()}>
                   <span class="text-faint">·</span>
-                  <span classList={{ 'text-warn': thread()!.status === 'waiting', 'text-bad': thread()!.status === 'error' }}>
-                    {statusWord(liveStatus(thread()!), {
-                      limited: limitedNow(state.usage[thread()!.agent]),
-                      compacting: compacting(),
-                      waited: liveStatus(thread()!) === 'background' ? waitingWord(thread()!) : undefined,
-                    })}
-                  </span>
+                  <span class={statusTone[liveStatus(thread()!)]}>{word()}</span>
                 </Show>
                 <Show when={context()}>
                   <span class="text-faint max-sm:hidden">·</span>
