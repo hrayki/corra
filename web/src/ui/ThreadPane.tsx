@@ -17,7 +17,8 @@ import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
-import { isCompactCommand, type TurnView } from '../lib/timeline'
+import { isCompactCommand, openRequest, type TurnView } from '../lib/timeline'
+import { askedFor } from './Requests'
 import { IconBtn } from './controls'
 import { Menu, type MenuItem } from './menus'
 import { ProviderIcon } from './icons'
@@ -100,9 +101,50 @@ export function ThreadPane(props: { id: string }) {
     scroller.scrollTop = scroller.scrollHeight
     requestAnimationFrame(() => scroller && stick() && (scroller.scrollTop = scroller.scrollHeight))
   }
+  const asking = createMemo(() => openRequest(view()))
+  const [askSeen, setAskSeen] = createSignal(true)
+  const askCard = () => {
+    const id = asking()?.id
+    return id && scroller ? scroller.querySelector<HTMLElement>(`[data-request="${CSS.escape(id)}"]`) : null
+  }
+  const checkAsk = () => {
+    const card = askCard()
+    if (!card) return setAskSeen(true)
+    const r = card.getBoundingClientRect()
+    const s = scroller.getBoundingClientRect()
+    setAskSeen(r.bottom > s.top + 32 && r.top < s.bottom - 32)
+  }
+  const showAsk = () => {
+    const card = askCard()
+    if (!card) return
+    setStick(false)
+    const r = card.getBoundingClientRect()
+    const top = scroller.getBoundingClientRect().top
+    const room = scroller.clientHeight - 64
+    scroller.scrollTop += r.height + 16 <= room ? r.bottom - top - room : r.top - top - 16
+    checkAsk()
+  }
+  let landed = ''
+  createEffect(
+    on(
+      () => [props.id, !!view(), asking()?.id] as const,
+      ([id, has, ask]) => {
+        if (!has || landed === id) return
+        landed = id
+        if (ask) requestAnimationFrame(() => requestAnimationFrame(showAsk))
+      },
+    ),
+  )
+  createEffect(on(asking, () => requestAnimationFrame(checkAsk)))
+  const waiting = () => {
+    const ask = asking()
+    if (!ask) return undefined
+    return { text: `Waiting for ${askedFor(ask)}.`, onShow: askSeen() ? undefined : showAsk }
+  }
   const pin = (content: HTMLDivElement) => {
     const ro = new ResizeObserver(() => {
       if (scroller && stick()) scroller.scrollTop = scroller.scrollHeight
+      checkAsk()
     })
     queueMicrotask(() => {
       ro.observe(content)
@@ -132,6 +174,7 @@ export function ThreadPane(props: { id: string }) {
     if (fromBottom() < 8) setStick(true)
     else if (Date.now() - byHand < 400) setStick(false)
     if (nearTop()) void more()
+    checkAsk()
   }
   createEffect(
     on(
@@ -159,6 +202,7 @@ export function ThreadPane(props: { id: string }) {
   createEffect(
     on(contentKey, () => {
       if (stick()) requestAnimationFrame(toBottom)
+      requestAnimationFrame(checkAsk)
     }),
   )
 
@@ -477,7 +521,7 @@ export function ThreadPane(props: { id: string }) {
               </Show>
             </div>
           </div>
-          <Show when={!stick()}>
+          <Show when={!stick() && !(asking() && askSeen())}>
             <div class="pointer-events-none relative h-0">
               <button
                 class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] text-mute shadow-[var(--shadow)] hover:text-ink"
@@ -491,7 +535,7 @@ export function ThreadPane(props: { id: string }) {
               </button>
             </div>
           </Show>
-          <Composer thread={thread()!} />
+          <Composer thread={thread()!} waiting={waiting()} />
         </div>
         <Show when={panel()}>
           <SidePanel thread={props.id} />

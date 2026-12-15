@@ -88,6 +88,14 @@ function resolvedDetail(req: RequestView['request'], cwd?: string): string {
   return ''
 }
 
+export function askedFor(r: RequestView) {
+  const req = r.request
+  if (req.type === 'question') return 'your answer'
+  if (req.type === 'hub_action' && req.action === 'agent.sign_in') return 'you to sign in'
+  if (req.type === 'hub_action' && req.action === 'secret.request') return 'a secret'
+  return 'your approval'
+}
+
 export function RequestCard(props: { thread: string; r: RequestView; cwd?: string }) {
   const req = () => props.r.request
   const pending = () => !props.r.response
@@ -147,7 +155,12 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
         </div>
       }
     >
-      <div ref={card} data-approval={allowEscape() ? '' : undefined} class="rounded-2xl border border-warn/50 bg-warn/[0.06] p-4">
+      <div
+        ref={card}
+        data-request={props.r.id}
+        data-approval={allowEscape() ? '' : undefined}
+        class="rounded-2xl border border-warn/50 bg-warn/[0.06] p-4"
+      >
         <Switch>
           <Match when={req().type === 'tool_approval' && req()}>
             {(r) => {

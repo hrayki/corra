@@ -437,7 +437,9 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
 
 const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
-export function Composer(props: { thread: Thread }) {
+export type Waiting = { text: string; onShow?: () => void }
+
+export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const input = useInput(() => props.thread.id)
   const [error, setError] = createSignal('')
   const upload = useUpload()
@@ -568,6 +570,7 @@ export function Composer(props: { thread: Thread }) {
         <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
         <RemindersTray thread={props.thread.id} />
         <QueueTray thread={props.thread} onEdit={edit} />
+        <Show when={props.waiting}>{(w) => <WaitingBar waiting={w()} />}</Show>
         <InputBox
           input={input}
           placeholder={
@@ -613,6 +616,26 @@ export function Composer(props: { thread: Thread }) {
           }
         />
       </div>
+    </div>
+  )
+}
+
+function WaitingBar(props: { waiting: Waiting }) {
+  return (
+    <div role="status" class="mb-2 flex min-h-9 items-center gap-2 rounded-xl bg-warn/10 py-1 pr-1 pl-3 text-[13px] max-md:min-h-11">
+      <span class="size-2 shrink-0 rounded-full bg-warn" />
+      <span class="min-w-0 flex-1">{props.waiting.text}</span>
+      <Show when={props.waiting.onShow}>
+        {(show) => (
+          <button
+            class="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium hover:bg-ink/[0.06] max-md:h-9"
+            onClick={() => show()()}
+          >
+            <ArrowUp size={13} />
+            Show it
+          </button>
+        )}
+      </Show>
     </div>
   )
 }

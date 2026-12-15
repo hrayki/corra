@@ -88,6 +88,14 @@ export function hubNote(input: InputPart[]): string | null {
   return only?.type === 'text' && only.text.startsWith(NOTE) ? only.text.slice(NOTE.length) : null
 }
 
+export function openRequest(v?: ThreadView): RequestView | undefined {
+  for (const t of v?.turns.filter((t) => !t.outcome) ?? []) {
+    const e = t.entries.find((e) => e.type === 'request' && !e.request.response)
+    if (e?.type === 'request') return e.request
+  }
+  return undefined
+}
+
 export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
 
 export function folds(turn: string, entries: Entry[]): Fold[] {
