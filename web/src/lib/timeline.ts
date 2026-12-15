@@ -81,6 +81,13 @@ export const isCompaction = (e: Entry) => e.type === 'compacted' || (e.type === 
 export const isCompactCommand = (input: InputPart[]) =>
   input.length === 1 && input[0].type === 'text' && input[0].text.trim() === '/compact'
 
+const NOTE = '[corra] '
+
+export function hubNote(input: InputPart[]): string | null {
+  const only = input.length === 1 ? input[0] : undefined
+  return only?.type === 'text' && only.text.startsWith(NOTE) ? only.text.slice(NOTE.length) : null
+}
+
 export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
 
 export function folds(turn: string, entries: Entry[]): Fold[] {

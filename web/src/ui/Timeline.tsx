@@ -18,7 +18,17 @@ import { loadItemDetail, restoreDraft } from '../lib/feed'
 import { state, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
-import { folds, isCompactCommand, isCompaction, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
+import {
+  folds,
+  hubNote,
+  isCompactCommand,
+  isCompaction,
+  isWork,
+  type Entry,
+  type ItemView,
+  type RequestView,
+  type TurnView,
+} from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
 import { bytes, clock, duration, epochMs, fullTimestamp, shortPath, timeOfDay, tokens } from '../lib/format'
 import { setPanel } from '../lib/panel'
@@ -38,7 +48,6 @@ import { download, downloadStarting, startingLabel } from '../lib/download'
 
 export { Markdown }
 
-const NOTE = '[corra] '
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
 export function TurnBlock(props: {
@@ -483,10 +492,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
     const t = text()?.text ?? ''
     return t.length > 1400 || t.split('\n').length > 16
   }
-  const note = () => {
-    const t = text()?.text
-    return props.turn.input.length === 1 && t?.startsWith(NOTE) ? t.slice(NOTE.length) : null
-  }
+  const note = () => hubNote(props.turn.input)
   const doRewind = async () => {
     setRewinding(true)
     try {
@@ -693,6 +699,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       </Match>
       <Match when={b().type === 'download' && (b() as Extract<ItemView['body'], { type: 'download' }>)}>
         {(dl) => <DownloadCard thread={props.thread} item={dl()} cwd={props.cwd} />}
+      </Match>
+      <Match when={b().type === 'user_message' && hubNote((b() as { content: InputPart[] }).content) !== null}>
+        <HubNote text={hubNote((b() as { content: InputPart[] }).content)!} find={found()} />
       </Match>
       <Match when={b().type === 'user_message'}>
         <div class="flex flex-col items-end gap-1">
