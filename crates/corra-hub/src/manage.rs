@@ -435,6 +435,7 @@ async fn send_thread(
     if t.id == caller.id {
         bail!("that's this thread");
     }
+    let away = hub.offline_computer(t.id).await?;
     hub.send_checked(
         t.id,
         vec![InputPart::Text { text: message }],
@@ -442,7 +443,10 @@ async fn send_thread(
         approved,
     )
     .await?;
-    Ok(json!({ "sent_to": t.title }))
+    Ok(match away {
+        Some(m) => json!({ "sent_to": t.title, "waits_for": m.name }),
+        None => json!({ "sent_to": t.title }),
+    })
 }
 
 async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {

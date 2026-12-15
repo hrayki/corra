@@ -1140,6 +1140,7 @@ impl Hub {
         self.db.set_machine_info(machine, &info).await?;
         let api = info.api();
         let (threads, acks) = self.adopt(machine, threads).await?;
+        let waited = self.waiting_on(machine).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
         self.end_turns_left_behind(machine, &live).await?;
         self.restore_background(&threads).await;
@@ -1172,6 +1173,7 @@ impl Hub {
         drop(handing);
         self.runner_up.notify_waiters();
         self.redeliver_if_current(machine).await;
+        self.computer_back(machine, waited).await;
         self.touch_machine(machine);
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await

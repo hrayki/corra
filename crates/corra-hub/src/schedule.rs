@@ -382,6 +382,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
             || t.status != ThreadStatus::Idle
             || !hub.queued(thread).await.is_empty()
             || planned_continue(hub, thread).await.is_some()
+            || hub.offline_computer(thread).await?.is_some()
         {
             continue;
         }

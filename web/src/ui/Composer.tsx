@@ -565,7 +565,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
           <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
         </Show>
         <Show when={offline()}>
-          <div class="mb-2 text-[12.5px] text-mute">{offline()} isn't answering. The thread carries on when it's back.</div>
+          <div class="mb-2 text-[12.5px] text-mute">{offline()} isn't answering. Messages send when it's back.</div>
         </Show>
         <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
         <RemindersTray thread={props.thread.id} />
@@ -655,6 +655,10 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
   const waiting = () => (state.pending[props.thread.id] ?? []).filter((p) => p.queued)
   const count = () => items().length + waiting().length
   const held = () => props.thread.status === 'error'
+  const away = () => {
+    const id = items().find((q) => q.waits_for)?.waits_for
+    return id ? (state.machines[id]?.name ?? 'the computer') : null
+  }
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal('')
   const act = async (q: Queued, send: boolean, then?: () => void) => {
@@ -677,8 +681,8 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           <span class="font-medium text-mute">
             <span class="num">{count()}</span> queued
           </span>
-          <span class="truncate" classList={{ 'text-warn': held(), 'text-faint': !held() }}>
-            {held() ? 'Held: the last turn failed' : 'Sends when the agent is done'}
+          <span class="truncate" classList={{ 'text-warn': held() && !away(), 'text-faint': !held() || !!away() }}>
+            {away() ? `Sends when ${away()} is back` : held() ? 'Held: the last turn failed' : 'Sends when the agent is done'}
           </span>
         </div>
         <ul class="max-h-[30dvh] overflow-y-auto">
@@ -717,9 +721,11 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                   <span class="min-w-0 flex-1 truncate text-[13px] text-ink/85" title={text() || undefined}>
                     {text() || attached()[0]?.name || 'Image'}
                   </span>
-                  <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
-                    Send now
-                  </button>
+                  <Show when={!q.waits_for}>
+                    <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
+                      Send now
+                    </button>
+                  </Show>
                   <button
                     class={`${trayBtn} w-7 max-md:w-9`}
                     aria-label="Edit"

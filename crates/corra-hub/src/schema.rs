@@ -156,6 +156,7 @@ const MIGRATIONS: &[Migration] = &[
     price_estimates,
     model_names,
     held_images,
+    queue_waits_for_computers,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1437,6 +1438,13 @@ fn held_images(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          INSERT INTO moving (thread)
            SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM moving);",
+    )?;
+    Ok(())
+}
+
+fn queue_waits_for_computers(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE queue ADD COLUMN waits_for TEXT REFERENCES machines(id) ON DELETE SET NULL;",
     )?;
     Ok(())
 }

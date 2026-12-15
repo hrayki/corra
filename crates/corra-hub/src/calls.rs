@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use corra_proto::app::{AppCall, Found, HubSettings, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
@@ -549,6 +549,12 @@ async fn unqueue(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::Unqueue { thread, item, send } = call else {
         return Err(misrouted());
     };
+    if send && let Some(m) = hub.offline_computer(thread).await? {
+        bail!(
+            "{} isn't answering. The message sends when it's back.",
+            m.name
+        );
+    }
     let queued = hub
         .unqueue(thread, &item)
         .await?

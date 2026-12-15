@@ -580,6 +580,20 @@ impl Hub {
                 }
                 return;
             }
+            match hub.offline_computer(id).await {
+                Ok(Some(m)) => {
+                    let queued = hub
+                        .enqueue_checked(id, input, None, approved, Some(m.id))
+                        .await;
+                    if let Err(e) = queued.and(hub.set_thread_status(id, ThreadStatus::Idle).await)
+                    {
+                        tracing::warn!(%id, "couldn't keep the new thread's message for its computer: {e:#}");
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(%id, "couldn't check the new thread's computer: {e:#}"),
+            }
             let first = input.clone();
             match hub.deliver(id, input, None, approved).await {
                 Ok(()) => hub.name_thread(id, &first).await,
@@ -673,7 +687,7 @@ impl Hub {
         input: Vec<InputPart>,
         id: Option<String>,
     ) -> Result<Queued> {
-        self.enqueue_checked(thread, input, id, None).await
+        self.enqueue_checked(thread, input, id, None, None).await
     }
 
     async fn enqueue_checked(
@@ -682,26 +696,96 @@ impl Hub {
         input: Vec<InputPart>,
         id: Option<String>,
         approved: Option<Approved>,
+        waits_for: Option<MachineId>,
     ) -> Result<Queued> {
         let approved = approved.as_ref().map(json);
         let item = Queued {
             id: id.unwrap_or_else(|| new_id().to_string()),
             input,
             at: now_ms(),
+            waits_for,
         };
-        let (queued_id, queued_input, queued_at) = (item.id.clone(), json(&item.input), item.at);
+        let row = (
+            item.id.clone(),
+            json(&item.input),
+            item.at,
+            waits_for.map(|m| m.to_string()),
+        );
         let items = self
             .db
             .write(move |tx| {
                 tx.execute(
-                    "INSERT INTO queue (thread, id, input, at, approved) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![thread.to_string(), queued_id, queued_input, queued_at, approved],
+                    "INSERT INTO queue (thread, id, input, at, approved, waits_for) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![thread.to_string(), row.0, row.1, row.2, approved, row.3],
                 )?;
                 queue_of(tx, thread)
             })
             .await?;
         self.publish_queue(thread, items);
         Ok(item)
+    }
+
+    pub(crate) async fn waiting_on(&self, machine: MachineId) -> Result<Vec<(ThreadId, String)>> {
+        let mut first = vec![];
+        for t in self.db.threads_on_machine(machine).await? {
+            if self.busy(t.id).await {
+                continue;
+            }
+            if let Some(q) = self
+                .queued(t.id)
+                .await
+                .into_iter()
+                .find(|q| q.waits_for == Some(machine))
+            {
+                first.push((t.id, q.id));
+            }
+        }
+        Ok(first)
+    }
+
+    pub(crate) async fn computer_back(
+        self: &Arc<Self>,
+        machine: MachineId,
+        first: Vec<(ThreadId, String)>,
+    ) {
+        let threads: Vec<ThreadId> = match self
+            .db
+            .write(move |tx| -> rusqlite::Result<Vec<ThreadId>> {
+                let threads = tx
+                    .prepare(
+                        "UPDATE queue SET waits_for = NULL WHERE waits_for = ?1 RETURNING thread",
+                    )?
+                    .query_map([machine.to_string()], |r| Ok(uuid(r.get(0)?)))?
+                    .collect::<rusqlite::Result<HashSet<_>>>()?;
+                Ok(threads.into_iter().collect())
+            })
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't send the messages that waited for the computer: {e:#}");
+                return;
+            }
+        };
+        for thread in threads {
+            self.publish_queue(thread, self.queued(thread).await);
+        }
+        for (thread, id) in first {
+            match self.take_queued(thread, Some(&id)).await {
+                Ok(Some((next, approved))) => {
+                    if let Err(e) = self
+                        .send_inner(thread, next.input, None, false, None, approved)
+                        .await
+                    {
+                        tracing::warn!(%thread, "couldn't send a message that waited for the computer: {e:#}");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(%thread, "couldn't take a message that waited for the computer: {e:#}")
+                }
+            }
+        }
     }
 
     pub async fn first_send(&self, id: &str) -> bool {
@@ -713,6 +797,9 @@ impl Hub {
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
+        if matches!(self.offline_computer(thread).await, Ok(Some(_))) {
+            return;
+        }
         let (next, approved) = match self.take_queued(thread, None).await {
             Ok(Some(next)) => next,
             Ok(None) => return,
@@ -786,12 +873,17 @@ impl Hub {
             {
                 self.used_beyond_compacting(m);
             }
-            if queue && self.busy(thread).await {
-                self.enqueue_checked(thread, input, client_id, approved)
+            if let Some(m) = self.offline_computer(thread).await? {
+                self.enqueue_checked(thread, input, client_id, approved, Some(m.id))
                     .await?;
                 return Ok(true);
             }
-            let first = self.unstarted(thread).await.then(|| input.clone());
+            if queue && self.busy(thread).await {
+                self.enqueue_checked(thread, input, client_id, approved, None)
+                    .await?;
+                return Ok(true);
+            }
+            let first = self.unstarted(thread, &input).await.then(|| input.clone());
             let hub = self.clone();
             tokio::spawn(async move {
                 if let Some(first) = &first {
@@ -1504,11 +1596,12 @@ fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {
         id: r.get(0)?,
         input: from_json(1, r.get(1)?)?,
         at: r.get(2)?,
+        waits_for: opt_uuid(r.get(3)?),
     })
 }
 
 fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<Queued>> {
-    c.prepare("SELECT id, input, at FROM queue WHERE thread = ?1 ORDER BY seq")?
+    c.prepare("SELECT id, input, at, waits_for FROM queue WHERE thread = ?1 ORDER BY seq")?
         .query_map([thread.to_string()], row_queued)?
         .readable("a thread's queue")
 }

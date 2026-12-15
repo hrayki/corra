@@ -87,8 +87,11 @@ impl Hub {
         Some(title_from(&input))
     }
 
-    pub(crate) async fn unstarted(&self, thread: ThreadId) -> bool {
-        matches!(self.db.thread(thread).await, Ok(Some(t)) if t.last_seq == 0 && t.title == title_from(&[]))
+    pub(crate) async fn unstarted(&self, thread: ThreadId, first: &[InputPart]) -> bool {
+        matches!(
+            self.db.thread(thread).await,
+            Ok(Some(t)) if t.last_seq == 0 && (t.title == title_from(&[]) || t.title == title_from(first))
+        )
     }
 
     pub(crate) async fn title_from_first(&self, thread: ThreadId, input: &[InputPart]) {

@@ -377,3 +377,86 @@ async fn a_machine_cant_name_a_hub_copy_in_what_it_records() {
         "a resend of this message would hand the machine that blob: {input:?}"
     );
 }
+
+#[tokio::test]
+async fn a_message_to_an_idle_thread_on_an_offline_computer_waits_and_goes_when_it_is_back() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let o = offline_computer().await;
+    o.hub
+        .db()
+        .modify_thread(o.thread, |t| {
+            t.status = ThreadStatus::Idle;
+            true
+        })
+        .await
+        .unwrap();
+    let hello = vec![InputPart::Text {
+        text: "hello from the train".into(),
+    }];
+    o.hub
+        .send(o.thread, hello.clone(), None, false)
+        .await
+        .unwrap();
+    let waiting: Vec<(Vec<InputPart>, Option<MachineId>)> = o
+        .hub
+        .queued(o.thread)
+        .await
+        .into_iter()
+        .map(|q| (q.input, q.waits_for))
+        .collect();
+    assert_eq!(waiting, [(hello.clone(), Some(o.machine))]);
+    let t = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    assert_eq!(t.status, ThreadStatus::Idle);
+
+    let mut req = format!("{}/runner", o.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", o.token).parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let back = corra_proto::runner::RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo {
+            runner_api: Some(RUNNER_API),
+            ..Default::default()
+        },
+        threads: vec![],
+        waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
+    };
+    ws.send(Message::Text(serde_json::to_string(&back).unwrap().into()))
+        .await
+        .unwrap();
+    let prompt = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let text = match ws.next().await {
+                Some(Ok(Message::Text(text))) => text,
+                Some(Ok(_)) => continue,
+                other => panic!("the hub hung up: {other:?}"),
+            };
+            match serde_json::from_str::<HubMsg>(&text).unwrap() {
+                HubMsg::Prompt { input, .. } => return input,
+                HubMsg::Request { id, .. } => {
+                    let done = corra_proto::runner::RunnerMsg::Reply {
+                        id,
+                        ok: Some(serde_json::json!({ "ok": true, "log": "" })),
+                        err: None,
+                    };
+                    ws.send(Message::Text(serde_json::to_string(&done).unwrap().into()))
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the waiting message reached the computer");
+    assert_eq!(prompt, hello);
+    assert!(o.hub.queued(o.thread).await.is_empty());
+}

@@ -36,6 +36,16 @@ impl Hub {
         self.paired(m) && (!self.runner_connected(m.id) || self.providers.is_starting(m.id))
     }
 
+    pub(crate) async fn offline_computer(&self, thread: ThreadId) -> Result<Option<Machine>> {
+        let Some(t) = self.db.thread(thread).await? else {
+            return Ok(None);
+        };
+        Ok(match self.landing(t.machine).await? {
+            Landing::Own(m) if self.offline_paired(&m) => Some(*m),
+            Landing::Own(_) | Landing::Fresh(_) | Landing::Project => None,
+        })
+    }
+
     pub async fn upload_target(self: &Arc<Self>, thread: ThreadId) -> Result<UploadTarget> {
         let t = self
             .db

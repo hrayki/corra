@@ -651,6 +651,18 @@ async fn make_the_schema_fixture() {
     .await
     .unwrap();
     fixture_thread_records(&hub, &lead, &worker).await;
+    let away = thread(&hub, p.id, Some(laptop.id), "a message for the laptop").await;
+    hub.send(
+        away.id,
+        vec![InputPart::Text {
+            text: "when you're back".into(),
+        }],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(hub.queued(away.id).await[0].waits_for, Some(laptop.id));
     fixture_machine_records(&hub, &p, &laptop, &lead).await;
     fixture_hub_records(&hub).await;
     for change in [
