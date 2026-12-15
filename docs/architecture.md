@@ -345,65 +345,78 @@ queued or on its way) is deleted after seven days, so a bad write never removes 
 through a link but never saved in a manifest is found by listing the store, a page at a time, and deleted after the same
 seven days. Tool calls that old runners stored under the names they used then are renamed after the hub starts rather
 than while it migrates, so a start reads no event bodies: the background move renames every thread's first, and opening
-or reading a thread renames its own first. Threads from before the blob store move into it in the background after the
-hub starts, as fast as the transfer gate below allows, and the hub tries again every 10 minutes until every thread has
-moved. Each thread's old files stream to the store without a pause between parts or files, and the files' manifests are
-saved once their chunks are in, at most 16 MiB of old parts per transaction. The move also takes out images still
-carried inside events, keeping bytes that aren't base64 exactly as they are, and recounts the images each thread's agent
-holds; a thread counts as moved only once it's counted, and a fork moves its source first. The hub reads one old file
-part at a time, holds as many of its chunks as the gate's budget, and reads events that carry images a budget's worth at
-a time, so the move needs little more memory than the largest event. Resuming a thread that hasn't moved yet first moves
-that thread's session files, and opening or reading it first moves its images; their transfers go ahead of the
-background move's, and while anyone waits the move runs at their priority so the part in flight finishes. Each chunk is
-in the store before its old rows go. Once every thread has moved and more than half the database file, and at least 64
-MiB, is free, the hub gives the space back. The first time that takes a VACUUM, which holds every write until it ends
-(about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until no turn is running on a connected machine and
-the app hasn't been used for 10 minutes; a turn left showing on a machine that's away can't write, so it doesn't hold
-the shrink back. That VACUUM also switches the file to incremental auto-vacuum, as new databases start, so every later
-shrink frees pages in steps of about 100 ms, with writes going on between them.
+or reading a thread renames its own first, one rename of a thread at a time. A rename changes an event only if it still
+holds what was read, so an event written in its place since is kept, and an event it can't read is left as it is, with a
+warning in the log. Threads from before the blob store move into it in the background after the hub starts, as fast as
+the transfer gate below allows, and the hub tries again every 10 minutes until every thread has moved. Each thread's old
+files stream to the store without a pause between parts or files, and the files' manifests are saved once their chunks
+are in, at most 16 MiB of old parts per transaction. The move also takes out images still carried inside events, keeping
+bytes that aren't base64 exactly as they are, and recounts the images each thread's agent holds; a thread counts as
+moved only once it's counted, and a fork moves its source first. The hub reads one old file part at a time and holds as
+many of its chunks as the gate's budget. Events that carry images are read in batches, each taking room for three times
+its text (the text, its parsed form and the images' bytes) from one pool the size of the gate's budget: a quarter of the
+pool normally, so at most four batches are taken apart at once, and up to the whole pool for one large event, so the
+move goes past the budget only for an event larger than a third of it. Images are taken out on a blocking thread, not
+the async ones. Resuming a thread that hasn't moved yet first moves that thread's session files, and opening or reading
+it first moves its images; their transfers go ahead of the background move's, and while anyone waits the move runs at
+their priority so the part in flight finishes. Each chunk is in the store before its old rows go. Every 10 minutes, when
+more than half the database file, and at least 64 MiB, is free, the hub gives the space back. A file on incremental
+auto-vacuum, as new databases are, frees its pages in steps that each stop after 100 ms, with writes going on between
+them. An older file first needs one VACUUM, which holds every write until it ends (about 20 seconds for a 1.8 GB file on
+one CPU), so the hub waits until every thread has moved, no turn is running on a connected machine and the app hasn't
+been used for 10 minutes; a turn left showing on a machine that's away can't write, so it doesn't hold the shrink back.
+A hub that is never that quiet stops waiting for the move and the app after a day, and for turns after three. That
+VACUUM also switches the file to incremental auto-vacuum.
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
-the hub's blob writes, including the move above, and a runner's session-file chunks and images. It starts at one
-transfer at a time and adds more while throughput keeps rising and each 64 KiB takes no more than twice the quickest
-time it has seen; it halves when the bucket throttles (408, 429, 503, 504 or a timeout), and cuts by a quarter on
-another failure or when the box strains (its async threads running over 50 ms late, or less than a tenth of its memory
-free). What's in flight stays within a memory budget of a 32nd of the box's memory (8 to 512 MiB). A transfer someone
-waits on, like a restore, an image or a resume, takes the next free place before background ones. A failed try is tried
-again up to five times, a quarter of a second later and doubling; a refusal (another 4xx) or a failure on this side
-isn't. The hub keeps its record of the blobs it stores a batch at a time, up to 256 in a transaction, while the uploads
-go on.
+the hub's blob writes, including the move above, and a runner's session-file chunks and images. It keeps at least two
+transfers going and adds more while throughput keeps rising and each 64 KiB takes no more than one and a half times the
+quickest it has seen with two going; it halves when the bucket throttles (408, 429, 503, 504 or a timeout), and cuts by
+a quarter on another failure or when the box strains (its async threads running over 50 ms late, or less than a tenth of
+its memory free). What transfers hold in memory is kept within a budget of a 32nd of the box's memory (8 to 512 MiB):
+one streamed from disk counts only its 64 KiB buffer, and one larger than half the budget counts as half, so it runs
+beside the others rather than shutting them out. A retry takes the next free place first, then a transfer someone waits
+on, like a restore, an image or a resume, then background ones. A failed try is tried again up to five times, a quarter
+of a second later and doubling; a refusal (another 4xx) or a failure on this side isn't. A blob already on its way is
+waited for rather than sent again, and when a write that mustn't overwrite is answered 409 or 412, the hub checks the
+object that is there. The hub keeps its record of the blobs it stores a batch at a time, up to 256 in a transaction,
+while the uploads go on.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
-its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from
-the moment it opens the database, migrations included, and exits if it loses it or can't renew for 15.
+its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from the
+moment it takes it, through the restore and the migrations, and stops if it loses it or can't renew for 15.
 
-A hub listens before it does anything slow. Until it is ready, `/healthz` answers 200 without the version header,
-naming the step it is on (waiting for the lease, restoring from the bucket, opening and migrating the database, and so
-on) in `x-corra-starting` and a count that grows as it works in `x-corra-progress`; every other address answers 503.
-The count grows with each step, as SQLite works through a migration, and as a restore writes; the log has each step's
-time and each migration's. On SIGTERM it stops renewing, has Litestream copy its last changes, then
-releases the lease.
+A hub listens before it does anything slow. Until it is ready, `/healthz` answers 200 without the version header, naming
+the step it is on (waiting for the lease, restoring from the bucket, opening and migrating the database, and so on) in
+`x-corra-starting` and a count that grows as it works in `x-corra-progress`; every other address answers 503. The count
+grows with each step, with each migration that finishes, and as a restore writes; the log has each step's time and each
+migration's. On SIGTERM it stops renewing, has Litestream copy its last changes, then releases the lease.
 
 ## Updates
 
 Each push to main that passes CI publishes a release named for its commit time and short hash, like
 `2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper, Litestream,
-`corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. Releases sign
-`SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and desktop updater check the
-SHA-256 checksums and the signature against the built-in public key (or `CORRA_RELEASE_PUBKEY`) before switching. The
-launcher still takes a release without `SHA256SUMS.sig` unless `CORRA_REQUIRE_SIGNED` is set; Desktop refuses a release
-without it, checks it before downloading, and installs a version only when the signed SHA256SUMS lists its VERSION.
-install-desktop.sh checks VERSION against SHA256SUMS but not the signature.
+`corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. CI then publishes
+the launcher's image to `ghcr.io/hrayki/corra`, tagged with the release's name and, when it is the newest release,
+`latest`. Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and
+desktop updater check the SHA-256 checksums and the signature against the built-in public key (or
+`CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
+`CORRA_REQUIRE_SIGNED` is set; Desktop refuses a release without it, checks it before downloading, and installs a
+version only when the signed SHA256SUMS lists its VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not
+the signature.
 
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
-one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads and checks the new version while
-the old hub runs (a download fails only when no bytes arrive for a minute, however long it takes), stops the old hub,
-which hands over the lease as on a deploy, and starts the new one on trial. The new hub must keep its start-up count in
-`x-corra-progress` moving until it answers `/healthz` with its own version, then stay up a minute; if the count stands
-still for 2 minutes or the hub exits, the launcher goes back to the one before and records why. Launchers from before
-this read no count and give a start 3 minutes, so a migration must stay well inside that. A hub won't open a database whose schema is newer than its own, so the launcher also refuses to
-roll back to a version with an older schema. The launcher keeps its state and the current and previous versions in the
-bucket, or in the data folder without one.
+one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads the new version while the old hub
+runs, writing each file to disk and checking its SHA-256 as it arrives (a download fails only when no bytes arrive for a
+minute, however long it takes), and the hub waits for its answer however long that is. It then stops the old hub, which
+hands over the lease as on a deploy, and starts the new one on trial. The new hub must keep its start-up count in
+`x-corra-progress` moving until it answers `/healthz` with its own version, within 30 minutes, then stay up a minute; if
+the count stands still for 2 minutes, the 30 minutes run out or the hub exits, the launcher goes back to the one before
+and records why. A hub that reports no count, as older hubs don't, must answer within 3 minutes, and launchers from
+before this read no count and give any start 3 minutes, so a migration must stay well inside that. A hub won't open a
+database whose schema is newer than its own, so the launcher also refuses to roll back to a version with an older
+schema. The launcher keeps its state and the current and previous versions in the bucket, or in the data folder without
+one.
 
 Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside
 the hub downloads that one from `/dist/runner` and restarts into it once nothing has needed it for two minutes and
