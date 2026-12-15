@@ -12,6 +12,7 @@ import { checkBuild } from './version'
 
 const NOTICE_GRACE_MS = 1_500
 const SNAPSHOT_SAVE_MS = 300
+const SNAPSHOT_INITIAL_SAVE_MS = 80
 const SW_REGISTER_MS = 500
 
 const noticeListeners = new Set<(n: unknown) => void>()
@@ -96,7 +97,7 @@ function scheduleSnapshotSave(immediate = false) {
         projectStatus: plain(state.projectStatus),
       })
     },
-    immediate ? 0 : SNAPSHOT_SAVE_MS,
+    immediate ? SNAPSHOT_INITIAL_SAVE_MS : SNAPSHOT_SAVE_MS,
   )
 }
 

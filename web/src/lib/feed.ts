@@ -15,6 +15,7 @@ import { call } from './transport'
 const TAIL = 4
 const STOP_RETURNS = 60_000
 const CACHE_SAVE_MS = 250
+const CACHE_INITIAL_SAVE_MS = 80
 
 const raw = new Map<string, StoredEvent[]>()
 const subscribed = new Set<string>()
@@ -37,7 +38,7 @@ function scheduleSave(thread: string, immediate = false) {
         if (!list) return
         void saveCachedThread(cacheScope(hubOrigin()), thread, list, state.earlier[thread] ?? null)
       },
-      immediate ? 0 : CACHE_SAVE_MS,
+      immediate ? CACHE_INITIAL_SAVE_MS : CACHE_SAVE_MS,
     ),
   )
 }

@@ -220,7 +220,7 @@ struct AppTx {
 }
 
 fn deflate_bytes(raw: &[u8]) -> Option<Vec<u8>> {
-    let mut enc = ZlibEncoder::new(Vec::with_capacity(raw.len() / 3), Compression::fast());
+    let mut enc = ZlibEncoder::new(Vec::with_capacity(raw.len() / 3), Compression::new(4));
     enc.write_all(raw).ok()?;
     let out = enc.finish().ok()?;
     (out.len() < raw.len()).then_some(out)
