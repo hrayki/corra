@@ -415,3 +415,57 @@ async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
         .unwrap();
     assert!(!stored.contains("summary"), "{stored}");
 }
+
+#[tokio::test]
+async fn a_recount_read_before_an_image_arrives_still_counts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let _db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+    let (project, thread) = (new_id(), new_id());
+    let mut conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
+        [project.to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO threads(id, project, title, agent, cwd, status, created_at, updated_at) VALUES (?1, ?2, 't', 'claude', '~/projects/corra', 'idle', 1, 1)",
+        params![thread.to_string(), project.to_string()],
+    )
+    .unwrap();
+    let said = |conn: &Connection, seq: i64| {
+        let event = Event::ItemCompleted {
+            turn: "t1".into(),
+            item: serde_json::from_value(serde_json::json!({
+                "id": format!("t1:{seq}"),
+                "type": "user_message",
+                "content": [{
+                    "type": "stored_image",
+                    "media_type": "image/png",
+                    "sha256": "a".repeat(64),
+                    "size": 1000,
+                    "name": "shot.png",
+                    "width": 160,
+                    "height": 90,
+                    "thumb": { "media_type": "image/jpeg", "sha256": "b".repeat(64), "size": 100 },
+                }],
+            }))
+            .unwrap(),
+        };
+        conn.execute(
+            "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, 1, 'item_completed', ?3)",
+            params![thread.to_string(), seq, serde_json::to_string(&event).unwrap()],
+        )
+        .unwrap();
+    };
+    said(&conn, 1);
+    said(&conn, 2);
+    let read = count_held_images(&conn, thread, Default::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!((read.0.all.count, read.1), (2, 2));
+    said(&conn, 3);
+    let tx = conn.transaction().unwrap();
+    let (held, _) = count_held_images(&tx, thread, read).unwrap().unwrap();
+    assert_eq!(held.all.count, 3);
+}

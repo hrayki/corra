@@ -15,7 +15,7 @@ use crate::session_files as files;
 use crate::shrink::{Quiet, Shrink, shrink};
 
 const RENAME_BYTES: usize = 4 << 20;
-const MOVED_BATCH: u64 = 16 << 20;
+const MOVED_BATCH: u64 = 4 << 20;
 const BATCH_HOLDS: u64 = 3;
 
 #[derive(Default)]

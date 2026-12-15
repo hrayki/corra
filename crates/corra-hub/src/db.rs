@@ -122,8 +122,12 @@ fn save_held_images(
     Ok(())
 }
 
-fn recount_held_images(tx: &rusqlite::Transaction, thread: ThreadId) -> rusqlite::Result<()> {
-    let Some(agent) = tx
+fn count_held_images(
+    c: &Connection,
+    thread: ThreadId,
+    (mut held, mut last): (images::HeldImages, i64),
+) -> rusqlite::Result<Option<(images::HeldImages, i64)>> {
+    let Some(agent) = c
         .query_row(
             "SELECT agent FROM threads WHERE id = ?1",
             [thread.to_string()],
@@ -131,26 +135,35 @@ fn recount_held_images(tx: &rusqlite::Transaction, thread: ThreadId) -> rusqlite
         )
         .optional()?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let limits = HarnessInfo::of(AgentKind::parse(&agent).unwrap_or(AgentKind::Claude))
         .images
         .limits;
-    let mut held = images::HeldImages::default();
-    let mut stmt = tx.prepare(
-        "SELECT data FROM events WHERE thread = ?1 AND kind = 'item_completed'
+    let mut stmt = c.prepare(
+        "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND kind = 'item_completed'
          AND (data LIKE '%\"stored_image\"%' OR data LIKE '%\"type\":\"compaction\"%'
               OR data LIKE '%\"type\":\"user_message\"%') ORDER BY seq",
     )?;
-    let mut rows = stmt.query([thread.to_string()])?;
+    let mut rows = stmt.query(params![thread.to_string(), last])?;
     while let Some(row) = rows.next()? {
-        if let Ok(event) = serde_json::from_str::<Event>(&row.get::<_, String>(0)?) {
+        last = row.get(0)?;
+        if let Ok(event) = serde_json::from_str::<Event>(&row.get::<_, String>(1)?) {
             event.hold_images(&mut held, &limits);
         }
     }
-    drop(rows);
-    drop(stmt);
-    save_held_images(tx, thread, held)
+    Ok(Some((held, last)))
+}
+
+fn recount_held_images(
+    tx: &rusqlite::Transaction,
+    thread: ThreadId,
+    read: (images::HeldImages, i64),
+) -> rusqlite::Result<()> {
+    match count_held_images(tx, thread, read)? {
+        Some((held, _)) => save_held_images(tx, thread, held),
+        None => Ok(()),
+    }
 }
 
 fn held_images_of(c: &Connection, thread: ThreadId) -> rusqlite::Result<images::HeldImages> {
@@ -1392,7 +1405,12 @@ impl Db {
     }
 
     pub async fn recount_held_images(&self, thread: ThreadId) -> Result<()> {
-        self.write(move |tx| recount_held_images(tx, thread)).await
+        let read = self.read(move |c| count_held_images(c, thread, Default::default()));
+        let Some(read) = read.await? else {
+            return Ok(());
+        };
+        self.write(move |tx| recount_held_images(tx, thread, read))
+            .await
     }
 
     pub async fn recount_uncounted(&self) -> Result<()> {
@@ -1472,7 +1490,7 @@ impl Db {
                 "INSERT INTO event_blobs(thread, seq, blob) SELECT ?2, seq, blob FROM event_blobs WHERE thread = ?1 AND seq <= ?3",
                 params![from.to_string(), to.to_string(), up_to],
             )?;
-            recount_held_images(c, to)?;
+            recount_held_images(c, to, Default::default())?;
             let n: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1", [to.to_string()], |r| r.get(0))?;
             c.execute("UPDATE threads SET last_seq = ?2 WHERE id = ?1", params![to.to_string(), n])?;
             Ok(n)
