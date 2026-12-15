@@ -152,7 +152,7 @@ async fn a_machine_moves_only_along_its_lifecycle() {
     let db = corra_hub::db::Db::open(
         &dir.path().join("corra.db"),
         corra_hub::db::Checkpoints::Sqlite,
-        || false,
+        || {},
     )
     .unwrap();
     let m = db

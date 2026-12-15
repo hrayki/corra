@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
 pub const STALL: Duration = Duration::from_secs(120);
+pub const UP_WITHIN: Duration = Duration::from_secs(180);
+pub const CEILING: Duration = Duration::from_secs(30 * 60);
 pub const STAY_UP: Duration = Duration::from_secs(60);
 
 pub use corra_proto::HubFailure as Failure;
@@ -188,25 +190,36 @@ impl Run {
 
     pub fn judge(&self, now: Instant) -> Verdict {
         match self.up {
-            Some(u) if now.duration_since(u) >= STAY_UP => Verdict::Good,
-            Some(_) => Verdict::Wait,
-            None if now.duration_since(self.moved) >= STALL => {
-                let secs = STALL.as_secs();
-                Verdict::Bad(match (self.answered_as.as_deref(), self.step.as_deref()) {
-                    (None, _) => format!("it didn't answer /healthz for {secs} seconds"),
-                    (Some(""), Some(step)) => {
-                        format!("it made no progress for {secs} seconds while {step}")
-                    }
-                    (Some(""), None) => format!(
-                        "it was still starting, or waiting for the storage lease, with no progress for {secs} seconds"
-                    ),
-                    (Some(v), _) => format!(
-                        "it answered /healthz as version {v}, not as itself, for {secs} seconds"
-                    ),
-                })
-            }
-            None => Verdict::Wait,
+            Some(u) if now.duration_since(u) >= STAY_UP => return Verdict::Good,
+            Some(_) => return Verdict::Wait,
+            None => {}
         }
+        if now.duration_since(self.started) >= CEILING {
+            return Verdict::Bad(format!(
+                "it was still starting after {} minutes",
+                CEILING.as_secs() / 60
+            ));
+        }
+        let (since, window) = match self.progress {
+            Some(_) => (self.moved, STALL),
+            None => (self.started, UP_WITHIN),
+        };
+        if now.duration_since(since) < window {
+            return Verdict::Wait;
+        }
+        let secs = window.as_secs();
+        Verdict::Bad(match (self.answered_as.as_deref(), self.step.as_deref()) {
+            (None, _) => format!("it didn't answer /healthz for {secs} seconds"),
+            (Some(""), Some(step)) => {
+                format!("it made no progress for {secs} seconds while {step}")
+            }
+            (Some(""), None) => format!(
+                "it was still starting, or waiting for the storage lease, after {secs} seconds"
+            ),
+            (Some(v), _) => {
+                format!("it answered /healthz as version {v}, not as itself, for {secs} seconds")
+            }
+        })
     }
 
     pub fn exited(&self, now: Instant, how: &str) -> String {
@@ -387,9 +400,9 @@ mod tests {
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut r = Run::new(t0);
         assert_eq!(r.judge(at(10)), Verdict::Wait);
-        assert!(matches!(r.judge(t0 + STALL), Verdict::Bad(m) if m.contains("didn't answer")));
+        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("didn't answer")));
         r.saw(at(1), "me", &Health::default());
-        assert!(matches!(r.judge(t0 + STALL), Verdict::Bad(m) if m.contains("still starting")));
+        assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("still starting")));
         r.saw(
             at(2),
             "me",
@@ -398,7 +411,9 @@ mod tests {
                 ..Health::default()
             },
         );
-        assert!(matches!(r.judge(t0 + STALL), Verdict::Bad(m) if m.contains("as version other")));
+        assert!(
+            matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("as version other"))
+        );
         assert!(r.saw(
             at(20),
             "me",
@@ -466,6 +481,38 @@ mod tests {
         assert!(matches!(
             r.judge(last_move + STALL),
             Verdict::Bad(m) if m == "it made no progress for 120 seconds while opening the database"
+        ));
+    }
+
+    #[test]
+    fn a_hub_that_reports_no_progress_still_gets_three_minutes() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        r.saw(t0, "me", &Health::default());
+        assert_eq!(r.judge(t0 + Duration::from_secs(170)), Verdict::Wait);
+        assert!(matches!(
+            r.judge(t0 + UP_WITHIN),
+            Verdict::Bad(m) if m.contains("180 seconds")
+        ));
+    }
+
+    #[test]
+    fn a_hub_that_never_finishes_starting_is_rolled_back_however_it_moves() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        let mut s = 0;
+        while Duration::from_secs(s) < CEILING {
+            r.saw(
+                t0 + Duration::from_secs(s),
+                "me",
+                &starting("opening the database", s),
+            );
+            assert_eq!(r.judge(t0 + Duration::from_secs(s)), Verdict::Wait);
+            s += 10;
+        }
+        assert!(matches!(
+            r.judge(t0 + CEILING),
+            Verdict::Bad(m) if m == "it was still starting after 30 minutes"
         ));
     }
 }

@@ -42,12 +42,9 @@ impl Starting {
         self.inner.ticks.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn ticker(&self) -> impl FnMut() -> bool + Send + 'static {
+    pub fn ticker(&self) -> impl FnMut() + Send + 'static {
         let me = self.clone();
-        move || {
-            me.tick();
-            false
-        }
+        move || me.tick()
     }
 
     pub fn done(&self) {
@@ -151,7 +148,7 @@ mod tests {
         let (_, before) = health().await;
         starting.phase("opening the database");
         let mut migrating = starting.ticker();
-        assert!(!migrating());
+        migrating();
         let (step, after) = health().await;
         assert_eq!(step, "opening the database");
         assert_eq!(after, before + 2);

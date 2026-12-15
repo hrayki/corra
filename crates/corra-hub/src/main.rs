@@ -110,7 +110,7 @@ async fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
             Some(_) => corra_hub::db::Checkpoints::Litestream,
             None => corra_hub::db::Checkpoints::Sqlite,
         };
-    let db = Db::open(&data.join("corra.db"), checkpoints, || false)?;
+    let db = Db::open(&data.join("corra.db"), checkpoints, || {})?;
     match cmd {
         Cmd::Serve { .. } => unreachable!(),
         Cmd::Machine {

@@ -198,7 +198,7 @@ pub fn schema_of(path: &Path) -> Result<Option<i64>> {
     )?))
 }
 
-pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
+pub(crate) fn migrate(conn: &mut Connection, stepped: &mut dyn FnMut()) -> Result<()> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found > SCHEMA_VERSION {
         return Err(NewerDatabase(found).into());
@@ -229,6 +229,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
                 began.elapsed().as_secs_f64()
             );
             at = to;
+            stepped();
         }
     }
     if at == found {
@@ -1719,15 +1720,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corra.db");
         assert_eq!(schema_of(&path).unwrap(), None);
-        drop(Db::open(&path, Checkpoints::Sqlite, || false).unwrap());
+        drop(Db::open(&path, Checkpoints::Sqlite, || {}).unwrap());
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
         Connection::open(&path)
             .unwrap()
             .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
-        let err = Db::open(&path, Checkpoints::Sqlite, || false)
-            .err()
-            .unwrap();
+        let err = Db::open(&path, Checkpoints::Sqlite, || {}).err().unwrap();
         assert!(is_newer_database(&err), "{err:#}");
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION + 1));
     }

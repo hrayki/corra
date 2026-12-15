@@ -323,7 +323,6 @@ pub enum Checkpoints {
 }
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-const PROGRESS_STEPS: i32 = 1 << 16;
 
 struct Pool {
     path: std::path::PathBuf,
@@ -396,32 +395,23 @@ impl Pool {
     }
 }
 
-fn bring_forward(
-    conn: &mut Connection,
-    progress: impl FnMut() -> bool + Send + 'static,
-) -> Result<()> {
+fn bring_forward(conn: &mut Connection, mut stepped: impl FnMut()) -> Result<()> {
     conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "OFF")?;
-    conn.progress_handler(PROGRESS_STEPS, Some(progress))?;
-    crate::schema::migrate(conn)?;
+    crate::schema::migrate(conn, &mut stepped)?;
     if let Err(e) = crate::model_prices::estimate_unpriced(conn) {
         tracing::warn!("couldn't estimate the cost of turns that have no price yet: {e:#}");
     }
-    conn.progress_handler(0, None::<fn() -> bool>)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
 }
 
 impl Db {
-    pub fn open(
-        path: &Path,
-        checkpoints: Checkpoints,
-        progress: impl FnMut() -> bool + Send + 'static,
-    ) -> Result<Self> {
+    pub fn open(path: &Path, checkpoints: Checkpoints, stepped: impl FnMut()) -> Result<Self> {
         let host = Host::read();
         let mut conn = connect(path, checkpoints, host)?;
-        bring_forward(&mut conn, progress)?;
+        bring_forward(&mut conn, stepped)?;
         let settings = read_settings(&conn)?;
         Ok(Db {
             pool: Arc::new(Pool::new(path, checkpoints, host, conn)),

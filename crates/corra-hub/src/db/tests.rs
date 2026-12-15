@@ -135,7 +135,7 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
     let now = now_ms();
-    let db = Db::open(&path, Checkpoints::Sqlite, || false).unwrap();
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (a, b, c) = usage_fixture(&db, &path, now).await;
 
     let all = usage(&db, app::UsageRange::All).await;
@@ -202,7 +202,7 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
         cost(&after.totals)
     );
     drop(db);
-    let db = Db::open(&path, Checkpoints::Sqlite, || false).unwrap();
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     assert_eq!(usage(&db, app::UsageRange::All).await.totals, after.totals);
 }
 
@@ -210,7 +210,7 @@ async fn usage_adds_up_each_turn_by_model_thread_and_range() {
 async fn a_filter_narrows_everything_but_its_own_list() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
-    let db = Db::open(&path, Checkpoints::Sqlite, || false).unwrap();
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (a, b, _) = usage_fixture(&db, &path, now_ms()).await;
 
     let claude = filtered(
@@ -253,7 +253,7 @@ async fn a_filter_narrows_everything_but_its_own_list() {
 async fn a_title_call_counts_in_the_cost_but_not_as_a_turn() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
-    let db = Db::open(&path, Checkpoints::Sqlite, || false).unwrap();
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (a, _, _) = usage_fixture(&db, &path, now_ms()).await;
     let before = usage(&db, app::UsageRange::All).await.totals;
     crate::usage_stats::record_aside(
@@ -285,7 +285,7 @@ async fn under_litestream_the_hub_never_checkpoints_the_wal_itself() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corra.db");
-        let db = Db::open(&path, mode, || false).unwrap();
+        let db = Db::open(&path, mode, || {}).unwrap();
         for i in 0..8 {
             let file = NewSkillFile {
                 path: format!("f{i}"),
@@ -308,7 +308,7 @@ async fn checking_the_schema_after_a_stop_keeps_the_write_ahead_log() {
     let stopped = dir.path().join("stopped");
     std::fs::create_dir(&running).unwrap();
     std::fs::create_dir(&stopped).unwrap();
-    let db = Db::open(&running.join("corra.db"), Checkpoints::Litestream, || false).unwrap();
+    let db = Db::open(&running.join("corra.db"), Checkpoints::Litestream, || {}).unwrap();
     db.write(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
         .await
         .unwrap();
@@ -330,7 +330,7 @@ async fn checking_the_schema_after_a_stop_keeps_the_write_ahead_log() {
 async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corra.db");
-    let db = Db::open(&path, Checkpoints::Sqlite, || false).unwrap();
+    let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (project, thread) = (new_id(), new_id());
     let conn = Connection::open(&path).unwrap();
     conn.execute(
