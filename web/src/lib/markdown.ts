@@ -29,6 +29,7 @@ export function renderMarkdown(src: string, opts?: { thread?: string; base?: str
   return DOMPurify.sanitize(html, {
     ALLOWED_URI_REGEXP: ALLOWED_URI,
     ADD_ATTR: ['data-media-path', 'loading', 'decoding'],
+    FORBID_ATTR: ['style'],
   })
 }
 

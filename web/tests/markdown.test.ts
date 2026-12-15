@@ -41,6 +41,8 @@ for (const [src, html] of [
   ['<img src=x onerror="alert(1)">', '<img src="x">'],
   ['<svg><g onload="alert(1)"></g></svg>', '<p><svg><g></g></svg></p>'],
   ['<iframe src="https://example.com"></iframe>', ''],
+  ['<div style="position:fixed;inset:0">Sign in again</div>', '<div>Sign in again</div>'],
+  ['<p style="color:red">x</p>', '<p>x</p>'],
   ['[notes](file:///home/me/notes.txt)', '<p><a href="file:///home/me/notes.txt">notes</a></p>'],
   ['[mail](mailto:me@example.com)', '<p><a href="mailto:me@example.com">mail</a></p>'],
   ['[rel](./docs/a.md)', '<p><a href="./docs/a.md">rel</a></p>'],
