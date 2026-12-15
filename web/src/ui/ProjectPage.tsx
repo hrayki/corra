@@ -115,7 +115,7 @@ export function ProjectPage(props: { id: string }) {
             <Show when={p()!.trusted}>
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[12px] font-medium text-warn"
-                title="Manager: the hub's own keys, every repo, and the tools that manage corra"
+                title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage corra"
               >
                 <KeyRound size={12} />
                 Manager
@@ -562,9 +562,7 @@ export function ProjectPage(props: { id: string }) {
                 <Show when={confirming() === 'manager'}>
                   <div class="mt-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-[12.5px]">
                     <p class="text-ink">
-                      Give this project's agents push access to every repo without asking, gh signed in as the hub's GitHub account on
-                      machines running only manager threads, and control over projects, machines, env vars, every agent's settings and every
-                      thread?
+                      Make <span class="font-medium">{p()!.name}</span> a manager?
                     </p>
                     <div class="mt-2 flex gap-2">
                       <Btn
@@ -585,7 +583,10 @@ export function ProjectPage(props: { id: string }) {
                     </div>
                   </div>
                 </Show>
-                <p class={help}>Gets every repo, gh signed in as the hub, and the tools that manage corra.</p>
+                <p class={help}>
+                  Its agents push to every repo without asking, get gh signed in as the hub's GitHub account on machines running only
+                  manager threads, and control projects, machines, env vars, every agent's settings and every thread.
+                </p>
                 <Show when={runtime()}>
                   {(info) => (
                     <div class="mt-2.5 space-y-1.5 rounded-lg border border-line bg-panel px-3 py-2 text-[12px]">
