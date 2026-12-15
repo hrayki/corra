@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const NAME: &str = "an_orphan_of_the_runners_processes_is_adopted_and_collected";
+const NAME: &str = "all::reaper::an_orphan_of_the_runners_processes_is_adopted_and_collected";
 const SCRIPT: &str = r#"
 (sleep 0.3 & echo $! > "$ORPHAN")
 sleep 0.1
