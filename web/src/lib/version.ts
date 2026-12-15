@@ -1,3 +1,4 @@
+import { createEffect, createRoot, createSignal } from 'solid-js'
 import { persistDrafts } from './drafts'
 import { desktop } from './bridge'
 import { prefs } from './prefs'
@@ -11,10 +12,10 @@ const own = (() => {
   return assets.length ? assets.join(' ') : null
 })()
 
-let updateAvailable = false
+const [updateAvailable, setUpdateAvailable] = createSignal(false)
 
 export function canReloadForUpdate(): boolean {
-  return !desktop() && state.conn === 'open' && updateAvailable && !hasUnsentCalls()
+  return !desktop() && state.conn === 'open' && updateAvailable() && !hasUnsentCalls()
 }
 
 export function reloadForUpdate(): boolean {
@@ -24,10 +25,19 @@ export function reloadForUpdate(): boolean {
   return true
 }
 
+createRoot(() => {
+  createEffect(() => {
+    if (!canReloadForUpdate()) return
+    queueMicrotask(() => {
+      if (canReloadForUpdate()) reloadForUpdate()
+    })
+  })
+})
+
 export function checkBuild(theirs: string | undefined) {
   if (desktop()) return
   if (own && theirs && own !== theirs) {
-    updateAvailable = true
+    setUpdateAvailable(true)
     if (!hasUnsentCalls()) reloadForUpdate()
   }
 }

@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js'
 import type { AppCall } from '../proto/AppCall'
 import { desktop } from './bridge'
 import type { Conn } from './conn'
@@ -7,10 +8,12 @@ import type { Reply } from './reply'
 import { state } from './state'
 
 let conn: Conn | null = null
+const [activeConn, setActiveConn] = createSignal<Conn | null>(null)
 
 export function useConn(next: Conn | null) {
   conn?.close()
   conn = next
+  setActiveConn(next)
 }
 
 function target(c: AppCall) {
@@ -25,7 +28,7 @@ function target(c: AppCall) {
 }
 
 export function hasUnsentCalls(): boolean {
-  return !!conn?.hasUnsent() || Object.values(state.pending).some((l) => l.length > 0)
+  return !!activeConn()?.hasUnsent() || Object.values(state.pending).some((l) => l.length > 0)
 }
 
 export function sendsLocally(thread: string): boolean {

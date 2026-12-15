@@ -1,8 +1,10 @@
 import { cacheScope, clearCache, loadCachedThread, pruneCachedThreads, saveCachedThread } from '../../src/lib/cache'
-import { closeThread, eventTag, eventsOf, openThread, receiveFeed } from '../../src/lib/feed'
+import { addPending, closeThread, dropPending, eventsOf, openThread, receiveFeed } from '../../src/lib/feed'
 import { setState } from '../../src/lib/state'
-import { useConn } from '../../src/lib/transport'
+import { call, useConn } from '../../src/lib/transport'
 import { Conn } from '../../src/lib/conn'
+import { prefs } from '../../src/lib/prefs'
+import { canReloadForUpdate, checkBuild } from '../../src/lib/version'
 import type { HubToApp } from '../../src/proto/HubToApp'
 
 declare global {
@@ -15,9 +17,15 @@ declare global {
       saveCachedThread: typeof saveCachedThread
       openThread: typeof openThread
       closeThread: typeof closeThread
-      eventTag: typeof eventTag
       eventsOf: typeof eventsOf
       receiveFeed: typeof receiveFeed
+      addPending: typeof addPending
+      dropPending: typeof dropPending
+      call: typeof call
+      checkBuild: typeof checkBuild
+      canReloadForUpdate: typeof canReloadForUpdate
+      reloadedAt: () => number
+      clearReloadedAt: () => void
       connect: (wsUrl: string) => Promise<void>
       disconnect: () => void
     }
@@ -32,9 +40,15 @@ window.feedApi = {
   saveCachedThread,
   openThread,
   closeThread,
-  eventTag,
   eventsOf,
   receiveFeed,
+  addPending,
+  dropPending,
+  call,
+  checkBuild,
+  canReloadForUpdate,
+  reloadedAt: () => prefs.reloadedAt.get(),
+  clearReloadedAt: () => prefs.reloadedAt.set(0),
   connect(wsUrl: string) {
     return new Promise<void>((resolve) => {
       const c = new Conn(

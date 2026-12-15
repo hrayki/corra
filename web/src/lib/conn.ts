@@ -15,6 +15,20 @@ const QUICK_REOPEN_GRACE_MS = 2_000
 
 type Nav = { userAgent: string; maxTouchPoints: number; userAgentData?: { mobile: boolean } }
 
+export function newUuidV7(now = Date.now()): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  let ms = Math.floor(now)
+  for (let i = 5; i >= 0; i--) {
+    bytes[i] = ms & 0xff
+    ms = Math.floor(ms / 256)
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x70
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 export function supportsDeflate(): boolean {
   return typeof DecompressionStream === 'function' && typeof Response === 'function'
 }
@@ -65,6 +79,8 @@ export class Conn {
   private unlisten?: () => void
   readonly state: Accessor<ConnState>
   private setState: (s: ConnState) => void
+  private unsent: Accessor<number>
+  private setUnsent: (v: number | ((n: number) => number)) => void
   private url: () => string
   private onMessage: (m: HubToApp) => void
   private onOpen: () => void
@@ -81,7 +97,10 @@ export class Conn {
     onSignedOut?: () => void,
   ) {
     const [s, set] = createSignal<ConnState>('connecting')
+    const [unsent, setUnsent] = createSignal(0)
     this.state = s
+    this.unsent = unsent
+    this.setUnsent = setUnsent
     this.setState = (next) => {
       if (s() === next) return
       set(next)
@@ -210,6 +229,7 @@ export class Conn {
       const p = this.pending.get(msg.id)
       if (!p) return
       this.pending.delete(msg.id)
+      if (p.again) this.setUnsent((n) => Math.max(0, n - 1))
       clearTimeout(p.timer)
       if (msg.err) p.reject(new Error(msg.err))
       else p.resolve(msg.ok)
@@ -237,6 +257,7 @@ export class Conn {
         this.queue.push(id)
       } else {
         this.pending.delete(id)
+        if (p.again) this.setUnsent((n) => Math.max(0, n - 1))
         p.reject(new Error('Lost the connection'))
       }
     }
@@ -294,8 +315,7 @@ export class Conn {
   }
 
   hasUnsent(): boolean {
-    for (const p of this.pending.values()) if (p.again) return true
-    return false
+    return this.unsent() > 0
   }
 
   probe(timeoutMs = this.probeTimeout(PROBE_TIMEOUT_MS)) {
@@ -349,6 +369,7 @@ export class Conn {
     clearTimeout(this.probing)
     clearTimeout(this.quickTimer)
     for (const p of this.pending.values()) clearTimeout(p.timer)
+    this.setUnsent(0)
     this.unlisten?.()
     this.ws?.close()
   }
@@ -361,9 +382,11 @@ export class Conn {
       const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.pending.set(id, p)
+        if (again) this.setUnsent((n) => n + 1)
         this.transmit(id, p)
       } else if (this.queue.length < 200) {
         this.pending.set(id, p)
+        if (again) this.setUnsent((n) => n + 1)
         this.queue.push(id)
       } else reject(new Error('Not connected'))
     })

@@ -5,6 +5,7 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Folder from 'lucide-solid/icons/folder'
 import FolderOpen from 'lucide-solid/icons/folder-open'
 import CornerLeftUp from 'lucide-solid/icons/corner-left-up'
+import { newUuidV7 } from '../lib/conn'
 import { addPending } from '../lib/feed'
 import { call } from '../lib/transport'
 import { harnessOf, loaded, state } from '../lib/state'
@@ -111,7 +112,7 @@ export function NewThread(props: { project?: string }) {
       prefs.lastProject.set(p.name)
       prefs.lastFolder(p.id).set(cwd)
       const useFresh = makes() && fresh()
-      const createId = crypto.randomUUID()
+      const createId = newUuidV7()
       const createOpts = (initialInput: InputPart[]): CallOf<'create_thread'> => ({
         op: 'create_thread',
         project: p.id,
