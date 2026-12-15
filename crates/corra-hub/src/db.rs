@@ -749,18 +749,14 @@ impl Db {
     }
 
     pub async fn machines(&self) -> Result<Vec<Machine>> {
-        self.read(select_machines).await
+        self.read(|c| select_machines(c, "status != 'destroyed'"))
+            .await
     }
 
     pub async fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE id = ?1",
-                [id.to_string()],
-                row_machine,
-            )
-            .optional()
-        }).await
+        let sql = format!("{MACHINE_SELECT} WHERE id = ?1");
+        self.read(move |c| c.query_row(&sql, [id.to_string()], row_machine).optional())
+            .await
     }
 
     pub async fn machine_provider_ref(&self, id: MachineId) -> Result<Option<String>> {
@@ -1898,6 +1894,7 @@ fn record_usage(
 const PROJECT_COLUMNS: &str = "id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
 
 const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch FROM threads";
+const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines";
 
 fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -1985,9 +1982,9 @@ pub(crate) fn select_projects(c: &Connection) -> rusqlite::Result<Vec<Project>> 
     select_all(c, &sql, row_project)
 }
 
-pub(crate) fn select_machines(c: &Connection) -> rusqlite::Result<Vec<Machine>> {
-    let sql = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at";
-    select_all(c, sql, row_machine)
+pub(crate) fn select_machines(c: &Connection, filter: &str) -> rusqlite::Result<Vec<Machine>> {
+    let sql = format!("{MACHINE_SELECT} WHERE {filter} ORDER BY created_at");
+    select_all(c, &sql, row_machine)
 }
 
 pub(crate) fn select_threads(c: &Connection) -> rusqlite::Result<Vec<Thread>> {

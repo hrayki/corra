@@ -790,7 +790,11 @@ impl Hub {
     pub async fn snapshot_with_sent(&self) -> Result<(HubToApp, Vec<HubToApp>)> {
         let load = self.db.read(move |c| -> rusqlite::Result<_> {
             let projects = crate::db::select_projects(c)?;
-            let machines = crate::db::select_machines(c)?;
+            let machines = crate::db::select_machines(c, "status != 'destroyed'")?;
+            let removed = crate::db::select_machines(
+                c,
+                "status = 'destroyed' AND id IN (SELECT machine FROM threads)",
+            )?;
             let threads = crate::db::select_threads(c)?;
             let picks = c
                 .prepare_cached("SELECT agent, settings FROM agent_picks ORDER BY agent")?
@@ -805,10 +809,11 @@ impl Hub {
                 .prepare_cached("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
                 .query_map([], |r| Ok((crate::db::uuid(r.get(0)?), r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok((projects, machines, threads, picks, sent))
+            Ok((projects, machines, removed, threads, picks, sent))
         });
         let (data, providers) = tokio::join!(load, self.providers.info(self));
-        let (projects, mut machines, threads, raw_picks, raw_sent) = data?;
+        let (projects, mut machines, removed, threads, raw_picks, raw_sent) = data?;
+        machines.extend(removed.into_iter().filter(|m| self.paired(m)));
         for m in &mut machines {
             self.decorate_machine(m);
         }

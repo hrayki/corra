@@ -14,7 +14,7 @@ import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
-import { isAwake, machineLook, threadMachine, threadPlace } from '../lib/machines'
+import { isAwake, machineLook, machineState, threadMachine, threadPlace } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -73,6 +73,10 @@ export function ThreadPane(props: { id: string }) {
   }
   const project = () => (thread() ? state.projects[thread()!.project] : undefined)
   const machine = () => threadMachine(props.id)
+  const removed = () => {
+    const m = machine()
+    return !!m && paired(m.provider) && (machineState(m) === 'removing' || machineState(m) === 'removed')
+  }
   const awake = () => {
     const m = machine()
     return !!m && machineLook(m).tone === 'ok'
@@ -322,12 +326,23 @@ export function ThreadPane(props: { id: string }) {
                     <span
                       class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
                       classList={{ 'max-sm:hidden': awake() }}
-                      title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
+                      title={
+                        removed()
+                          ? `${m().name} was removed from Corra`
+                          : m().ephemeral && m().expires_at
+                            ? `${m().name} · temporary machine until ${clock(m().expires_at!)}`
+                            : m().name
+                      }
                     >
                       <ProviderIcon provider={m().provider} mono size={12} />
                       {paired(m().provider) ? m().name : machineLook(m()).word}
                       <Show when={m().ephemeral}>
                         <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
+                      </Show>
+                      <Show when={removed()}>
+                        <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
+                          {machineLook(m()).word.toLowerCase()}
+                        </span>
                       </Show>
                     </span>
                   )}

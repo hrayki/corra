@@ -1,3 +1,6 @@
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{hash_token, new_token};
+use corra_proto::app::HubToApp;
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -266,4 +269,45 @@ async fn messages_waiting_for_a_removed_computer_are_given_back_in_the_thread() 
     o.hub.settle_strays(now_ms() + 5 * 60 * 1000).await.unwrap();
     assert!(queued(&o).await.is_empty());
     assert_eq!(status(&o).await, ThreadStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_removed_computer_still_shows_to_the_threads_that_ran_on_it() {
+    let o = computer(ThreadStatus::Idle).await;
+    let gone = |name: &str, provider: &str| NewMachine {
+        name: name.into(),
+        provider: provider.into(),
+        project: None,
+        size: provider.into(),
+        token_hash: hash_token(&new_token("cm")),
+        provider_ref: None,
+        status: MachineStatus::Destroyed,
+        kind: None,
+    };
+    o.hub
+        .db()
+        .insert_machine(gone("old desktop", EXISTING_PROVIDER))
+        .await
+        .unwrap();
+    let cloud = o
+        .hub
+        .db()
+        .insert_machine(gone("corra-old-1a2b", "modal"))
+        .await
+        .unwrap()
+        .id;
+    let mut moved = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    moved.id = new_id();
+    moved.machine = Some(cloud);
+    o.hub.db().insert_thread(&moved).await.unwrap();
+    corra_hub::lifecycle::remove_paired(&o.hub, o.machine)
+        .await
+        .unwrap();
+
+    let HubToApp::Snapshot { machines, .. } = o.hub.snapshot().await.unwrap() else {
+        panic!("the hub's snapshot isn't a snapshot");
+    };
+    let shown: Vec<(String, MachineStatus)> =
+        machines.into_iter().map(|m| (m.name, m.status)).collect();
+    assert_eq!(shown, [("laptop".to_string(), MachineStatus::Destroyed)]);
 }
