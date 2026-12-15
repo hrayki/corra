@@ -185,6 +185,12 @@ impl tower_http::compression::Predicate for Compressible {
             || ct.starts_with("application/gzip")
             || ct.starts_with("application/zip")
             || ct.starts_with("application/x-git-")
+            || ct.starts_with("font/woff2")
+            || ct.starts_with("image/png")
+            || ct.starts_with("image/jpeg")
+            || ct.starts_with("image/webp")
+            || ct.starts_with("image/avif")
+            || ct.starts_with("image/gif")
         {
             return false;
         }

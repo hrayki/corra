@@ -777,22 +777,63 @@ impl Hub {
         }
     }
 
-    pub async fn snapshot(&self) -> Result<HubToApp> {
-        let mut machines = self.db.machines().await?;
+    pub async fn snapshot_with_sent(&self) -> Result<(HubToApp, Vec<HubToApp>)> {
+        let load = self.db.read(move |c| -> rusqlite::Result<_> {
+            let projects = crate::db::select_projects(c)?;
+            let machines = crate::db::select_machines(c)?;
+            let threads = crate::db::select_threads(c)?;
+            let picks = c
+                .prepare_cached("SELECT agent, settings FROM agent_picks ORDER BY agent")?
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                    ))
+                })?
+                .readable("the agents' last picks")?;
+            let sent = c
+                .prepare_cached("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
+                .query_map([], |r| Ok((crate::db::uuid(r.get(0)?), r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((projects, machines, threads, picks, sent))
+        });
+        let (data, providers) = tokio::join!(load, self.providers.info(self));
+        let (projects, mut machines, threads, raw_picks, raw_sent) = data?;
         for m in &mut machines {
             self.decorate_machine(m);
         }
-        Ok(HubToApp::Snapshot {
-            projects: self.projects().await?,
+        let picks = AgentKind::ALL
+            .into_iter()
+            .filter_map(|agent| {
+                raw_picks
+                    .iter()
+                    .find(|(a, _)| a == agent.as_str())
+                    .map(|(_, settings)| AgentPick {
+                        agent,
+                        settings: settings.clone(),
+                    })
+            })
+            .collect();
+        let sent = raw_sent
+            .into_iter()
+            .map(|(thread, at)| HubToApp::Sent { thread, at })
+            .collect();
+        let snap = HubToApp::Snapshot {
+            projects,
             machines,
-            threads: self.db.threads().await?,
+            threads,
             build: crate::web::build(),
             settings: Some(self.settings()),
             local: None,
-            providers: self.providers.info(self).await,
-            picks: self.picks().await,
+            providers,
+            picks,
             harnesses: HarnessInfo::all(),
-        })
+        };
+        Ok((snap, sent))
+    }
+
+    pub async fn snapshot(&self) -> Result<HubToApp> {
+        Ok(self.snapshot_with_sent().await?.0)
     }
 
     pub fn touch_machine(&self, machine: MachineId) {

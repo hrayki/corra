@@ -577,3 +577,141 @@ async fn auto_settle_saved_as_never_stays_off() {
     assert_eq!(hub.auto_settle(now).await.unwrap(), 0);
     assert!(!settled(&hub, old_idle).await);
 }
+
+#[tokio::test]
+async fn slim_events_drops_superseded_starts_and_keeps_active_or_user_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "starts".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "starts".into(),
+        agent: AgentKind::Claude,
+        machine: None,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();
+    add(json!({ "kind": "item_started", "turn": "t1", "item": { "id": "done-tool", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "status": "running" } })).await;
+    add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "done-tool", "type": "tool_call", "name": "Bash", "input": { "command": "ls" }, "output": { "text": "ok", "is_error": false, "images": [] }, "status": "completed" } })).await;
+    add(json!({ "kind": "item_started", "turn": "t1", "item": { "id": "live-tool", "type": "tool_call", "name": "Bash", "input": { "command": "sleep 1" }, "status": "running" } })).await;
+    add(json!({ "kind": "item_started", "turn": "t1", "item": { "id": "u1", "type": "user_message", "content": [{ "type": "text", "text": "hi" }] } })).await;
+    add(json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "u1", "type": "user_message", "content": [{ "type": "text", "text": "hi" }] } })).await;
+
+    let mut events = hub.db().events_after(t.id, 0, 20).await.unwrap();
+    corra_hub::hub::threads::slim_events(&mut events);
+
+    let kinds: Vec<(&str, &str)> = events
+        .iter()
+        .map(|e| {
+            if let Event::ItemStarted { item, .. } = &e.event {
+                ("started", item.id.as_str())
+            } else if let Event::ItemCompleted { item, .. } = &e.event {
+                ("completed", item.id.as_str())
+            } else {
+                ("other", "")
+            }
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("completed", "done-tool"),
+            ("started", "live-tool"),
+            ("started", "u1"),
+            ("completed", "u1"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn tail_window_caps_a_giant_older_turn_and_earlier_pages_back_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "giant".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "giant".into(),
+        agent: AgentKind::Claude,
+        machine: None,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();
+    for (turn, count) in [("t1", 900_usize), ("t2", 40), ("t3", 20)] {
+        add(json!({ "kind": "turn_started", "turn": turn, "settings": {}, "input": [{ "type": "text", "text": turn }] })).await;
+        for i in 0..count {
+            add(json!({ "kind": "item_completed", "turn": turn, "item": { "id": format!("{turn}-{i}"), "type": "agent_message", "text": "x" } })).await;
+        }
+        add(json!({ "kind": "turn_completed", "turn": turn, "outcome": "completed" })).await;
+    }
+    let last = hub.db().thread(t.id).await.unwrap().unwrap().last_seq;
+    let w = hub
+        .tail_window_if_needed(t.id, 0, last, 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(w.earlier);
+    assert!(w.events.len() <= corra_hub::hub::threads::TAIL_MAX_EVENTS as usize);
+    let page_val = corra_hub::calls::exec_call(
+        &hub,
+        corra_proto::app::AppCall::Earlier {
+            thread: t.id,
+            before_seq: w.from_seq,
+            to_seq: None,
+        },
+    )
+    .await
+    .unwrap();
+    let page: corra_proto::reply::History = serde_json::from_value(page_val).unwrap();
+    assert!(!page.earlier);
+    assert_eq!(page.events.len() + w.events.len(), last as usize);
+    assert!(
+        hub.tail_window_if_needed(t.id, last, last, 4)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

@@ -631,13 +631,7 @@ impl Db {
     }
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
-        self.read(move |c| {
-            let mut st = c.prepare(&format!(
-                "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name"
-            ))?;
-            st.query_map([], row_project)?.collect()
-        })
-        .await
+        self.read(select_projects).await
     }
 
     pub async fn project(&self, id: ProjectId) -> Result<Option<Project>> {
@@ -761,12 +755,7 @@ impl Db {
     }
 
     pub async fn machines(&self) -> Result<Vec<Machine>> {
-        self.read(move |c| {
-            let mut st = c.prepare(
-                "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
-            )?;
-            st.query_map([], row_machine)?.collect()
-        }).await
+        self.read(select_machines).await
     }
 
     pub async fn machine(&self, id: MachineId) -> Result<Option<Machine>> {
@@ -1099,11 +1088,7 @@ impl Db {
     }
 
     pub async fn threads(&self) -> Result<Vec<Thread>> {
-        self.read(move |c| {
-            let mut st = c.prepare(&format!("{THREAD_SELECT} ORDER BY updated_at DESC"))?;
-            st.query_map([], row_thread)?.collect()
-        })
-        .await
+        self.read(select_threads).await
     }
 
     pub async fn thread(&self, id: ThreadId) -> Result<Option<Thread>> {
@@ -1990,6 +1975,28 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
             _ => None,
         },
     })
+}
+
+pub(crate) fn select_projects(c: &Connection) -> rusqlite::Result<Vec<Project>> {
+    c.prepare_cached(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name"
+    ))?
+    .query_map([], row_project)?
+    .collect()
+}
+
+pub(crate) fn select_machines(c: &Connection) -> rusqlite::Result<Vec<Machine>> {
+    c.prepare_cached(
+        "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
+    )?
+    .query_map([], row_machine)?
+    .collect()
+}
+
+pub(crate) fn select_threads(c: &Connection) -> rusqlite::Result<Vec<Thread>> {
+    c.prepare_cached(&format!("{THREAD_SELECT} ORDER BY updated_at DESC"))?
+        .query_map([], row_thread)?
+        .collect()
 }
 
 #[cfg(test)]

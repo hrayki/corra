@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::reply::History;
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 
@@ -16,9 +15,11 @@ use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
 mod landing;
 mod titles;
+mod window;
 
 pub(crate) use landing::Landing;
 pub use landing::{Approved, UploadTarget};
+pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
@@ -63,46 +64,6 @@ impl NewThread {
 }
 
 impl Hub {
-    pub async fn history_before(
-        &self,
-        thread: ThreadId,
-        before: i64,
-        turns: i64,
-    ) -> Result<History> {
-        self.images_ready(thread).await?;
-        let starts = self
-            .db
-            .turn_starts_before(thread, before, turns + 1)
-            .await?;
-        let (from, earlier) = match starts.get(turns as usize) {
-            Some(_) => (starts[turns as usize - 1], true),
-            None => (0, false),
-        };
-        let mut events = self.db.events_between(thread, from, before).await?;
-        if earlier
-            && before == i64::MAX
-            && let Some(s) = self.db.last_of_kind_before(thread, "session", from).await?
-        {
-            events.insert(0, s);
-        }
-        Ok(History {
-            events,
-            from_seq: from,
-            earlier,
-        })
-    }
-
-    pub async fn tail_start(&self, thread: ThreadId, turns: i64) -> Result<(i64, bool)> {
-        let starts = self
-            .db
-            .turn_starts_before(thread, i64::MAX, turns + 1)
-            .await?;
-        Ok(match starts.get(turns as usize) {
-            Some(_) => (starts[turns as usize - 1], true),
-            None => (0, false),
-        })
-    }
-
     pub async fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<()> {
         if self.db.mark_seen(thread, seq).await? {
             self.publish_read(thread).await?;
@@ -1426,122 +1387,6 @@ fn turn_before(events: &[StoredEvent], turn: &str) -> Option<(i64, Option<String
         _ => None,
     });
     Some((start - 1, prev.flatten()))
-}
-
-const SLIM_OUTPUT_BYTES: usize = 1024;
-const SLIM_INPUT_BYTES: usize = 2048;
-const SLIM_FIELD_BYTES: usize = 512;
-const SUMMARY_INPUT_KEYS: &[&str] = &[
-    "file_path",
-    "path",
-    "Path",
-    "AbsolutePath",
-    "TargetFile",
-    "command",
-    "CommandLine",
-    "pattern",
-    "query",
-    "Query",
-    "description",
-    "title",
-    "url",
-    "Url",
-    "glob",
-    "name",
-    "subagent_type",
-];
-
-fn keep_tool_verbatim(name: &str) -> bool {
-    matches!(name, "Agent" | "Task" | "corra.threads_start")
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
-}
-
-fn slim_tool_input(input: &mut serde_json::Value) -> bool {
-    let serialized_len = serde_json::to_string(input).map(|s| s.len()).unwrap_or(0);
-    if serialized_len <= SLIM_INPUT_BYTES {
-        return false;
-    }
-    match input {
-        serde_json::Value::Object(map) => {
-            let mut slim = serde_json::Map::new();
-            for &key in SUMMARY_INPUT_KEYS {
-                if let Some(v) = map.get(key) {
-                    let kept = match v {
-                        serde_json::Value::String(s) => {
-                            serde_json::Value::String(truncate_utf8(s, SLIM_FIELD_BYTES))
-                        }
-                        other => other.clone(),
-                    };
-                    slim.insert(key.to_string(), kept);
-                }
-            }
-            *map = slim;
-            true
-        }
-        _ => {
-            *input = serde_json::Value::Null;
-            true
-        }
-    }
-}
-
-pub fn slim_events(events: &mut [StoredEvent]) {
-    for ev in events {
-        match &mut ev.event {
-            Event::ItemStarted { item, .. } => {
-                if let ItemBody::ToolCall { name, input, .. } = &mut item.body
-                    && !keep_tool_verbatim(name)
-                {
-                    slim_tool_input(input);
-                }
-            }
-            Event::ItemCompleted { item, .. } => {
-                if let ItemBody::ToolCall {
-                    name,
-                    input,
-                    output,
-                    ..
-                } = &mut item.body
-                    && !keep_tool_verbatim(name)
-                {
-                    let trimmed_input = slim_tool_input(input);
-                    let heavy_output = output
-                        .as_ref()
-                        .is_some_and(|o| o.text.len() > SLIM_OUTPUT_BYTES || !o.images.is_empty());
-                    if trimmed_input || heavy_output {
-                        match output {
-                            Some(out) => {
-                                if heavy_output {
-                                    out.text.clear();
-                                    out.images.clear();
-                                }
-                                out.deferred = Some(true);
-                            }
-                            None => {
-                                *output = Some(ToolOutput {
-                                    text: String::new(),
-                                    is_error: false,
-                                    images: vec![],
-                                    deferred: Some(true),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 pub struct LaunchNotes {

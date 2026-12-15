@@ -292,11 +292,14 @@ async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
     else {
         return Err(misrouted());
     };
-    let turns = match to_seq {
-        Some(to) => EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to).await?),
-        None => EARLIER_TURNS,
+    let (turns, cap) = match to_seq {
+        Some(to) => (
+            EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to).await?),
+            None,
+        ),
+        None => (EARLIER_TURNS, Some(crate::hub::threads::TAIL_MAX_EVENTS)),
     };
-    let mut h = hub.history_before(thread, before_seq, turns).await?;
+    let mut h = hub.history_window(thread, before_seq, turns, cap).await?;
     crate::hub::threads::slim_events(&mut h.events);
     Ok(h)
 }
