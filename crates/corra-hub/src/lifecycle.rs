@@ -109,6 +109,12 @@ pub async fn spawn(hub: Arc<Hub>) {
             }
         },
     );
+    every(&hub, soon, Duration::from_secs(600), |hub| async move {
+        match hub.shrink_database().await {
+            Ok(shrink) => shrink.report(),
+            Err(e) => tracing::warn!("couldn't shrink the database file: {e:#}"),
+        }
+    });
     hourly(&hub, soon);
 }
 

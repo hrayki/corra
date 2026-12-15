@@ -159,6 +159,7 @@ const MIGRATIONS: &[Migration] = &[
     held_images,
     queue_waits_for_computers,
     tool_calls_by_thread,
+    shrink_due,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1553,6 +1554,11 @@ fn tool_calls_by_thread(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          INSERT INTO tool_calls_to_upgrade SELECT id FROM threads;",
     )?;
+    Ok(())
+}
+
+fn shrink_due(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE hub ADD COLUMN shrink_due_since INTEGER;")?;
     Ok(())
 }
 

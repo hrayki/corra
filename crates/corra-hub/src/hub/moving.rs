@@ -12,7 +12,7 @@ use super::{Hub, blobs};
 use crate::blobs::{Content, sha256_hex};
 use crate::schema;
 use crate::session_files as files;
-use crate::shrink::{Shrink, shrink};
+use crate::shrink::{Quiet, Shrink, shrink};
 
 const RENAME_BYTES: usize = 4 << 20;
 const MOVED_BATCH: u64 = 16 << 20;
@@ -78,15 +78,20 @@ impl Hub {
             return Ok(false);
         }
         self.db.recount_uncounted().await?;
-        self.shrink_once_moved().await
+        Ok(true)
     }
 
     pub async fn shrink_database(&self) -> Result<Shrink> {
-        shrink(&self.db, self.connected_machines(), self.app_in_use()).await
-    }
-
-    async fn shrink_once_moved(&self) -> Result<bool> {
-        Ok(self.shrink_database().await?.reported())
+        let moving = !self.db.read(files::all_waiting).await?.is_empty();
+        shrink(
+            &self.db,
+            Quiet {
+                connected: self.connected_machines(),
+                app_in_use: self.app_in_use(),
+                moving,
+            },
+        )
+        .await
     }
 
     async fn move_all(&self, waiting: &[ThreadId]) -> bool {

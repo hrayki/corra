@@ -479,18 +479,23 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     hub.attach_runner(machine, tx.clone(), Default::default())
         .await;
+    assert_eq!(hub.shrink_database().await.unwrap(), Shrink::Moving);
+    assert!(hub.move_old_data().await.unwrap());
     assert_eq!(hub.shrink_database().await.unwrap(), Shrink::TurnRunning);
     assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
     hub.detach_runner(machine);
     assert_eq!(
-        corra_hub::shrink::shrink(hub.db(), vec![], true)
+        corra_hub::shrink::shrink(hub.db(), quiet(vec![], true))
             .await
             .unwrap(),
         Shrink::InUse
     );
     assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
+    let a_day_ago = corra_proto::now_ms() - 25 * 3600 * 1000;
+    big.execute("UPDATE hub SET shrink_due_since = ?1", [a_day_ago])
+        .unwrap();
     assert!(matches!(
-        corra_hub::shrink::shrink(hub.db(), vec![], false)
+        corra_hub::shrink::shrink(hub.db(), quiet(vec![], true))
             .await
             .unwrap(),
         Shrink::Rewritten(_)
@@ -514,7 +519,7 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let shrinking = tokio::spawn({
         let hub = hub.clone();
         async move {
-            corra_hub::shrink::shrink(hub.db(), vec![machine], true)
+            corra_hub::shrink::shrink(hub.db(), quiet(vec![machine], true))
                 .await
                 .unwrap()
         }
@@ -530,6 +535,14 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let again = std::fs::metadata(&db).unwrap().len();
     assert!(again < full / 10, "{full} -> {again}");
     files_read_back(&hub, &old).await;
+}
+
+fn quiet(connected: Vec<corra_proto::MachineId>, app_in_use: bool) -> corra_hub::shrink::Quiet {
+    corra_hub::shrink::Quiet {
+        connected,
+        app_in_use,
+        moving: false,
+    }
 }
 
 struct Rig {
