@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from 'solid-js'
+import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
 import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
@@ -6,6 +6,7 @@ import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
 import { ProviderIcon } from './icons'
+import { Segmented } from './controls'
 
 export type ProjectPlace = { key: string; label: string; provider: string }
 
@@ -126,24 +127,8 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
 export function MainAndTagsPicker(props: { value: boolean; onChange: (allowMain: boolean) => void }) {
   return (
     <div>
-      <div class="inline-flex flex-wrap self-start justify-self-start rounded-lg bg-ink/[0.05] p-0.5 text-[13px]">
-        <For each={MAIN_POLICY}>
-          {(m) => (
-            <button
-              type="button"
-              class="h-7 rounded-md px-3"
-              classList={{
-                'bg-raised font-medium shadow-[0_1px_2px_rgb(0_0_0/0.08)]': props.value === m.value,
-                'text-mute': props.value !== m.value,
-              }}
-              onClick={() => props.onChange(m.value)}
-            >
-              {m.label}
-            </button>
-          )}
-        </For>
-      </div>
-      <p class="mt-1 text-[12.5px] text-faint">{MAIN_POLICY.find((m) => m.value === props.value)?.hint}</p>
+      <Segmented label="Main and tags" value={props.value} options={MAIN_POLICY} onChange={props.onChange} />
+      <p class="mt-1.5 text-[12.5px] text-mute">{MAIN_POLICY.find((m) => m.value === props.value)?.hint}</p>
     </div>
   )
 }
