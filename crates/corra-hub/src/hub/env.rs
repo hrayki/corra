@@ -83,7 +83,7 @@ impl Hub {
             .collect())
     }
 
-    async fn exa_key(&self) -> Result<Option<String>> {
+    pub(super) async fn exa_key(&self) -> Result<Option<String>> {
         Ok(self
             .secrets
             .get(crate::keys::EXA)

@@ -38,13 +38,23 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
         .await
         .unwrap();
     assert_eq!(info["env_injected"], serde_json::json!(["FOO"]));
-    assert!(
-        !info["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "projects.*")
-    );
+    let chips = |info: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(info["tools"].clone()).unwrap()
+    };
+    let untrusted = chips(&info);
+    for given in [
+        "threads.*",
+        "reminders.*",
+        "files.*",
+        "usage.limits",
+        "secret.request",
+    ] {
+        assert!(
+            untrusted.iter().any(|c| c == given),
+            "{given} missing from {untrusted:?}"
+        );
+    }
+    assert!(!untrusted.iter().any(|c| c == "projects.*" || c == "exa.*"));
 
     let mut p_trusted = p.clone();
     p_trusted.trusted = true;
@@ -59,13 +69,15 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     let info2 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
         .await
         .unwrap();
-    assert!(
-        info2["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "projects.*")
-    );
+    assert!(chips(&info2).iter().any(|c| c == "projects.*"));
+    hub.secrets()
+        .set(corra_hub::keys::EXA, "exa-key")
+        .await
+        .unwrap();
+    let info3 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
+        .await
+        .unwrap();
+    assert!(chips(&info3).iter().any(|c| c == "exa.*"));
 
     exec_call(
         &hub,

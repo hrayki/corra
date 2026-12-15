@@ -440,7 +440,10 @@ impl Hub {
         out
     }
 
-    pub async fn project_runtime_info(&self, project: ProjectId) -> Result<ProjectRuntime> {
+    pub async fn project_runtime_info(
+        self: &Arc<Self>,
+        project: ProjectId,
+    ) -> Result<ProjectRuntime> {
         let p = self
             .db
             .project(project)
@@ -452,15 +455,15 @@ impl Hub {
             .into_iter()
             .map(|(k, _)| k)
             .collect();
-        let mut tools = vec!["github.*", "threads.*", "secret.request"];
-        if p.trusted {
-            tools.extend(["projects.*", "machines.*", "env.*", "agents.*"]);
+        let mut tools = crate::tools::groups(&crate::tools::defs_for(self, &p).await);
+        if self.exa_key().await.ok().flatten().is_some() {
+            tools.push("exa.*".into());
         }
         Ok(ProjectRuntime {
             stage: self.project_stage(project),
             setup: self.project_setup_log(project).await,
             env_injected: env_set,
-            tools: tools.into_iter().map(String::from).collect(),
+            tools,
         })
     }
 

@@ -330,6 +330,27 @@ pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     defs
 }
 
+pub fn groups(defs: &[ToolDef]) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for d in defs {
+        let prefix = d
+            .action
+            .split_once('.')
+            .map_or(d.action.as_str(), |(p, _)| p);
+        match groups.iter_mut().find(|(p, _)| *p == prefix) {
+            Some((_, actions)) => actions.push(&d.action),
+            None => groups.push((prefix, vec![&d.action])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(prefix, actions)| match actions.as_slice() {
+            [one] => (*one).to_string(),
+            _ => format!("{prefix}.*"),
+        })
+        .collect()
+}
+
 pub fn asks(action: &str) -> bool {
     action == ASK_UNLESS_MAIN_ALLOWED
 }
