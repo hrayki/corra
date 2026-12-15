@@ -103,6 +103,7 @@ mod all {
     mod shared_agents;
     mod signin;
     mod sleep;
+    mod speed_budget;
     mod started;
     mod status;
     mod strays;

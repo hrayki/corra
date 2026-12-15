@@ -38,7 +38,6 @@
     "crates/corra-hub/src/providers/mod.rs": 2,
     "crates/corra-hub/src/storage.rs": 5,
     "crates/corra-hub/src/uploads.rs": 1,
-    "crates/corra-hub/src/ws.rs": 3,
     "crates/corra-hub/tests/all/devices.rs": 1,
     "crates/corra-hub/tests/all/downloads.rs": 1,
     "crates/corra-hub/tests/all/exa.rs": 1,
@@ -80,7 +79,7 @@
     "crates/corra-hub/src/lifecycle.rs": 1,
     "crates/corra-hub/src/manage.rs": 1,
     "crates/corra-hub/src/tools.rs": 1,
-    "crates/corra-hub/src/ws.rs": 2,
+    "crates/corra-hub/src/ws.rs": 1,
     "crates/corra-hub/tests/all/devices.rs": 1,
     "crates/corra-hub/tests/all/downloads.rs": 2,
     "crates/corra-hub/tests/all/exa.rs": 2,
@@ -113,7 +112,7 @@
     "crates/corra-hub/src/hub/approvals.rs": 1,
     "crates/corra-hub/src/hub/mod.rs": 2,
     "crates/corra-hub/src/hub/runner.rs": 2,
-    "crates/corra-hub/src/hub/threads.rs": 8,
+    "crates/corra-hub/src/hub/threads.rs": 5,
     "crates/corra-hub/src/lifecycle.rs": 1,
     "crates/corra-hub/src/notify.rs": 2,
     "crates/corra-hub/src/providers/mod.rs": 1,
@@ -189,7 +188,6 @@
   "empty-catch": {
     "desktop/src/main/localSocket.ts": 1,
     "desktop/src/main/updater.ts": 1,
-    "web/src/lib/conn.ts": 1,
     "web/src/lib/upload.ts": 1
   },
   "existing-literal": {
@@ -265,9 +263,6 @@
     "crates/corra-runner/src/agents/updates.rs": 2,
     "crates/corra-runner/tests/all/deliveries.rs": 1,
     "crates/corra-runner/tests/all/local_daemon.rs": 2
-  },
-  "unicorn/no-useless-spread": {
-    "web/src/lib/conn.ts": 1
   },
   "unsafe-cast": {
     "web/src/lib/markdown.ts": 1,

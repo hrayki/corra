@@ -45,7 +45,12 @@ calls back into `calls.rs`. What each app call answers is a type in `crates/corr
 `AppReplies` per call: `calls.rs` names that field for every call, so a handler that answers with another type doesn't
 build, and the app's `call()` takes its reply type from the same table. A machine's status moves only along its lifecycle (`machine_states_before` in `db.rs`), and
 how an event moves a thread's status is one function, `status_after` in `hub/runner.rs`. Each timed job (reminders,
-the machine sweep, compaction, housekeeping) runs as its own task, so a slow one holds up none of the others.
+the machine sweep, compaction, housekeeping) runs as its own task, so a slow one holds up none of the others. App
+WebSockets that pass `enc=deflate` receive zlib-compressed binary frames for messages of 1 KiB or more, and `ping`
+replies go ahead of queued data frames. Opening a thread sends at most its last 4 turns capped at 600 events (at least
+one whole turn), drops superseded `item_started` events and defers large tool inputs and outputs until expanded.
+Embedded static files send a strong SHA-256 `ETag` for `304` revalidation, and already-compressed assets such as
+`.woff2` fonts skip HTTP compression.
 
 ## Inside the runner
 
@@ -69,7 +74,12 @@ timeline with `timeline.ts`. `transport.ts` sends each call to the hub or to the
 sign-in, can't reach the hub, or the app) follows from that state alone, `screenOf` in `screen.ts`. A thread's status
 words and tones are in `status.ts`, a machine's in `machines.ts`, links in `route.ts`, stored preferences in `prefs.ts`,
 and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
-approval card and the composer.
+approval card and the composer. `connect.ts` opens `/app` directly and checks `/auth/state` only if the upgrade is
+refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent threads in IndexedDB per hub origin so reloads
+paint before the socket finishes syncing (cleared on sign-out). The service worker (`web/public/sw.js`) caches hashed
+`/assets/*` files cache-first, and secondary screens load lazily. `conn.ts` treats any received frame as proof the
+socket is alive, reconnects once with no delay after a drop, probes with a 1.2 s timeout when a hidden tab becomes
+visible, and `connect.ts` waits 1.5 s before showing the reconnecting banner unless the browser is offline.
 
 ## Machines
 

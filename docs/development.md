@@ -117,7 +117,7 @@ sides together.
 | Failures aren't swallowed | `scripts/guard` (empty-catch, landmines/no-silent-catch) |
 | `web/src/lib` never imports `web/src/ui`, and no new import cycles | `scripts/guard` (lib-imports-ui, import-cycle) |
 | Tests use real code, not doubles | `scripts/guard` (landmines/no-test-doubles) |
-| The app's first load stays small | `scripts/bundle-budget` |
+| The app's first load and hub wire payloads stay within budget | `scripts/bundle-budget`, `crates/corra-hub/tests/all/speed_budget.rs` |
 | Shell scripts and workflows are sound | `scripts/check scripts` |
 | CI and `mise install` use the same tool versions | `scripts/ci-tools`, version checks in `scripts/guard` and `scripts/check` |
 
