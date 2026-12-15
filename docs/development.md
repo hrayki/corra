@@ -1,15 +1,17 @@
 # Working on Corra
 
-`mise install` sets up Rust, Zig, cargo-nextest, deslop-please, Node, pnpm, shellcheck and actionlint, at the versions
-CI uses. You also need Go for the Modal helper and Python 3.11 or newer for `scripts/guard`. Turn on the git hooks once
-per clone with `git config core.hooksPath .githooks`: pre-commit checks formatting, types and the guard for what's
-staged, without changing files, and pre-push runs `scripts/check`.
+`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, deslop-please, Node, pnpm, shellcheck and actionlint,
+at the versions CI uses. You also need Go for the Modal helper and Python 3.11 or newer for `scripts/guard`. Turn on the
+git hooks once per clone with `git config core.hooksPath .githooks`. pre-commit checks what's staged without changing
+files: Rust and Go formatting; for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard;
+and `scripts/check scripts` when `scripts/`, `.githooks/`, `.github/` or `mise.toml` change. pre-push runs
+`scripts/check`.
 
-    scripts/build                                       # everything, as static binaries
+    scripts/build                                       # the hub, runner and Modal helper as static binaries
     scripts/release all DIR [desktop]                   # a release's files, built and sealed as CI does it
     cargo run -p corra-hub -- serve                     # a hub on 127.0.0.1:7810
     cd web && pnpm dev                                  # the app on :7820, against the hub at CORRA_HUB
-    cargo test --workspace                              # the tests
+    cargo nextest run --workspace                       # the Rust tests, as scripts/check runs them
     rm -rf web/src/proto && cargo test -p corra-proto --features ts   # the app's types, after changing the protocol
 
 Before pushing, format and run what CI runs (the pre-push hook runs the second line):
@@ -42,14 +44,17 @@ For a local hub:
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
 whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.ts`, which speaks Claude Code's stream-json, titles
 threads through `--output-format json`, refuses flags Claude Code doesn't know, and answers by the keywords in
-`scripts/dev/keywords.ts`; `quick` lists them. `up --no-runner` leaves the runner out. The scripts in `scripts/dev` are
-TypeScript that Node runs as is, typed against `web/src/proto` and checked with the app's build.
+`scripts/dev/keywords.ts`; `quick` lists them. `up --no-runner` leaves the runner out, `--no-build` uses what's built,
+`--seed` seeds it, and `--port PORT` puts the hub on PORT and the app on the next one. `send TEXT` sends to the runner's
+thread and `call OP [JSON]` makes any app call. The scripts in `scripts/dev` are TypeScript that Node runs as is, typed
+against `web/src/proto` and checked with the app's build.
 
 `scripts/shots` saves into a new folder, prints it, and flags page errors and anything wider than the screen. It takes
 routes like `'#/'`, `settings` or `t/ID` (`scripts/dev-hub routes` lists the seeded ones), and `--app URL` with
 `--key-file FILE` for another hub. Since the page itself never scrolls, `--full` makes the window as tall as the longest
-pane, so one shot holds every pane whole. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded
-machines back.
+pane, so one shot holds every pane whole. `--wait MS` sets how long each page settles first (default 2000), and
+`--no-reset` leaves the seeded machines as they are; otherwise they're put back before each page. `scripts/dev-hub
+status` shows what runs, and `reset-machines` puts the seeded machines back.
 
 The page never scrolls: `#root` clips, and each pane scrolls inside its own container. Give a scrolling container
 `relative`, so absolutely positioned children such as `sr-only` labels stay inside it.
@@ -64,30 +69,32 @@ runner.
 warning and holds old debt to per-file counts in `scripts/ratchets.json`: six Clippy lints, code comments, `"existing"`
 literals outside `providers/`, checks of which agent a thread runs outside that agent's own files, `~/.corra` path
 literals outside a `src/paths.rs`, sleeps and `elapsed()` in tests, `#[cfg(test)]` on anything but a module, one
-dependency at two incompatible versions, and deslop-please findings. A count can only go down: when yours does,
-`scripts/check tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
+dependency at two incompatible versions, and deslop-please findings. It holds the Modal helper's Go to the same counts
+for comments and deslop-please findings. A count can only go down: when yours does, the guard fails until `scripts/check
+tighten` lowers it, and the new `scripts/ratchets.json` goes in the same commit.
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
-`scripts/bundle-budget`. Those guard modes run oxlint with `@interfere/landmines` over each app's `src` and `tests`, and
-hold `web/src` and `desktop/src` to the counts in `scripts/ratchets.json`: `localStorage` outside
-`web/src/lib/prefs.ts`, `'#/'` literals outside `web/src/lib/route.ts`, `keydown` listeners outside
+`scripts/bundle-budget`. Those guard modes run oxlint with `@interfere/landmines` over each app's `src` and `tests` (and
+web's `vite.config.ts`), and hold `web/src` and `desktop/src` to the counts in `scripts/ratchets.json`: `localStorage`
+outside `web/src/lib/prefs.ts`, `'#/'` literals outside `web/src/lib/route.ts`, `keydown` listeners outside
 `web/src/lib/keymap.ts`, `as any`, `as never` and `as unknown as`, empty catch blocks, comparisons with an agent's name,
 import cycles and deslop-please findings. `web/src/lib` never imports `web/src/ui`. `scripts/check tighten` lowers all
 of them, Rust and TypeScript, at once.
 
-`scripts/check scripts` runs `bash -n`, shellcheck and actionlint over `scripts/`, `.githooks/` and `.github/workflows/`.
+`scripts/check scripts` runs `bash -n` and shellcheck over the shell scripts in `scripts/` and `.githooks/`, and
+actionlint over `.github/workflows/`.
 CI installs the tools `mise.toml` pins with `scripts/ci-tools`, so a version bump there needs the new release's sha256
 in that script.
 
-A test that runs past 10 seconds fails (`.config/nextest.toml`).
+Under nextest, a test that runs past 10 seconds fails (`.config/nextest.toml`).
 
 A new hub database starts at schema version 18 (`SCHEMA` in `crates/corra-hub/src/schema.rs`), and each later version
 is a function in `MIGRATIONS` there that moves the stored data forward and stays. Write a migration with SQL and code of
 its own in `schema.rs`, never the hub's live code, so a later change to the hub can't break a database that hasn't
 reached it yet; work that needs the hub's own code, like pricing old turns, runs at each start after the migrations and
 is safe to repeat. The runner's local store follows the same rule in `crates/corra-runner/src/local/schema.rs`. A
-schema bump needs `crates/corra-hub/tests/old/corra-v{N}.db`: make it with
+schema bump needs `crates/corra-hub/tests/old/corra-v{N}.db` and its `corra-v{N}.blobs` folder: make them with
 `cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
 stores.
 
@@ -107,7 +114,7 @@ sides together.
 | Tests wait on events, not the clock | `scripts/guard` (test-sleep, test-elapsed, landmines/no-fixed-sleep, landmines/no-unsignaled-poll), nextest 10 s kill |
 | No test-only hooks in production code | `scripts/guard` (cfg-test-hook) |
 | One version of each dependency | `scripts/guard` (dependency-split) |
-| The hub never blocks a tokio thread | `crates/corra-hub/clippy.toml` |
+| The hub never sleeps on a tokio thread | `crates/corra-hub/clippy.toml` |
 | The runner makes HTTP clients only in `tls.rs` | `crates/corra-runner/clippy.toml` |
 | Every schema version keeps a database fixture | `schema.rs` tests |
 | Hub and Modal helper agree on the wire format | `helpers/modal/testdata/contract.json` |

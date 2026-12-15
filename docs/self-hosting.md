@@ -32,11 +32,12 @@ And if you need them:
 
 - `CORRA_LISTEN`: the address to listen on. Default `0.0.0.0:$PORT` when `PORT` is set, otherwise `127.0.0.1:7810`.
 - `CORRA_DATA`: the data folder. Default `./data`; the image uses `/data`.
-- `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15.
+- `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15. A machine whose threads someone has open, or
+  that waits on an answer, stays an hour; one awake only to compact, 2 minutes.
 - `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
   keys and pairing codes are rate limited per visitor rather than per proxy.
-- `CORRA_RELEASES`: where to look for releases. Default is Corra's GitHub releases; a folder made by `scripts/release all`
-  works too.
+- `CORRA_RELEASES`: the address to fetch releases from, laid out like GitHub's (`<address>/latest/download/VERSION` and
+  `<address>/download/<version>/<file>`). Default is Corra's GitHub releases.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
 - `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of Corra's
@@ -67,12 +68,13 @@ with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` wit
 (or `CORRA_TOKEN`).
 
 Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
-Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra install
-projects' tools, packages and setup scripts and the shared skills there. Pass `--local-socket` (default `~/.corra/local.sock`) so Corra
-Desktop can talk to the runner directly when offline. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process
-with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS rejects
-P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes a paired machine
-and revokes its token.
+Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra
+install projects' tools, packages and setup scripts and the shared skills there. `corra-runner pair --service` runs the
+runner as a user service with a local socket, so Corra Desktop can talk to it directly when offline; started by hand,
+pass `--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude
+Code process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it.
+Runner TLS rejects P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes
+a paired machine and revokes its token.
 
 ## Projects
 
