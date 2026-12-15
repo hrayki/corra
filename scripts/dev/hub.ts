@@ -970,9 +970,8 @@ function machineRow(m, now, build) {
 
 function putMachine(db, m, now, build) {
   const r = machineRow(m, now, build);
-  db.prepare("DELETE FROM machines WHERE id = ?").run(r.id);
   db.prepare(
-    "INSERT INTO machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at, last_seen, sleep_ref, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at, last_seen, sleep_ref, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, provider = excluded.provider, status = excluded.status, project = excluded.project, size = excluded.size, info = excluded.info, token_hash = excluded.token_hash, provider_ref = excluded.provider_ref, created_at = excluded.created_at, last_seen = excluded.last_seen, install_id = NULL, sleep_ref = excluded.sleep_ref, kind = excluded.kind, starting_since = NULL, fresh_for = NULL, expires_at = NULL, use_hub_logins = 0, apply_setup = 0",
   ).run(
     r.id,
     r.name,
