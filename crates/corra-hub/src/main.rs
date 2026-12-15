@@ -110,7 +110,7 @@ async fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
             Some(_) => corra_hub::db::Checkpoints::Litestream,
             None => corra_hub::db::Checkpoints::Sqlite,
         };
-    let db = Db::open(&data.join("corra.db"), checkpoints)?;
+    let db = Db::open(&data.join("corra.db"), checkpoints, || false)?;
     match cmd {
         Cmd::Serve { .. } => unreachable!(),
         Cmd::Machine {
@@ -241,24 +241,33 @@ async fn serve(
         ),
     };
     let storage = corra_hub::storage::from_env()?;
+    let listener =
+        std::net::TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
+    let starting = corra_hub::starting::Starting::default();
+    let early = starting.serve(listener.try_clone()?)?;
     if let Some(st) = &storage
         && std::env::var_os(corra_hub::storage::CHILD).is_none()
     {
-        return corra_hub::storage::run_under_litestream(st.clone(), &data, listen).await;
+        return corra_hub::storage::run_under_litestream(st.clone(), &data, early, &starting).await;
     }
-    let built = corra_hub::build(corra_hub::Options {
-        data: data.clone(),
-        public_url,
-        dev_no_auth,
-        storage: storage.clone(),
-    })
-    .await?;
-    let app = corra_hub::finish(built.router);
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("hub listening on {listen}");
     let holder = storage
         .as_ref()
         .map(|st| corra_hub::storage::hold(st.clone()));
+    let built = corra_hub::build_reporting(
+        corra_hub::Options {
+            data: data.clone(),
+            public_url,
+            dev_no_auth,
+            storage: storage.clone(),
+        },
+        &starting,
+    )
+    .await?;
+    let app = corra_hub::finish(built.router);
+    early.stop().await;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    starting.done();
+    tracing::info!("hub listening on {listen}");
     let hub = built.state.hub.clone();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let (grace_tx, grace_rx) = tokio::sync::oneshot::channel::<()>();

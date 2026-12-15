@@ -28,6 +28,7 @@ pub mod schedule;
 pub mod schema;
 pub mod secrets;
 pub mod session_files;
+pub mod starting;
 pub mod storage;
 pub mod tools;
 pub mod ua;
@@ -62,6 +63,10 @@ pub struct Built {
 }
 
 pub async fn build(opts: Options) -> Result<Built> {
+    build_reporting(opts, &starting::Starting::default()).await
+}
+
+pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Result<Built> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     std::fs::create_dir_all(&opts.data)?;
     let checkpoints = match opts.storage {
@@ -69,7 +74,11 @@ pub async fn build(opts: Options) -> Result<Built> {
         None => db::Checkpoints::Sqlite,
     };
     let path = opts.data.join("corra.db");
-    let db = tokio::task::spawn_blocking(move || db::Db::open(&path, checkpoints)).await??;
+    starting.phase("opening the database");
+    let ticker = starting.ticker();
+    let db =
+        tokio::task::spawn_blocking(move || db::Db::open(&path, checkpoints, ticker)).await??;
+    starting.phase("reading the keys");
     let secrets = secrets::Secrets::open(db.clone(), &opts.data).await?;
     let store = blobs::Store::new(&opts.data, opts.storage.clone());
     store.clear_spool().await;
@@ -82,11 +91,14 @@ pub async fn build(opts: Options) -> Result<Built> {
     );
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
     auth::load_access_key(&hub, &auth, &opts.data).await?;
+    starting.phase("keeping the images of messages on their way");
     hub.keep_waiting_images().await;
+    starting.phase("picking up the requests left from before the restart");
     if let Err(e) = hub.restore_requests().await {
         tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }
     hub.restore_held_finishes().await;
+    starting.phase("starting the hub's jobs");
     lifecycle::spawn(hub.clone()).await;
     update::spawn(hub.clone());
     let state = AppState {
@@ -94,6 +106,13 @@ pub async fn build(opts: Options) -> Result<Built> {
         auth,
         data: opts.data.clone(),
     };
+    Ok(Built {
+        router: routes().with_state(state.clone()),
+        state,
+    })
+}
+
+fn routes() -> Router<AppState> {
     let large = Router::new()
         .route("/runner/files/{thread}", get(files::list).put(files::save))
         .route(
@@ -110,7 +129,7 @@ pub async fn build(opts: Options) -> Result<Built> {
         .route("/upload/{thread}", post(uploads::upload))
         .route("/runner/upload/{transfer}", get(uploads::serve_to_runner))
         .layer(axum::extract::DefaultBodyLimit::disable());
-    let router = Router::new()
+    Router::new()
         .route("/runner", get(ws::runner_ws))
         .route("/app", get(ws::app_ws))
         .route("/download/{ticket}", get(downloads::serve))
@@ -154,11 +173,7 @@ pub async fn build(opts: Options) -> Result<Built> {
         .route("/dist/runner/sig", get(files::runner_sig))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
         .merge(large)
-        .merge(streams);
-    Ok(Built {
-        router: router.with_state(state.clone()),
-        state,
-    })
+        .merge(streams)
 }
 
 #[derive(Clone, Copy)]

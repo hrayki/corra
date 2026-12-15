@@ -8,6 +8,7 @@ async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let db = Db::open(
         &dir.path().join("corra.db"),
         corra_hub::db::Checkpoints::Sqlite,
+        || false,
     )
     .unwrap();
     let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();

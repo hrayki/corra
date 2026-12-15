@@ -47,7 +47,12 @@ pub async fn migrate(dir: &Path) -> HubRef {
 }
 
 pub async fn migrate_with(dir: &Path, store: corra_hub::blobs::Store) -> HubRef {
-    let db = Db::open(&dir.join("corra.db"), corra_hub::db::Checkpoints::Sqlite).unwrap();
+    let db = Db::open(
+        &dir.join("corra.db"),
+        corra_hub::db::Checkpoints::Sqlite,
+        || false,
+    )
+    .unwrap();
     let secrets = Secrets::open(db.clone(), dir).await.unwrap();
     Hub::new(
         db,
@@ -477,10 +482,10 @@ fn shape(path: &Path) -> Vec<String> {
 async fn a_new_database_ends_with_the_tables_an_old_one_migrates_to() {
     let dir = tempfile::tempdir().unwrap();
     let fresh = dir.path().join("corra.db");
-    drop(Db::open(&fresh, corra_hub::db::Checkpoints::Sqlite).unwrap());
+    drop(Db::open(&fresh, corra_hub::db::Checkpoints::Sqlite, || false).unwrap());
     let made = fixture_of("corra-v18.db");
     let old = made.path().join("corra.db");
-    drop(Db::open(&old, corra_hub::db::Checkpoints::Sqlite).unwrap());
+    drop(Db::open(&old, corra_hub::db::Checkpoints::Sqlite, || false).unwrap());
     assert_eq!(shape(&fresh), shape(&old));
 }
 
@@ -718,7 +723,7 @@ fn migrating_reads_none_of_the_event_bodies_it_leaves_alone() {
         c.execute_batch("COMMIT").unwrap();
     }
     let before = bytes_this_thread_read();
-    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite).unwrap());
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || false).unwrap());
     let read = bytes_this_thread_read() - before;
     assert!(
         read < 2 << 20,
@@ -861,7 +866,7 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
     let dir = fixture_of("corra-v20.db");
     let path = dir.path().join("corra.db");
     let (lead, worker, done) = put_thread_records_in_kv(&path);
-    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite).unwrap());
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || false).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     let approval: (String, String) = c
         .query_row(
@@ -941,7 +946,7 @@ fn the_tables_rewritten_in_place_are_checked_first() {
         &path,
         "CREATE TABLE thread_files (thread TEXT NOT NULL, path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (thread, path, part)) WITHOUT ROWID",
     );
-    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite).unwrap());
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || false).unwrap());
     assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
 
     let dir = fixture_of("corra-v20.db");
@@ -950,7 +955,7 @@ fn the_tables_rewritten_in_place_are_checked_first() {
         &path,
         "CREATE TABLE thread_files (thread TEXT NOT NULL, path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (thread, path, part))",
     );
-    let err = Db::open(&path, corra_hub::db::Checkpoints::Sqlite)
+    let err = Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || false)
         .err()
         .unwrap();
     assert!(

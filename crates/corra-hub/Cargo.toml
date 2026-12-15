@@ -27,7 +27,7 @@ p256 = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks"] }
 rust-embed = { workspace = true }
 rusty-s3 = { workspace = true }
 serde = { workspace = true }

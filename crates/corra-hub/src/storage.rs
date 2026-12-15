@@ -507,36 +507,21 @@ fn litestream_bin() -> PathBuf {
 pub async fn run_under_litestream(
     st: Arc<Storage>,
     data: &Path,
-    listen: std::net::SocketAddr,
+    early: crate::starting::Early,
+    starting: &crate::starting::Starting,
 ) -> Result<()> {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    let starting = axum::Router::new()
-        .route("/healthz", axum::routing::get(|| async { "ok" }))
-        .fallback(|| async {
-            (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "Corra is starting",
-            )
-        });
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, starting)
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .await;
-    });
+    starting.phase("waiting for the storage lease");
     let holder = format!("hold_{}", corra_proto::new_id().simple());
     take(st.as_ref(), &holder, TIMING).await?;
-    let _ = stop.send(());
-    let _ = server.await;
     let db = data.join("corra.db");
     let config = std::env::temp_dir().join("corra-litestream.yml");
     std::fs::write(&config, st.litestream_config(&db))?;
-    if let Err(e) = restore(&config, &db).await {
+    starting.phase("restoring the database from the bucket");
+    if let Err(e) = restore(&config, &db, starting).await {
         let _ = release(st.as_ref(), &holder).await;
         return Err(e);
     }
+    early.stop().await;
     let exe = std::env::current_exe()?;
     tracing::info!("starting the hub under litestream");
     let err = std::process::Command::new(litestream_bin())
@@ -551,17 +536,49 @@ pub async fn run_under_litestream(
     Err(anyhow!("couldn't start litestream: {err}"))
 }
 
-async fn restore(config: &Path, db: &Path) -> Result<()> {
+fn restored_bytes(db: &Path) -> u64 {
+    let Some(dir) = db.parent() else {
+        return 0;
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+async fn restore(config: &Path, db: &Path, starting: &crate::starting::Starting) -> Result<()> {
     tracing::info!("restoring the hub's data if needed");
-    let out = tokio::process::Command::new(litestream_bin())
+    let running = tokio::process::Command::new(litestream_bin())
         .arg("restore")
         .arg("-config")
         .arg(config)
         .args(["-if-db-not-exists", "-if-replica-exists"])
         .arg(db)
-        .output()
-        .await
-        .map_err(|e| anyhow!("couldn't start litestream: {e}"))?;
+        .output();
+    let mut running = std::pin::pin!(running);
+    let mut seen = restored_bytes(db);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let out = loop {
+        tokio::select! {
+            out = &mut running => break out,
+            _ = tick.tick() => {
+                let now = tokio::task::spawn_blocking({
+                    let db = db.to_path_buf();
+                    move || restored_bytes(&db)
+                })
+                .await?;
+                if now != seen {
+                    seen = now;
+                    starting.tick();
+                }
+            }
+        }
+    };
+    let out = out.map_err(|e| anyhow!("couldn't start litestream: {e}"))?;
     if !out.status.success() {
         bail!(
             "litestream couldn't restore the hub's data: {}",

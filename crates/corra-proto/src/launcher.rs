@@ -8,6 +8,8 @@ pub const SOCKET_ENV: &str = "CORRA_LAUNCHER";
 pub const NEWER_DATABASE: i32 = 65;
 pub const VERSION_HEADER: &str = "x-corra-version";
 pub const SCHEMA_HEADER: &str = "x-corra-schema";
+pub const STARTING_HEADER: &str = "x-corra-starting";
+pub const PROGRESS_HEADER: &str = "x-corra-progress";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

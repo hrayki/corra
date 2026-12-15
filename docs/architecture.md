@@ -356,8 +356,14 @@ machine, since VACUUM holds every write until it ends; a turn left showing on a 
 doesn't hold the shrink back.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
-its ETag. A starting hub waits until the lease is released or 30 seconds old. The running hub renews it every 5 seconds
-and exits if it loses it or can't renew for 15. On SIGTERM it stops renewing, has Litestream copy its last changes, then
+its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from
+the moment it opens the database, migrations included, and exits if it loses it or can't renew for 15.
+
+A hub listens before it does anything slow. Until it is ready, `/healthz` answers 200 without the version header,
+naming the step it is on (waiting for the lease, restoring from the bucket, opening and migrating the database, and so
+on) in `x-corra-starting` and a count that grows as it works in `x-corra-progress`; every other address answers 503.
+The count grows with each step, as SQLite works through a migration, and as a restore writes; the log has each step's
+time and each migration's. On SIGTERM it stops renewing, has Litestream copy its last changes, then
 releases the lease.
 
 ## Updates
