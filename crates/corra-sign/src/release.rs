@@ -24,6 +24,30 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+pub fn copy_hashed(
+    from: &mut dyn std::io::Read,
+    to: &mut dyn std::io::Write,
+) -> std::io::Result<String> {
+    let mut hash = aws_lc_rs::digest::Context::new(&SHA256);
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        hash.update(&buf[..n]);
+        to.write_all(&buf[..n])?;
+    }
+    Ok(hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 fn parse_sums(bytes: &[u8]) -> Result<HashMap<&str, String>> {
     let text = std::str::from_utf8(bytes).map_err(|_| anyhow!("{SUMS} isn't text"))?;
     let mut out = HashMap::new();
@@ -67,6 +91,19 @@ impl Policy {
     }
 
     pub fn verify(&self, sums: &[u8], sig: Option<&[u8]>, files: &[(&str, &[u8])]) -> Result<bool> {
+        let hashed: Vec<(&str, String)> = files
+            .iter()
+            .map(|(name, bytes)| (*name, sha256_hex(bytes)))
+            .collect();
+        self.verify_hashed(sums, sig, &hashed)
+    }
+
+    pub fn verify_hashed(
+        &self,
+        sums: &[u8],
+        sig: Option<&[u8]>,
+        files: &[(&str, String)],
+    ) -> Result<bool> {
         let signed = match sig {
             Some(sig) => {
                 crate::verify(&self.keys, sums, sig)?;
@@ -76,11 +113,11 @@ impl Policy {
             None => false,
         };
         let table = parse_sums(sums)?;
-        for (name, bytes) in files {
+        for (name, hash) in files {
             let want = table
                 .get(name)
                 .ok_or_else(|| anyhow!("{SUMS} doesn't list {name}"))?;
-            if *want != sha256_hex(bytes) {
+            if want != hash {
                 bail!("{name} doesn't match its checksum in {SUMS}");
             }
         }
@@ -126,6 +163,15 @@ mod tests {
         for bad in [&b"nothex  corra-hub\n"[..], b"abc", b"\xff\xfe"] {
             assert!(policy.verify(bad, None, &[]).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_streamed_hash_matches_the_whole_one() {
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut copy = Vec::new();
+        let hash = copy_hashed(&mut body.as_slice(), &mut copy).unwrap();
+        assert_eq!(hash, sha256_hex(&body));
+        assert_eq!(copy, body);
     }
 
     #[test]

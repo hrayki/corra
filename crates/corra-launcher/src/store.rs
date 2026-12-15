@@ -23,9 +23,13 @@ pub enum Put {
     Conflict,
 }
 
+pub type Reading = Box<dyn std::io::Read + Send>;
+
 pub trait Blobs: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Option<String>)>>;
+    fn open(&self, key: &str) -> Result<Option<Reading>>;
     fn put(&self, key: &str, body: &[u8], cond: Cond) -> Result<Put>;
+    fn put_file(&self, key: &str, path: &Path) -> Result<()>;
     fn delete(&self, key: &str) -> Result<()>;
     fn dirs(&self, prefix: &str) -> Result<Vec<String>>;
 }
@@ -81,6 +85,37 @@ impl Blobs for S3 {
             .map(str::to_string);
         let body = r.body_mut().with_config().limit(1 << 30).read_to_vec()?;
         Ok(Some((body, tag)))
+    }
+
+    fn open(&self, key: &str) -> Result<Option<Reading>> {
+        let url = self
+            .bucket
+            .get_object(Some(&self.creds), &self.key(key))
+            .sign(SIGNED_FOR);
+        let r = self.agent.get(url.as_str()).call()?;
+        if r.status() == 404 {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} for {key}", r.status());
+        }
+        Ok(Some(Box::new(
+            r.into_body().into_with_config().limit(1 << 30).reader(),
+        )))
+    }
+
+    fn put_file(&self, key: &str, path: &Path) -> Result<()> {
+        let url = self
+            .bucket
+            .put_object(Some(&self.creds), &self.key(key))
+            .sign(SIGNED_FOR);
+        let file =
+            std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let r = self.agent.put(url.as_str()).send(file)?;
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} for {key}", r.status());
+        }
+        Ok(())
     }
 
     fn put(&self, key: &str, body: &[u8], cond: Cond) -> Result<Put> {
@@ -167,6 +202,20 @@ impl Disk {
     }
 }
 
+impl Disk {
+    fn replace(&self, key: &str, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+        let path = self.root.join(key);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("partial");
+        write(&tmp).with_context(|| format!("writing {key}"))?;
+        std::fs::File::open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
 impl Blobs for Disk {
     fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
         match std::fs::read(self.root.join(key)) {
@@ -176,16 +225,24 @@ impl Blobs for Disk {
         }
     }
 
-    fn put(&self, key: &str, body: &[u8], _cond: Cond) -> Result<Put> {
-        let path = self.root.join(key);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+    fn open(&self, key: &str) -> Result<Option<Reading>> {
+        match std::fs::File::open(self.root.join(key)) {
+            Ok(f) => Ok(Some(Box::new(f))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {key}")),
         }
-        let tmp = path.with_extension("partial");
-        std::fs::write(&tmp, body).with_context(|| format!("writing {key}"))?;
-        std::fs::File::open(&tmp)?.sync_all()?;
-        std::fs::rename(&tmp, &path)?;
+    }
+
+    fn put(&self, key: &str, body: &[u8], _cond: Cond) -> Result<Put> {
+        self.replace(key, |tmp| Ok(std::fs::write(tmp, body)?))?;
         Ok(Put::Done)
+    }
+
+    fn put_file(&self, key: &str, path: &Path) -> Result<()> {
+        self.replace(key, |tmp| {
+            std::fs::copy(path, tmp)?;
+            Ok(())
+        })
     }
 
     fn delete(&self, key: &str) -> Result<()> {
