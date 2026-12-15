@@ -126,7 +126,7 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
         <span class="num font-mono text-bad">−{props.f.removed}</span>
       </button>
       <Show when={open()}>
-        <Show when={!diff.error} fallback={<p class="px-3 pb-2 text-[12px] text-bad">{String(diff.error?.message ?? diff.error)}</p>}>
+        <Show when={!diff.error} fallback={<p class="px-3 pb-2 text-[12px] text-mute">{String(diff.error?.message ?? diff.error)}</p>}>
           <Show when={diff()} fallback={<p class="px-3 pb-2 text-[12px] text-faint">{diff.loading ? 'Loading' : 'No difference'}</p>}>
             {(d) => <Hunks f={d()} />}
           </Show>
@@ -182,7 +182,7 @@ function RepoDiff(props: { thread: string; range: Range; focus?: string }) {
       <Show when={props.range.repo !== '.'}>
         <div class="border-b border-line bg-panel px-3 py-1.5 text-[12px] font-medium text-mute">{props.range.repo}</div>
       </Show>
-      <Show when={!diff.error} fallback={<p class="p-4 text-[13px] text-bad">{String(diff.error?.message ?? diff.error)}</p>}>
+      <Show when={!diff.error} fallback={<p class="p-4 text-[13px] text-mute">{String(diff.error?.message ?? diff.error)}</p>}>
         <Show when={!diff.loading} fallback={<p class="p-4 text-[13px] text-faint">Loading</p>}>
           <For each={diff() ?? []}>{(f) => <FileDiffView f={f} focus={props.focus === f.path} />}</For>
         </Show>

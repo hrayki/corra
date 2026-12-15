@@ -243,7 +243,7 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
     async (p) => (await call({ op: 'list_dir', thread: props.thread, path: p || '.' })).entries,
   )
   return (
-    <Show when={!list.error} fallback={<p class="px-3 py-1 text-[12px] text-bad">{String(list.error?.message ?? '')}</p>}>
+    <Show when={!list.error} fallback={<p class="px-3 py-1 text-[12px] text-mute">{String(list.error?.message ?? '')}</p>}>
       <For each={(list() ?? []).filter((e) => e.name !== '.git')}>
         {(e) => (
           <Node
