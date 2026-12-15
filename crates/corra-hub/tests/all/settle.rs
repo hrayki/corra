@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use corra_hub::db::{Db, NewMachine};
@@ -173,14 +172,11 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
     assert!(settled_at(&hub, peer.id).await.is_some());
     assert_eq!(hub.follower(peer.id).await, None);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while hub.db().machine(m_fresh).await.unwrap().unwrap().status != MachineStatus::Destroyed {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the fresh machine was never retired"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let h = &hub;
+    crate::until(&hub, "the fresh machine retiring", move || async move {
+        h.db().machine(m_fresh).await.unwrap().unwrap().status == MachineStatus::Destroyed
+    })
+    .await;
     assert_eq!(*cloud.destroyed.lock().unwrap(), vec!["ref-fresh"]);
     assert!(!hub.is_ephemeral(m_fresh).await);
     assert_eq!(

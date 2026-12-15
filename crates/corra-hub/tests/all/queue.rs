@@ -97,7 +97,7 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
         .count()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
@@ -129,7 +129,7 @@ async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
     assert_eq!(tried_to_send(&hub, thread).await, 3);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_turn_holds_the_queue_until_a_turn_completes() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
@@ -147,7 +147,7 @@ async fn a_failed_turn_holds_the_queue_until_a_turn_completes() {
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stop_hands_the_queue_back_and_nothing_is_sent_after_it() {
     use corra_proto::runner::HubMsg;
     let dir = tempfile::tempdir().unwrap();
@@ -204,7 +204,7 @@ async fn a_queue_survives_a_hub_restart() {
     assert_eq!(waiting(&hub, thread).await, ["later"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_message_sent_twice_goes_once_and_a_lost_turn_is_closed() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
@@ -281,7 +281,7 @@ async fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
     .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
@@ -375,7 +375,7 @@ async fn set_row(
         .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_loop() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
@@ -441,7 +441,7 @@ async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     let dir = tempfile::tempdir().unwrap();
@@ -539,7 +539,7 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
     assert!(!hub.awake_only_to_compact(offline_machine));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     let dir = tempfile::tempdir().unwrap();
@@ -637,7 +637,7 @@ async fn a_turn_that_leaves_subagents_running_is_reported_once_they_finish() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn no_thread_compacts_while_claude_is_limited() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     use corra_hub::usage::record_limit_hit;
@@ -733,7 +733,7 @@ async fn a_thread_waits_on_its_background_commands_from_the_end_of_its_turn() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_says_whether_it_queued_and_its_id_outlives_a_hub_restart() {
     let dir = tempfile::tempdir().unwrap();
     let thread = {
@@ -813,7 +813,11 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
                 .unwrap()
         })
     };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let h = &hub;
+    crate::until(&hub, "the merge asking", move || async move {
+        !h.db().open_requests(thread).await.unwrap().is_empty()
+    })
+    .await;
     let ask = hub.db().open_requests(thread).await.unwrap();
     let Event::Request { id, .. } = &ask[0].event else {
         panic!()
@@ -849,7 +853,7 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
     assert!(hub.db().open_turn(thread).await.unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does() {
     use corra_hub::schedule::{continue_limited, planned_continue, set_resume};
     let dir = tempfile::tempdir().unwrap();
@@ -907,7 +911,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never_fires() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
@@ -944,7 +948,7 @@ async fn with_auto_resume_off_a_limit_plans_nothing_and_a_planned_continue_never
     assert_eq!(tried_to_send(&hub, thread).await, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
@@ -967,7 +971,7 @@ async fn an_unreadable_queued_message_is_skipped_and_the_rest_still_go() {
     assert_eq!(tried_to_send(&hub, thread).await, 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_cache_never_does() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     let dir = tempfile::tempdir().unwrap();

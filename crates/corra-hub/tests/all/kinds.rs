@@ -341,11 +341,11 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
         .unwrap();
     assert_eq!(p.default_machine, Some(m.id));
     corra_hub::lifecycle::retire_replaced(&hub, p.id).await;
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(
-        hub.db().machine(m.id).await.unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    let (h, id) = (&hub, m.id);
+    crate::until(&hub, "the replaced machine sleeping", move || async move {
+        h.db().machine(id).await.unwrap().unwrap().status == MachineStatus::Asleep
+    })
+    .await;
 
     let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["wake snap small 2x4"]);

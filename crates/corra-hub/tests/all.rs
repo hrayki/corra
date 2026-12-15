@@ -43,6 +43,26 @@ impl Drop for EnvGuard {
     }
 }
 
+pub(crate) async fn until<F, Fut>(hub: &corra_hub::hub::HubRef, what: &str, mut ready: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    use tokio::sync::broadcast::error::RecvError;
+    let mut news = hub.subscribe();
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !ready().await {
+            match news.recv().await {
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return false,
+            }
+        }
+        true
+    })
+    .await;
+    assert_eq!(waited, Ok(true), "{what} never happened");
+}
+
 pub(crate) fn db_file(data: &std::path::Path) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(data.join("corra.db")).unwrap();
     c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();

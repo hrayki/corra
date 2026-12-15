@@ -180,8 +180,11 @@ async fn a_push_waiting_between_turns_keeps_the_thread_waiting() {
                 .unwrap()
         })
     };
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(status(&hub, thread).await, ThreadStatus::Waiting);
+    let h = &hub;
+    crate::until(&hub, "the thread waiting", move || async move {
+        status(h, thread).await == ThreadStatus::Waiting
+    })
+    .await;
 
     hub.settle_strays(later()).await.unwrap();
     hub.runner_status(thread, ThreadStatus::Idle).await.unwrap();

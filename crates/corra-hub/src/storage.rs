@@ -146,7 +146,7 @@ pub async fn keep(
     t: Timing,
     released: &std::sync::atomic::AtomicBool,
 ) -> Option<Lost> {
-    let mut last_ok = std::time::Instant::now();
+    let mut last_ok = tokio::time::Instant::now();
     loop {
         if released.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
@@ -156,7 +156,7 @@ pub async fn keep(
             return None;
         }
         match attempt {
-            Ok(Ok(Ok(()))) => last_ok = std::time::Instant::now(),
+            Ok(Ok(Ok(()))) => last_ok = tokio::time::Instant::now(),
             Ok(Ok(Err(other))) => return Some(Lost::TakenBy(other)),
             Ok(Err(e)) => tracing::warn!("couldn't renew the storage lease: {e:#}"),
             Err(_) => tracing::warn!("renewing the storage lease timed out"),

@@ -93,9 +93,8 @@ fn ask(
 }
 
 async fn open(hub: &HubRef, thread: ThreadId, n: usize) -> Vec<String> {
-    for _ in 0..100 {
-        let ids: Vec<String> = hub
-            .db()
+    async fn ids(hub: &HubRef, thread: ThreadId) -> Vec<String> {
+        hub.db()
             .open_requests(thread)
             .await
             .unwrap()
@@ -104,13 +103,13 @@ async fn open(hub: &HubRef, thread: ThreadId, n: usize) -> Vec<String> {
                 Event::Request { id, .. } => Some(id),
                 _ => None,
             })
-            .collect();
-        if ids.len() >= n {
-            return ids;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+            .collect()
     }
-    panic!("fewer than {n} requests opened");
+    crate::until(hub, "the requests opening", move || async move {
+        ids(hub, thread).await.len() >= n
+    })
+    .await;
+    ids(hub, thread).await
 }
 
 fn allow() -> RequestResponse {
@@ -130,7 +129,7 @@ async fn tried_to_send(hub: &HubRef, thread: ThreadId) -> usize {
         .count()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_waited() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
@@ -153,7 +152,7 @@ async fn a_yes_given_after_its_turn_ended_leaves_the_thread_idle_and_sends_what_
     assert!(hub.queued(thread).await.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_yes_after_a_failed_turn_shows_the_error_and_keeps_the_queue() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;

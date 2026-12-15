@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -108,20 +107,26 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
 }
 
 async fn shown_request(hub: &HubRef, thread: ThreadId) -> (String, Value) {
-    for _ in 0..100 {
-        for e in hub.db().events_after(thread, 0, 1000).await.unwrap() {
-            if let Event::Request {
-                id,
-                request: AgentRequest::HubAction { input, .. },
-                ..
-            } = e.event
-            {
-                return (id, input);
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    async fn asked(hub: &HubRef, thread: ThreadId) -> Option<(String, Value)> {
+        hub.db()
+            .events_after(thread, 0, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|e| match e.event {
+                Event::Request {
+                    id,
+                    request: AgentRequest::HubAction { input, .. },
+                    ..
+                } => Some((id, input)),
+                _ => None,
+            })
     }
-    panic!("the merge never asked");
+    crate::until(hub, "the merge asking", move || async move {
+        asked(hub, thread).await.is_some()
+    })
+    .await;
+    asked(hub, thread).await.unwrap()
 }
 
 async fn merge_after_yes(move_branch: bool) -> (Result<Value, String>, Value, Shared) {

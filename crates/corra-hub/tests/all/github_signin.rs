@@ -26,8 +26,8 @@ struct Fake {
     refresh: String,
     rotated: u32,
     created: Vec<(String, Value)>,
-    refreshing: u32,
-    gate: Option<Arc<tokio::sync::Notify>>,
+    entered: Arc<tokio::sync::Notify>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
     refusal: Option<(StatusCode, String)>,
 }
 
@@ -56,13 +56,12 @@ async fn access_token(
     let grant = f.get("grant_type").cloned().unwrap_or_default();
     if grant == "refresh_token" {
         let gate = {
-            let mut s = s.lock().unwrap();
-            s.refreshing += 1;
+            let s = s.lock().unwrap();
+            s.entered.notify_one();
             s.gate.clone()
         };
-        match gate {
-            Some(g) => g.notified().await,
-            None => tokio::time::sleep(Duration::from_millis(50)).await,
+        if let Some(g) = gate {
+            g.acquire().await.unwrap().forget();
         }
         let mut s = s.lock().unwrap();
         s.refreshes.push(f.clone());
@@ -330,6 +329,12 @@ async fn a_denied_sign_in_shows_why_and_stores_nothing() {
 async fn concurrent_callers_spend_the_refresh_token_once_and_rotate_both_tokens() {
     let (_dir, hub, fake) = rig().await;
     store(&hub, &fake, 60_000, 86_400_000).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let entered = {
+        let mut f = fake.lock().unwrap();
+        f.gate = Some(gate.clone());
+        f.entered.clone()
+    };
 
     let calls: Vec<_> = (0..6)
         .map(|_| {
@@ -337,6 +342,8 @@ async fn concurrent_callers_spend_the_refresh_token_once_and_rotate_both_tokens(
             tokio::spawn(async move { github_auth::token(&hub).await.unwrap() })
         })
         .collect();
+    entered.notified().await;
+    gate.add_permits(6);
     for c in calls {
         assert_eq!(c.await.unwrap(), "ghu_2");
     }
@@ -469,23 +476,23 @@ fn auth_published(apps: &mut tokio::sync::broadcast::Receiver<Arc<Outbound>>) ->
 #[tokio::test]
 async fn disconnecting_while_a_refresh_is_in_flight_stays_signed_out() {
     let (_dir, hub, fake) = rig().await;
-    let gate = Arc::new(tokio::sync::Notify::new());
-    fake.lock().unwrap().gate = Some(gate.clone());
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let entered = {
+        let mut f = fake.lock().unwrap();
+        f.gate = Some(gate.clone());
+        f.entered.clone()
+    };
     store(&hub, &fake, 60_000, 86_400_000).await;
     let refreshing = tokio::spawn({
         let hub = hub.clone();
         async move { github_auth::token(&hub).await }
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.lock().unwrap().refreshing == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the refresh never reached GitHub");
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the refresh never reached GitHub");
 
     github_auth::sign_out(&hub).await.unwrap();
-    gate.notify_one();
+    gate.add_permits(1);
     let answer = refreshing.await.unwrap();
 
     assert!(answer.is_err(), "{answer:?}");

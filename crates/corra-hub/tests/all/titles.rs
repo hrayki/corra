@@ -112,13 +112,11 @@ fn title_usage(hub: &HubRef, thread: ThreadId) -> Vec<(String, String, i64, i64)
 }
 
 async fn thread_when(hub: &HubRef, thread: ThreadId, done: impl Fn(&Thread) -> bool) -> Thread {
-    for _ in 0..50 {
-        let t = hub.db().thread(thread).await.unwrap().unwrap();
-        if done(&t) {
-            return t;
-        }
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
+    let done = &done;
+    crate::until(hub, "the thread changing", move || async move {
+        done(&hub.db().thread(thread).await.unwrap().unwrap())
+    })
+    .await;
     hub.db().thread(thread).await.unwrap().unwrap()
 }
 
@@ -293,7 +291,7 @@ async fn an_agent_that_names_its_own_threads_is_waited_for_then_another_agent_na
     assert!(title_usage(&hub, named[0]).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_thread_renamed_before_its_title_arrives_keeps_the_new_name() {
     let dir = tempfile::tempdir().unwrap();
     let hub = open(dir.path()).await;

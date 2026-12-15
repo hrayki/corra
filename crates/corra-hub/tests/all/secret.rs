@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use corra_hub::hub::HubRef;
 use corra_proto::*;
 
@@ -60,9 +58,8 @@ fn ask(hub: &HubRef, thread: ThreadId) -> tokio::task::JoinHandle<Option<String>
 }
 
 async fn open_request(hub: &HubRef, thread: ThreadId, nth: usize) -> String {
-    for _ in 0..100 {
-        let ids: Vec<String> = hub
-            .db()
+    async fn requests(hub: &HubRef, thread: ThreadId) -> Vec<String> {
+        hub.db()
             .events_after(thread, 0, 1000)
             .await
             .unwrap()
@@ -71,13 +68,13 @@ async fn open_request(hub: &HubRef, thread: ThreadId, nth: usize) -> String {
                 Event::Request { id, .. } => Some(id),
                 _ => None,
             })
-            .collect();
-        if let Some(id) = ids.get(nth) {
-            return id.clone();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+            .collect()
     }
-    panic!("no request appeared");
+    crate::until(hub, "the request appearing", move || async move {
+        requests(hub, thread).await.len() > nth
+    })
+    .await;
+    requests(hub, thread).await.swap_remove(nth)
 }
 
 #[tokio::test]

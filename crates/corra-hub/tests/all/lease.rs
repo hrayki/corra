@@ -53,6 +53,16 @@ const FAST: Timing = Timing {
     poll: Duration::from_millis(10),
 };
 
+fn left_stale(b: &Bucket, holder: &str) {
+    let lease = Lease {
+        holder: holder.into(),
+        at: corra_proto::now_ms() - FAST.stale_ms - 1,
+        released: false,
+    };
+    let tag = content_tag(&lease);
+    *b.object.lock().unwrap() = Some((lease, tag));
+}
+
 fn holder(b: &Bucket) -> Option<String> {
     b.object
         .lock()
@@ -61,7 +71,7 @@ fn holder(b: &Bucket) -> Option<String> {
         .map(|(l, _)| l.holder.clone())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_second_hub_waits_while_the_first_renews_and_takes_over_at_handover() {
     let b = Arc::new(Bucket::default());
     take(b.as_ref(), "one", FAST).await.unwrap();
@@ -92,8 +102,7 @@ async fn the_second_hub_waits_while_the_first_renews_and_takes_over_at_handover(
 #[tokio::test]
 async fn a_stale_lease_is_taken_and_its_old_holder_stops() {
     let b = Arc::new(Bucket::default());
-    take(b.as_ref(), "one", FAST).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    left_stale(&b, "one");
     take(b.as_ref(), "two", FAST).await.unwrap();
     assert_eq!(holder(&b).as_deref(), Some("two"));
     let never = AtomicBool::new(false);
@@ -103,21 +112,21 @@ async fn a_stale_lease_is_taken_and_its_old_holder_stops() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hub_that_cant_renew_stops_before_its_lease_goes_stale() {
     let b = Arc::new(Bucket::default());
     take(b.as_ref(), "one", FAST).await.unwrap();
     b.down.store(true, Ordering::SeqCst);
-    let started = std::time::Instant::now();
     let never = AtomicBool::new(false);
-    assert_eq!(
-        keep(b.as_ref(), "one", FAST, &never).await,
-        Some(Lost::Unreachable)
-    );
-    assert!(started.elapsed() < Duration::from_millis(FAST.stale_ms as u64));
+    let stopped = tokio::time::timeout(
+        Duration::from_millis(FAST.stale_ms as u64),
+        keep(b.as_ref(), "one", FAST, &never),
+    )
+    .await;
+    assert_eq!(stopped, Ok(Some(Lost::Unreachable)));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_hubs_starting_at_once_get_one_lease() {
     let mut trials = tokio::task::JoinSet::new();
     for _ in 0..50 {
@@ -149,14 +158,13 @@ async fn two_hubs_starting_at_once_get_one_lease() {
 #[tokio::test]
 async fn a_hub_cant_release_a_lease_it_lost() {
     let b = Bucket::default();
-    take(&b, "one", FAST).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    left_stale(&b, "one");
     take(&b, "two", FAST).await.unwrap();
     assert!(release(&b, "one").await.is_err());
     assert_eq!(holder(&b).as_deref(), Some("two"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn take_backs_off_on_repeated_conflicts_instead_of_spinning() {
     use std::sync::atomic::AtomicUsize;
     struct AlwaysConflict(AtomicUsize);

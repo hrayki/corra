@@ -159,14 +159,11 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     let m1 = t1.machine.expect("ephemeral machine reserved");
     assert!(hub.is_ephemeral(m1).await);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if fake.created.lock().unwrap().contains(&m1) && hub.runner_connected(m1) {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "m1 never booted");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let (f, h) = (&fake, &hub);
+    crate::until(&hub, "m1 booting", move || async move {
+        f.created.lock().unwrap().contains(&m1) && h.runner_connected(m1)
+    })
+    .await;
 
     let primary = hub.providers().start_for_project(&hub, &p).await.unwrap();
     assert_ne!(primary, m1);
@@ -243,17 +240,11 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     )
     .await
     .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        if hub.db().machine(m1).await.unwrap().unwrap().status == MachineStatus::Destroyed {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "m1 never retired on settle"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let h = &hub;
+    crate::until(&hub, "m1 retiring on settle", move || async move {
+        h.db().machine(m1).await.unwrap().unwrap().status == MachineStatus::Destroyed
+    })
+    .await;
     assert!(
         fake.forgotten
             .lock()
@@ -271,14 +262,11 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     )
     .await
     .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if !hub.providers().is_starting(m2) && !hub.providers().is_starting(m3) {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let h = &hub;
+    crate::until(&hub, "m2 and m3 starting", move || async move {
+        !h.providers().is_starting(m2) && !h.providers().is_starting(m3)
+    })
+    .await;
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(
         hub.db().machine(m2).await.unwrap().unwrap().status,

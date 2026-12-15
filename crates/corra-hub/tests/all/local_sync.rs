@@ -259,11 +259,6 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
     ))
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let after = hub.db().thread(tid).await.unwrap().unwrap();
-    assert_eq!(after.machine, Some(machine_a.id));
-    assert_eq!(after.title, "Offline refactor");
-
     let stray = RunnerMsg::Event {
         thread: tid,
         seq: 4,
@@ -281,6 +276,9 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         (tid, 4),
         "a runner keeps resending an event the hub never acks"
     );
+    let after = hub.db().thread(tid).await.unwrap().unwrap();
+    assert_eq!(after.machine, Some(machine_a.id));
+    assert_eq!(after.title, "Offline refactor");
     assert_eq!(
         hub.db()
             .events_between(tid, 0, i64::MAX)
