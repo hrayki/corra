@@ -349,7 +349,6 @@ async fn handle(
         }
         push
     } else {
-        // Streaming pass-through for info/refs, git-upload-pack, or trusted repos.
         let url = format!(
             "https://github.com/{full}.git/{rest}{}",
             query.map(|q| format!("?{q}")).unwrap_or_default()
@@ -641,4 +640,23 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
         )
     }).await?;
     Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_push_past_the_limit_is_refused_packed_or_unpacked() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(&vec![0u8; 4 << 20]).unwrap();
+        let bomb = gz.finish().unwrap();
+        assert!(bomb.len() < 16 << 10, "{} bytes", bomb.len());
+        let unpacked = spool_receive_pack(Body::from(bomb), true, 1 << 20).await;
+        assert!(matches!(unpacked, Err(SpoolError::TooLarge)));
+        let raw = spool_receive_pack(Body::from(vec![0u8; 2048]), false, 1024).await;
+        assert!(matches!(raw, Err(SpoolError::TooLarge)));
+    }
 }
