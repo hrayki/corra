@@ -3,20 +3,17 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use corra_host::{Priority, Transfers, Tried};
 use corra_proto::ThreadId;
 use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-const PARALLEL: usize = 4;
-
 pub struct Syncer {
-    http: reqwest::Client,
-    bucket: reqwest::Client,
-    base: String,
-    token: String,
+    net: Arc<Net>,
+    transfers: Transfers,
     sent: std::sync::Mutex<HashMap<(ThreadId, String), Hashed>>,
     locks: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
 }
@@ -46,6 +43,22 @@ impl Hashed {
     }
 }
 
+struct Net {
+    http: reqwest::Client,
+    bucket: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+pub(crate) fn unsent<T>(e: reqwest::Error) -> Tried<T, anyhow::Error> {
+    if e.is_timeout() {
+        Tried::Throttled(e.into())
+    } else {
+        Tried::Failed(e.into())
+    }
+}
+
+#[derive(Clone)]
 enum Source {
     File(PathBuf),
     Bytes(Arc<Vec<u8>>),
@@ -181,26 +194,38 @@ async fn write_in_order<G, Fut>(
     steps: Vec<Step>,
     old: &Path,
     into: &Path,
+    transfers: &Transfers,
     get: G,
 ) -> Result<std::fs::File>
 where
-    G: Fn(String, Option<String>) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>>>,
+    G: Fn(String, Option<String>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Tried<Vec<u8>, anyhow::Error>> + Send + 'static,
 {
-    use futures_util::future::{Either, TryFutureExt, ready};
     let mut out = std::fs::File::create(into)?;
-    let mut arriving = futures_util::stream::iter(steps.into_iter().map(|step| {
-        let sha = step.sha.clone();
-        match step.origin {
-            Origin::Hub(link) => Either::Left(get(step.sha, link).map_ok(Piece::Fetched)),
-            Origin::Old(i) => Either::Right(ready(Ok(Piece::At(old.to_path_buf(), i)))),
-            Origin::New(i) => Either::Right(ready(Ok(Piece::At(into.to_path_buf(), i)))),
-        }
-        .map_ok(move |piece| (sha, piece))
-    }))
-    .buffered(PARALLEL);
-    while let Some((sha, piece)) = arriving.try_next().await? {
-        let file = old.to_path_buf();
+    let fetches: Vec<(String, Option<String>)> = steps
+        .iter()
+        .filter_map(|step| match &step.origin {
+            Origin::Hub(link) => Some((step.sha.clone(), link.clone())),
+            Origin::Old(_) | Origin::New(_) => None,
+        })
+        .collect();
+    let jobs = futures_util::stream::iter(fetches).map(move |(sha, link)| {
+        let get = get.clone();
+        (CHUNK, move || get(sha.clone(), link.clone()))
+    });
+    let mut fetched = std::pin::pin!(transfers.flow(Priority::Waited, jobs, true));
+    for step in steps {
+        let piece = match step.origin {
+            Origin::Hub(_) => Piece::Fetched(
+                fetched
+                    .next()
+                    .await
+                    .ok_or_else(|| anyhow!("a chunk to fetch went missing"))??,
+            ),
+            Origin::Old(i) => Piece::At(old.to_path_buf(), i),
+            Origin::New(i) => Piece::At(into.to_path_buf(), i),
+        };
+        let (file, sha) = (old.to_path_buf(), step.sha);
         out = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
             use std::io::Write;
             let bytes = match piece {
@@ -229,15 +254,18 @@ async fn remove_dirs(dirs: &[PathBuf]) {
 }
 
 impl Syncer {
-    pub fn new(hub: &str, token: &str) -> SyncRef {
+    pub fn new(hub: &str, token: &str, transfers: Transfers) -> SyncRef {
         Arc::new(Syncer {
-            http: crate::tls::hub_http_client(Some(std::time::Duration::from_secs(120))),
-            bucket: crate::tls::third_party_http_builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .expect("bucket http client"),
-            base: hub.trim_end_matches('/').to_string(),
-            token: token.to_string(),
+            net: Arc::new(Net {
+                http: crate::tls::hub_http_client(Some(std::time::Duration::from_secs(120))),
+                bucket: crate::tls::third_party_http_builder()
+                    .timeout(std::time::Duration::from_secs(120))
+                    .build()
+                    .expect("bucket http client"),
+                base: hub.trim_end_matches('/').to_string(),
+                token: token.to_string(),
+            }),
+            transfers,
             sent: std::sync::Mutex::new(HashMap::new()),
             locks: std::sync::Mutex::new(HashMap::new()),
         })
@@ -268,10 +296,11 @@ impl Syncer {
     }
 
     async fn remote(&self, thread: ThreadId) -> Result<HashMap<String, SessionFile>> {
-        let r = self
+        let net = &self.net;
+        let r = net
             .http
-            .get(format!("{}/runner/files/{thread}", self.base))
-            .bearer_auth(&self.token)
+            .get(format!("{}/runner/files/{thread}", net.base))
+            .bearer_auth(&net.token)
             .send()
             .await?;
         if !r.status().is_success() {
@@ -381,10 +410,11 @@ impl Syncer {
                 at.entry(sha.as_str()).or_insert((&c.source, i));
             }
         }
-        let r = self
+        let net = &self.net;
+        let r = net
             .http
-            .post(format!("{}/runner/chunks/{thread}", self.base))
-            .bearer_auth(&self.token)
+            .post(format!("{}/runner/chunks/{thread}", net.base))
+            .bearer_auth(&net.token)
             .json(&Needed {
                 chunks: at.keys().map(|s| s.to_string()).collect(),
             })
@@ -397,10 +427,10 @@ impl Syncer {
         self.send_chunks(thread, &missing, &at).await?;
         let files: Vec<SessionFile> = changed.iter().map(|c| c.hashed.file(&c.rel)).collect();
         for attempt in 0..2 {
-            let r = self
+            let r = net
                 .http
-                .put(format!("{}/runner/files/{thread}", self.base))
-                .bearer_auth(&self.token)
+                .put(format!("{}/runner/files/{thread}", net.base))
+                .bearer_auth(&net.token)
                 .json(&files)
                 .send()
                 .await?;
@@ -430,45 +460,25 @@ impl Syncer {
             let Some((source, idx)) = at.get(sha.as_str()).copied() else {
                 bail!("the hub asked for chunk {sha}, which isn't here");
             };
-            sends.push(self.send_chunk(thread, sha, source, idx, missing.uploads.get(sha)));
+            let send = (
+                sha.clone(),
+                source.clone(),
+                missing.uploads.get(sha).cloned(),
+            );
+            let net = self.net.clone();
+            sends.push((CHUNK, move || {
+                let (net, (sha, source, link)) = (net.clone(), send.clone());
+                async move { net.send_chunk(thread, sha, source, idx, link).await }
+            }));
         }
-        futures_util::stream::iter(sends)
-            .buffer_unordered(PARALLEL)
-            .try_collect::<()>()
-            .await
-    }
-
-    async fn send_chunk(
-        &self,
-        thread: ThreadId,
-        sha: &str,
-        source: &Source,
-        idx: usize,
-        link: Option<&Upload>,
-    ) -> Result<()> {
-        let bytes = source.chunk(idx).await?;
-        if sha256_hex(&bytes) != sha {
-            bail!("a file changed while it was being sent");
-        }
-        let r = match link {
-            Some(up) => {
-                let mut req = self.bucket.put(&up.url).body(bytes);
-                for (k, v) in &up.headers {
-                    req = req.header(k, v);
-                }
-                req.send().await?
-            }
-            None => {
-                self.http
-                    .put(format!("{}/runner/chunk/{thread}/{sha}", self.base))
-                    .bearer_auth(&self.token)
-                    .body(bytes)
-                    .send()
-                    .await?
-            }
-        };
-        if !r.status().is_success() && r.status() != reqwest::StatusCode::PRECONDITION_FAILED {
-            bail!("uploading chunk {sha} got {}", r.status());
+        let sent = self.transfers.flow(
+            Priority::Background,
+            futures_util::stream::iter(sends),
+            false,
+        );
+        let mut sent = std::pin::pin!(sent);
+        while let Some(done) = sent.next().await {
+            done?;
         }
         Ok(())
     }
@@ -564,17 +574,19 @@ impl Syncer {
             .into_iter()
             .collect();
         let links = self.links(thread, &wanted).await?;
+        let net = self.net.clone();
         let tmp = path.with_file_name(format!(
             ".{}.corra-restore",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
         let steps = plan(&f.chunks, &mine, &links);
-        let get = |sha: String, link: Option<String>| async move {
-            self.get_chunk(thread, &sha, link).await
+        let get = move |sha: String, link: Option<String>| {
+            let net = net.clone();
+            async move { net.get_chunk(thread, sha, link).await }
         };
         let (from, size) = (path.to_path_buf(), f.size);
         async {
-            let out = write_in_order(steps, &from, &tmp, get).await?;
+            let out = write_in_order(steps, &from, &tmp, &self.transfers, get).await?;
             let into = tmp.clone();
             tokio::task::spawn_blocking(move || -> Result<()> {
                 out.sync_all()?;
@@ -600,10 +612,11 @@ impl Syncer {
         if wanted.is_empty() {
             return Ok(Links::default());
         }
-        let r = self
+        let net = &self.net;
+        let r = net
             .http
-            .post(format!("{}/runner/chunks/{thread}/links", self.base))
-            .bearer_auth(&self.token)
+            .post(format!("{}/runner/chunks/{thread}/links", net.base))
+            .bearer_auth(&net.token)
             .json(&Needed {
                 chunks: wanted.to_vec(),
             })
@@ -614,31 +627,87 @@ impl Syncer {
         }
         Ok(r.json().await?)
     }
+}
+
+impl Net {
+    async fn send_chunk(
+        &self,
+        thread: ThreadId,
+        sha: String,
+        source: Source,
+        idx: usize,
+        link: Option<Upload>,
+    ) -> Tried<(), anyhow::Error> {
+        let bytes = match source.chunk(idx).await {
+            Ok(bytes) if sha256_hex(&bytes) == sha => bytes,
+            Ok(_) => return Tried::Refused(anyhow!("a file changed while it was being sent")),
+            Err(e) => return Tried::Refused(e),
+        };
+        let sent = match link {
+            Some(up) => {
+                let mut req = self.bucket.put(&up.url).body(bytes);
+                for (k, v) in &up.headers {
+                    req = req.header(k, v);
+                }
+                req.send().await
+            }
+            None => {
+                self.http
+                    .put(format!("{}/runner/chunk/{thread}/{sha}", self.base))
+                    .bearer_auth(&self.token)
+                    .body(bytes)
+                    .send()
+                    .await
+            }
+        };
+        let status = match sent {
+            Ok(r) => r.status(),
+            Err(e) => return unsent(e),
+        };
+        if status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Tried::Done(());
+        }
+        Tried::answered(
+            status.as_u16(),
+            anyhow!("uploading chunk {sha} got {status}"),
+        )
+    }
 
     async fn get_chunk(
         &self,
         thread: ThreadId,
-        sha: &str,
+        sha: String,
         link: Option<String>,
-    ) -> Result<Vec<u8>> {
-        let r = match link {
-            Some(url) => self.bucket.get(url).send().await?,
+    ) -> Tried<Vec<u8>, anyhow::Error> {
+        let sent = match link {
+            Some(url) => self.bucket.get(url).send().await,
             None => {
                 self.http
                     .get(format!("{}/runner/chunk/{thread}/{sha}", self.base))
                     .bearer_auth(&self.token)
                     .send()
-                    .await?
+                    .await
             }
         };
-        if !r.status().is_success() {
-            bail!("fetching chunk {sha} got {}", r.status());
+        let r = match sent {
+            Ok(r) => r,
+            Err(e) => return unsent(e),
+        };
+        let status = r.status();
+        if !status.is_success() {
+            return Tried::answered(
+                status.as_u16(),
+                anyhow!("fetching chunk {sha} got {status}"),
+            );
         }
-        let bytes = r.bytes().await?.to_vec();
+        let bytes = match r.bytes().await {
+            Ok(bytes) => bytes.to_vec(),
+            Err(e) => return unsent(e),
+        };
         if sha256_hex(&bytes) != sha {
-            bail!("chunk {sha} came back damaged");
+            return Tried::Failed(anyhow!("chunk {sha} came back damaged"));
         }
-        Ok(bytes)
+        Tried::Done(bytes)
     }
 }
 
@@ -722,28 +791,43 @@ mod tests {
             .enumerate()
             .map(|(i, sha)| (sha, i))
             .collect();
-        let gets = std::sync::Mutex::new(vec![]);
-        let get = |sha: String, _: Option<String>| {
-            let written = std::fs::metadata(&into).unwrap().len() / CHUNK;
-            let at = first[&sha];
-            gets.lock().unwrap().push((sha, at, written as usize));
-            let bytes = data[at * chunk..((at + 1) * chunk).min(data.len())].to_vec();
-            async move { Ok(bytes) }
+        let data = Arc::new(data);
+        let gets = Arc::new(std::sync::Mutex::new(vec![]));
+        let get = {
+            let (data, gets, into, first) =
+                (data.clone(), gets.clone(), into.clone(), first.clone());
+            move |sha: String, _: Option<String>| {
+                let written = std::fs::metadata(&into).unwrap().len() / CHUNK;
+                let at = first[&sha];
+                gets.lock().unwrap().push((sha, at, written as usize));
+                let bytes = data[at * chunk..((at + 1) * chunk).min(data.len())].to_vec();
+                async move { Tried::<_, anyhow::Error>::Done(bytes) }
+            }
         };
         let steps = plan(&chunks, &mine, &Links::default());
-        drop(write_in_order(steps, &old, &into, get).await.unwrap());
+        let from_hub: Vec<usize> = (0..steps.len())
+            .filter(|&i| matches!(steps[i].origin, Origin::Hub(_)))
+            .collect();
+        let ahead = 4;
+        let transfers = Transfers::new(ahead, ahead as u64 * CHUNK, corra_host::Strain::default());
+        drop(
+            write_in_order(steps, &old, &into, &transfers, get)
+                .await
+                .unwrap(),
+        );
 
-        assert_eq!(std::fs::read(&into).unwrap(), data);
-        let gets = gets.into_inner().unwrap();
+        assert_eq!(std::fs::read(&into).unwrap(), *data);
+        let gets = gets.lock().unwrap().clone();
         let fetched: HashSet<&String> = gets.iter().map(|(sha, _, _)| sha).collect();
         assert_eq!(
             (gets.len(), fetched.len()),
             (21, 21),
             "the 20 distinct middle chunks and the short last one, each once"
         );
-        for (_, at, written) in &gets {
+        for (n, (_, at, written)) in gets.iter().enumerate() {
+            let fetched_and_written = from_hub.iter().filter(|&&i| i < *written).count();
             assert!(
-                *at < written + PARALLEL,
+                n - fetched_and_written < ahead,
                 "chunk {at} was fetched with only {written} written"
             );
         }

@@ -21,8 +21,9 @@ const MIN_TOKENS: u64 = 256;
 const MIN_BYTES: u64 = 48 << 10;
 const SMALLEST: u32 = 64;
 
-static ONE_AT_A_TIME: LazyLock<tokio::sync::Semaphore> =
-    LazyLock::new(|| tokio::sync::Semaphore::new(1));
+static HOST: LazyLock<corra_host::Host> = LazyLock::new(corra_host::Host::read);
+static DECODING: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(HOST.decoders(decode::WHOLE_BYTES)));
 
 #[derive(Clone, Copy, Debug)]
 pub struct Share {
@@ -248,7 +249,7 @@ pub fn keep(bytes: &[u8], media_type: &str, shelf: &Shelf) -> Result<ImageRef> {
 }
 
 pub async fn take_one(want: Wanted<'_>, shelf: &Shelf) -> Result<ImageRef> {
-    let _turn = ONE_AT_A_TIME.acquire().await?;
+    let _turn = DECODING.acquire().await?;
     let (path, name, shown, limits, share, shelf) = (
         want.path.to_path_buf(),
         want.name.to_string(),

@@ -151,7 +151,11 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
     std::fs::write(base.join("brain/a/notes.md"), b"plan").unwrap();
     std::fs::write(base.join("empty.txt"), b"").unwrap();
 
-    let first = Syncer::new(&r.url, &r.first);
+    let first = Syncer::new(
+        &r.url,
+        &r.first,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     first.upload(r.thread, base, files_in(base)).await.unwrap();
     let stored = blobs_stored(r.data.path());
     assert_eq!(stored, 4 + 5 + 1 + 1, "every chunk of every file, once");
@@ -174,7 +178,11 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
 
     let there = tempfile::tempdir().unwrap();
     std::fs::write(there.path().join("conv.db-wal"), b"stale").unwrap();
-    let second = Syncer::new(&r.url, &r.second);
+    let second = Syncer::new(
+        &r.url,
+        &r.second,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     second.restore(r.thread, there.path()).await.unwrap();
     same_files(base, there.path());
     assert!(!there.path().join("conv.db-wal").exists());
@@ -189,7 +197,11 @@ async fn a_restore_completes_a_partial_copy() {
     let r = rig().await;
     let here = tempfile::tempdir().unwrap();
     std::fs::write(here.path().join("s.jsonl"), noise(400_000, 4)).unwrap();
-    let first = Syncer::new(&r.url, &r.first);
+    let first = Syncer::new(
+        &r.url,
+        &r.first,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     first
         .upload(r.thread, here.path(), files_in(here.path()))
         .await
@@ -197,7 +209,11 @@ async fn a_restore_completes_a_partial_copy() {
 
     let there = tempfile::tempdir().unwrap();
     std::fs::write(there.path().join("s.jsonl"), &noise(400_000, 4)[..70_000]).unwrap();
-    let second = Syncer::new(&r.url, &r.second);
+    let second = Syncer::new(
+        &r.url,
+        &r.second,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     assert_eq!(second.restore(r.thread, there.path()).await.unwrap(), 1);
     same_files(here.path(), there.path());
 }
@@ -210,7 +226,12 @@ async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_i
     let bytes = noise(300_000, 5);
     let sha = shelf.put(&bytes).unwrap();
     let never = "b".repeat(64);
-    let stranger = corra_runner::images::upload::Sender::new(&rig.url, &rig.second, shelf.clone());
+    let stranger = corra_runner::images::upload::Sender::new(
+        &rig.url,
+        &rig.second,
+        shelf.clone(),
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let refused = stranger.send(rig.thread, vec![sha.clone()]).await.unwrap();
     assert_eq!(
         (refused.here, refused.refused),
@@ -218,7 +239,12 @@ async fn an_image_reaches_the_hub_from_its_threads_machine_and_its_event_keeps_i
         "another machine sent a thread's images"
     );
     assert!(rig.hub.blob(&sha).await.is_err());
-    let owner = corra_runner::images::upload::Sender::new(&rig.url, &rig.first, shelf);
+    let owner = corra_runner::images::upload::Sender::new(
+        &rig.url,
+        &rig.first,
+        shelf,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let sent = owner
         .send(rig.thread, vec![sha.clone(), never.clone()])
         .await
@@ -265,7 +291,12 @@ async fn images_the_hub_wont_keep_are_given_up_on_and_their_event_shows_a_notice
     std::fs::write(shelf.path(&broken).unwrap(), b"not what it was").unwrap();
     let fine = noise(1000, 10);
     let fine_sha = shelf.put(&fine).unwrap();
-    let owner = corra_runner::images::upload::Sender::new(&rig.url, &rig.first, shelf);
+    let owner = corra_runner::images::upload::Sender::new(
+        &rig.url,
+        &rig.first,
+        shelf,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let mut sent = owner
         .send(
             rig.thread,

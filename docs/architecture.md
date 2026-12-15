@@ -321,9 +321,11 @@ it.
 
 The database never runs on the async threads. Writes queue in async code, in order, for the one write connection, and
 each runs on a blocking thread while it holds it, so waiting writes hold no thread; a write waits up to a minute for
-SQLite's lock rather than failing. Up to eight reads run at once on blocking threads, each on its own read-only
-connection, so a read never waits behind a write or VACUUM. `/healthz`, the app's pings and the lease renewal never
-touch the database.
+SQLite's lock rather than failing. Reads run on blocking threads, each on its own read-only connection, so a read never
+waits behind a write or VACUUM; as many run at once as two per core plus two (4 to 16), and the connections share a page
+cache of a 64th of the box's memory (2 to 64 MiB each). The hub and the runner read the box once at start, its cores and
+its memory (the cgroup's limit when it has one), in `crates/corra-host`. `/healthz`, the app's pings and the lease
+renewal never touch the database.
 
 Large bytes live in a blob store instead: immutable objects named by their sha256, under `<prefix>/blobs/` in the bucket
 when there is one, otherwise in `blobs/` in the data folder. Each image an agent got is there twice, as the agent got it
@@ -344,19 +346,32 @@ through a link but never saved in a manifest is found by listing the store, a pa
 seven days. Tool calls that old runners stored under the names they used then are renamed after the hub starts rather
 than while it migrates, so a start reads no event bodies: the background move renames every thread's first, and opening
 or reading a thread renames its own first. Threads from before the blob store move into it in the background after the
-hub starts, paced to 4 MiB/s
-when the store is a bucket, and the hub tries again every 10 minutes until every thread has moved. The move also takes
-out images still carried inside events, keeping bytes that aren't base64 exactly as they are, and recounts the images
-each thread's agent holds; a thread counts as moved only once it's counted, and a fork moves its source first. The hub
-reads one old file part and one event at a time, so the move needs little more memory than the largest part. Resuming a
-thread that hasn't moved yet first moves that thread's session files, and opening or reading it first moves its images;
-both speed up the part in flight. Each chunk is in the store before its old rows go. Once every thread has moved and more
-than half the database file, and at least 64 MiB, is free, the hub gives the space back. The first time that takes a
-VACUUM, which holds every write until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until no
-turn is running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a machine
-that's away can't write, so it doesn't hold the shrink back. That VACUUM also switches the file to incremental
-auto-vacuum, as new databases start, so every later shrink frees pages in steps of about 100 ms, with writes going on
-between them.
+hub starts, as fast as the transfer gate below allows, and the hub tries again every 10 minutes until every thread has
+moved. Each thread's old files stream to the store without a pause between parts or files, and the files' manifests are
+saved once their chunks are in, at most 16 MiB of old parts per transaction. The move also takes out images still
+carried inside events, keeping bytes that aren't base64 exactly as they are, and recounts the images each thread's agent
+holds; a thread counts as moved only once it's counted, and a fork moves its source first. The hub reads one old file
+part at a time, holds as many of its chunks as the gate's budget, and reads events that carry images a budget's worth at
+a time, so the move needs little more memory than the largest event. Resuming a thread that hasn't moved yet first moves
+that thread's session files, and opening or reading it first moves its images; their transfers go ahead of the
+background move's, and while anyone waits the move runs at their priority so the part in flight finishes. Each chunk is
+in the store before its old rows go. Once every thread has moved and more than half the database file, and at least 64
+MiB, is free, the hub gives the space back. The first time that takes a VACUUM, which holds every write until it ends
+(about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until no turn is running on a connected machine and
+the app hasn't been used for 10 minutes; a turn left showing on a machine that's away can't write, so it doesn't hold
+the shrink back. That VACUUM also switches the file to incremental auto-vacuum, as new databases start, so every later
+shrink frees pages in steps of about 100 ms, with writes going on between them.
+
+Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
+the hub's blob writes, including the move above, and a runner's session-file chunks and images. It starts at one
+transfer at a time and adds more while throughput keeps rising and each 64 KiB takes no more than twice the quickest
+time it has seen; it halves when the bucket throttles (408, 429, 503, 504 or a timeout), and cuts by a quarter on
+another failure or when the box strains (its async threads running over 50 ms late, or less than a tenth of its memory
+free). What's in flight stays within a memory budget of a 32nd of the box's memory (8 to 512 MiB). A transfer someone
+waits on, like a restore, an image or a resume, takes the next free place before background ones. A failed try is tried
+again up to five times, a quarter of a second later and doubling; a refusal (another 4xx) or a failure on this side
+isn't. The hub keeps its record of the blobs it stores a batch at a time, up to 256 in a transaction, while the uploads
+go on.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from
@@ -431,25 +446,26 @@ the same agent; otherwise the pick's model. The composer accepts arbitrary file 
 by an agent render inline in thread markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, shows
 as a link to it, and markdown drops styles, inline SVG, MathML, audio and video, so nothing an agent writes loads from
 another address. Typing, or pasting with Ctrl+V, Cmd+V or Shift+Insert, while no field, terminal, menu or dialog has
-focus goes to the composer. Paste follows the shortcut rather than the paste event, because
-a middle click on Linux also pastes the selected text. Attachments, screenshots and photos included, upload over HTTP to
-the thread's machine, waking it if needed, before the message goes, and stay in `~/.corra/uploads/<thread>` until the
-thread is deleted; the message carries only their paths. While the thread's machine is a paired computer that's offline,
-the hub streams each upload of up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the
-copy to the computer before the message once it's back. Desktop writes a local thread's attachments into that folder
-itself, so they need no hub. Runners and Desktops older than the hub, and messages queued before an update, can still
-carry an image's bytes inside the message; the hub, the runner and its local store each take the bytes out where they
-read them, into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits each image to what the
-thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF, BMP)
-becomes JPEG or PNG, and no image is larger than the model's native size or over its byte limit; one that already fits
-goes as it is. It decodes one image at a time, scaling down while it decodes where the format allows. Images share the
-room a request has left: the hub counts the images each thread's agent holds (count, bytes and tokens), and after a
-compaction keeps counting the newest message's, since the agent may have compacted before reading it. Each new image
-gets an equal share of what's left of half the context window and of 90% of the request's bytes, and images past the
-agent's count or with too little room go as files, with a notice. The agent gets each image with its original's path.
-The runner keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long as an
-event not yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the
-hub. A message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread
+focus goes to the composer. Paste follows the shortcut rather than the paste event, because a middle click on Linux also
+pastes the selected text. Attachments, screenshots and photos included, upload over HTTP to the thread's machine, waking
+it if needed, before the message goes, and stay in `~/.corra/uploads/<thread>` until the thread is deleted; the message
+carries only their paths. While the thread's machine is a paired computer that's offline, the hub streams each upload of
+up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer before
+the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no hub.
+Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes inside
+the message; the hub, the runner and its local store each take the bytes out where they read them, into a blob, the
+runner's shelf or an upload, and pass a reference on. The runner fits each image to what the thread's agent and model
+take, as their `HarnessInfo` says: a format the agent can't read (HEIC, AVIF, TIFF, BMP) becomes JPEG or PNG, and no
+image is larger than the model's native size or over its byte limit; one that already fits goes as it is. It decodes as
+many images at once as fit in a quarter of the box's memory at 192 MiB each, up to one per core (one on a 1 GB box),
+each HEIF image on its share of the cores (up to four threads), scaling down while it decodes where the format allows.
+Images share the room a request has left: the hub counts the images each thread's agent holds (count, bytes and tokens),
+and after a compaction keeps counting the newest message's, since the agent may have compacted before reading it. Each
+new image gets an equal share of what's left of half the context window and of 90% of the request's bytes, and images
+past the agent's count or with too little room go as files, with a notice. The agent gets each image with its original's
+path. The runner keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long
+as an event not yet sent to the hub names them, which is also where Desktop shows a local thread's images from without
+the hub. A message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread
 shows, and both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when

@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
+use corra_host::Host;
 use corra_proto::app::{AutoCompact, HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -322,21 +323,22 @@ pub enum Checkpoints {
 }
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-const READERS: usize = 8;
 const PROGRESS_STEPS: i32 = 1 << 16;
 
 struct Pool {
     path: std::path::PathBuf,
     checkpoints: Checkpoints,
+    host: Host,
     writer: Arc<tokio::sync::Mutex<Connection>>,
     reading: Arc<tokio::sync::Semaphore>,
     readers: Mutex<Vec<Connection>>,
 }
 
-fn connect(path: &Path, checkpoints: Checkpoints) -> Result<Connection> {
+fn connect(path: &Path, checkpoints: Checkpoints, host: Host) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(WAIT)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "cache_size", -((host.page_cache() >> 10) as i64))?;
     if checkpoints == Checkpoints::Litestream {
         conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     }
@@ -356,12 +358,13 @@ fn in_transaction<T, E: Into<anyhow::Error>>(
 }
 
 impl Pool {
-    fn new(path: &Path, checkpoints: Checkpoints, writer: Connection) -> Self {
+    fn new(path: &Path, checkpoints: Checkpoints, host: Host, writer: Connection) -> Self {
         Pool {
             path: path.to_path_buf(),
             checkpoints,
+            host,
             writer: Arc::new(tokio::sync::Mutex::new(writer)),
-            reading: Arc::new(tokio::sync::Semaphore::new(READERS)),
+            reading: Arc::new(tokio::sync::Semaphore::new(host.readers())),
             readers: Mutex::new(Vec::new()),
         }
     }
@@ -374,7 +377,7 @@ impl Pool {
         let conn = match idle {
             Some(c) => c,
             None => {
-                let c = connect(&self.path, self.checkpoints)?;
+                let c = connect(&self.path, self.checkpoints, self.host)?;
                 c.pragma_update(None, "query_only", true)?;
                 c
             }
@@ -416,11 +419,12 @@ impl Db {
         checkpoints: Checkpoints,
         progress: impl FnMut() -> bool + Send + 'static,
     ) -> Result<Self> {
-        let mut conn = connect(path, checkpoints)?;
+        let host = Host::read();
+        let mut conn = connect(path, checkpoints, host)?;
         bring_forward(&mut conn, progress)?;
         let settings = read_settings(&conn)?;
         Ok(Db {
-            pool: Arc::new(Pool::new(path, checkpoints, conn)),
+            pool: Arc::new(Pool::new(path, checkpoints, host, conn)),
             settings: Arc::new(RwLock::new(settings)),
         })
     }
@@ -1418,22 +1422,6 @@ impl Db {
         Ok(())
     }
 
-    pub async fn next_image_event(
-        &self,
-        thread: ThreadId,
-        after: i64,
-    ) -> Result<Option<(i64, String)>> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq LIMIT 1",
-                params![thread.to_string(), after],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-        })
-        .await
-    }
-
     pub(crate) async fn rewrite_file(&self) -> Result<std::time::Duration> {
         let checkpoints = self.pool.checkpoints;
         self.pool
@@ -1462,21 +1450,22 @@ impl Db {
             .await
     }
 
-    pub async fn replace_event(
+    pub async fn replace_events(
         &self,
         thread: ThreadId,
-        seq: i64,
-        was: String,
-        event: &Event,
-    ) -> Result<bool> {
-        let event = event.clone();
+        events: Vec<(i64, String, Event)>,
+    ) -> Result<usize> {
         self.write(move |tx| {
-            let changed = tx.execute(
-                "UPDATE events SET data = ?4 WHERE thread = ?1 AND seq = ?2 AND data = ?3",
-                params![thread.to_string(), seq, was, json(&event)],
-            )? == 1;
-            if changed {
-                link_blobs(tx, thread, seq, &event)?;
+            let mut changed = 0;
+            for (seq, was, event) in &events {
+                if tx.execute(
+                    "UPDATE events SET data = ?4 WHERE thread = ?1 AND seq = ?2 AND data = ?3",
+                    params![thread.to_string(), seq, was, json(event)],
+                )? == 1
+                {
+                    link_blobs(tx, thread, *seq, event)?;
+                    changed += 1;
+                }
             }
             Ok::<_, rusqlite::Error>(changed)
         })

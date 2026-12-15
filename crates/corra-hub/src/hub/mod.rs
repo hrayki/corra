@@ -92,8 +92,10 @@ pub struct Hub {
     db: Db,
     store: crate::blobs::Store,
     session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
-    hurried: moving::Hurried,
+    hurried: Arc<moving::Hurried>,
     old_part: tokio::sync::Mutex<()>,
+    host: corra_host::Host,
+    transfers: corra_host::Transfers,
     app_used: std::sync::atomic::AtomicI64,
     unsaved: runner::Unsaved,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
@@ -198,6 +200,7 @@ impl Hub {
         let (apps, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
         let (removed, _) = watch::channel(0);
+        let host = corra_host::Host::read();
         Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
@@ -235,8 +238,10 @@ impl Hub {
             db,
             store,
             session_locks: Mutex::new(HashMap::new()),
-            hurried: moving::Hurried::default(),
+            hurried: Arc::default(),
             old_part: tokio::sync::Mutex::new(()),
+            host,
+            transfers: corra_host::Transfers::for_host(host),
             app_used: std::sync::atomic::AtomicI64::new(0),
             unsaved: runner::Unsaved::default(),
             runners: Mutex::new(HashMap::new()),

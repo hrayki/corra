@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use anyhow::Result;
+use corra_host::{Priority, Rank};
 use corra_proto::InputPart;
 use corra_proto::files::hub_copy_path;
 use corra_proto::images::ImageRef;
@@ -8,19 +11,38 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::Hub;
+use crate::blobs::{Content, sha256_hex};
 
 const WAITING: [&str; 2] = ["queue", "deliveries"];
 
 impl Hub {
     pub async fn keep_seen_images(&self, v: &mut Value) -> Result<usize> {
-        let mut n = 0;
-        for slot in inline::inline_images(v) {
-            let Some(found) = inline::read(slot) else {
-                continue;
-            };
-            let media_type = found.media_type.clone();
-            let (sha256, size) = self.keep_inline(found).await?;
-            *slot = serde_json::to_value(InputPart::StoredImage(ImageRef {
+        let kept = self
+            .keep_images_seen_in(std::slice::from_mut(v), Priority::Waited)
+            .await?;
+        Ok(kept.iter().sum())
+    }
+
+    pub(super) async fn keep_images_seen_in(
+        &self,
+        values: &mut [Value],
+        rank: impl Rank,
+    ) -> Result<Vec<usize>> {
+        let mut slots = vec![];
+        let mut found = vec![];
+        let mut counts = vec![0; values.len()];
+        for (i, v) in values.iter_mut().enumerate() {
+            for slot in inline::inline_images(v) {
+                if let Some(image) = inline::read(slot) {
+                    slots.push(slot);
+                    found.push(image);
+                    counts[i] += 1;
+                }
+            }
+        }
+        let kept = self.keep_inline(found, rank).await?;
+        for (slot, (media_type, sha256, size)) in slots.iter_mut().zip(kept) {
+            **slot = serde_json::to_value(InputPart::StoredImage(ImageRef {
                 media_type,
                 sha256,
                 size,
@@ -30,22 +52,25 @@ impl Hub {
                 path: None,
                 thumb: None,
             }))?;
-            n += 1;
         }
-        Ok(n)
+        Ok(counts)
     }
 
     pub async fn keep_sent_images(&self, v: &mut Value) -> Result<usize> {
-        let mut n = 0;
-        for slot in inline::inline_images(v) {
-            let Some(found) = inline::read(slot) else {
-                continue;
+        let mut slots = inline::inline_images(v);
+        let mut found = vec![];
+        let mut names = vec![];
+        slots.retain(|slot| {
+            let Some(image) = inline::read(slot) else {
+                return false;
             };
-            n += 1;
-            let name = found.name(n);
-            let media_type = found.media_type.clone();
-            let (sha256, size) = self.keep_inline(found).await?;
-            *slot = serde_json::to_value(InputPart::File {
+            names.push(image.name(names.len() + 1));
+            found.push(image);
+            true
+        });
+        let kept = self.keep_inline(found, Priority::Waited).await?;
+        for ((slot, name), (media_type, sha256, size)) in slots.iter_mut().zip(names).zip(kept) {
+            **slot = serde_json::to_value(InputPart::File {
                 path: hub_copy_path(&name, &sha256),
                 name,
                 size,
@@ -53,17 +78,28 @@ impl Hub {
                 hub_copy: Some(sha256),
             })?;
         }
-        Ok(n)
+        Ok(slots.len())
     }
 
-    async fn keep_inline(&self, found: Inline) -> Result<(String, u64)> {
-        if !found.readable {
-            tracing::warn!(
-                "an old inline image isn't base64, so its blob keeps the text exactly as it was"
-            );
+    async fn keep_inline(
+        &self,
+        found: Vec<Inline>,
+        rank: impl Rank,
+    ) -> Result<Vec<(String, String, u64)>> {
+        let mut kept = Vec::with_capacity(found.len());
+        let mut blobs = HashMap::new();
+        for image in found {
+            if !image.readable {
+                tracing::warn!(
+                    "an old inline image isn't base64, so its blob keeps the text exactly as it was"
+                );
+            }
+            let sha256 = sha256_hex(&image.bytes);
+            kept.push((image.media_type, sha256.clone(), image.bytes.len() as u64));
+            blobs.insert(sha256, Content::Bytes(image.bytes.into()));
         }
-        let size = found.bytes.len() as u64;
-        Ok((self.put_blob(found.bytes).await?, size))
+        self.put_blobs(blobs.into_iter().collect(), rank).await?;
+        Ok(kept)
     }
 
     pub async fn read_seen<T: DeserializeOwned>(&self, text: &str) -> Result<T> {

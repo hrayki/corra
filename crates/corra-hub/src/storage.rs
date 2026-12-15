@@ -29,6 +29,17 @@ pub struct BlobUpload {
     pub headers: Vec<(String, String)>,
 }
 
+#[derive(Debug)]
+pub struct Answered(pub reqwest::StatusCode);
+
+impl std::fmt::Display for Answered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the storage bucket answered {} for a blob", self.0)
+    }
+}
+
+impl std::error::Error for Answered {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrote {
     Created,
@@ -291,7 +302,7 @@ impl Storage {
         if r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
             return Ok(Wrote::Existed);
         }
-        bail!("the storage bucket answered {} for a blob", r.status())
+        Err(Answered(r.status()).into())
     }
 
     pub(crate) async fn checks_sha256(

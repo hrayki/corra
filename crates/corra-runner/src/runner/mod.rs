@@ -170,8 +170,14 @@ pub async fn run(cli: Options) -> Result<()> {
     };
     let (local_push, _) = broadcast::channel::<HubToApp>(4096);
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
+    let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
     let blob_sender = has_hub.then(|| {
-        crate::images::upload::Sender::new(&cli.hub, &cli.token, crate::images::Shelf::here())
+        crate::images::upload::Sender::new(
+            &cli.hub,
+            &cli.token,
+            crate::images::Shelf::here(),
+            transfers.clone(),
+        )
     });
     let git_cred = git_proxy::Token::new(cli.token.clone().into());
     let git_proxy = if has_hub {
@@ -194,7 +200,7 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_tx,
         calls: calls::Calls::default(),
         tokens: agent_token::Pending::default(),
-        sync: (cli.sync && has_hub).then(|| sync::Syncer::new(&cli.hub, &cli.token)),
+        sync: (cli.sync && has_hub).then(|| sync::Syncer::new(&cli.hub, &cli.token, transfers)),
         hub_url: cli.hub.clone(),
         hub_token: cli.token.clone(),
         git_token: None,

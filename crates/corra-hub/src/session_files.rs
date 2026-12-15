@@ -174,3 +174,24 @@ pub fn done_moving(c: &Connection, thread: ThreadId) -> rusqlite::Result<()> {
     c.execute("DELETE FROM moving WHERE thread = ?1", [thread.to_string()])?;
     Ok(())
 }
+
+pub fn image_events(
+    c: &Connection,
+    thread: ThreadId,
+    after: i64,
+    most_bytes: u64,
+) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut q = c.prepare_cached(
+        "SELECT seq, data FROM events WHERE thread = ?1 AND seq > ?2 AND data LIKE '%\"type\":\"image\"%' ORDER BY seq",
+    )?;
+    let mut rows = q.query(params![thread.to_string(), after])?;
+    let (mut found, mut bytes) = (vec![], 0);
+    while bytes < most_bytes
+        && let Some(row) = rows.next()?
+    {
+        let data: String = row.get(1)?;
+        bytes += data.len() as u64;
+        found.push((row.get(0)?, data));
+    }
+    Ok(found)
+}

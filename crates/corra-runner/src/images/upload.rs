@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use corra_host::{Priority, Transfers, Tried};
 use corra_proto::ThreadId;
-use corra_proto::files::{Missing, Needed, Upload};
-use futures_util::{StreamExt, TryStreamExt};
+use corra_proto::files::{CHUNK, Missing, Needed, Upload};
+use futures_util::StreamExt;
 
 use super::Shelf;
-
-const PARALLEL: usize = 4;
+use crate::sync::unsent;
 
 pub struct Sent {
     pub here: Vec<String>,
@@ -35,10 +35,11 @@ struct Inner {
     base: String,
     token: String,
     shelf: Shelf,
+    transfers: Transfers,
 }
 
 impl Sender {
-    pub fn new(hub: &str, token: &str, shelf: Shelf) -> Sender {
+    pub fn new(hub: &str, token: &str, shelf: Shelf, transfers: Transfers) -> Sender {
         Sender {
             inner: Arc::new(Inner {
                 hub: crate::tls::hub_http_client(Some(Duration::from_secs(300))),
@@ -49,6 +50,7 @@ impl Sender {
                 base: hub.trim_end_matches('/').to_string(),
                 token: token.to_string(),
                 shelf,
+                transfers,
             }),
         }
     }
@@ -88,22 +90,30 @@ impl Sender {
             missing,
             mut uploads,
         } = r.json().await?;
-        let jobs: Vec<(String, Option<Upload>)> = missing
+        let jobs: Vec<_> = missing
             .into_iter()
             .map(|sha| {
-                let link = uploads.remove(&sha);
-                (sha, link)
+                let (me, link) = (self.clone(), uploads.remove(&sha));
+                let size = me
+                    .inner
+                    .shelf
+                    .path(&sha)
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .map_or(CHUNK, |m| m.len());
+                (size, move || {
+                    let (me, sha, link) = (me.clone(), sha.clone(), link.clone());
+                    async move { me.put(thread, sha, link).await }
+                })
             })
             .collect();
-        let refused: Vec<String> = futures_util::stream::iter(jobs)
-            .map(|(sha, link)| {
-                let me = self.clone();
-                async move { me.put(thread, sha, link).await }
-            })
-            .buffer_unordered(PARALLEL)
-            .try_filter_map(|r| async move { Ok(r) })
-            .try_collect()
-            .await?;
+        let sent = me
+            .transfers
+            .flow(Priority::Waited, futures_util::stream::iter(jobs), false);
+        let mut sent = std::pin::pin!(sent);
+        let mut refused = vec![];
+        while let Some(put) = sent.next().await {
+            refused.extend(put?);
+        }
         let here = here.into_iter().filter(|s| !refused.contains(s)).collect();
         Ok(Sent {
             here,
@@ -117,30 +127,35 @@ impl Sender {
         thread: ThreadId,
         sha: String,
         link: Option<Upload>,
-    ) -> Result<Option<String>> {
+    ) -> Tried<Option<String>, anyhow::Error> {
         let me = &self.inner;
         let shelf = me.shelf.clone();
         let wanted = sha.clone();
-        let bytes = match tokio::task::spawn_blocking(move || shelf.read(&wanted)).await? {
+        let read = tokio::task::spawn_blocking(move || shelf.read(&wanted))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|read| read);
+        let bytes = match read {
             Ok(bytes) => bytes,
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() != std::io::ErrorKind::NotFound) =>
+                    .is_some_and(|io| io.kind() != std::io::ErrorKind::NotFound)
+                    || e.is::<tokio::task::JoinError>() =>
             {
-                return Err(e);
+                return Tried::Refused(e);
             }
             Err(e) => {
                 tracing::warn!(%thread, "image {sha} can't be read from the shelf, so it shows a notice in its place: {e:#}");
-                return Ok(Some(sha));
+                return Tried::Done(Some(sha));
             }
         };
-        let r = match link {
+        let sent = match link {
             Some(up) => {
                 let mut req = me.bucket.put(&up.url).body(bytes);
                 for (k, v) in &up.headers {
                     req = req.header(k, v);
                 }
-                req.send().await?
+                req.send().await
             }
             None => {
                 me.hub
@@ -148,16 +163,23 @@ impl Sender {
                     .bearer_auth(&me.token)
                     .body(bytes)
                     .send()
-                    .await?
+                    .await
             }
         };
-        if r.status().is_success() || r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
-            return Ok(None);
+        let status = match sent {
+            Ok(r) => r.status(),
+            Err(e) => return unsent(e),
+        };
+        if status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Tried::Done(None);
         }
-        if refused(r.status()) {
-            tracing::warn!(%thread, "the hub refused image {sha} with {}; it shows a notice in its place", r.status());
-            return Ok(Some(sha));
+        if refused(status) {
+            tracing::warn!(%thread, "the hub refused image {sha} with {status}; it shows a notice in its place");
+            return Tried::Done(Some(sha));
         }
-        bail!("uploading image {sha} got {}", r.status());
+        Tried::answered(
+            status.as_u16(),
+            anyhow!("uploading image {sha} got {status}"),
+        )
     }
 }

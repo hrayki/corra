@@ -371,7 +371,7 @@ async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_resume_sends_its_threads_files_many_at_once_past_the_paced_move() {
+async fn a_resume_during_the_move_gets_every_file_once_the_bucket_answers() {
     let fake = FakeBucket::new(true);
     let old = old_thread(&fake, 6, 12).await;
     let before = shown(&old.hub, &old.dir.path().join("corra.db"), old.thread).await;
@@ -381,34 +381,16 @@ async fn a_resume_sends_its_threads_files_many_at_once_past_the_paced_move() {
         let hub = old.hub.clone();
         tokio::spawn(async move { hub.move_old_data().await.unwrap() })
     };
-    for round in 1..=3 {
-        within("a paced batch", gate.wait_for(|g| g.held == 4))
-            .await
-            .unwrap();
-        fake.pass.add_permits(4);
-        within(
-            "the batch to pass",
-            gate.wait_for(|g| g.passed == 4 * round),
-        )
-        .await
-        .unwrap();
-    }
-    within("a paced batch", gate.wait_for(|g| g.held == 4))
-        .await
-        .unwrap();
-    assert_eq!(
-        gate.borrow().most,
-        4,
-        "the background sent more than 4 at once"
-    );
+    within(
+        "the move to wait on the bucket",
+        gate.wait_for(|g| g.held >= 1),
+    )
+    .await
+    .unwrap();
 
     let mut resume = std::pin::pin!(old.hub.session_files(old.thread));
     let first = std::future::poll_fn(|cx| std::task::Poll::Ready(resume.as_mut().poll(cx))).await;
     assert!(first.is_pending());
-    fake.pass.add_permits(4);
-    within("a hurried batch", gate.wait_for(|g| g.held >= 16))
-        .await
-        .unwrap();
     fake.open();
     let listed = within("the resume", resume).await.unwrap();
     same_files(&fake, &listed, &old);

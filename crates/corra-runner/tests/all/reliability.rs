@@ -187,7 +187,11 @@ async fn sync_replaces_mutable_same_size_files_and_appends_jsonl_without_blockin
     )
     .await;
 
-    let sync = corra_runner::sync::Syncer::new(&url, "tok");
+    let sync = corra_runner::sync::Syncer::new(
+        &url,
+        "tok",
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let dir = tempfile::tempdir().unwrap();
     let db_file = dir.path().join("state.db");
     let log_file = dir.path().join("session.jsonl");
@@ -261,7 +265,11 @@ async fn an_export_and_its_upload_run_alone_for_their_thread() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let shelf: ShelfRef = Default::default();
     let (url, server) = fake_hub(shelf.clone(), None).await;
-    let sync = corra_runner::sync::Syncer::new(&url, "tok");
+    let sync = corra_runner::sync::Syncer::new(
+        &url,
+        "tok",
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("ses.json");
     let thread = new_id();
@@ -318,7 +326,11 @@ async fn an_export_and_its_upload_run_alone_for_their_thread() {
 async fn a_restore_clears_old_exports_only_once_a_running_save_is_done() {
     let shelf: ShelfRef = Default::default();
     let (url, server) = fake_hub(shelf.clone(), None).await;
-    let sync = corra_runner::sync::Syncer::new(&url, "tok");
+    let sync = corra_runner::sync::Syncer::new(
+        &url,
+        "tok",
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let dir = tempfile::tempdir().unwrap();
     let exports = dir.path().join("corra").join("ses_1");
     std::fs::create_dir_all(&exports).unwrap();
@@ -961,7 +973,11 @@ async fn sync_protects_sqlite_db_from_stale_wal_and_shm_on_restore() {
     let shelf: ShelfRef = Default::default();
     let tid = new_id();
     let (url, server) = fake_hub(shelf.clone(), None).await;
-    let sync = corra_runner::sync::Syncer::new(&url, "tok");
+    let sync = corra_runner::sync::Syncer::new(
+        &url,
+        "tok",
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    );
     let dir = tempfile::tempdir().unwrap();
     let conv = dir.path().join("conversations");
     tokio::fs::create_dir_all(&conv).await.unwrap();

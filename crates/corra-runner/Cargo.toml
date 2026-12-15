@@ -11,6 +11,7 @@ anyhow = { workspace = true }
 axum = { workspace = true, features = ["http1", "tokio"] }
 base64 = { workspace = true }
 clap = { workspace = true }
+corra-host = { workspace = true }
 corra-proto = { workspace = true }
 corra-sign = { workspace = true }
 crc32fast = { workspace = true }

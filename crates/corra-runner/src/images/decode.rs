@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use image::metadata::Orientation;
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageFormat, RgbImage, RgbaImage};
 
-const WHOLE_BYTES: u64 = 192 << 20;
+pub(super) const WHOLE_BYTES: u64 = 192 << 20;
 const MAX_SIDE: u32 = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,7 +252,7 @@ fn heif(path: &Path, fit: Fit) -> Result<DynamicImage> {
     let (w, h) = fit.size(info.width, info.height);
     let options = heifer::PreviewOptions::new(w, h).with_decode_options(
         heifer::Options::new()
-            .with_max_threads(2)
+            .with_max_threads(super::HOST.decode_threads(WHOLE_BYTES))
             .with_max_memory_bytes(WHOLE_BYTES)
             .with_fallback_to_coded_color(true),
     );

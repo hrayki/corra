@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::Result;
-use axum::body::Bytes;
+use corra_host::{Priority, Rank};
 use corra_proto::files::SessionFile;
 use corra_proto::{Event, ThreadId, now_ms};
 use serde_json::Value;
@@ -15,44 +15,8 @@ use crate::schema;
 use crate::session_files as files;
 use crate::shrink::{Shrink, shrink};
 
-const PACE: u64 = 4 << 20;
-const IN_FLIGHT: usize = 4;
-const HURRIED: usize = 32;
 const UPGRADE_BATCH: usize = 200;
-
-pub(super) struct Pace {
-    per_second: Option<u64>,
-    started: Instant,
-    sent: u64,
-}
-
-impl Pace {
-    fn free() -> Self {
-        Pace {
-            per_second: None,
-            started: Instant::now(),
-            sent: 0,
-        }
-    }
-
-    fn limited(per_second: u64) -> Self {
-        Pace {
-            per_second: Some(per_second),
-            ..Pace::free()
-        }
-    }
-
-    async fn sent(&mut self, n: usize) {
-        self.sent += n as u64;
-        let Some(rate) = self.per_second else {
-            return;
-        };
-        let due = Duration::from_secs_f64(self.sent as f64 / rate as f64);
-        if let Some(wait) = due.checked_sub(self.started.elapsed()) {
-            tokio::time::sleep(wait).await;
-        }
-    }
-}
+const MOVED_BATCH: u64 = 16 << 20;
 
 #[derive(Default)]
 pub(super) struct Hurried(std::sync::Mutex<HashMap<ThreadId, usize>>);
@@ -70,6 +34,16 @@ impl Hurried {
 
     fn any(&self) -> bool {
         !self.0.lock().unwrap().is_empty()
+    }
+}
+
+fn background(hurried: Arc<Hurried>) -> impl Rank {
+    move || {
+        if hurried.any() {
+            Priority::Waited
+        } else {
+            Priority::Background
+        }
     }
 }
 
@@ -119,18 +93,13 @@ impl Hub {
     }
 
     async fn move_all(&self, waiting: &[ThreadId]) -> bool {
-        let mut pace = if self.store.is_remote() {
-            Pace::limited(PACE)
-        } else {
-            Pace::free()
-        };
         let shutdown = self.subscribe_shutdown();
         let mut moved = 0;
         for thread in waiting {
             if *shutdown.borrow() {
                 return false;
             }
-            match self.move_old_thread(*thread, &mut pace).await {
+            match self.move_old_thread(*thread).await {
                 Ok(()) => moved += 1,
                 Err(e) => {
                     tracing::warn!(%thread, "couldn't move the thread's old files and images: {e:#}")
@@ -203,7 +172,9 @@ impl Hub {
             return Ok(());
         }
         let _hurry = self.hurried.hurry(thread);
-        self.move_old_images(thread, &mut Pace::free()).await
+        self.move_old_images(thread, Priority::Waited)
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn files_ready(&self, thread: ThreadId) -> Result<()> {
@@ -215,10 +186,12 @@ impl Hub {
         {
             return Ok(());
         }
-        self.move_old_files(thread, &mut Pace::free()).await
+        self.move_old_files(thread, Priority::Waited)
+            .await
+            .map(drop)
     }
 
-    async fn move_old_thread(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
+    async fn move_old_thread(&self, thread: ThreadId) -> Result<()> {
         if !self
             .db
             .read(move |c| files::waiting_to_move(c, thread))
@@ -226,118 +199,162 @@ impl Hub {
         {
             return Ok(());
         }
-        self.move_old_files(thread, pace).await?;
-        self.move_old_images(thread, pace).await?;
-        self.db.write(move |c| files::done_moving(c, thread)).await
-    }
-
-    async fn move_old_files(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
-        let _moving = self.files_lock(thread).await;
-        for path in self.db.read(move |c| files::old_paths(c, thread)).await? {
-            self.move_old_file(thread, path, pace).await?;
-        }
+        let began = Instant::now();
+        let rank = background(self.hurried.clone());
+        let files = self.move_old_files(thread, rank.clone()).await?;
+        let images = self.move_old_images(thread, rank).await?;
+        self.db
+            .write(move |c| files::done_moving(c, thread))
+            .await?;
+        let took = began.elapsed().as_secs_f64();
+        tracing::info!(
+            %thread,
+            "moved {:.1} MB of old files and {images} events' images in {took:.1} s ({:.2} MB/s), {} transfers at once",
+            files as f64 / 1e6,
+            files as f64 / 1e6 / took.max(1e-3),
+            self.transfers.allowed(),
+        );
         Ok(())
     }
 
-    async fn move_old_file(&self, thread: ThreadId, path: String, pace: &mut Pace) -> Result<()> {
-        let asked = path.clone();
-        let parts = self
-            .db
-            .read(move |c| files::old_parts(c, thread, &asked))
-            .await?;
-        let mut file = SessionFile {
-            path: path.clone(),
-            size: 0,
-            chunks: vec![],
-        };
-        let mut carry: Vec<u8> = Vec::new();
-        for part in parts {
-            let _reading = self.old_part.lock().await;
-            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(HURRIED * 2);
-            let asked = path.clone();
-            let reading = self.db.read(move |c| {
-                files::old_part_chunks(c, thread, &asked, part, carry, |piece| {
-                    tx.blocking_send(piece).is_ok()
-                })
-            });
-            let (read, stored) = tokio::join!(reading, self.store_from(rx, &mut file, pace));
-            stored?;
-            carry = read?;
+    async fn move_old_files(&self, thread: ThreadId, rank: impl Rank) -> Result<u64> {
+        let _moving = self.files_lock(thread).await;
+        let paths = self.db.read(move |c| files::old_paths(c, thread)).await?;
+        let (tx, rx) = tokio::sync::mpsc::channel(self.host.most_at_once());
+        let pieces = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|piece| (piece, rx))
+        });
+        let (read, stored) = tokio::join!(
+            self.read_old_files(thread, paths, tx),
+            self.store_blobs(pieces, rank)
+        );
+        stored?;
+        let read = read?;
+        let moved = read.iter().map(|f| f.size).sum();
+        let mut batch = vec![];
+        let mut batch_bytes = 0;
+        for (i, file) in read.iter().enumerate() {
+            batch_bytes += file.size;
+            batch.push(file.clone());
+            if batch_bytes >= MOVED_BATCH || i + 1 == read.len() {
+                let (files, now) = (std::mem::take(&mut batch), now_ms());
+                batch_bytes = 0;
+                self.db
+                    .write(move |c| {
+                        files
+                            .iter()
+                            .try_for_each(|file| files::moved(c, thread, file, now))
+                    })
+                    .await?;
+            }
         }
-        if !carry.is_empty() {
-            let sha = sha256_hex(&carry);
-            file.size += carry.len() as u64;
-            self.put_blob_as(&sha, carry.into()).await?;
-            file.chunks.push(sha);
-        }
-        let now = now_ms();
-        self.db
-            .write(move |c| files::moved(c, thread, &file, now))
-            .await
+        Ok(moved)
     }
 
-    async fn store_from(
+    async fn read_old_files(
         &self,
-        mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-        file: &mut SessionFile,
-        pace: &mut Pace,
-    ) -> Result<()> {
-        let mut batch = Vec::with_capacity(HURRIED);
-        loop {
-            let hurried = self.hurried.any();
-            let n = if hurried { HURRIED } else { IN_FLIGHT };
-            while let Some(room) = n.checked_sub(batch.len()).filter(|r| *r > 0) {
-                if rx.recv_many(&mut batch, room).await == 0 {
-                    break;
+        thread: ThreadId,
+        paths: Vec<String>,
+        tx: tokio::sync::mpsc::Sender<(String, Content)>,
+    ) -> Result<Vec<SessionFile>> {
+        let mut read = vec![];
+        for path in paths {
+            let asked = path.clone();
+            let parts = self
+                .db
+                .read(move |c| files::old_parts(c, thread, &asked))
+                .await?;
+            let mut file = SessionFile {
+                path: path.clone(),
+                size: 0,
+                chunks: vec![],
+            };
+            let mut carry: Vec<u8> = Vec::new();
+            for part in parts {
+                if tx.is_closed() {
+                    return Ok(read);
+                }
+                let _reading = self.old_part.lock().await;
+                let (asked, tx) = (path.clone(), tx.clone());
+                let (rest, pieces) = self
+                    .db
+                    .read(move |c| {
+                        let mut pieces = vec![];
+                        let rest =
+                            files::old_part_chunks(c, thread, &asked, part, carry, |piece| {
+                                let sha = sha256_hex(&piece);
+                                pieces.push((sha.clone(), piece.len() as u64));
+                                tx.blocking_send((sha, Content::Bytes(piece.into())))
+                                    .is_ok()
+                            })?;
+                        Ok::<_, rusqlite::Error>((rest, pieces))
+                    })
+                    .await?;
+                carry = rest;
+                for (sha, size) in pieces {
+                    file.size += size;
+                    file.chunks.push(sha);
                 }
             }
-            if batch.is_empty() {
-                return Ok(());
+            if !carry.is_empty() {
+                let sha = sha256_hex(&carry);
+                file.size += carry.len() as u64;
+                file.chunks.push(sha.clone());
+                if tx.send((sha, Content::Bytes(carry.into()))).await.is_err() {
+                    return Ok(read);
+                }
             }
-            let pieces: Vec<(String, Content)> = batch
-                .drain(..)
-                .map(|piece| (sha256_hex(&piece), Content::Bytes(Bytes::from(piece))))
-                .collect();
-            let size: u64 = pieces.iter().map(|(_, b)| b.size()).sum();
-            file.chunks
-                .extend(pieces.iter().map(|(sha, _)| sha.clone()));
-            file.size += size;
-            self.put_blobs(pieces, n).await?;
-            if !hurried {
-                pace.sent(size as usize).await;
-            }
+            read.push(file);
         }
+        Ok(read)
     }
 
-    async fn move_old_images(&self, thread: ThreadId, pace: &mut Pace) -> Result<()> {
+    async fn move_old_images(&self, thread: ThreadId, rank: impl Rank) -> Result<usize> {
         let mut after = 0;
-        while let Some((seq, data)) = self.db.next_image_event(thread, after).await? {
-            after = seq;
-            let size = data.len();
-            self.move_event_images(thread, seq, data).await?;
-            pace.sent(size).await;
-        }
-        self.db.recount_held_images(thread).await
-    }
-
-    async fn move_event_images(&self, thread: ThreadId, seq: i64, data: String) -> Result<()> {
-        let Ok(mut v) = serde_json::from_str::<Value>(&data) else {
-            tracing::warn!(%thread, seq, "an event naming old images isn't JSON, so it stays as it was");
-            return Ok(());
-        };
-        if self.keep_seen_images(&mut v).await? == 0 {
-            return Ok(());
-        }
-        match serde_json::from_value::<Event>(v) {
-            Ok(event) => {
-                self.db.replace_event(thread, seq, data, &event).await?;
+        let mut changed = 0;
+        let most = self.host.budget();
+        loop {
+            let events = self
+                .db
+                .read(move |c| files::image_events(c, thread, after, most))
+                .await?;
+            let Some(&(last, _)) = events.last() else {
+                break;
+            };
+            after = last;
+            let (mut seqs, mut was, mut values) = (vec![], vec![], vec![]);
+            for (seq, data) in events {
+                match serde_json::from_str::<Value>(&data) {
+                    Ok(v) => {
+                        seqs.push(seq);
+                        was.push(data);
+                        values.push(v);
+                    }
+                    Err(_) => tracing::warn!(
+                        %thread,
+                        seq,
+                        "an event naming old images isn't JSON, so it stays as it was"
+                    ),
+                }
             }
-            Err(e) => tracing::warn!(
-                %thread,
-                seq,
-                "an event with old images doesn't read even with its images moved, so it stays as it was: {e}"
-            ),
+            let kept = self.keep_images_seen_in(&mut values, rank.clone()).await?;
+            let mut replaced = vec![];
+            for (((seq, was), v), kept) in seqs.into_iter().zip(was).zip(values).zip(kept) {
+                if kept == 0 {
+                    continue;
+                }
+                match serde_json::from_value::<Event>(v) {
+                    Ok(event) => replaced.push((seq, was, event)),
+                    Err(e) => tracing::warn!(
+                        %thread,
+                        seq,
+                        "an event with old images doesn't read even with its images moved, so it stays as it was: {e}"
+                    ),
+                }
+            }
+            changed += self.db.replace_events(thread, replaced).await?;
         }
-        Ok(())
+        self.db.recount_held_images(thread).await?;
+        Ok(changed)
     }
 }
