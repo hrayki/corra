@@ -469,7 +469,12 @@ impl Runner {
             | RunnerRequest::AgentSessions { .. }
             | RunnerRequest::ImportSession { .. }
             | RunnerRequest::AgentUsage { .. }
-            | RunnerRequest::Title { .. }) => self.handle_in_background(id, other, out),
+            | RunnerRequest::Title { .. }
+            | RunnerRequest::ClaudeSetupToken { .. }
+            | RunnerRequest::ClaudeSetupTokenCode { .. }
+            | RunnerRequest::ClaudeSetupTokenStop { .. }) => {
+                self.handle_in_background(id, other, out)
+            }
         }
     }
 

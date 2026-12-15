@@ -147,9 +147,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::WakeProject { .. } => to(wake_project(hub, c), |r| r.wake_project),
         call @ AppCall::SleepProject { .. } => to(sleep_project(hub, call), |r| r.sleep_project),
         c @ AppCall::RerunSetup { .. } => to(rerun_setup(hub, c), |r| r.rerun_setup),
-        AppCall::ProjectSetupLog { project } => {
-            to(hub.project_runtime_info(project), |r| r.project_setup_log)
-        }
+        c @ AppCall::ProjectSetupLog { .. } => to(runtime_info(hub, c), |r| r.project_setup_log),
         call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
         AppCall::ListRepos => to(crate::github::list_repos(hub), |r| r.list_repos),
         call @ AppCall::UpdateProject { .. } => to(update_project(hub, call), |r| r.update_project),
@@ -162,9 +160,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::MarkSeen { .. } => to(mark_seen(hub, c), |r| r.mark_seen),
         c @ AppCall::MarkUnread { .. } => to(mark_unread(hub, c), |r| r.mark_unread),
         c @ AppCall::SetResume { .. } => to(set_resume(hub, c), |r| r.set_resume),
-        call @ AppCall::CancelReminder { .. } => {
-            to(cancel_reminder(hub, call), |r| r.cancel_reminder)
-        }
+        c @ AppCall::CancelReminder { .. } => to(cancel_reminder(hub, c), |r| r.cancel_reminder),
         c @ AppCall::StopAgent { .. } => to(stop_agent(hub, c), |r| r.stop_agent),
         c @ AppCall::Respond { .. } => to(respond(hub, c), |r| r.respond),
         call @ AppCall::AnswerSecret { .. } => to(answer_secret(hub, call), |r| r.answer_secret),
@@ -181,9 +177,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         }),
         call @ AppCall::UpdateRunner { .. } => to(update_runner(hub, call), |r| r.update_runner),
         call @ AppCall::RemoveMachine { .. } => to(remove_machine(hub, call), |r| r.remove_machine),
-        call @ AppCall::DestroyMachine { .. } => {
-            to(destroy_machine(hub, call), |r| r.destroy_machine)
-        }
+        c @ AppCall::DestroyMachine { .. } => to(destroy_machine(hub, c), |r| r.destroy_machine),
         c @ AppCall::TermOpen { .. } => to(term_open(hub, c), |r| r.term_open),
         c @ AppCall::TermAttach { .. } => to(term_attach(hub, c), |r| r.term_attach),
         c @ AppCall::TermInput { .. } => to(term_input(hub, c), |r| r.term_input),
@@ -193,9 +187,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::ListFolders { .. } => to(list_folders(hub, c), |r| r.list_folders),
         c @ AppCall::ListDir { .. } => to(list_dir(hub, c), |r| r.list_dir),
         c @ AppCall::ReadFile { .. } => to(read_file(hub, c), |r| r.read_file),
-        call @ AppCall::PrepareDownload { .. } => {
-            to(prepare_download(hub, call), |r| r.prepare_download)
-        }
+        c @ AppCall::PrepareDownload { .. } => to(prepare_download(hub, c), |r| r.prepare_download),
         c @ AppCall::Git { .. } => to(git_call(hub, c), |r| r.git),
         AppCall::ListEnv => to(hub.env_secrets(), |r| r.list_env),
         c @ AppCall::SetEnv { .. } => to(set_env(hub, c), |r| r.set_env),
@@ -212,6 +204,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::ChatgptFinishSignIn { .. }
         | AppCall::ChatgptCancelSignIn
         | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
+        c @ (AppCall::ClaudeAuth
+        | AppCall::ClaudeSignIn
+        | AppCall::ClaudeFinishSignIn { .. }
+        | AppCall::ClaudeCancelSignIn) => to(claude_call(hub, c, None), |r| r.claude_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
@@ -253,6 +249,26 @@ async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
         chatgpt.cancel().await;
     }
     Ok(chatgpt.status().await)
+}
+
+pub async fn claude_call(hub: &HubRef, call: AppCall, conn: Option<u64>) -> Result<ClaudeSignIn> {
+    if let AppCall::ClaudeFinishSignIn { code } = &call {
+        return hub.finish_claude_sign_in(code).await;
+    }
+    if matches!(call, AppCall::ClaudeSignIn) {
+        return hub.start_claude_sign_in(conn).await;
+    }
+    if matches!(call, AppCall::ClaudeCancelSignIn) {
+        return Ok(hub.cancel_claude_sign_in().await);
+    }
+    Ok(hub.claude_sign_in_status())
+}
+
+async fn runtime_info(hub: &HubRef, call: AppCall) -> Result<ProjectRuntime> {
+    let AppCall::ProjectSetupLog { project } = call else {
+        return Err(misrouted());
+    };
+    hub.project_runtime_info(project).await
 }
 
 async fn github_auth(hub: &HubRef) -> Result<GithubSignIn> {

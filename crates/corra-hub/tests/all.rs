@@ -64,6 +64,7 @@ mod all {
     mod blobs;
     mod bucket;
     mod chatgpt;
+    mod claude_sign_in;
     mod computers;
     mod deliveries;
     mod devices;

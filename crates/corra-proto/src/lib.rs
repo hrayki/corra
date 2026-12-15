@@ -961,6 +961,31 @@ pub enum ChatgptSignIn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum ClaudeSignIn {
+    Idle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    Waking {
+        machine: MachineId,
+    },
+    Starting {
+        machine: MachineId,
+    },
+    Waiting {
+        machine: MachineId,
+        url: String,
+    },
+    Finishing {
+        machine: MachineId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ForkSource {
     pub session: String,

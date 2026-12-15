@@ -201,6 +201,7 @@ struct Connected(HubRef, u64);
 impl Drop for Connected {
     fn drop(&mut self) {
         crate::notify::disconnected(&self.0, self.1);
+        self.0.app_left_claude_sign_in(self.1);
     }
 }
 
@@ -427,6 +428,10 @@ async fn handle_app_call(
 ) -> Result<Value> {
     Ok(match call {
         AppCall::Ping => reply((), |r| r.ping)?,
+        AppCall::ClaudeSignIn => reply(
+            crate::calls::claude_call(hub, AppCall::ClaudeSignIn, Some(client.id)).await?,
+            |r| r.claude_sign_in,
+        )?,
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
             reply((), |r| r.presence)?

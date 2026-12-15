@@ -100,6 +100,14 @@ pub async fn handle_with_git_proxy(
                 .await?,
         ),
         RunnerRequest::Secret { name, value } => save_secret(&name, &value),
+        RunnerRequest::ClaudeSetupToken { id } => crate::claude_setup::start(id).await,
+        RunnerRequest::ClaudeSetupTokenCode { id, code } => {
+            crate::claude_setup::code(&id, &code).await
+        }
+        RunnerRequest::ClaudeSetupTokenStop { id } => {
+            crate::claude_setup::stop(&id).await;
+            Ok(Value::Null)
+        }
         RunnerRequest::AgentUsage { agent } => Ok(serde_json::to_value(
             crate::agents::harness(agent).usage().await?,
         )?),

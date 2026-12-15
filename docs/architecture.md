@@ -177,6 +177,14 @@ agent's, in order of preference, with the variable it sets), a cloud key (each p
 env var values). Settings sets and lists only the first three, and changing an agent login rechecks that agent's usage.
 The hub keeps no key outside the registry.
 
+Claude Code's subscription token can come from Settings → Agents without a terminal. The hub picks a machine with
+Claude Code, an awake one first (a cloud machine before a paired computer), else wakes the cloud machine seen last, and
+its runner runs `claude setup-token` in a pty with a fresh temporary `HOME` (`crates/corra-runner/src/claude_setup.rs`).
+The runner hands back the sign-in link, types the code the user pastes, and returns the token, which the hub saves as
+`claude.token` (`crates/corra-hub/src/claude_sign_in.rs`); the token never enters an event, a log or the app. Cancel,
+leaving the page or closing the app that started it stops the process, and the runner stops it on its own after 15
+minutes.
+
 Codex signs in once for every machine with Sign in with ChatGPT, OpenAI's OAuth for open-source apps that lets Codex
 use the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the one agent host: it picks a
 `urn:uuid:` host ID before the first sign-in and keeps it, registers Corra with `dynamic_agent_client` and the name

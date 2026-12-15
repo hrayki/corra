@@ -9,6 +9,7 @@ import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './controls'
 import { ToolDetail, toolSummary } from './tools'
 import { Markdown } from './Markdown'
+import { SignInForm } from './SignInForm'
 import { useKeys } from '../lib/keymap'
 import { errorText } from '../lib/action'
 
@@ -224,7 +225,10 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               const x = r() as { input: { agent?: string; url?: string } }
               return (
                 <SignInForm
-                  agent={String(x.input?.agent ?? 'the agent')}
+                  title={`Sign in to ${String(x.input?.agent ?? 'the agent')} on this machine`}
+                  detail="Sign in with Google, then paste the code the page shows you, or the address it lands on."
+                  link="Open Google sign-in"
+                  note="The code goes straight to this machine and isn't kept in the conversation."
                   url={String(x.input?.url ?? '')}
                   disabled={sending()}
                   onSend={(code) =>
@@ -393,61 +397,6 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
         <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
       </div>
     </>
-  )
-}
-
-function SignInForm(props: {
-  agent: string
-  url: string
-  disabled?: boolean
-  onSend: (code: string) => Promise<unknown>
-  onCancel: () => void
-}) {
-  const [code, setCode] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
-  const send = async () => {
-    if (!code().trim() || busy()) return
-    setBusy(true)
-    await props.onSend(code().trim())
-    setBusy(false)
-  }
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        void send()
-      }}
-    >
-      <div class="text-[14px] font-medium">Sign in to {props.agent} on this machine</div>
-      <p class="mt-1 text-[13px] text-mute">Sign in with Google, then paste the code the page shows you, or the address it lands on.</p>
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <a
-          href={props.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex h-8 items-center rounded-lg border border-line bg-raised px-3 text-[13px] font-medium hover:border-faint"
-        >
-          Open Google sign-in
-        </a>
-      </div>
-      <input
-        class={`${inputClass} mt-3 w-full font-mono`}
-        autocomplete="off"
-        spellcheck={false}
-        placeholder="Paste the code here"
-        value={code()}
-        onInput={(e) => setCode(e.currentTarget.value)}
-      />
-      <p class="mt-2 text-[12.5px] text-faint">The code goes straight to this machine and isn't kept in the conversation.</p>
-      <div class="mt-3 flex gap-2">
-        <Btn kind="primary" type="submit" disabled={!code().trim() || busy() || props.disabled}>
-          {busy() ? 'Signing in…' : 'Sign in'}
-        </Btn>
-        <Btn kind="ghost" disabled={busy() || props.disabled} onClick={props.onCancel}>
-          Cancel
-        </Btn>
-      </div>
-    </form>
   )
 }
 

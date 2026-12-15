@@ -44,7 +44,8 @@ And if you need them:
 
 Open the address, sign in with the key, and in Settings add:
 
-- `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
+- Claude Code: press Sign in with Claude in Settings → Agents, which runs `claude setup-token` on a machine; sign in and
+  paste the code back. Or add `claude.token` from `claude setup-token` run anywhere, or `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google. OpenCode uses it too.
 - Codex: press Continue with ChatGPT in Settings → Agents, sign in and allow Corra to use your ChatGPT plan. The browser
   then ends on a `127.0.0.1` page that doesn't load; paste its address back into Corra. Or add `openai.api_key`, which

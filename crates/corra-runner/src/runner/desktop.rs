@@ -295,6 +295,8 @@ impl Runner {
             AppCall::GithubSignOut | AppCall::PushKey | AppCall::PushSubscribe { .. } => None,
             AppCall::ChatgptAuth | AppCall::ChatgptSignIn | AppCall::ChatgptCancelSignIn => None,
             AppCall::ChatgptFinishSignIn { .. } | AppCall::ChatgptSignOut => None,
+            AppCall::ClaudeAuth | AppCall::ClaudeSignIn | AppCall::ClaudeCancelSignIn => None,
+            AppCall::ClaudeFinishSignIn { .. } => None,
             AppCall::PushUnsubscribe | AppCall::PushTest | AppCall::Ping => None,
             AppCall::DestroyMachine { .. } | AppCall::RemoveMachine { .. } => None,
             AppCall::UpdateProject { .. } | AppCall::ThreadPr { .. } => None,

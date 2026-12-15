@@ -3,6 +3,7 @@ pub mod batch;
 pub mod blobs;
 pub mod calls;
 pub mod chatgpt;
+pub mod claude_sign_in;
 pub mod context;
 pub mod db;
 pub mod downloads;

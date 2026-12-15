@@ -308,6 +308,12 @@ pub enum AppCall {
     },
     ChatgptCancelSignIn,
     ChatgptSignOut,
+    ClaudeAuth,
+    ClaudeSignIn,
+    ClaudeFinishSignIn {
+        code: String,
+    },
+    ClaudeCancelSignIn,
     ListProviders,
     Presence {
         focused: bool,
@@ -903,6 +909,9 @@ pub enum HubToApp {
     },
     ChatgptAuth {
         auth: crate::ChatgptSignIn,
+    },
+    ClaudeAuth {
+        auth: crate::ClaudeSignIn,
     },
     GithubAuth {
         auth: crate::GithubSignIn,
