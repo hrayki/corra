@@ -81,6 +81,33 @@ export function resolveStaticAsset(
   return null;
 }
 
+export function appCsp(hubUrl: string | null): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "font-src 'self' data:",
+    ["connect-src 'self' data:", hubSocket(hubUrl)].filter(Boolean).join(" "),
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+function hubSocket(hubUrl: string | null): string | null {
+  if (!hubUrl) return null;
+  try {
+    const u = new URL(hubUrl);
+    return `${u.protocol === "https:" ? "wss:" : "ws:"}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
 export type LocalDirs = { uploads?: string; blobs?: string };
 
 const THREAD_ID =
@@ -268,6 +295,9 @@ export async function handleCorraAppRequest(
   }
   return new Response(fs.readFileSync(asset.filePath), {
     status: 200,
-    headers: { "content-type": asset.contentType },
+    headers: {
+      "content-type": asset.contentType,
+      "content-security-policy": appCsp(opts.activeHubUrl()),
+    },
   });
 }

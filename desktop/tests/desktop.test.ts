@@ -326,6 +326,31 @@ test("corra-app protocol serves bundled UI safely and proxies hub auth requests"
   }
 });
 
+test("Desktop serves the app page under the hub's CSP, reaching only itself and the hub's socket", async () => {
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-web-"));
+  try {
+    fs.writeFileSync(path.join(webDir, "index.html"), "<html>ok</html>");
+    const policy = async (hub: string | null) =>
+      (
+        await handleCorraAppRequest(new Request(`${CORRA_APP_ORIGIN}/`), {
+          webDir: () => webDir,
+          activeHubUrl: () => hub,
+        })
+      ).headers.get("content-security-policy");
+    assert.equal(
+      await policy("https://hub.example.test"),
+      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' data: wss://hub.example.test; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    );
+    assert.match(
+      (await policy("http://127.0.0.1:8080")) ?? "",
+      / connect-src 'self' data: ws:\/\/127\.0\.0\.1:8080; /,
+    );
+    assert.match((await policy(null)) ?? "", / connect-src 'self' data:; /);
+  } finally {
+    fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
 test("a photo sent on a computer without its hub lands in the runner's uploads and shows from the runner's shelf", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-local-"));
   const dirs = {
