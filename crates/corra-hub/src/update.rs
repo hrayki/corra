@@ -165,17 +165,20 @@ async fn tell(hub: &Hub) {
 
 async fn ask(req: Ask, wait: Duration) -> Result<Answer> {
     let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by Corra's launcher"))?;
-    let req = serde_json::to_string(&req)?;
-    let talk = async {
-        let mut s = tokio::net::UnixStream::connect(&path).await?;
-        s.write_all(format!("{req}\n").as_bytes()).await?;
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line).await?;
-        anyhow::Ok(line)
-    };
-    let line = tokio::time::timeout(wait, talk)
+    tokio::time::timeout(wait, talk(&path, &req))
         .await
-        .map_err(|_| anyhow!("the launcher didn't answer"))??;
+        .map_err(|_| anyhow!("the launcher didn't answer"))?
+}
+
+async fn talk(path: &std::path::Path, req: &Ask) -> Result<Answer> {
+    let req = serde_json::to_string(req)?;
+    let mut s = tokio::net::UnixStream::connect(path).await?;
+    s.write_all(format!("{req}\n").as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).await?;
+    if line.is_empty() {
+        bail!("the launcher stopped before it answered");
+    }
     match serde_json::from_str(line.trim()) {
         Ok(Answer::Refused { error }) => bail!("{error}"),
         Ok(answer) => Ok(answer),
@@ -274,15 +277,24 @@ pub async fn switch(version: &str) -> Result<()> {
     if version == VERSION {
         bail!("the hub already runs {version}");
     }
-    tracing::info!("switching the hub to {version}");
-    ask(
-        Ask::Switch {
-            version: version.to_string(),
-        },
-        Duration::from_secs(900),
-    )
-    .await?;
-    Ok(())
+    let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by Corra's launcher"))?;
+    switch_via(&path, version).await
+}
+
+async fn switch_via(launcher: &std::path::Path, version: &str) -> Result<()> {
+    let asked = Ask::Switch {
+        version: version.to_string(),
+    };
+    match talk(launcher, &asked).await {
+        Ok(_) => {
+            tracing::info!("switching the hub to {version}");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!("the hub isn't switching to {version}: {e:#}");
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +364,95 @@ mod tests {
             l.error.as_deref().unwrap().contains("didn't answer"),
             "{:?}",
             l.error
+        );
+    }
+
+    type Launcher = (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        tokio::sync::oneshot::Receiver<String>,
+        tokio::sync::oneshot::Sender<Answer>,
+    );
+
+    fn launcher() -> Launcher {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let (asked_tx, asked) = tokio::sync::oneshot::channel();
+        let (answer, answered) = tokio::sync::oneshot::channel::<Answer>();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            asked_tx.send(line).unwrap();
+            let a = answered.await.unwrap();
+            w.write_all(format!("{}\n", serde_json::to_string(&a).unwrap()).as_bytes())
+                .await
+                .unwrap();
+        });
+        (dir, path, asked, answer)
+    }
+
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_waits_for_the_launcher_however_long_the_download_takes() {
+        let (_dir, path, asked, answer) = launcher();
+        let to = "2999.01.01-000000-abc1234";
+        let switching = tokio::spawn(async move { switch_via(&path, to).await });
+        assert!(asked.await.unwrap().contains(to));
+        tokio::time::advance(Duration::from_secs(3 * 3600)).await;
+        assert!(!switching.is_finished());
+        answer.send(Answer::Done { ok: true }).unwrap();
+        switching.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_switch_is_logged_as_refused_not_as_switching() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let (_dir, path, _asked, answer) = launcher();
+        answer
+            .send(Answer::refused("the hub can't roll back to that version"))
+            .unwrap();
+        let refused = switch_via(&path, "2000.01.01-000000-abc1234").await;
+        assert!(refused.unwrap_err().to_string().contains("can't roll back"));
+        let logged = logs.text();
+        assert!(!logged.contains("switching the hub"), "{logged}");
+        assert!(logged.contains("can't roll back"), "{logged}");
+
+        let (_dir, path, _asked, answer) = launcher();
+        answer.send(Answer::Done { ok: true }).unwrap();
+        switch_via(&path, "2999.01.01-000000-abc1234")
+            .await
+            .unwrap();
+        assert!(
+            logs.text()
+                .contains("switching the hub to 2999.01.01-000000-abc1234")
         );
     }
 
