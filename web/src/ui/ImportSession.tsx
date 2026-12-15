@@ -3,7 +3,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from 'lucide-solid/icons/search'
 import { harnessOf, state } from '../lib/state'
-import { agentSessions, importSession } from '../lib/machines'
+import { agentSessions, importSession, machineLook } from '../lib/machines'
 import type { FoundSession } from '../proto/FoundSession'
 import { ago } from '../lib/format'
 import { Menu } from './menus'
@@ -11,6 +11,7 @@ import { AgentIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { errorText } from '../lib/action'
+import { MachineNotice } from './panel/WakeNotice'
 
 const pill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
 
@@ -18,15 +19,20 @@ function folder(path: string, home: string) {
   return home && path.startsWith(home) ? '~' + path.slice(home.length) : path
 }
 
-const connected = () =>
+const listedMachines = () =>
   Object.values(state.machines)
-    .filter((m) => m.status === 'connected' && !m.ephemeral)
+    .filter((m) => m.status !== 'destroyed' && m.status !== 'destroying' && !m.ephemeral)
     .sort((a, b) => a.name.localeCompare(b.name))
 
 export function ImportSession(props: { machine?: string }) {
-  const machine = () => props.machine ?? connected()[0]?.id
-  const [found] = createResource(machine, (m) => agentSessions(m))
-  const listed = () => (found.error ? undefined : found())
+  const machine = () => props.machine ?? listedMachines().find((m) => m.status === 'connected')?.id
+  const picked = () => state.machines[machine() ?? '']
+  const awake = () => picked()?.status === 'connected'
+  const [found] = createResource(
+    () => (awake() ? machine() : undefined),
+    (m) => agentSessions(m),
+  )
+  const listed = () => (awake() && !found.error ? found() : undefined)
   const home = () => (machine() ? (state.machines[machine()!]?.info?.home ?? '') : '')
   const where = () => state.machines[machine() ?? '']?.name ?? 'this machine'
   const [q, setQ] = createSignal('')
@@ -81,9 +87,10 @@ export function ImportSession(props: { machine?: string }) {
             <Menu
               label="From which machine"
               class={pill}
-              items={connected().map((m) => ({
+              items={listedMachines().map((m) => ({
                 label: m.name,
                 icon: <ProviderIcon provider={m.provider} mono size={14} />,
+                hint: m.status === 'connected' ? undefined : machineLook(m).word,
                 checked: machine() === m.id,
                 onSelect: () => {
                   setInto(null)
@@ -125,27 +132,39 @@ export function ImportSession(props: { machine?: string }) {
           </label>
           <div class="max-h-[60vh] overflow-y-auto">
             <Show when={machine()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No machine is awake to look on.</p>}>
-              <Show when={!found.loading} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
-                <Show when={!found.error} fallback={<p class="px-3 py-3 text-[13px] text-bad">{errorText(found.error)}</p>}>
-                  <For each={filtered()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No sessions to bring in.</p>}>
-                    {(s) => (
-                      <button
-                        type="button"
-                        class="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-ink/[0.03] disabled:opacity-60"
-                        disabled={!!busy()}
-                        onClick={() => void bring(s)}
-                      >
-                        <AgentIcon agent={s.agent} size={15} title={harnessOf(s.agent).name} />
-                        <span class="min-w-0 flex-1">
-                          <span class="block truncate text-[13.5px]">{s.title || 'Untitled session'}</span>
-                          <span class="block truncate font-mono text-[11.5px] text-mute">{folder(s.cwd, home())}</span>
-                        </span>
-                        <span class="num shrink-0 text-right text-[11.5px] text-faint">
-                          {busy() === s.id ? 'Bringing in…' : ago(s.updated_at)}
-                        </span>
-                      </button>
-                    )}
-                  </For>
+              <Show
+                when={awake()}
+                fallback={
+                  <MachineNotice
+                    project={state.projects[picked()?.project ?? '']}
+                    machine={picked()}
+                    name={where()}
+                    box="flex items-center gap-3 px-3 py-2.5 text-[13px]"
+                  />
+                }
+              >
+                <Show when={!found.loading} fallback={<p class="px-3 py-3 text-[13px] text-faint">Looking for sessions…</p>}>
+                  <Show when={!found.error} fallback={<p class="px-3 py-3 text-[13px] text-mute">{errorText(found.error)}</p>}>
+                    <For each={filtered()} fallback={<p class="px-3 py-3 text-[13px] text-faint">No sessions to bring in.</p>}>
+                      {(s) => (
+                        <button
+                          type="button"
+                          class="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-ink/[0.03] disabled:opacity-60"
+                          disabled={!!busy()}
+                          onClick={() => void bring(s)}
+                        >
+                          <AgentIcon agent={s.agent} size={15} title={harnessOf(s.agent).name} />
+                          <span class="min-w-0 flex-1">
+                            <span class="block truncate text-[13.5px]">{s.title || 'Untitled session'}</span>
+                            <span class="block truncate font-mono text-[11.5px] text-mute">{folder(s.cwd, home())}</span>
+                          </span>
+                          <span class="num shrink-0 text-right text-[11.5px] text-faint">
+                            {busy() === s.id ? 'Bringing in…' : ago(s.updated_at)}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </Show>
                 </Show>
               </Show>
             </Show>

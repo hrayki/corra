@@ -563,7 +563,7 @@ export function Composer(props: { thread: Thread }) {
           <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
         </Show>
         <Show when={offline()}>
-          <div class="mb-2 text-[12.5px] text-mute">{offline()} is offline. The thread carries on when it's back.</div>
+          <div class="mb-2 text-[12.5px] text-mute">{offline()} isn't answering. The thread carries on when it's back.</div>
         </Show>
         <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
         <RemindersTray thread={props.thread.id} />
