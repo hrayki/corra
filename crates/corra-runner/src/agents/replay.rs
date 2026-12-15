@@ -11,6 +11,47 @@ use super::{AgentOut, HubCall, SessionCmd, SessionCtx};
 
 const WAIT: Duration = Duration::from_secs(5);
 
+const PRIVATE: &[&str] = &[
+    "isUsingOverage",
+    "overageStatus",
+    "overageDisabledReason",
+    "overageResetsAt",
+    "memory_paths",
+    "messaging_socket_path",
+    "email",
+    "account",
+];
+
+fn scrub(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.retain(|k, _| !PRIVATE.contains(&k.as_str()));
+            for (k, x) in o.iter_mut() {
+                if k == "utilization" && x.is_number() {
+                    *x = json!(0);
+                } else {
+                    scrub(x);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(scrub),
+        _ => {}
+    }
+}
+
+fn scrub_file(text: &str) -> String {
+    text.lines()
+        .map(|l| match serde_json::from_str::<Value>(l) {
+            Ok(mut v) => {
+                scrub(&mut v);
+                v.to_string()
+            }
+            Err(_) => l.to_string(),
+        })
+        .map(|l| l + "\n")
+        .collect()
+}
+
 fn load(name: &str) -> Vec<Value> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/replays")
@@ -431,7 +472,7 @@ fn committed_recordings_hold_no_account_details() {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let text = std::fs::read_to_string(e.path()).unwrap();
         assert!(
-            text == super::record::scrub_file(&text),
+            text == scrub_file(&text),
             "{} has account details; record it again",
             e.path().display()
         );
@@ -1295,7 +1336,7 @@ async fn record_with(
         .join(format!("{name}.ndjson"));
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
     let text = std::fs::read_to_string(&made[0]).unwrap();
-    std::fs::write(&to, super::record::scrub_file(&text)).unwrap();
+    std::fs::write(&to, scrub_file(&text)).unwrap();
     eprintln!("{name}: wrote {}", to.display());
 }
 
