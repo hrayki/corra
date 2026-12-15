@@ -25,7 +25,7 @@ export const localConnected = () => state.local.connected
 export const localUnsynced = () => state.local.unsynced
 export const hubConfigured = () => state.hub !== 'unset'
 
-export const loaded = () => state.hubLoaded || (state.hubFailed && (state.localLoaded || !state.local.connected))
+export const loaded = () => state.hubLoaded || (state.hubFailed && state.localLoaded)
 
 export const hubDown = () => state.conn !== 'open' && (state.hubLoaded || state.hubFailed)
 

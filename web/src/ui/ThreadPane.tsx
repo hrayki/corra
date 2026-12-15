@@ -490,7 +490,7 @@ export function ThreadPane(props: { id: string }) {
 function Missing(props: { id: string }) {
   return (
     <div class="flex flex-1 items-center justify-center p-8 text-[13px] text-mute">
-      <Show when={loaded()} fallback="Loading">
+      <Show when={loaded()} fallback={state.hubFailed ? '' : 'Loading'}>
         <div class="text-center">
           <div>This thread isn't here.</div>
           <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href={href({ kind: 'home' })}>
