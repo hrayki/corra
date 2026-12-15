@@ -429,6 +429,7 @@ async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
         error: None,
         anchor: None,
         resets_at: None,
+        summary: None,
     };
     let listed = Event::ItemCompleted {
         turn: "t1".into(),

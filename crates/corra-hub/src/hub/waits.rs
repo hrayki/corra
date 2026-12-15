@@ -55,10 +55,16 @@ impl Hub {
         if self.hubs_own_turn(thread, event) {
             return None;
         }
-        let (error, summary) = if let Event::TurnCompleted { turn, error, .. } = event {
+        let (error, summary) = if let Event::TurnCompleted {
+            turn,
+            error,
+            summary: plain,
+            ..
+        } = event
+        {
             let tail = self.db.events_tail(thread, 200).await.ok();
             (
-                error.clone(),
+                plain.clone().or_else(|| error.clone()),
                 tail.and_then(|tail| crate::follow::last_message(&tail, turn)),
             )
         } else {

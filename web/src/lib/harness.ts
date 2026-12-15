@@ -7,6 +7,7 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
     kind,
     name: kind,
     vendor: '',
+    model_provider: '',
     protocol: 'acp',
     supports_fork: false,
     supports_fork_at_turn: false,

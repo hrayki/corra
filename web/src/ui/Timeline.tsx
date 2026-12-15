@@ -201,13 +201,19 @@ export function TurnBlock(props: {
             'border-warn/40 bg-warn/10 text-ink': limitedTurn(),
           }}
         >
-          <Show when={props.turn.resetsAt} fallback={props.turn.error}>
+          <Show when={props.turn.resetsAt} fallback={props.turn.summary ?? props.turn.error}>
             {(at) => (
-              <span title={props.turn.error}>
+              <span>
                 You've hit {threadHarness(props.thread).name}'s usage limit.{' '}
                 {epochMs(at()) > Date.now() ? `It resets at ${clock(epochMs(at()))}.` : `It reset at ${clock(epochMs(at()))}.`}
               </span>
             )}
+          </Show>
+          <Show when={props.turn.resetsAt !== undefined || props.turn.summary}>
+            <details class="group/details mt-1">
+              <summary class="w-fit cursor-pointer text-[12px] text-mute select-none hover:text-ink">Details</summary>
+              <pre class="mt-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-mute">{props.turn.error}</pre>
+            </details>
           </Show>
         </div>
       </Show>

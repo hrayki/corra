@@ -25,8 +25,13 @@ pub fn line(t: &Thread, project: &str, what: &str) -> String {
 
 pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Option<String> {
     match event {
-        Event::TurnCompleted { outcome, error, .. } => {
-            let what = match (outcome, error) {
+        Event::TurnCompleted {
+            outcome,
+            error,
+            summary,
+            ..
+        } => {
+            let what = match (outcome, summary.as_ref().or(error.as_ref())) {
                 (TurnOutcome::Completed, _) => "finished its turn".to_string(),
                 (TurnOutcome::Interrupted, _) => "was stopped mid-turn".to_string(),
                 (TurnOutcome::Failed, Some(e)) => format!("stopped with an error: {e}"),

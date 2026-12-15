@@ -180,6 +180,7 @@ impl Out {
             error,
             anchor,
             resets_at,
+            summary: None,
         });
     }
 }

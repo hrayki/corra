@@ -462,6 +462,7 @@ impl LocalStore {
                     usage: None,
                     error: None,
                     resets_at: None,
+                    summary: None,
                     anchor: None,
                 });
             }

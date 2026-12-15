@@ -67,6 +67,7 @@ async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutc
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     };
     hub.append(thread, None, now_ms(), event).await.unwrap();

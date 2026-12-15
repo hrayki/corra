@@ -345,6 +345,7 @@ async fn a_fork_isnt_made_beside_manager_threads() {
                 error: None,
                 anchor: None,
                 resets_at: None,
+                summary: None,
             },
         )
         .await

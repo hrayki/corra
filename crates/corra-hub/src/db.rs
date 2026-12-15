@@ -1301,7 +1301,7 @@ impl Db {
         ts: i64,
         event: &Event,
     ) -> Result<Option<StoredEvent>> {
-        let event = event.clone();
+        let mut event = event.clone();
         self.write(move |tx| {
         let (last_seq, last_runner, agent): (i64, i64, String) = match tx
             .query_row(
@@ -1330,12 +1330,14 @@ impl Db {
             params![thread.to_string(), seq, ts, kind, json(&event)],
         )?;
         link_blobs(tx, thread, seq, &event)?;
-        hold_images(tx, thread, AgentKind::parse(&agent).unwrap_or(AgentKind::Claude), &event)?;
+        let agent = AgentKind::parse(&agent).unwrap_or(AgentKind::Claude);
+        hold_images(tx, thread, agent, &event)?;
         tx.execute(
             "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
             params![thread.to_string(), seq, runner_seq, now_ms()],
         )?;
         record_usage(tx, thread, seq, ts, &event);
+        event.explain(agent);
         anyhow::Ok(Some(StoredEvent { seq, ts, event }))
         })
         .await
@@ -1548,7 +1550,7 @@ impl Db {
         limit: i64,
     ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
             (thread.to_string(), after, limit),
         )
         .await
@@ -1556,7 +1558,7 @@ impl Db {
 
     pub async fn turn_marks(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'turn_completed') ORDER BY seq",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'turn_completed') ORDER BY seq",
             (thread.to_string(),),
         ).await
     }
@@ -1606,7 +1608,7 @@ impl Db {
     pub async fn event_at(&self, thread: ThreadId, seq: i64) -> Result<Option<StoredEvent>> {
         Ok(self
             .stored_events(
-                "SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq = ?2",
+                "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq = ?2",
                 (thread.to_string(), seq),
             )
             .await?
@@ -1620,7 +1622,7 @@ impl Db {
         upto: i64,
     ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'item_completed') AND seq > ?2 AND seq <= ?3 AND (kind = 'turn_started' OR (json_extract(data, '$.item.type') IN ('user_message', 'agent_message') AND json_extract(data, '$.item.parent') IS NULL)) ORDER BY seq",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'item_completed') AND seq > ?2 AND seq <= ?3 AND (kind = 'turn_started' OR (json_extract(data, '$.item.type') IN ('user_message', 'agent_message') AND json_extract(data, '$.item.parent') IS NULL)) ORDER BY seq",
             (thread.to_string(), after, upto),
         ).await
     }
@@ -1632,7 +1634,7 @@ impl Db {
         to: i64,
     ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, data FROM events WHERE thread = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
             (thread.to_string(), from, to),
         ).await
     }
@@ -1645,7 +1647,7 @@ impl Db {
     ) -> Result<Option<StoredEvent>> {
         Ok(self
             .stored_events(
-                "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1",
+                "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1",
                 (thread.to_string(), kind.to_string(), before),
             ).await?
             .pop())
@@ -1724,7 +1726,7 @@ impl Db {
         take: i64,
     ) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, json_remove(data, '$.item.output', '$.item.subagent') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') ORDER BY seq LIMIT ?5 OFFSET ?4",
+            "SELECT seq, ts, json_remove(data, '$.item.output', '$.item.subagent'), (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') ORDER BY seq LIMIT ?5 OFFSET ?4",
             (thread.to_string(), after, before, skip, take),
         ).await
     }
@@ -1753,7 +1755,7 @@ impl Db {
     ) -> Result<Option<StoredEvent>> {
         Ok(self
             .stored_events(
-                "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > ?2 AND json_extract(data, '$.turn') = ?3 ORDER BY seq LIMIT 1",
+                "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > ?2 AND json_extract(data, '$.turn') = ?3 ORDER BY seq LIMIT 1",
                 (thread.to_string(), after, turn.to_string()),
             )
             .await?
@@ -1762,14 +1764,14 @@ impl Db {
 
     pub async fn last_turns_started(&self, thread: ThreadId, n: i64) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' ORDER BY seq DESC LIMIT ?2",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' ORDER BY seq DESC LIMIT ?2",
             (thread.to_string(), n),
         ).await
     }
 
     pub async fn open_requests(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
         self.stored_events(
-            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') NOT IN (SELECT json_extract(data, '$.id') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') IS NOT NULL) ORDER BY seq",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') NOT IN (SELECT json_extract(data, '$.id') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') IS NOT NULL) ORDER BY seq",
             (thread.to_string(),),
         ).await
     }
@@ -1780,7 +1782,7 @@ impl Db {
         id: &str,
     ) -> Result<Option<RequestResponse>> {
         let found = self.stored_events(
-            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') = ?2 ORDER BY seq LIMIT 1",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') = ?2 ORDER BY seq LIMIT 1",
             (thread.to_string(), id.to_string()),
         ).await?;
         Ok(found.into_iter().find_map(|e| match e.event {
@@ -1799,7 +1801,7 @@ impl Db {
             return Ok(None);
         };
         let ended = self.stored_events(
-            "SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > (SELECT MAX(seq) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started') ORDER BY seq",
+            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > (SELECT MAX(seq) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started') ORDER BY seq",
             (thread.to_string(),),
         ).await?;
         Ok((!ended
@@ -1870,17 +1872,22 @@ impl Db {
         self.read(move |c| {
             let mut st = c.prepare(sql)?;
             st.query_map(p, |r| {
-                let data: String = r.get(2)?;
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, data))
+                let agent = AgentKind::parse(&r.get::<_, String>(3)?);
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    agent,
+                ))
             })?
             .map(|row| {
-                row.map(|(seq, ts, data)| StoredEvent {
-                    seq,
-                    ts,
-                    event: serde_json::from_str(&data).unwrap_or(Event::Notice {
+                row.map(|(seq, ts, data, agent)| {
+                    let mut event = serde_json::from_str(&data).unwrap_or(Event::Notice {
                         level: NoticeLevel::Warning,
                         text: "unreadable event".into(),
-                    }),
+                    });
+                    event.explain(agent.unwrap_or(AgentKind::Claude));
+                    StoredEvent { seq, ts, event }
                 })
             })
             .collect()

@@ -313,6 +313,7 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
         usage: None,
         error: None,
         resets_at: None,
+        summary: None,
         anchor: None,
     };
     o.hub.append(o.thread, None, now, ended).await.unwrap();

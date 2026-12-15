@@ -191,6 +191,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
             error: Some("Antigravity refused or ran out of quota for this request.".into()),
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await
@@ -213,6 +214,7 @@ async fn one_agents_limit_leaves_the_others_alone() {
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await
@@ -526,6 +528,7 @@ async fn turn(hub: &HubRef, thread: corra_proto::ThreadId, id: &str, model: &str
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await

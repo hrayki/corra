@@ -67,6 +67,7 @@ async fn turn(hub: &HubRef, thread: ThreadId, id: &str, outcome: Option<TurnOutc
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     };
     hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -273,6 +274,7 @@ async fn limited(hub: &HubRef, thread: ThreadId, id: &str, resets_at: i64) {
             error: Some("You've hit your limit · resets 1pm (UTC)".into()),
             anchor: None,
             resets_at: Some(resets_at),
+            summary: None,
         },
     )
     .await
@@ -300,6 +302,7 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
             error: Some("You've hit your limit".into()),
             anchor: None,
             resets_at: Some(reset),
+            summary: None,
         },
     )
     .await
@@ -827,6 +830,7 @@ async fn a_resume_switched_off_sends_nothing_at_the_reset_and_switched_on_does()
                 error: Some("You've hit your limit".into()),
                 anchor: None,
                 resets_at: Some(reset),
+                summary: None,
             },
         )
         .await

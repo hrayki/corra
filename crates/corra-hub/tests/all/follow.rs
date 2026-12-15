@@ -152,6 +152,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await;
@@ -164,6 +165,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await;
@@ -176,6 +178,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await;
@@ -233,6 +236,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await;
@@ -313,6 +317,7 @@ async fn a_follower_hears_nothing_of_a_compact_turn() {
                 usage: None,
                 anchor: None,
                 resets_at: None,
+                summary: None,
             },
         )
         .await;

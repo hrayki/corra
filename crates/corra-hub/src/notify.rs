@@ -194,13 +194,14 @@ pub fn notice(t: &Thread, event: &Event, facts: &Facts) -> Option<Notice> {
         Event::TurnCompleted {
             outcome: TurnOutcome::Failed,
             error,
+            summary,
             resets_at,
             ..
         } => {
             if facts.quiet {
                 return None;
             }
-            let body = match (resets_at, error) {
+            let body = match (resets_at, summary.as_ref().or(error.as_ref())) {
                 (Some(_), _) => "Hit the usage limit".to_string(),
                 (None, Some(e)) => clip(e),
                 (None, None) => "Stopped with an error".into(),
@@ -543,6 +544,7 @@ mod tests {
             error: error.map(String::from),
             anchor: None,
             resets_at,
+            summary: None,
         }
     }
 
@@ -597,6 +599,26 @@ mod tests {
             request: AgentRequest::PlanApproval { plan: "p".into() },
         };
         assert_eq!(notice(&t, &ask, &facts()), None);
+    }
+
+    #[test]
+    fn a_failure_says_its_plain_words_when_it_has_them() {
+        let raw = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}"#;
+        let mut e = done(TurnOutcome::Failed, Some(raw), None);
+        let n = notice(&thread(), &e, &facts()).unwrap();
+        assert_eq!(n.body, clip(raw));
+        if let Event::TurnCompleted { summary, .. } = &mut e {
+            *summary =
+                Some("Anthropic is overloaded right now (529). Try again in a minute.".into());
+        }
+        let n = notice(&thread(), &e, &facts()).unwrap();
+        assert_eq!(
+            (n.kind, n.body.as_str()),
+            (
+                "failed",
+                "Anthropic is overloaded right now (529). Try again in a minute."
+            )
+        );
     }
 
     #[test]

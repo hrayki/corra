@@ -390,6 +390,12 @@ sent twice goes once. The runner keeps each event until the hub acks it and send
 after a restart, so events from before a machine slept still arrive. A turn whose machine restarts or sleeps is closed
 as stopped.
 
+A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
+expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain
+sentence from `corra_proto::turn_error`, which the hub adds as the event's `summary` whenever it reads or appends one
+and never stores, so older turns get the same words. The app shows the sentence with the raw error under Details, and
+push and Desktop notifications and the notes other threads get use the sentence; anything unknown shows as it came.
+
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
 continue, at most twice in a row. With Auto-resume after usage limit off in Settings, the hub plans no continues and
 drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a

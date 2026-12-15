@@ -123,6 +123,7 @@ async fn two_model_turn(db: &Db, b: ThreadId, now: i64) {
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
     .await
@@ -323,4 +324,94 @@ async fn checking_the_schema_after_a_stop_keeps_the_write_ahead_log() {
         Some(SCHEMA_VERSION)
     );
     assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corra.db");
+    let db = Db::open(&path, Checkpoints::Sqlite).unwrap();
+    let (project, thread) = (new_id(), new_id());
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
+        [project.to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO threads(id, project, title, agent, cwd, status, last_seq, created_at, updated_at) VALUES (?1, ?2, 't', 'codex', '~/projects/corra', 'idle', 2, 1, 1)",
+        params![thread.to_string(), project.to_string()],
+    )
+    .unwrap();
+    let raw = "unexpected status 429 Too Many Requests: Rate limit reached for gpt-5.5";
+    conn.execute(
+        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, 1, 1, 'turn_completed', ?2)",
+        params![
+            thread.to_string(),
+            serde_json::json!({ "kind": "turn_completed", "turn": "t1", "outcome": "failed", "error": raw })
+                .to_string()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, 2, 2, 'turn_completed', ?2)",
+        params![
+            thread.to_string(),
+            serde_json::json!({ "kind": "turn_completed", "turn": "t2", "outcome": "failed", "error": "the sandbox said no" }).to_string()
+        ],
+    )
+    .unwrap();
+    let read = db.events_after(thread, 0, 10).await.unwrap();
+    let said: Vec<_> = read
+        .iter()
+        .map(|e| {
+            let Event::TurnCompleted { error, summary, .. } = &e.event else {
+                panic!("{:?}", e.event)
+            };
+            (error.clone(), summary.clone())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            (
+                Some(raw.to_string()),
+                Some("OpenAI is getting too many requests from this account (429). Try again in a minute.".to_string())
+            ),
+            (Some("the sandbox said no".to_string()), None),
+        ]
+    );
+    let appended = db
+        .append_event(
+            thread,
+            None,
+            3,
+            &Event::TurnCompleted {
+                turn: "t3".into(),
+                outcome: TurnOutcome::Failed,
+                usage: None,
+                error: Some(raw.into()),
+                anchor: None,
+                resets_at: None,
+                summary: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        appended.event,
+        Event::TurnCompleted {
+            summary: Some(_),
+            ..
+        }
+    ));
+    let stored: String = conn
+        .query_row(
+            "SELECT data FROM events WHERE thread = ?1 AND seq = 3",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stored.contains("summary"), "{stored}");
 }

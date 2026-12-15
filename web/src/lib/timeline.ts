@@ -48,6 +48,7 @@ export type TurnView = {
   outcome?: TurnOutcome
   usage?: Usage
   error?: string
+  summary?: string
   resetsAt?: number
   ended?: number
   checkpoint?: RepoCheckpoint[]
@@ -218,6 +219,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       t.outcome = e.outcome
       t.usage = e.usage
       t.error = e.error
+      t.summary = e.summary
       t.resetsAt = e.resets_at
       t.ended = e.ts
       for (const x of t.entries)

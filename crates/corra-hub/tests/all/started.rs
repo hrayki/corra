@@ -145,10 +145,13 @@ async fn finish_turn(
         Event::TurnCompleted {
             turn: turn.into(),
             outcome,
-            error: (outcome == TurnOutcome::Failed).then(|| "API Error: overloaded".into()),
+            error: (outcome == TurnOutcome::Failed).then(|| {
+                r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into()
+            }),
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     ] {
         hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -334,7 +337,9 @@ async fn an_error_wakes_a_batch_early_and_each_wakes_per_thread() {
         .await
         .unwrap();
     assert!(
-        early.contains(&b.to_string()) && early.contains("API Error: overloaded"),
+        early.contains(&b.to_string())
+            && early.contains("Anthropic is overloaded right now (529). Try again in a minute.")
+            && !early.contains("overloaded_error"),
         "{early}"
     );
     assert!(early.contains("still working"), "{early}");
@@ -519,6 +524,7 @@ async fn compact(hub: &HubRef, thread: ThreadId) {
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     ] {
         hub.append(thread, None, now_ms(), event).await.unwrap();
@@ -1051,6 +1057,7 @@ async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
             usage: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     ] {
         s.hub.append(docs, None, now_ms(), event).await.unwrap();

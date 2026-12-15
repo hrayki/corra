@@ -6,6 +6,7 @@ pub mod inline;
 pub mod launcher;
 pub mod reply;
 pub mod runner;
+pub mod turn_error;
 
 pub use event::*;
 
@@ -150,6 +151,8 @@ pub struct HarnessInfo {
     pub kind: AgentKind,
     pub name: String,
     pub vendor: String,
+    #[serde(default)]
+    pub model_provider: String,
     pub protocol: HarnessProtocol,
     #[serde(default)]
     pub supports_fork: bool,
@@ -280,6 +283,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         kind,
         name: kind.name().into(),
         vendor: String::new(),
+        model_provider: String::new(),
         protocol: HarnessProtocol::Acp,
         supports_fork: false,
         supports_fork_at_turn: false,
@@ -311,6 +315,7 @@ impl HarnessInfo {
         match kind {
             AgentKind::Claude => HarnessInfo {
                 vendor: "Anthropic".into(),
+                model_provider: "Anthropic".into(),
                 protocol: HarnessProtocol::ClaudeStream,
                 supports_fork: true,
                 supports_fork_at_turn: true,
@@ -336,6 +341,7 @@ impl HarnessInfo {
             },
             AgentKind::Antigravity => HarnessInfo {
                 vendor: "Google, Gemini".into(),
+                model_provider: "Google".into(),
                 titles_itself: true,
                 title_model: Some("gemini-4-hydrogen".into()),
                 images: images::antigravity(),
@@ -356,6 +362,7 @@ impl HarnessInfo {
             },
             AgentKind::Codex => HarnessInfo {
                 vendor: "OpenAI".into(),
+                model_provider: "OpenAI".into(),
                 titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
                 images: images::codex(),

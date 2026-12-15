@@ -161,6 +161,7 @@ impl Hub {
         let Some(stored) = self.db.append_event(thread, runner_seq, ts, &event).await? else {
             return Ok(());
         };
+        let event = stored.event.clone();
         if let Ok(Some(t)) = self.db.thread(thread).await
             && let Some(m) = t.machine
         {
@@ -477,6 +478,7 @@ impl Hub {
                 error: None,
                 anchor: None,
                 resets_at: None,
+                summary: None,
             },
         )
         .await?;
@@ -1470,6 +1472,7 @@ mod tests {
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         }
     }
 
