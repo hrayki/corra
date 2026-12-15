@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -45,20 +45,47 @@ impl Drop for Home {
     }
 }
 
-fn runs() -> &'static Mutex<HashMap<String, Run>> {
-    static RUNS: OnceLock<Mutex<HashMap<String, Run>>> = OnceLock::new();
+#[derive(Default)]
+struct Runs {
+    live: HashMap<String, Run>,
+    stopped: HashMap<String, Instant>,
+}
+
+fn runs() -> &'static Mutex<Runs> {
+    static RUNS: OnceLock<Mutex<Runs>> = OnceLock::new();
     RUNS.get_or_init(Default::default)
 }
 
+const CANCELLED: &str = "This sign-in was cancelled.";
+
 pub async fn stop(id: &str) {
-    let run = runs().lock().unwrap().remove(id);
-    if let Some(run) = run {
-        run.task.abort();
-        if let Err(e) = run.task.await
-            && !e.is_cancelled()
-        {
-            tracing::warn!("the Claude sign-in ended badly: {e}");
+    let run = {
+        let mut runs = runs().lock().unwrap();
+        let run = runs.live.remove(id);
+        if run.is_none() {
+            runs.stopped.retain(|_, at| at.elapsed() < LIFETIME);
+            runs.stopped.insert(id.to_string(), Instant::now());
         }
+        run
+    };
+    if let Some(run) = run {
+        end(run).await;
+    }
+}
+
+async fn done(id: &str) {
+    let run = runs().lock().unwrap().live.remove(id);
+    if let Some(run) = run {
+        end(run).await;
+    }
+}
+
+async fn end(run: Run) {
+    run.task.abort();
+    if let Err(e) = run.task.await
+        && !e.is_cancelled()
+    {
+        tracing::warn!("the Claude sign-in ended badly: {e}");
     }
 }
 
@@ -111,7 +138,10 @@ pub async fn start(id: String) -> Result<Value> {
 }
 
 async fn start_with(bin: &Path, id: String) -> Result<Value> {
-    stop(&id).await;
+    if runs().lock().unwrap().stopped.remove(&id).is_some() {
+        bail!(CANCELLED);
+    }
+    done(&id).await;
     let home = home(&id)?;
     let (mut reader, mut writer, mut child) = spawn(bin, &home.0)?;
     let (input, mut typed) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -145,18 +175,28 @@ async fn start_with(bin: &Path, id: String) -> Result<Value> {
         }
         tell.send_modify(|s| s.ended = true);
     });
-    runs().lock().unwrap().insert(
-        id.clone(),
-        Run {
-            input,
-            seen: seen.clone(),
-            task,
-        },
-    );
-    match wait_for(seen, URL_WAIT, sign_in_url).await {
+    let run = Run {
+        input,
+        seen: seen.clone(),
+        task,
+    };
+    let refused = {
+        let mut runs = runs().lock().unwrap();
+        if runs.stopped.remove(&id).is_some() {
+            Some(run)
+        } else {
+            runs.live.insert(id.clone(), run);
+            None
+        }
+    };
+    if let Some(run) = refused {
+        end(run).await;
+        bail!(CANCELLED);
+    }
+    match wait_for(seen, URL_WAIT, |text, _| sign_in_url(text)).await {
         Ok(url) => Ok(json!({ "url": url })),
         Err(e) => {
-            stop(&id).await;
+            done(&id).await;
             Err(e)
         }
     }
@@ -166,6 +206,7 @@ pub async fn code(id: &str, code: &str) -> Result<Value> {
     let (input, seen) = {
         let runs = runs().lock().unwrap();
         let run = runs
+            .live
             .get(id)
             .ok_or_else(|| anyhow!("This sign-in has ended. Start it again."))?;
         (run.input.clone(), run.seen.clone())
@@ -175,14 +216,14 @@ pub async fn code(id: &str, code: &str) -> Result<Value> {
         .send(code.trim().as_bytes().to_vec())
         .and_then(|()| input.send(b"\r".to_vec()));
     if typed.is_err() {
-        stop(id).await;
+        done(id).await;
         bail!("This sign-in has ended. Start it again.");
     }
-    let got = wait_for(seen, TOKEN_WAIT, |text| {
-        token(text).or_else(|| refused(text.get(said..).unwrap_or_default()).map(Err))
+    let got = wait_for(seen, TOKEN_WAIT, |text, ended| {
+        token(text, ended).or_else(|| refused(text.get(said..).unwrap_or_default()).map(Err))
     })
     .await;
-    stop(id).await;
+    done(id).await;
     match got? {
         Ok(token) => Ok(json!({ "token": token })),
         Err(why) => bail!("Claude Code didn't accept that code: {why}"),
@@ -192,12 +233,12 @@ pub async fn code(id: &str, code: &str) -> Result<Value> {
 async fn wait_for<T>(
     mut seen: watch::Receiver<Seen>,
     within: Duration,
-    found: impl Fn(&str) -> Option<T>,
+    found: impl Fn(&str, bool) -> Option<T>,
 ) -> Result<T> {
     let wait = async {
         loop {
             let now = seen.borrow_and_update().clone();
-            if let Some(v) = found(&now.text) {
+            if let Some(v) = found(&now.text, now.ended) {
                 return Ok(v);
             }
             if now.ended || seen.changed().await.is_err() {
@@ -234,14 +275,14 @@ fn sign_in_url(raw: &str) -> Option<String> {
     })
 }
 
-fn token(raw: &str) -> Option<Result<String, String>> {
+fn token(raw: &str, ended: bool) -> Option<Result<String, String>> {
     let text = plain(raw);
-    let at = text.find("sk-ant-oat")?;
-    let token: String = text[at..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    (token.len() > 40).then_some(Ok(token))
+    let rest = &text[text.find("sk-ant-oat")?..];
+    let len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(rest.len());
+    let whole = ended || rest[len..].starts_with(char::is_whitespace);
+    (len > 40 && whole).then(|| Ok(rest[..len].to_string()))
 }
 
 fn refused(after: &str) -> Option<String> {
@@ -309,6 +350,7 @@ printf 'Browser didn'"'"'t open? Use the URL below to sign in\r\n\033]8;;https:/
 read code
 case "$code" in
   bad*) printf 'OAuth error: invalid_grant\r\n'; exit 1 ;;
+  split*) printf 'Your OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-%s0123456789abcdefghijklmnopqrstuvwxyz' "$code"; sleep 0.3; printf 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n'; sleep 30 ;;
 esac
 printf 'Your OAuth token (valid for 1 year):\r\n\r\nsk-ant-oat01-%s%s\r\n' "$code" abcdefghijklmnopqrstuvwxyz0123456789ABCD
 sleep 30
@@ -324,7 +366,7 @@ sleep 30
 
     fn gone(id: &str) -> bool {
         let home = std::env::temp_dir().join(format!("corra-claude-sign-in-{id}"));
-        !home.exists() && !runs().lock().unwrap().contains_key(id)
+        !home.exists() && !runs().lock().unwrap().live.contains_key(id)
     }
 
     #[tokio::test]
@@ -341,6 +383,16 @@ sleep 30
         );
         assert!(gone(&id));
 
+        let split = format!("{id}-split");
+        start_with(&bin, split.clone()).await.unwrap();
+        let done = code(&split, "split").await.unwrap();
+        assert_eq!(
+            done["token"],
+            "sk-ant-oat01-split0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "the token printed in two reads comes back whole"
+        );
+        assert!(gone(&split));
+
         let refused = format!("{id}-bad");
         start_with(&bin, refused.clone()).await.unwrap();
         let e = code(&refused, "bad").await.unwrap_err().to_string();
@@ -356,6 +408,18 @@ sleep 30
         assert!(gone(&stopped));
         let e = code(&stopped, "c0de").await.unwrap_err().to_string();
         assert_eq!(e, "This sign-in has ended. Start it again.");
+
+        let early = format!("{id}-early");
+        stop(&early).await;
+        let e = start_with(&bin, early.clone())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e, "This sign-in was cancelled.",
+            "a stop that came first wins"
+        );
+        assert!(gone(&early));
     }
 
     const PROMPT: &str = "\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?25l\x1b[?2004h\x1b[38;5;174mWelcome\x1b[9Gto\x1b[12GClaude\x1b[19GCode\x1b[24G\x1b[38;5;246mv2.1.346\x1b[39m\r\r\n\r\r\n\x1b[2GBrowser\x1b[10Gdidn't\x1b[17Gopen?\x1b[23GUse\x1b[27Gthe\x1b[31GURL\x1b[35Gbelow\x1b[41Gto\x1b[44Gsign\x1b[49Gin\x1b[52G\x1b[38;5;246m(c\x1b[55Gto\x1b[58Gcopy)\x1b[39m\r\r\n\r\r\n\x1b]8;id=183i124;https://claude.ai/oauth/authorize?IhwyqddcsKvXGR_p1eacVJE20ta_bdEwF0IOpLbtPrF8\x07\x1b[38;5;246mhttps://claude.ai/oauth/authorize?IhwyqddcsKvXGR_p1eacVJE20ta_bdEwF0IOpLbtPrF8\x1b[39m\x1b]8;;\x07\r\r\n\r\r\n\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\x1b[18Gif\x1b[21Gprompted\r\r\n\x1b[2G\x1b[38;5;246m>\x1b[4G\x1b[39m\x1b[7m \x1b[27m\r\r\n";
@@ -367,7 +431,7 @@ sleep 30
             Some("https://claude.ai/oauth/authorize?IhwyqddcsKvXGR_p1eacVJE20ta_bdEwF0IOpLbtPrF8")
         );
         assert!(plain(PROMPT).contains("Paste code here if prompted"));
-        assert!(token(PROMPT).is_none());
+        assert!(token(PROMPT, true).is_none());
     }
 
     #[test]
@@ -377,8 +441,20 @@ sleep 30
             "A1b2_C3d4-".repeat(9)
         );
         assert_eq!(
-            token(&done),
+            token(&done, false),
             Some(Ok(format!("sk-ant-oat01-{}", "A1b2_C3d4-".repeat(9))))
+        );
+        let cut = &done[..done.len() - 40];
+        assert_eq!(token(cut, false), None);
+        assert_eq!(
+            token(&format!("{cut}\x1b[39m"), false),
+            None,
+            "a read that ends in a colour code after part of the token"
+        );
+        let whole = format!("sk-ant-oat01-{}", "A1b2_C3d4-".repeat(9));
+        assert!(
+            matches!(token(cut, true), Some(Ok(t)) if t.len() > 40 && whole.starts_with(&t)),
+            "once the process has exited, what it printed is all there is"
         );
         let after = "\r\r\n\x1b[2G\x1b[31mOAuth error: invalid_grant\x1b[39m\r\r\n";
         assert_eq!(
