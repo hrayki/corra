@@ -86,40 +86,38 @@ function Notifications() {
     }
   }
   return (
-    <Section title="Notifications" note={reason() || undefined}>
+    <Section title="Notifications">
       <Card>
-        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-[13px]">
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <For each={KINDS}>
-              {(k) => (
-                <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
-                  <input
-                    type="checkbox"
-                    class="size-3.5 accent-[var(--accent)]"
-                    checked={kinds()[k.key]}
-                    onChange={(e) => void setKind(k.key, e.currentTarget.checked)}
-                  />
-                  {k.label}
-                </label>
-              )}
-            </For>
-          </div>
-          <div class="flex shrink-0 items-center gap-2 max-sm:ml-auto">
-            <Show when={push() === 'desktop' || on()}>
-              <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
-                Send a test
-              </Btn>
-            </Show>
-            <Show when={push() !== 'desktop'}>
-              <Toggle
-                label="Notifications in this browser"
-                on={on()}
-                disabled={busy() || !push() || stuck()}
-                onChange={(v) => void act(v ? turnOn : turnOff)}
-              />
-            </Show>
-          </div>
-        </div>
+        <Row title={push() === 'desktop' ? 'This app' : 'This browser'} detail={reason() || undefined}>
+          <Show when={push() === 'desktop' || on()}>
+            <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
+              Send a test
+            </Btn>
+          </Show>
+          <Show when={push() !== 'desktop'}>
+            <Toggle
+              label="Notifications in this browser"
+              on={on()}
+              disabled={busy() || !push() || stuck()}
+              onChange={(v) => void act(v ? turnOn : turnOff)}
+            />
+          </Show>
+        </Row>
+        <Row title="When a thread">
+          <For each={KINDS}>
+            {(k) => (
+              <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
+                <input
+                  type="checkbox"
+                  class="size-3.5 accent-[var(--accent)]"
+                  checked={kinds()[k.key]}
+                  onChange={(e) => void setKind(k.key, e.currentTarget.checked)}
+                />
+                {k.label}
+              </label>
+            )}
+          </For>
+        </Row>
       </Card>
       <Problem text={note()} />
     </Section>
