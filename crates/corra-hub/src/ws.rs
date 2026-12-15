@@ -196,12 +196,12 @@ pub struct Client {
     pub device: crate::notify::Device,
 }
 
-struct Connected(HubRef, u64);
+struct Connected(HubRef, u64, String);
 
 impl Drop for Connected {
     fn drop(&mut self) {
         crate::notify::disconnected(&self.0, self.1);
-        self.0.app_left_claude_sign_in(self.1);
+        self.0.app_left(&self.2);
     }
 }
 
@@ -217,7 +217,8 @@ async fn app_loop(
         device,
     });
     crate::notify::connected(&hub, client.id, client.device.clone());
-    let _connected = Connected(hub.clone(), client.id);
+    hub.app_joined(&client.session);
+    let _connected = Connected(hub.clone(), client.id, client.session.clone());
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<()>();
@@ -429,7 +430,8 @@ async fn handle_app_call(
     Ok(match call {
         AppCall::Ping => reply((), |r| r.ping)?,
         AppCall::ClaudeSignIn => reply(
-            crate::calls::claude_call(hub, AppCall::ClaudeSignIn, Some(client.id)).await?,
+            crate::calls::claude_call(hub, AppCall::ClaudeSignIn, Some(client.session.clone()))
+                .await?,
             |r| r.claude_sign_in,
         )?,
         AppCall::Presence { focused } => {

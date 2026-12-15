@@ -251,15 +251,19 @@ async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
     Ok(chatgpt.status().await)
 }
 
-pub async fn claude_call(hub: &HubRef, call: AppCall, conn: Option<u64>) -> Result<ClaudeSignIn> {
+pub async fn claude_call(
+    hub: &HubRef,
+    call: AppCall,
+    owner: Option<String>,
+) -> Result<ClaudeSignIn> {
     if let AppCall::ClaudeFinishSignIn { code } = &call {
         return hub.finish_claude_sign_in(code).await;
     }
     if matches!(call, AppCall::ClaudeSignIn) {
-        return hub.start_claude_sign_in(conn).await;
+        return hub.start_claude_sign_in(owner).await;
     }
     if matches!(call, AppCall::ClaudeCancelSignIn) {
-        return Ok(hub.cancel_claude_sign_in().await);
+        return Ok(hub.cancel_claude_sign_in());
     }
     Ok(hub.claude_sign_in_status())
 }

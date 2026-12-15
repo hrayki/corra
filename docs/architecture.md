@@ -178,12 +178,15 @@ env var values). Settings sets and lists only the first three, and changing an a
 The hub keeps no key outside the registry.
 
 Claude Code's subscription token can come from Settings → Agents without a terminal. The hub picks a machine with
-Claude Code, an awake one first (a cloud machine before a paired computer), else wakes the cloud machine seen last, and
-its runner runs `claude setup-token` in a pty with a fresh temporary `HOME` (`crates/corra-runner/src/claude_setup.rs`).
-The runner hands back the sign-in link, types the code the user pastes, and returns the token, which the hub saves as
-`claude.token` (`crates/corra-hub/src/claude_sign_in.rs`); the token never enters an event, a log or the app. Cancel,
-leaving the page or closing the app that started it stops the process, and the runner stops it on its own after 15
-minutes.
+Claude Code whose runner is on the hub's version, an awake one first (a cloud machine before a paired computer), else
+wakes the cloud machine seen last; a runner still on an older build is never sent the sign-in. Its runner runs
+`claude setup-token` in a pty with a fresh temporary `HOME` (`crates/corra-runner/src/claude_setup.rs`), and the hub
+keeps that machine awake until the sign-in ends. The runner hands back the sign-in link, types the code the user
+pastes, and returns the token once it's printed whole, which the hub saves as `claude.token`
+(`crates/corra-hub/src/claude_sign_in.rs`); the token never enters an event, a log or the app. The sign-in belongs to
+the app that started it, not to its connection, since a phone drops its socket while the user signs in elsewhere: it
+ends on Cancel, when another sign-in starts, when no window of that app has been back for five minutes, or after 15
+minutes, and the last two say it timed out.
 
 Codex signs in once for every machine with Sign in with ChatGPT, OpenAI's OAuth for open-source apps that lets Codex
 use the user's ChatGPT plan (`crates/corra-hub/src/chatgpt.rs`). The hub is the one agent host: it picks a

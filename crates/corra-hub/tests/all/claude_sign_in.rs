@@ -165,3 +165,130 @@ async fn without_a_machine_that_has_claude_it_says_so_and_cancelling_stops_the_r
     let late = exec_call(&hub, AppCall::ClaudeFinishSignIn { code: "c".into() }).await;
     assert!(late.is_err());
 }
+
+async fn waiting(
+    hub: &HubRef,
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+    machine: MachineId,
+) -> String {
+    let (req, body) = asked(rx).await;
+    let RunnerRequest::ClaudeSetupToken { id } = body else {
+        panic!("{body:?}")
+    };
+    let mut apps = hub.subscribe();
+    hub.resolve_pending(
+        machine,
+        req,
+        Ok(json!({ "url": "https://claude.ai/oauth/authorize?x" })),
+    );
+    if state(hub).await["state"] != "waiting" {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(
+                &*apps.recv().await.unwrap(),
+                Outbound::All(HubToApp::ClaudeAuth {
+                    auth: ClaudeSignIn::Waiting { .. }
+                })
+            ) {}
+        })
+        .await
+        .unwrap();
+    }
+    id
+}
+
+#[tokio::test]
+async fn the_app_dropping_its_socket_leaves_the_sign_in_waiting_for_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, machine, mut rx) = hub_with_a_machine(dir.path(), true).await;
+    hub.app_joined("phone");
+    corra_hub::calls::claude_call(&hub, AppCall::ClaudeSignIn, Some("phone".into()))
+        .await
+        .unwrap();
+    waiting(&hub, &mut rx, machine).await;
+    hub.app_left("phone");
+    hub.app_joined("phone");
+    assert_eq!(state(&hub).await["state"], "waiting");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), asked(&mut rx))
+            .await
+            .is_err(),
+        "nothing was stopped on the machine"
+    );
+}
+
+#[tokio::test]
+async fn a_token_that_arrives_after_a_cancel_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, machine, mut rx) = hub_with_a_machine(dir.path(), true).await;
+    exec_call(&hub, AppCall::ClaudeSignIn).await.unwrap();
+    waiting(&hub, &mut rx, machine).await;
+    let finishing = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            exec_call(&hub, AppCall::ClaudeFinishSignIn { code: "c".into() }).await
+        })
+    };
+    let (req, body) = asked(&mut rx).await;
+    assert!(
+        matches!(body, RunnerRequest::ClaudeSetupTokenCode { .. }),
+        "{body:?}"
+    );
+    exec_call(&hub, AppCall::ClaudeCancelSignIn).await.unwrap();
+    hub.resolve_pending(
+        machine,
+        req,
+        Ok(json!({ "token": format!("sk-ant-oat01-{}", "x".repeat(80)) })),
+    );
+    finishing.await.unwrap().unwrap();
+    assert_eq!(hub.secrets().get("claude.token").await.unwrap(), None);
+    assert_eq!(state(&hub).await, json!({ "state": "idle" }));
+}
+
+#[tokio::test]
+async fn two_starts_at_once_leave_one_sign_in_and_stop_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, machine, mut rx) = hub_with_a_machine(dir.path(), true).await;
+    let mut apps = hub.subscribe();
+    let (a, b) = tokio::join!(
+        exec_call(&hub, AppCall::ClaudeSignIn),
+        exec_call(&hub, AppCall::ClaudeSignIn)
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(
+        (a["state"].clone(), b["state"].clone()),
+        (json!("starting"), json!("starting"))
+    );
+    let mut started: Vec<(u64, String)> = Vec::new();
+    let mut stopped: Vec<String> = Vec::new();
+    let survivor = loop {
+        if let Some(gone) = stopped.first()
+            && let Some(left) = started.iter().find(|(_, id)| id != gone)
+        {
+            break left.clone();
+        }
+        let (req, body) = asked(&mut rx).await;
+        if let RunnerRequest::ClaudeSetupToken { id } = &body {
+            started.push((req, id.clone()));
+        } else if let RunnerRequest::ClaudeSetupTokenStop { id } = &body {
+            stopped.push(id.clone());
+        } else {
+            panic!("{body:?}");
+        }
+    };
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    hub.resolve_pending(
+        machine,
+        survivor.0,
+        Ok(json!({ "url": "https://claude.ai/oauth/authorize?x" })),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            &*apps.recv().await.unwrap(),
+            Outbound::All(HubToApp::ClaudeAuth {
+                auth: ClaudeSignIn::Waiting { .. }
+            })
+        ) {}
+    })
+    .await
+    .expect("the sign-in that wasn't stopped is the one that goes on");
+}

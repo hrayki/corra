@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal, on, onCleanup, onMount, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, on, onMount, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import FolderUp from 'lucide-solid/icons/folder-up'
@@ -388,12 +388,23 @@ function AgentKeys(props: {
 function ClaudeAgent() {
   const [adding, setAdding] = createSignal(false)
   const [reveal, setReveal] = createSignal(0)
-  const [mine, setMine] = createSignal(false)
   const [link, setLink] = createSignal('')
+  const [lost, setLost] = createSignal(false)
   const { run, busy, error } = useAction()
-  createEffect(() => {
-    if (state.conn === 'open') void run(() => claude('claude_auth'))
-  })
+  createEffect(
+    on(
+      () => state.conn,
+      (conn) => {
+        if (conn !== 'open') return
+        const was = state.claude?.state
+        void run(async () => {
+          await claude('claude_auth')
+          const now = state.claude
+          if ((was === 'waking' || was === 'starting' || was === 'waiting') && now?.state === 'idle' && !now.error) setLost(true)
+        })
+      },
+    ),
+  )
   const auth = () => state.claude
   const active = () => !!auth() && auth()!.state !== 'idle'
   const machineName = () => {
@@ -412,19 +423,21 @@ function ClaudeAgent() {
       },
     ),
   )
-  onCleanup(() => {
-    if (mine() && active()) void claude('claude_cancel_sign_in').catch((e) => console.warn("couldn't stop the Claude sign-in", e))
-  })
   const signIn = () => {
-    setMine(true)
+    setLost(false)
     setAdding(false)
     setReveal(reveal() + 1)
     void run(() => claude('claude_sign_in'))
   }
-  const cancel = () => void run(() => claude('claude_cancel_sign_in'))
+  const cancel = () => {
+    setLost(false)
+    void run(() => claude('claude_cancel_sign_in'))
+  }
   const failed = () => {
     const a = auth()
-    return error() || (a?.state === 'idle' ? (a.error ?? '') : '')
+    if (error()) return error()
+    if (a?.state !== 'idle') return ''
+    return a.error ?? (lost() ? 'The sign-in ended. Start it again.' : '')
   }
   const unset = () => !hasSecret('claude.token') && !hasSecret('anthropic.api_key')
   const status = (): { tone: Tone; text: string } =>
