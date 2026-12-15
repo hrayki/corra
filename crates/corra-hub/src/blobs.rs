@@ -450,15 +450,6 @@ pub fn record(c: &Connection, sha256: &str, size: u64, now: i64) -> rusqlite::Re
     )
 }
 
-pub fn drop_unused(c: &Connection, sha256: &str) -> rusqlite::Result<()> {
-    let unused = unreferenced("?1");
-    c.execute(
-        &format!("DELETE FROM blobs WHERE sha256 = ?1 AND deleting = 0 AND {unused}"),
-        [sha256],
-    )?;
-    Ok(())
-}
-
 pub fn rowless(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<String>> {
     let mut q = c.prepare_cached("SELECT EXISTS (SELECT 1 FROM blobs WHERE sha256 = ?1)")?;
     let mut out = vec![];

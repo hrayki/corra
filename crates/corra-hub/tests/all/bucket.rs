@@ -42,6 +42,8 @@ pub struct FakeBucket {
     heads: AtomicUsize,
     puts: Mutex<BTreeMap<String, usize>>,
     conflicting: Mutex<HashSet<String>>,
+    held_heads: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    heads_waiting: tokio::sync::watch::Sender<usize>,
 }
 
 impl FakeBucket {
@@ -61,6 +63,8 @@ impl FakeBucket {
             heads: AtomicUsize::new(0),
             puts: Mutex::default(),
             conflicting: Mutex::default(),
+            held_heads: Mutex::default(),
+            heads_waiting: tokio::sync::watch::Sender::default(),
         })
     }
 
@@ -162,6 +166,14 @@ async fn handle(
 ) -> Response {
     if method == Method::PUT && b.holds(uri.path()) {
         b.wait_at_gate().await;
+    }
+    if method == Method::HEAD {
+        let key = uri.path().trim_start_matches('/').trim_start_matches("b/");
+        let held = b.held_heads.lock().unwrap().remove(key);
+        if let Some(gate) = held {
+            b.heads_waiting.send_modify(|n| *n += 1);
+            gate.acquire().await.unwrap().forget();
+        }
     }
     if b.down.load(Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -641,6 +653,34 @@ async fn a_blob_another_writer_is_putting_at_the_same_time_is_checked_and_kept()
         .unwrap()
         .insert(format!("hub/blobs/{}/{sha}", &sha[..2]));
     assert_eq!(old.hub.put_blob(bytes).await.unwrap(), sha);
+    assert_eq!(blob_rows(&old, &sha), 1);
+}
+
+#[tokio::test]
+async fn a_blob_adopted_while_it_is_being_stored_ends_up_in_the_bucket() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    fake.open();
+    let bytes = noise(1000, 79);
+    let sha = sha256_hex(&bytes);
+    let head = Arc::new(tokio::sync::Semaphore::new(0));
+    fake.held_heads
+        .lock()
+        .unwrap()
+        .insert(format!("hub/blobs/{}/{sha}", &sha[..2]), head.clone());
+    let adopting = tokio::spawn({
+        let (hub, sha) = (old.hub.clone(), sha.clone());
+        async move { hub.adopt_blob(&sha, 1000).await }
+    });
+    fake.heads_waiting
+        .subscribe()
+        .wait_for(|n| *n == 1)
+        .await
+        .unwrap();
+    assert_eq!(old.hub.put_blob(bytes.clone()).await.unwrap(), sha);
+    head.add_permits(1);
+    adopting.await.unwrap().unwrap();
+    assert_eq!(fake.blob(&sha).as_deref(), Some(&bytes[..]));
     assert_eq!(blob_rows(&old, &sha), 1);
 }
 

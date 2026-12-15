@@ -85,24 +85,14 @@ impl Hub {
     }
 
     pub async fn adopt_blob(&self, sha256: &str, size: u64) -> Result<bool> {
-        if !self.store.is_remote() {
+        if !self.store.is_remote() || !self.store.verify(sha256, size).await? {
             return Ok(false);
         }
         let sha = sha256.to_string();
         let now = now_ms();
-        if !self
-            .db
+        self.db
             .write(move |c| blobs::record(c, &sha, size, now))
-            .await?
-        {
-            return Ok(false);
-        }
-        if self.store.verify(sha256, size).await? {
-            return Ok(true);
-        }
-        let sha = sha256.to_string();
-        self.db.write(move |c| blobs::drop_unused(c, &sha)).await?;
-        Ok(false)
+            .await
     }
 
     pub async fn event_image(&self, sha256: &str) -> Result<Option<Reading>> {
