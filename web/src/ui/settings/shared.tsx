@@ -30,8 +30,12 @@ export function KeyRow(props: {
   unsetText?: string
   indent?: boolean
   inset?: boolean
+  open?: boolean
+  onOpen?: (open: boolean) => void
 }) {
-  const [open, setOpen] = createSignal(false)
+  const [own, setOwn] = createSignal(false)
+  const open = () => props.open ?? own()
+  const setOpen = (v: boolean) => (props.onOpen ? props.onOpen(v) : setOwn(v))
   const [value, setValue] = createSignal('')
   const { run, error, fail: setError } = useAction()
   const saved = () => hasSecret(props.name)

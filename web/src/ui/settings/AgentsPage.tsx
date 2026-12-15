@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal, onMount, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, on, onMount, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import FolderUp from 'lucide-solid/icons/folder-up'
@@ -61,23 +61,7 @@ export function AgentsPage() {
       <Section title="Sign-in">
         <Card>
           <ClaudeAgent />
-          <KeyRow
-            name="gemini.api_key"
-            label="Antigravity"
-            savedText="API key"
-            unsetText="Google sign-in"
-            icon={
-              <IconBox>
-                <AgentIcon agent="antigravity" size={16} />
-              </IconBox>
-            }
-            hint={
-              <>
-                Optional Gemini API key from <ExtLink href="https://aistudio.google.com/apikey" label="Google AI Studio" />. Without it,
-                each machine signs in with Google. OpenCode uses it too.
-              </>
-            }
-          />
+          <AntigravityAgent />
           <CodexAgent />
           <OpencodeAgent />
         </Card>
@@ -346,12 +330,20 @@ function AgentKeys(props: {
   detail: JSX.Element
   children: JSX.Element
   startOpen?: boolean
+  reveal?: number
   action?: JSX.Element
 }) {
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
     if (props.startOpen) setOpen(true)
   })
+  createEffect(
+    on(
+      () => props.reveal,
+      (n) => n && setOpen(true),
+      { defer: true },
+    ),
+  )
   return (
     <>
       <Row
@@ -386,6 +378,9 @@ function AgentKeys(props: {
 }
 
 function ClaudeAgent() {
+  const [adding, setAdding] = createSignal(false)
+  const [reveal, setReveal] = createSignal(0)
+  const unset = () => !hasSecret('claude.token') && !hasSecret('anthropic.api_key')
   const status = (): { tone: Tone; text: string } =>
     hasSecret('claude.token')
       ? { tone: 'ok', text: 'Subscription' }
@@ -397,11 +392,29 @@ function ClaudeAgent() {
       agent="claude"
       title="Claude Code"
       status={status()}
-      detail="Runs Claude threads on cloud machines. Use either a subscription token or an API key."
+      detail="Runs on your Claude plan with a subscription token, or with an Anthropic API key."
+      reveal={reveal()}
+      action={
+        <Show when={unset()}>
+          <Btn
+            small
+            kind="primary"
+            disabled={state.conn !== 'open'}
+            onClick={() => {
+              setAdding(true)
+              setReveal(reveal() + 1)
+            }}
+          >
+            Add subscription token
+          </Btn>
+        </Show>
+      }
     >
       <KeyRow
         inset
         indent
+        open={adding()}
+        onOpen={setAdding}
         name="claude.token"
         label="Subscription token"
         hint={
@@ -419,6 +432,30 @@ function ClaudeAgent() {
           <>
             Pay-as-you-go alternative from <ExtLink href="https://console.anthropic.com/settings/keys" label="Anthropic Console" />.
             OpenCode uses it too.
+          </>
+        }
+      />
+    </AgentKeys>
+  )
+}
+
+function AntigravityAgent() {
+  return (
+    <AgentKeys
+      agent="antigravity"
+      title="Antigravity"
+      status={hasSecret('gemini.api_key') ? { tone: 'ok', text: 'API key' } : { tone: 'off', text: 'Google sign-in' }}
+      detail="Runs on your Google account, signed in once on each machine from a thread, or with a Gemini API key."
+    >
+      <KeyRow
+        inset
+        indent
+        name="gemini.api_key"
+        label="Gemini API key"
+        hint={
+          <>
+            From <ExtLink href="https://aistudio.google.com/apikey" label="Google AI Studio" />. Used instead of each machine's Google
+            sign-in. OpenCode uses it too.
           </>
         }
       />
@@ -449,7 +486,7 @@ function CodexAgent() {
       agent="codex"
       title="Codex"
       status={codexStatus(state.chatgpt, hasSecret('openai.api_key'))}
-      detail="Runs Codex threads on your ChatGPT plan, or with an OpenAI API key."
+      detail="Runs on your ChatGPT plan, or with an OpenAI API key."
       startOpen={state.chatgpt?.state === 'waiting'}
       action={
         <Show when={unset()}>
@@ -622,7 +659,7 @@ function OpencodeAgent() {
       agent="opencode"
       title="OpenCode"
       status={status()}
-      detail="Uses its own key, and the Anthropic, OpenAI and Gemini keys here. With none, it runs OpenCode's free models."
+      detail="Runs OpenCode's free models, or with an OpenCode API key and the Anthropic, OpenAI and Gemini keys here."
     >
       <KeyRow
         inset
