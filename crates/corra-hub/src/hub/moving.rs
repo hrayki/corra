@@ -90,6 +90,7 @@ impl Hub {
                 app_in_use: self.app_in_use(),
                 moving,
             },
+            &self.shrink_tries,
         )
         .await
     }

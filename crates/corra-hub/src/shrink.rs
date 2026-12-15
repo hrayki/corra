@@ -11,6 +11,8 @@ const STEP_TAKES: Duration = Duration::from_millis(100);
 const INCREMENTAL: i64 = 2;
 const OVERDUE_MS: i64 = 24 * 3600 * 1000;
 const LONG_OVERDUE_MS: i64 = 3 * OVERDUE_MS;
+const FIRST_RETRY: Duration = Duration::from_secs(3600);
+const LAST_RETRY: Duration = Duration::from_secs(24 * 3600);
 
 pub struct Quiet {
     pub connected: Vec<MachineId>,
@@ -18,9 +20,29 @@ pub struct Quiet {
     pub moving: bool,
 }
 
+#[derive(Default)]
+pub struct Tries(std::sync::Mutex<Option<(Instant, Duration)>>);
+
+impl Tries {
+    fn waiting(&self, now: Instant) -> bool {
+        self.0.lock().unwrap().is_some_and(|(next, _)| now < next)
+    }
+
+    fn failed(&self, now: Instant) {
+        let mut tries = self.0.lock().unwrap();
+        let wait = tries.map_or(FIRST_RETRY, |(_, waited)| (waited * 2).min(LAST_RETRY));
+        *tries = Some((now + wait, wait));
+    }
+
+    fn worked(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shrink {
     NotNeeded,
+    FailedLately,
     Moving,
     TurnRunning,
     InUse,
@@ -34,7 +56,7 @@ impl Shrink {
             tracing::info!("{why}, so the database file shrinks on a try 10 minutes from now");
         };
         match self {
-            Shrink::NotNeeded => {}
+            Shrink::NotNeeded | Shrink::FailedLately => {}
             Shrink::Moving => later("old files and images are still moving"),
             Shrink::TurnRunning => later("a turn is running"),
             Shrink::InUse => later("the app is in use"),
@@ -55,11 +77,14 @@ struct Space {
     free: i64,
     page: i64,
     incremental: bool,
+    due: bool,
 }
 
 fn space(c: &Connection) -> rusqlite::Result<Space> {
     c.query_row(
-        "SELECT page_count, freelist_count, page_size, auto_vacuum FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size(), pragma_auto_vacuum()",
+        "SELECT page_count, freelist_count, page_size, auto_vacuum,
+         EXISTS (SELECT 1 FROM hub WHERE id = 1 AND shrink_due_since IS NOT NULL)
+         FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size(), pragma_auto_vacuum()",
         [],
         |r| {
             Ok(Space {
@@ -67,6 +92,7 @@ fn space(c: &Connection) -> rusqlite::Result<Space> {
                 free: r.get(1)?,
                 page: r.get(2)?,
                 incremental: r.get::<_, i64>(3)? == INCREMENTAL,
+                due: r.get(4)?,
             })
         },
     )
@@ -94,14 +120,26 @@ fn due_since(c: &Connection, now: i64) -> rusqlite::Result<i64> {
     Ok(since.unwrap_or(now))
 }
 
-fn done(c: &Connection) -> rusqlite::Result<()> {
-    c.execute("UPDATE hub SET shrink_due_since = NULL WHERE id = 1", [])?;
+fn due_from(c: &Connection, since: Option<i64>) -> rusqlite::Result<()> {
+    c.execute("UPDATE hub SET shrink_due_since = ?1 WHERE id = 1", [since])?;
     Ok(())
 }
 
-pub async fn shrink(db: &Db, quiet: Quiet) -> Result<Shrink> {
+pub async fn shrink(db: &Db, quiet: Quiet, tries: &Tries) -> Result<Shrink> {
+    shrink_with(db, quiet, tries, db.rewrite_file()).await
+}
+
+async fn shrink_with(
+    db: &Db,
+    quiet: Quiet,
+    tries: &Tries,
+    rewrite: impl std::future::Future<Output = Result<Duration>>,
+) -> Result<Shrink> {
     let at = db.read(space).await?;
     if at.free * at.page < SHRINK_FROM || at.free * 2 < at.pages {
+        if at.due {
+            db.write(|c| due_from(c, None)).await?;
+        }
         return Ok(Shrink::NotNeeded);
     }
     if at.incremental {
@@ -119,9 +157,22 @@ pub async fn shrink(db: &Db, quiet: Quiet) -> Result<Shrink> {
     if quiet.app_in_use && waited < OVERDUE_MS {
         return Ok(Shrink::InUse);
     }
-    let took = db.rewrite_file().await?;
-    db.write(|tx| done(tx)).await?;
-    Ok(Shrink::Rewritten(took))
+    if tries.waiting(Instant::now()) {
+        return Ok(Shrink::FailedLately);
+    }
+    match rewrite.await {
+        Ok(took) => {
+            tries.worked();
+            db.write(|c| due_from(c, None)).await?;
+            Ok(Shrink::Rewritten(took))
+        }
+        Err(e) => {
+            tries.failed(Instant::now());
+            let now = now_ms();
+            db.write(move |c| due_from(c, Some(now))).await?;
+            Err(e)
+        }
+    }
 }
 
 pub fn free_some(c: &Connection, until: Instant) -> rusqlite::Result<i64> {
@@ -151,6 +202,132 @@ async fn reclaim(db: &Db) -> Result<Shrink> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Checkpoints;
+
+    const BALLAST: &str = "INSERT INTO ballast SELECT randomblob(1 << 20)
+         FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80) SELECT i FROM n);
+         PRAGMA wal_checkpoint(TRUNCATE);";
+
+    fn not_vacuumed_yet(dir: &std::path::Path) -> (Db, Connection, MachineId) {
+        let path = dir.join("corra.db");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(
+            "PRAGMA auto_vacuum = NONE; PRAGMA journal_mode = WAL; CREATE TABLE ballast (data BLOB);",
+        )
+        .unwrap();
+        let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
+        let (project, thread, machine) = (
+            corra_proto::new_id(),
+            corra_proto::new_id(),
+            corra_proto::new_id(),
+        );
+        c.execute(
+            "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'p', 'modal', '4x8', 1)",
+            [project.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO threads(id, project, title, agent, cwd, status, machine, created_at, updated_at)
+             VALUES (?1, ?2, 't', 'claude', '~', 'running', ?3, 1, 1)",
+            [thread.to_string(), project.to_string(), machine.to_string()],
+        )
+        .unwrap();
+        (db, c, machine)
+    }
+
+    fn busy(machine: MachineId) -> Quiet {
+        Quiet {
+            connected: vec![machine],
+            app_in_use: true,
+            moving: false,
+        }
+    }
+
+    fn due_days_ago(c: &Connection, days: i64) {
+        let since = now_ms() - days * OVERDUE_MS;
+        assert_eq!(
+            c.execute("UPDATE hub SET shrink_due_since = ?1 WHERE id = 1", [since])
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shrink_that_stopped_being_needed_waits_for_quiet_when_needed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, c, machine) = not_vacuumed_yet(dir.path());
+        c.execute_batch(&format!(
+            "{BALLAST} DELETE FROM ballast; PRAGMA wal_checkpoint(TRUNCATE);"
+        ))
+        .unwrap();
+        let tries = Tries::default();
+        assert_eq!(
+            shrink(&db, busy(machine), &tries).await.unwrap(),
+            Shrink::TurnRunning
+        );
+        due_days_ago(&c, 4);
+        c.execute_batch(BALLAST).unwrap();
+        assert_eq!(
+            shrink(&db, busy(machine), &tries).await.unwrap(),
+            Shrink::NotNeeded
+        );
+        c.execute_batch("DELETE FROM ballast; PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        assert_eq!(
+            shrink(&db, busy(machine), &tries).await.unwrap(),
+            Shrink::TurnRunning
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_rewrite_waits_before_trying_again_and_for_quiet_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, c, machine) = not_vacuumed_yet(dir.path());
+        c.execute_batch(&format!(
+            "{BALLAST} DELETE FROM ballast; PRAGMA wal_checkpoint(TRUNCATE);"
+        ))
+        .unwrap();
+        due_days_ago(&c, 4);
+        let tries = Tries::default();
+        let full = async { Err(anyhow::anyhow!("the disk is full")) };
+        assert!(shrink_with(&db, busy(machine), &tries, full).await.is_err());
+        let tried = std::sync::atomic::AtomicBool::new(false);
+        let rewrite = async {
+            tried.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Duration::ZERO)
+        };
+        let idle = Quiet {
+            connected: vec![],
+            app_in_use: false,
+            moving: false,
+        };
+        assert_eq!(
+            shrink_with(&db, idle, &tries, rewrite).await.unwrap(),
+            Shrink::FailedLately
+        );
+        assert!(!tried.load(std::sync::atomic::Ordering::SeqCst));
+        *tries.0.lock().unwrap() = Some((Instant::now(), FIRST_RETRY));
+        assert_eq!(
+            shrink(&db, busy(machine), &tries).await.unwrap(),
+            Shrink::TurnRunning
+        );
+    }
+
+    #[test]
+    fn each_failed_rewrite_waits_twice_as_long_up_to_a_day() {
+        let tries = Tries::default();
+        let now = Instant::now();
+        let mut waits = vec![];
+        for _ in 0..8 {
+            tries.failed(now);
+            let (next, _) = tries.0.lock().unwrap().unwrap();
+            waits.push((next - now).as_secs() / 3600);
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 24, 24, 24]);
+        assert!(tries.waiting(now + Duration::from_secs(23 * 3600)));
+        tries.worked();
+        assert!(!tries.waiting(now));
+    }
 
     #[test]
     fn a_step_stops_freeing_pages_once_its_time_is_up() {

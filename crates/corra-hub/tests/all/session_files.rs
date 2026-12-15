@@ -485,7 +485,7 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
     hub.detach_runner(machine);
     assert_eq!(
-        corra_hub::shrink::shrink(hub.db(), quiet(vec![], true))
+        corra_hub::shrink::shrink(hub.db(), quiet(vec![], true), &Default::default())
             .await
             .unwrap(),
         Shrink::InUse
@@ -495,7 +495,7 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     big.execute("UPDATE hub SET shrink_due_since = ?1", [a_day_ago])
         .unwrap();
     assert!(matches!(
-        corra_hub::shrink::shrink(hub.db(), quiet(vec![], true))
+        corra_hub::shrink::shrink(hub.db(), quiet(vec![], true), &Default::default())
             .await
             .unwrap(),
         Shrink::Rewritten(_)
@@ -519,7 +519,7 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let shrinking = tokio::spawn({
         let hub = hub.clone();
         async move {
-            corra_hub::shrink::shrink(hub.db(), quiet(vec![machine], true))
+            corra_hub::shrink::shrink(hub.db(), quiet(vec![machine], true), &Default::default())
                 .await
                 .unwrap()
         }

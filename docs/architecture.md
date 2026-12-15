@@ -366,8 +366,9 @@ in steps that each stop after 100 ms, with writes going on between them. An olde
 holds every write until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until every thread has
 moved, no turn is running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a
 machine that's away can't write, so it doesn't hold the shrink back. A hub that is never that quiet stops waiting for
-the move and the app after a day, and for turns after three. That VACUUM also switches the file to incremental
-auto-vacuum.
+the move and the app after the shrink has been due for a day, and for turns after three; the count starts again whenever
+no shrink is needed. A VACUUM that fails starts that count again too, and the next one waits an hour, twice as long
+after each further failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
 the hub's blob writes, including the move above, and a runner's session-file chunks and images. It keeps at least two
