@@ -412,8 +412,10 @@ the model, effort and permission mode last picked for its harness, in any projec
 per harness and sends changes to every open app. A model or mode the harness doesn't offer falls back to the harness's
 default. A thread an agent starts takes the calling thread's effort and permission mode, and its model too when it runs
 the same agent; otherwise the pick's model. The composer accepts arbitrary file attachments, and local images referenced
-by an agent render inline in thread markdown. Typing, or pasting with Ctrl+V, Cmd+V or Shift+Insert, while no field,
-terminal, menu or dialog has focus goes to the composer. Paste follows the shortcut rather than the paste event, because
+by an agent render inline in thread markdown. Any other image in markdown, unless it's a `data:` or `blob:` URL, shows
+as a link to it, and markdown drops styles, inline SVG, MathML, audio and video, so nothing an agent writes loads from
+another address. Typing, or pasting with Ctrl+V, Cmd+V or Shift+Insert, while no field, terminal, menu or dialog has
+focus goes to the composer. Paste follows the shortcut rather than the paste event, because
 a middle click on Linux also pastes the selected text. Attachments, screenshots and photos included, upload over HTTP to
 the thread's machine, waking it if needed, before the message goes, and stay in `~/.corra/uploads/<thread>` until the
 thread is deleted; the message carries only their paths. While the thread's machine is a paired computer that's offline,
