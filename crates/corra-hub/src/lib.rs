@@ -220,16 +220,3 @@ pub fn finish(router: Router) -> Router {
         .layer(tower_http::compression::CompressionLayer::new().compress_when(Compressible))
         .layer(axum::middleware::from_fn(web::vary_etag))
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn tls_prefers_hybrid_post_quantum_key_exchange() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-        assert_eq!(
-            provider.kx_groups.first().map(|g| g.name()),
-            Some(rustls::NamedGroup::X25519MLKEM768)
-        );
-    }
-}

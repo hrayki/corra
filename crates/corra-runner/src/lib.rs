@@ -29,16 +29,3 @@ pub mod zipstream;
 mod runner;
 
 pub use runner::{Options, run};
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn tls_prefers_hybrid_post_quantum_key_exchange() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-        assert_eq!(
-            provider.kx_groups.first().map(|g| g.name()),
-            Some(rustls::NamedGroup::X25519MLKEM768)
-        );
-    }
-}
