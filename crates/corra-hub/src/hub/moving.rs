@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 
 use super::Hub;
-use crate::blobs::sha256_hex;
+use crate::blobs::{Content, sha256_hex};
 use crate::db::Shrink;
 use crate::session_files as files;
 
@@ -249,17 +249,17 @@ impl Hub {
             if batch.is_empty() {
                 return Ok(());
             }
-            let pieces: Vec<(String, Bytes)> = batch
+            let pieces: Vec<(String, Content)> = batch
                 .drain(..)
-                .map(|piece| (sha256_hex(&piece), Bytes::from(piece)))
+                .map(|piece| (sha256_hex(&piece), Content::Bytes(Bytes::from(piece))))
                 .collect();
-            let size: usize = pieces.iter().map(|(_, b)| b.len()).sum();
+            let size: u64 = pieces.iter().map(|(_, b)| b.size()).sum();
             file.chunks
                 .extend(pieces.iter().map(|(sha, _)| sha.clone()));
-            file.size += size as u64;
+            file.size += size;
             self.put_blobs(pieces, n).await?;
             if !hurried {
-                pace.sent(size).await;
+                pace.sent(size as usize).await;
             }
         }
     }

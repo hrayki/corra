@@ -166,6 +166,9 @@ async fn handle(
         return list(&b, &uri);
     };
     let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    if method == Method::PUT && header("content-length").is_none() {
+        return StatusCode::LENGTH_REQUIRED.into_response();
+    }
     let mut objects = b.objects.lock().unwrap();
     match method {
         Method::PUT => {
@@ -259,7 +262,10 @@ fn list(b: &FakeBucket, uri: &Uri) -> Response {
 }
 
 pub async fn serve(fake: Arc<FakeBucket>) -> Arc<Storage> {
-    let app = axum::Router::new().fallback(handle).with_state(fake);
+    let app = axum::Router::new()
+        .fallback(handle)
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(fake);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

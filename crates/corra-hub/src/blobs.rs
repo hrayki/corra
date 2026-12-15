@@ -5,9 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{Connection, OptionalExtension, params};
-
 use axum::body::Bytes;
+use futures_util::stream::BoxStream;
+use futures_util::{Stream, StreamExt};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 use crate::storage::{BlobUpload, Storage};
 pub use crate::storage::{Listed, Wrote};
@@ -18,9 +21,33 @@ const LINK_TTL: Duration = Duration::from_secs(900);
 #[derive(Clone)]
 pub struct Store {
     place: Arc<Place>,
+    spool: PathBuf,
     http: reqwest::Client,
     checked: Arc<tokio::sync::OnceCell<()>>,
 }
+
+pub struct Spooled {
+    path: tempfile::TempPath,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Clone)]
+pub enum Content {
+    Bytes(Bytes),
+    Spooled(Arc<Spooled>),
+}
+
+impl Content {
+    pub fn size(&self) -> u64 {
+        match self {
+            Content::Bytes(b) => b.len() as u64,
+            Content::Spooled(s) => s.size,
+        }
+    }
+}
+
+pub type Reading = BoxStream<'static, std::io::Result<Bytes>>;
 
 enum Place {
     Folder(PathBuf),
@@ -28,11 +55,36 @@ enum Place {
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&Sha256::digest(data))
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn checked<S>(sha256: String, inner: S) -> Reading
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+{
+    let start = (inner.boxed(), Sha256::new(), sha256);
+    futures_util::stream::unfold(Some(start), |state| async move {
+        let (mut inner, mut hash, want) = state?;
+        match inner.next().await {
+            Some(Ok(b)) => {
+                hash.update(&b);
+                Some((Ok(b), Some((inner, hash, want))))
+            }
+            Some(Err(e)) => Some((Err(e), None)),
+            None if hex(&hash.finalize()) == want => None,
+            None => Some((
+                Err(std::io::Error::other(format!(
+                    "blob {want} doesn't match its hash"
+                ))),
+                None,
+            )),
+        }
+    })
+    .boxed()
 }
 
 pub fn is_sha256(s: &str) -> bool {
@@ -59,6 +111,7 @@ impl Store {
         };
         Store {
             place: Arc::new(place),
+            spool: data.join("spool"),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(120))
                 .build()
@@ -85,36 +138,98 @@ impl Store {
             .map(|_| ())
     }
 
-    pub async fn write(&self, sha256: &str, bytes: Bytes) -> Result<Wrote> {
+    pub async fn clear_spool(&self) {
+        match tokio::fs::remove_dir_all(&self.spool).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!("couldn't clear {}: {e}", self.spool.display());
+            }
+            _ => {}
+        }
+    }
+
+    pub async fn spool<S, E>(&self, mut body: S, limit: u64) -> Result<Option<Spooled>>
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>> + Unpin,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        let dir = self.spool.clone();
+        let (file, path) = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir)?;
+            tempfile::NamedTempFile::new_in(&dir)
+        })
+        .await??
+        .into_parts();
+        let mut file = tokio::fs::File::from_std(file);
+        let mut hash = Sha256::new();
+        let mut size = 0u64;
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk?;
+            size += chunk.len() as u64;
+            if size > limit {
+                return Ok(None);
+            }
+            hash.update(&chunk);
+            file.write_all(&chunk).await?;
+        }
+        file.sync_all().await?;
+        Ok(Some(Spooled {
+            path,
+            sha256: hex(&hash.finalize()),
+            size,
+        }))
+    }
+
+    pub async fn write(&self, sha256: &str, content: Content) -> Result<Wrote> {
         match self.place.as_ref() {
             Place::Folder(root) => {
                 let path = object_path(root, sha256)?;
-                tokio::task::spawn_blocking(move || write_file(&path, &bytes)).await??;
+                tokio::task::spawn_blocking(move || match &content {
+                    Content::Bytes(bytes) => write_file(&path, bytes),
+                    Content::Spooled(s) => place_file(&path, &s.path),
+                })
+                .await??;
                 Ok(Wrote::Created)
             }
             Place::Bucket(st) => {
                 self.ready().await?;
-                st.put_blob(&self.http, sha256, checksum_of(sha256)?, bytes)
+                let size = content.size();
+                let body = match content {
+                    Content::Bytes(bytes) => reqwest::Body::from(bytes),
+                    Content::Spooled(s) => {
+                        let file = tokio::fs::File::open(&s.path).await?;
+                        reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file))
+                    }
+                };
+                st.put_blob(&self.http, sha256, checksum_of(sha256)?, body, size)
                     .await
             }
         }
     }
 
-    pub async fn read(&self, sha256: &str) -> Result<Vec<u8>> {
-        let bytes = match self.place.as_ref() {
+    pub async fn open(&self, sha256: &str) -> Result<Reading> {
+        let read = match self.place.as_ref() {
             Place::Folder(root) => {
                 let path = object_path(root, sha256)?;
-                tokio::task::spawn_blocking(move || std::fs::read(&path))
-                    .await?
-                    .with_context(|| format!("reading blob {sha256}"))?
+                let file = tokio::fs::File::open(&path)
+                    .await
+                    .with_context(|| format!("reading blob {sha256}"))?;
+                tokio_util::io::ReaderStream::new(file).boxed()
             }
             Place::Bucket(st) => st
-                .get_blob(&self.http, sha256)
+                .open_blob(&self.http, sha256)
                 .await?
-                .ok_or_else(|| anyhow!("blob {sha256} is missing from the bucket"))?,
+                .ok_or_else(|| anyhow!("blob {sha256} is missing from the bucket"))?
+                .map(|r| r.map_err(std::io::Error::other))
+                .boxed(),
         };
-        if sha256_hex(&bytes) != sha256 {
-            bail!("blob {sha256} doesn't match its hash");
+        Ok(checked(sha256.to_string(), read))
+    }
+
+    pub async fn read(&self, sha256: &str) -> Result<Vec<u8>> {
+        let mut reading = self.open(sha256).await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reading.next().await {
+            bytes.extend_from_slice(&chunk?);
         }
         Ok(bytes)
     }
@@ -136,10 +251,19 @@ impl Store {
 
     pub async fn verify(&self, sha256: &str, size: u64) -> Result<bool> {
         match self.place.as_ref() {
-            Place::Folder(_) => Ok(match self.read(sha256).await {
-                Ok(bytes) => bytes.len() as u64 == size,
-                Err(_) => false,
-            }),
+            Place::Folder(_) => {
+                let Ok(mut reading) = self.open(sha256).await else {
+                    return Ok(false);
+                };
+                let mut read = 0u64;
+                while let Some(chunk) = reading.next().await {
+                    match chunk {
+                        Ok(b) => read += b.len() as u64,
+                        Err(_) => return Ok(false),
+                    }
+                }
+                Ok(read == size)
+            }
             Place::Bucket(st) => {
                 self.ready().await?;
                 let want = checksum_of(sha256)?;
@@ -244,6 +368,27 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     f.write_all(bytes)?;
     f.sync_all()?;
     drop(f);
+    std::fs::rename(&tmp, path)?;
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn place_file(path: &Path, spooled: &Path) -> Result<()> {
+    static PLACED: AtomicU64 = AtomicU64::new(0);
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow!("a blob path has no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".{}.{}.{}.placed",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("blob"),
+        std::process::id(),
+        PLACED.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::hard_link(spooled, &tmp).is_err() {
+        std::fs::copy(spooled, &tmp)?;
+        std::fs::File::open(&tmp)?.sync_all()?;
+    }
     std::fs::rename(&tmp, path)?;
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())

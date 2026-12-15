@@ -272,10 +272,14 @@ impl Storage {
         http: &reqwest::Client,
         sha256: &str,
         checksum: String,
-        bytes: axum::body::Bytes,
+        body: reqwest::Body,
+        size: u64,
     ) -> Result<Wrote> {
         let up = self.blob_upload(sha256, checksum, Duration::from_secs(300));
-        let mut req = http.put(&up.url).body(bytes);
+        let mut req = http
+            .put(&up.url)
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(body);
         for (k, v) in &up.headers {
             req = req.header(k, v);
         }
@@ -326,11 +330,12 @@ impl Storage {
         Ok(false)
     }
 
-    pub(crate) async fn get_blob(
+    pub(crate) async fn open_blob(
         &self,
         http: &reqwest::Client,
         sha256: &str,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<impl futures_util::Stream<Item = reqwest::Result<axum::body::Bytes>> + use<>>>
+    {
         let r = http
             .get(self.blob_download(sha256, Duration::from_secs(300)))
             .send()
@@ -341,7 +346,7 @@ impl Storage {
         if !r.status().is_success() {
             bail!("the storage bucket answered {} for a blob", r.status());
         }
-        Ok(Some(r.bytes().await?.to_vec()))
+        Ok(Some(r.bytes_stream()))
     }
 
     pub(crate) async fn blob_head(

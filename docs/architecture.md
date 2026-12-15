@@ -392,7 +392,7 @@ Shift+Insert, while no field, terminal, menu or dialog has focus goes to the com
 than the paste event, because a middle click on Linux also pastes the selected text. Attachments, screenshots and photos
 included, upload over HTTP to the thread's machine, waking it if needed, before the message goes, and stay in
 `~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths. While the thread's
-machine is a paired computer that's offline, the hub keeps each upload of up to 64 MiB in its blob store, a queued
+machine is a paired computer that's offline, the hub streams each upload of up to 64 MiB into its blob store, a queued
 message names that copy, and the hub hands the copy to the computer before the message once it's back. Desktop writes a
 local thread's attachments into that folder itself, so they need no hub. Runners and Desktops older than the hub, and
 messages queued before an update, can still carry an image's bytes inside the message; the hub, the runner and its local

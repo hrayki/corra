@@ -72,6 +72,7 @@ pub async fn build(opts: Options) -> Result<Built> {
     let db = tokio::task::spawn_blocking(move || db::Db::open(&path, checkpoints)).await??;
     let secrets = secrets::Secrets::open(db.clone(), &opts.data).await?;
     let store = blobs::Store::new(&opts.data, opts.storage.clone());
+    store.clear_spool().await;
     let hub = Hub::new(
         db,
         Providers::new(opts.public_url.clone()),

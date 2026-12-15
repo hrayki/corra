@@ -144,7 +144,7 @@ pub async fn put_image(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Response {
     if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -420,8 +420,8 @@ pub async fn blob(
     if !crate::blobs::is_sha256(&sha256) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let bytes = match s.hub.event_image(&sha256).await {
-        Ok(Some(b)) => b,
+    let reading = match s.hub.event_image(&sha256).await {
+        Ok(Some(r)) => r,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::warn!("couldn't read blob {sha256}: {e:#}");
@@ -439,6 +439,6 @@ pub async fn blob(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, max-age=31536000, immutable"),
         )
-        .body(axum::body::Body::from(bytes))
+        .body(axum::body::Body::from_stream(reading))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

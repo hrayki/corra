@@ -1,12 +1,14 @@
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use anyhow::{Result, bail};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use corra_proto::{Event, InputPart, now_ms};
 use futures_util::{StreamExt, TryStreamExt};
 
 use super::Hub;
-use crate::blobs::{self, GRACE_MS, Wrote, sha256_hex};
+use crate::blobs::{self, Content, GRACE_MS, Reading, Spooled, Wrote, sha256_hex};
 use crate::storage::BlobUpload;
 
 const SWEEP_BATCH: usize = 500;
@@ -37,12 +39,27 @@ impl Hub {
     }
 
     pub(crate) async fn put_blob_as(&self, sha256: &str, bytes: Bytes) -> Result<()> {
-        self.put_blobs(vec![(sha256.to_string(), bytes)], 1).await
+        self.put_blobs(vec![(sha256.to_string(), Content::Bytes(bytes))], 1)
+            .await
+    }
+
+    pub(crate) async fn spool(&self, body: Body, limit: u64) -> Result<Option<Spooled>> {
+        self.store.spool(body.into_data_stream(), limit).await
+    }
+
+    pub(crate) async fn put_spooled(&self, spooled: Spooled) -> Result<String> {
+        let sha256 = spooled.sha256.clone();
+        self.put_blobs(
+            vec![(sha256.clone(), Content::Spooled(Arc::new(spooled)))],
+            1,
+        )
+        .await?;
+        Ok(sha256)
     }
 
     pub(crate) async fn put_blobs(
         &self,
-        mut items: Vec<(String, Bytes)>,
+        mut items: Vec<(String, Content)>,
         in_flight: usize,
     ) -> Result<()> {
         for _ in 0..600 {
@@ -57,17 +74,17 @@ impl Hub {
                     None => absent.push(item),
                 }
             }
-            let stored: Vec<(String, Bytes, Wrote)> = futures_util::stream::iter(absent)
-                .map(|(sha, bytes)| async move {
-                    let wrote = self.store.write(&sha, bytes.clone()).await?;
-                    anyhow::Ok((sha, bytes, wrote))
+            let stored: Vec<(String, Content, Wrote)> = futures_util::stream::iter(absent)
+                .map(|(sha, content)| async move {
+                    let wrote = self.store.write(&sha, content.clone()).await?;
+                    anyhow::Ok((sha, content, wrote))
                 })
                 .buffer_unordered(in_flight.max(1))
                 .try_collect()
                 .await?;
             let rows: Vec<(String, u64)> = stored
                 .iter()
-                .map(|(sha, bytes, _)| (sha.clone(), bytes.len() as u64))
+                .map(|(sha, content, _)| (sha.clone(), content.size()))
                 .collect();
             let now = now_ms();
             let usable = self
@@ -79,15 +96,15 @@ impl Hub {
                 })
                 .await?;
             let mut existed = vec![];
-            for ((sha, bytes, wrote), usable) in stored.into_iter().zip(usable) {
+            for ((sha, content, wrote), usable) in stored.into_iter().zip(usable) {
                 if !usable {
-                    later.push((sha, bytes));
+                    later.push((sha, content));
                 } else if wrote == Wrote::Existed {
-                    existed.push((sha, bytes));
+                    existed.push((sha, content));
                 }
             }
             futures_util::stream::iter(existed)
-                .map(|(sha, bytes)| self.confirm(sha, bytes))
+                .map(|(sha, content)| self.confirm(sha, content))
                 .buffer_unordered(in_flight.max(1))
                 .try_collect::<()>()
                 .await?;
@@ -100,12 +117,12 @@ impl Hub {
         bail!("blobs stayed half deleted for a minute")
     }
 
-    async fn confirm(&self, sha256: String, bytes: Bytes) -> Result<()> {
-        let size = bytes.len() as u64;
+    async fn confirm(&self, sha256: String, content: Content) -> Result<()> {
+        let size = content.size();
         if self.store.verify(&sha256, size).await? {
             return Ok(());
         }
-        self.store.write(&sha256, bytes).await?;
+        self.store.write(&sha256, content).await?;
         if !self.store.verify(&sha256, size).await? {
             bail!("blob {sha256} doesn't read back as it was written");
         }
@@ -114,6 +131,10 @@ impl Hub {
 
     pub async fn blob(&self, sha256: &str) -> Result<Vec<u8>> {
         self.store.read(sha256).await
+    }
+
+    pub async fn open_blob(&self, sha256: &str) -> Result<Reading> {
+        self.store.open(sha256).await
     }
 
     pub async fn blob_sizes(&self, shas: Vec<String>) -> Result<Vec<Option<u64>>> {
@@ -149,7 +170,7 @@ impl Hub {
         Ok(false)
     }
 
-    pub async fn event_image(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+    pub async fn event_image(&self, sha256: &str) -> Result<Option<Reading>> {
         let sha = sha256.to_string();
         if !self
             .db
@@ -158,7 +179,7 @@ impl Hub {
         {
             return Ok(None);
         }
-        self.store.read(sha256).await.map(Some)
+        self.store.open(sha256).await.map(Some)
     }
 
     pub(crate) async fn have_blob(&self, sha256: &str, size: u64) -> Result<bool> {
@@ -196,14 +217,14 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn put_image_blob(&self, sha256: &str, bytes: Bytes) -> Result<()> {
-        if bytes.len() as u64 > IMAGE_BLOB_BYTES {
+    pub async fn put_image_blob(&self, sha256: &str, body: Body) -> Result<()> {
+        let Some(spooled) = self.spool(body, IMAGE_BLOB_BYTES).await? else {
             return Err(Refused::TooBig.into());
-        }
-        if sha256_hex(&bytes) != sha256 {
+        };
+        if spooled.sha256 != sha256 {
             return Err(Refused::NotItsHash.into());
         }
-        self.put_blob_as(sha256, bytes).await
+        self.put_spooled(spooled).await.map(drop)
     }
 
     pub async fn sweep_blobs(&self, now: i64) -> Result<usize> {

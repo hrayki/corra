@@ -154,12 +154,18 @@ struct Offline {
 }
 
 async fn offline_computer() -> Offline {
+    offline_computer_with(None).await
+}
+
+async fn offline_computer_with(
+    storage: Option<std::sync::Arc<corra_hub::storage::Storage>>,
+) -> Offline {
     let dir = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
-        storage: None,
+        storage,
     })
     .await
     .unwrap();
@@ -266,9 +272,19 @@ async fn computer_takes_it(
 
 #[tokio::test]
 async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_back() {
+    a_held_file_lands_when_the_computer_is_back(offline_computer().await).await;
+}
+
+#[tokio::test]
+async fn a_file_held_in_the_bucket_for_an_offline_computer_lands_when_it_is_back() {
+    use super::bucket::{FakeBucket, serve};
+    let storage = serve(FakeBucket::new(true)).await;
+    a_held_file_lands_when_the_computer_is_back(offline_computer_with(Some(storage)).await).await;
+}
+
+async fn a_held_file_lands_when_the_computer_is_back(o: Offline) {
     use corra_hub::blobs::{GRACE_MS, sha256_hex};
-    let o = offline_computer().await;
-    let picture: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
+    let picture: Vec<u8> = (0..3_000_000).map(|i| (i % 251) as u8).collect();
     let sha = sha256_hex(&picture);
     let landed: serde_json::Value = reqwest::Client::new()
         .post(format!("{}/upload/{}?name=shot.png", o.base, o.thread))
@@ -276,12 +292,10 @@ async fn a_file_for_an_offline_computer_waits_on_the_hub_and_lands_when_it_is_ba
         .send()
         .await
         .unwrap()
-        .error_for_status()
-        .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(landed["hub_copy"].as_str(), Some(sha.as_str()));
+    assert_eq!(landed["hub_copy"].as_str(), Some(sha.as_str()), "{landed}");
     let held = InputPart::File {
         name: landed["name"].as_str().unwrap().into(),
         path: landed["path"].as_str().unwrap().into(),

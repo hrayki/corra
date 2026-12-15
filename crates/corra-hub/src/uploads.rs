@@ -111,19 +111,14 @@ async fn hold(
     body: Body,
 ) -> anyhow::Result<Landed> {
     let name = safe_upload_name(&name);
-    let mut stream = body.into_data_stream();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        bytes.extend_from_slice(&chunk?);
-        if bytes.len() as u64 > HUB_COPY_BYTES {
-            bail!(
-                "{name} is over {} MiB, the most the hub keeps while {machine} is offline; send it when {machine} is back",
-                HUB_COPY_BYTES >> 20
-            );
-        }
-    }
-    let size = bytes.len() as u64;
-    let sha = hub.put_blob(bytes).await?;
+    let Some(spooled) = hub.spool(body, HUB_COPY_BYTES).await? else {
+        bail!(
+            "{name} is over {} MiB, the most the hub keeps while {machine} is offline; send it when {machine} is back",
+            HUB_COPY_BYTES >> 20
+        );
+    };
+    let size = spooled.size;
+    let sha = hub.put_spooled(spooled).await?;
     Ok(Landed {
         path: hub_copy_path(&name, &sha),
         name,
@@ -204,9 +199,9 @@ impl crate::hub::Hub {
                 });
                 continue;
             }
-            let bytes = self.blob(&sha256).await?;
+            let reading = self.open_blob(&sha256).await?;
             let landed = self
-                .pass_upload(machine, thread, name, Body::from(bytes))
+                .pass_upload(machine, thread, name, Body::from_stream(reading))
                 .await?;
             out.push(InputPart::File {
                 name: landed.name,
