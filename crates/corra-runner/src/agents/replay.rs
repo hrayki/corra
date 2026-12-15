@@ -23,19 +23,18 @@ const PRIVATE: &[&str] = &[
 ];
 
 fn scrub(v: &mut Value) {
-    match v {
-        Value::Object(o) => {
-            o.retain(|k, _| !PRIVATE.contains(&k.as_str()));
-            for (k, x) in o.iter_mut() {
-                if k == "utilization" && x.is_number() {
-                    *x = json!(0);
-                } else {
-                    scrub(x);
-                }
+    if let Value::Array(a) = v {
+        a.iter_mut().for_each(scrub);
+    }
+    if let Value::Object(o) = v {
+        o.retain(|k, _| !PRIVATE.contains(&k.as_str()));
+        for (k, x) in o.iter_mut() {
+            if k == "utilization" && x.is_number() {
+                *x = json!(0);
+            } else {
+                scrub(x);
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(scrub),
-        _ => {}
     }
 }
 
