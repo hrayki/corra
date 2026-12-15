@@ -19,7 +19,7 @@ mod window;
 
 pub(crate) use landing::Landing;
 pub use landing::{Approved, UploadTarget};
-pub use window::{TAIL_MAX_EVENTS, slim_events};
+pub use window::{TAIL_MAX_EVENTS, event_tag, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
@@ -420,6 +420,53 @@ impl Hub {
         input: Vec<InputPart>,
     ) -> Result<Thread> {
         let t = self.add_thread(n, &input).await?;
+        self.start_thread(&t, input, None);
+        Ok(t)
+    }
+
+    pub async fn create_thread_once(
+        self: &Arc<Self>,
+        mut n: NewThread,
+        input: Vec<InputPart>,
+        client_id: Option<String>,
+    ) -> Result<Thread> {
+        let Some(cid) = client_id.filter(|s| !s.is_empty()) else {
+            return self.create_thread(n, input).await;
+        };
+        let lock = {
+            let mut map = self.client_creates.lock().unwrap();
+            if map.len() > 256 {
+                map.retain(|_, v| Arc::strong_count(v) > 1);
+            }
+            map.entry(cid.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
+        let tid = client_thread_id(&cid);
+        if let Some(existing) = self.db.thread(tid).await? {
+            return Ok(existing);
+        }
+        let key = format!("create:{cid}");
+        let seen_key = key.clone();
+        let seen: bool = self
+            .db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM client_sends WHERE id = ?1)",
+                    [seen_key],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
+        if seen {
+            bail!("no such thread");
+        }
+        n.id = tid;
+        let t = self.add_thread(n, &input).await?;
+        if !self.first_send(&key).await {
+            tracing::debug!(%tid, "duplicate create_thread client key");
+        }
         self.start_thread(&t, input, None);
         Ok(t)
     }
@@ -1444,4 +1491,17 @@ fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<
     c.prepare("SELECT id, input, at FROM queue WHERE thread = ?1 ORDER BY seq")?
         .query_map([thread.to_string()], row_queued)?
         .readable("a thread's queue")
+}
+
+fn client_thread_id(client_id: &str) -> ThreadId {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"corra-create-thread:");
+    h.update(client_id.as_bytes());
+    let digest = h.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes)
 }

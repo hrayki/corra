@@ -28,6 +28,9 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         tail: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after_tag: Option<String>,
     },
     Earlier {
         thread: ThreadId,
@@ -217,6 +220,9 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         max_hours: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        client_id: Option<String>,
     },
     Send {
         thread: ThreadId,

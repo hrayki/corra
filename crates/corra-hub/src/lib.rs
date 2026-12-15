@@ -217,6 +217,7 @@ pub fn finish(router: Router) -> Router {
             HeaderValue::from_static("same-origin"),
         ))
         .layer(tower_http::compression::CompressionLayer::new().compress_when(Compressible))
+        .layer(axum::middleware::from_fn(web::vary_etag))
 }
 
 #[cfg(test)]

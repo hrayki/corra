@@ -124,6 +124,7 @@ async fn start(hub: &HubRef, project: ProjectId, cwd: Option<&str>) -> Thread {
             }],
             fresh: None,
             max_hours: None,
+            client_id: None,
         },
     )
     .await

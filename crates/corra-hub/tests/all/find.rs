@@ -260,7 +260,10 @@ async fn find_searches_the_whole_thread_and_earlier_loads_down_to_a_match() {
         "a gap before the window"
     );
     have.splice(0..1, earlier);
-    assert!(have.windows(2).all(|w| w[1].seq > w[0].seq), "not in order");
+    assert!(
+        have.windows(2).all(|w| w[1].seq == w[0].seq + 1),
+        "gap or overlap after splice"
+    );
     assert!(
         f.hits.iter().all(|h| have.iter().any(|e| e.seq == h.seq)),
         "a search hit wasn't loaded"

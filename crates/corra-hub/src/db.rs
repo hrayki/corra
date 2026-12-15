@@ -172,14 +172,6 @@ fn held_images_of(c: &Connection, thread: ThreadId) -> rusqlite::Result<images::
     .unwrap_or_default())
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 fn skill_list(c: &Connection) -> rusqlite::Result<Vec<SkillInfo>> {
     c.prepare(
         "SELECT skill, COUNT(*), SUM(length(data)) FROM skill_files GROUP BY skill ORDER BY skill",
@@ -539,7 +531,7 @@ impl Db {
             for f in &files {
                 tx.execute(
                     "INSERT INTO skill_files (skill, path, executable, sha256, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![name, f.path, f.executable, sha256_hex(&f.data), f.data],
+                    params![name, f.path, f.executable, crate::blobs::sha256_hex(&f.data), f.data],
                 )?;
             }
             let total: i64 = tx.query_row(
@@ -1977,26 +1969,27 @@ fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
     })
 }
 
+fn select_all<T>(
+    c: &Connection,
+    sql: &str,
+    row: fn(&rusqlite::Row) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    c.prepare_cached(sql)?.query_map([], row)?.collect()
+}
+
 pub(crate) fn select_projects(c: &Connection) -> rusqlite::Result<Vec<Project>> {
-    c.prepare_cached(&format!(
-        "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name"
-    ))?
-    .query_map([], row_project)?
-    .collect()
+    let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name");
+    select_all(c, &sql, row_project)
 }
 
 pub(crate) fn select_machines(c: &Connection) -> rusqlite::Result<Vec<Machine>> {
-    c.prepare_cached(
-        "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at",
-    )?
-    .query_map([], row_machine)?
-    .collect()
+    let sql = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines WHERE status != 'destroyed' ORDER BY created_at";
+    select_all(c, sql, row_machine)
 }
 
 pub(crate) fn select_threads(c: &Connection) -> rusqlite::Result<Vec<Thread>> {
-    c.prepare_cached(&format!("{THREAD_SELECT} ORDER BY updated_at DESC"))?
-        .query_map([], row_thread)?
-        .collect()
+    let sql = format!("{THREAD_SELECT} ORDER BY updated_at DESC");
+    select_all(c, &sql, row_thread)
 }
 
 #[cfg(test)]

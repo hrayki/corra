@@ -10,6 +10,7 @@ pub const TAIL_MAX_EVENTS: i64 = 600;
 
 const SLIM_OUTPUT_BYTES: usize = 256;
 const SLIM_INPUT_BYTES: usize = 256;
+const RUNNING_INPUT_BYTES: usize = 2048;
 const SLIM_FIELD_BYTES: usize = 200;
 const SUMMARY_INPUT_KEYS: &[&str] = &[
     "file_path",
@@ -65,9 +66,9 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-fn slim_tool_input(input: &mut serde_json::Value) -> bool {
+fn slim_tool_input(input: &mut serde_json::Value, limit: usize) -> bool {
     let serialized_len = serde_json::to_string(input).map(|s| s.len()).unwrap_or(0);
-    if serialized_len <= SLIM_INPUT_BYTES {
+    if serialized_len <= limit {
         return false;
     }
     if let serde_json::Value::Object(map) = input {
@@ -89,25 +90,9 @@ fn slim_tool_input(input: &mut serde_json::Value) -> bool {
     true
 }
 
-fn slim_tool_call(name: &str, input: &mut serde_json::Value, output: &mut Option<ToolOutput>) {
-    if keep_tool_verbatim(name) {
-        return;
-    }
-    let trimmed_input = slim_tool_input(input);
-    let heavy_output = output
-        .as_ref()
-        .is_some_and(|o| o.text.len() > SLIM_OUTPUT_BYTES || !o.images.is_empty());
-    if !trimmed_input && !heavy_output {
-        return;
-    }
+fn mark_deferred(output: &mut Option<ToolOutput>) {
     match output {
-        Some(out) => {
-            if heavy_output {
-                out.text.clear();
-                out.images.clear();
-            }
-            out.deferred = Some(true);
-        }
+        Some(out) => out.deferred = Some(true),
         None => {
             *output = Some(ToolOutput {
                 text: String::new(),
@@ -119,7 +104,56 @@ fn slim_tool_call(name: &str, input: &mut serde_json::Value, output: &mut Option
     }
 }
 
-pub fn slim_events(events: &mut Vec<StoredEvent>) {
+fn slim_tool_call(name: &str, input: &mut serde_json::Value, output: &mut Option<ToolOutput>) {
+    if keep_tool_verbatim(name) {
+        return;
+    }
+    let trimmed_input = slim_tool_input(input, SLIM_INPUT_BYTES);
+    let heavy_output = output
+        .as_ref()
+        .is_some_and(|o| o.text.len() > SLIM_OUTPUT_BYTES || !o.images.is_empty());
+    if !trimmed_input && !heavy_output {
+        return;
+    }
+    if heavy_output && let Some(out) = output {
+        out.text.clear();
+        out.images.clear();
+    }
+    mark_deferred(output);
+}
+
+fn stub_item_body(body: &mut ItemBody) {
+    match body {
+        ItemBody::ToolCall {
+            name: _,
+            input,
+            output,
+            status,
+            subagent,
+        } => {
+            *input = serde_json::Value::Null;
+            *output = None;
+            *status = ToolStatus::Running;
+            *subagent = None;
+        }
+        ItemBody::AgentMessage { text } | ItemBody::Reasoning { text } => text.clear(),
+        ItemBody::Todos { todos } => todos.clear(),
+        ItemBody::TaskResult {
+            status: _,
+            summary,
+            text,
+        } => {
+            *summary = None;
+            text.clear();
+        }
+        ItemBody::UserMessage { .. }
+        | ItemBody::AgentInfo { .. }
+        | ItemBody::Compaction { .. }
+        | ItemBody::Download { .. } => {}
+    }
+}
+
+pub fn slim_events(events: &mut [StoredEvent]) {
     let completed: HashSet<String> = events
         .iter()
         .filter_map(|ev| {
@@ -130,26 +164,20 @@ pub fn slim_events(events: &mut Vec<StoredEvent>) {
             }
         })
         .collect();
-    if !completed.is_empty() {
-        events.retain(|ev| {
-            let Event::ItemStarted { item, .. } = &ev.event else {
-                return true;
-            };
-            if matches!(
-                item.body,
-                ItemBody::UserMessage { .. } | ItemBody::Compaction { .. }
-            ) {
-                return true;
-            }
-            !completed.contains(&item.id)
-        });
-    }
     for ev in events.iter_mut() {
         if let Event::ItemStarted { item, .. } = &mut ev.event {
-            if let ItemBody::ToolCall { name, input, .. } = &mut item.body
+            if completed.contains(&item.id) {
+                stub_item_body(&mut item.body);
+            } else if let ItemBody::ToolCall {
+                name,
+                input,
+                output,
+                ..
+            } = &mut item.body
                 && !keep_tool_verbatim(name)
+                && slim_tool_input(input, RUNNING_INPUT_BYTES)
             {
-                slim_tool_input(input);
+                mark_deferred(output);
             }
         } else if let Event::ItemCompleted { item, .. } = &mut ev.event
             && let ItemBody::ToolCall {
@@ -161,6 +189,48 @@ pub fn slim_events(events: &mut Vec<StoredEvent>) {
         {
             slim_tool_call(name, input, output);
         }
+    }
+}
+
+fn turn_outcome_name(o: TurnOutcome) -> &'static str {
+    match o {
+        TurnOutcome::Completed => "completed",
+        TurnOutcome::Interrupted => "interrupted",
+        TurnOutcome::Failed => "failed",
+    }
+}
+
+fn notice_level_name(l: NoticeLevel) -> &'static str {
+    match l {
+        NoticeLevel::Info => "info",
+        NoticeLevel::Warning => "warning",
+        NoticeLevel::Error => "error",
+    }
+}
+
+pub fn event_tag(ev: &StoredEvent) -> String {
+    let ts = ev.ts;
+    match &ev.event {
+        Event::Session { session_id, .. } => format!("{ts}:session:{session_id}"),
+        Event::TurnStarted { turn, .. } => format!("{ts}:turn_started:{turn}"),
+        Event::ItemStarted { turn, item } => format!("{ts}:item_started:{turn}:{}", item.id),
+        Event::ItemCompleted { turn, item } => format!("{ts}:item_completed:{turn}:{}", item.id),
+        Event::Request { id, turn, .. } => format!("{ts}:request:{turn}:{id}"),
+        Event::RequestResolved { id, .. } => format!("{ts}:request_resolved:{id}"),
+        Event::TurnCompleted { turn, outcome, .. } => {
+            format!("{ts}:turn_completed:{turn}:{}", turn_outcome_name(*outcome))
+        }
+        Event::SettingsChanged { .. } => format!("{ts}:settings_changed"),
+        Event::Checkpoint { turn, .. } => format!("{ts}:checkpoint:{turn}"),
+        Event::Status { .. } => format!("{ts}:status"),
+        Event::Compacted { trigger, .. } => {
+            format!("{ts}:compacted:{}", trigger.as_deref().unwrap_or(""))
+        }
+        Event::Notice { level, text } => {
+            let head: String = text.chars().take(32).collect();
+            format!("{ts}:notice:{}:{head}", notice_level_name(*level))
+        }
+        Event::Unread { item } => format!("{ts}:unread:{item}"),
     }
 }
 

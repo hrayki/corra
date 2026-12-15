@@ -193,6 +193,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             thread: offline_tid,
             after_seq: 0,
             tail: Some(4),
+            after_tag: None,
         },
     )
     .await;
@@ -365,6 +366,7 @@ async fn a_local_thread_made_before_its_attachments_waits_for_its_first_message_
             input: vec![],
             fresh: None,
             max_hours: None,
+            client_id: None,
         },
     )
     .await;
@@ -443,6 +445,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
             }],
             fresh: None,
             max_hours: None,
+            client_id: None,
         },
     })
     .unwrap();

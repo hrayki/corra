@@ -144,25 +144,74 @@ async fn static_index_sends_etag_and_answers_304() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, _hub) = start_hub(dir.path()).await;
     let client = reqwest::Client::new();
-    let first = client.get(format!("http://{addr}/")).send().await.unwrap();
-    assert_eq!(first.status(), reqwest::StatusCode::OK);
-    let etag = first
-        .headers()
-        .get("etag")
-        .expect("missing etag on /")
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(etag.starts_with('"') && etag.ends_with('"'));
-
-    let cached = client
+    let plain = client
         .get(format!("http://{addr}/"))
-        .header("if-none-match", &etag)
+        .header("accept-encoding", "identity")
         .send()
         .await
         .unwrap();
-    assert_eq!(cached.status(), reqwest::StatusCode::NOT_MODIFIED);
-    assert!(cached.bytes().await.unwrap().is_empty());
+    assert_eq!(plain.status(), reqwest::StatusCode::OK);
+    assert!(plain.headers().get("content-encoding").is_none());
+    let plain_etag = plain
+        .headers()
+        .get("etag")
+        .expect("missing etag on plain /")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(plain_etag.starts_with('"') && plain_etag.ends_with('"'));
+
+    let gzipped = client
+        .get(format!("http://{addr}/"))
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gzipped.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        gzipped
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let gzip_etag = gzipped
+        .headers()
+        .get("etag")
+        .expect("missing etag on gzip /")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(plain_etag, gzip_etag);
+
+    let cached_plain = client
+        .get(format!("http://{addr}/"))
+        .header("accept-encoding", "identity")
+        .header("if-none-match", &plain_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached_plain.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(cached_plain.bytes().await.unwrap().is_empty());
+
+    let cached_gzip = client
+        .get(format!("http://{addr}/"))
+        .header("accept-encoding", "gzip")
+        .header("if-none-match", &gzip_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached_gzip.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(cached_gzip.bytes().await.unwrap().is_empty());
+
+    let wrong_variant = client
+        .get(format!("http://{addr}/"))
+        .header("accept-encoding", "identity")
+        .header("if-none-match", &gzip_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_variant.status(), reqwest::StatusCode::OK);
 }
 
 async fn next_app_msg(
@@ -251,11 +300,37 @@ async fn ws_deflate_and_tail_cap_keep_open_and_reopen_within_wire_budgets() {
     assert!(earlier, "giant turn should be deferred behind earlier");
     assert!(events.len() <= corra_hub::hub::threads::TAIL_MAX_EVENTS as usize);
     assert!(
-        events.iter().all(|e| !matches!(
-            &e.event,
-            Event::ItemStarted { item, .. } if matches!(item.body, ItemBody::ToolCall { .. })
-        )),
-        "superseded tool_call item_started should be stripped"
+        events.iter().all(|e| match &e.event {
+            Event::ItemStarted { item, .. } => match &item.body {
+                ItemBody::ToolCall {
+                    input,
+                    output,
+                    subagent,
+                    ..
+                } => input.is_null() && output.is_none() && subagent.is_none(),
+                ItemBody::UserMessage { .. }
+                | ItemBody::AgentMessage { .. }
+                | ItemBody::Reasoning { .. }
+                | ItemBody::Todos { .. }
+                | ItemBody::TaskResult { .. }
+                | ItemBody::AgentInfo { .. }
+                | ItemBody::Compaction { .. }
+                | ItemBody::Download { .. } => true,
+            },
+            Event::Session { .. }
+            | Event::TurnStarted { .. }
+            | Event::ItemCompleted { .. }
+            | Event::Request { .. }
+            | Event::RequestResolved { .. }
+            | Event::TurnCompleted { .. }
+            | Event::SettingsChanged { .. }
+            | Event::Checkpoint { .. }
+            | Event::Status { .. }
+            | Event::Compacted { .. }
+            | Event::Notice { .. }
+            | Event::Unread { .. } => true,
+        }),
+        "superseded tool_call item_started should be stubbed"
     );
     assert!(last_seq > 1000);
     assert!(
@@ -324,4 +399,278 @@ async fn event_queries_use_indexes_without_scanning_events() {
             "query did not use index search: {sql} => {joined}"
         );
     }
+}
+
+async fn read_sub_frames(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    req_id: u64,
+    tid: ThreadId,
+) -> (bool, Vec<StoredEvent>, i64) {
+    let mut saw_reset = false;
+    let mut got = Vec::new();
+    loop {
+        let (_, _, msg) = next_app_msg(ws).await;
+        match msg {
+            HubToApp::Reset { thread } if thread == tid => saw_reset = true,
+            HubToApp::Window { thread, events, .. } if thread == tid => got = events,
+            HubToApp::Events { thread, events } if thread == tid => got.extend(events),
+            HubToApp::Reply { id, ok, err } if id == req_id => {
+                assert!(err.is_none(), "subscribe failed: {err:?}");
+                return (saw_reset, got, ok.unwrap()["last_seq"].as_i64().unwrap());
+            }
+            HubToApp::Snapshot { .. }
+            | HubToApp::Project { .. }
+            | HubToApp::ProjectRemoved { .. }
+            | HubToApp::ProjectStatus { .. }
+            | HubToApp::Machine { .. }
+            | HubToApp::Thread { .. }
+            | HubToApp::ThreadRemoved { .. }
+            | HubToApp::Reset { .. }
+            | HubToApp::Window { .. }
+            | HubToApp::Events { .. }
+            | HubToApp::Delta { .. }
+            | HubToApp::Status { .. }
+            | HubToApp::Queue { .. }
+            | HubToApp::Usage { .. }
+            | HubToApp::Working { .. }
+            | HubToApp::Sent { .. }
+            | HubToApp::NotSent { .. }
+            | HubToApp::HubUpdate { .. }
+            | HubToApp::GithubAuth { .. }
+            | HubToApp::ChatgptAuth { .. }
+            | HubToApp::ClaudeAuth { .. }
+            | HubToApp::Settings { .. }
+            | HubToApp::Picks { .. }
+            | HubToApp::Notify { .. }
+            | HubToApp::TermOutput { .. }
+            | HubToApp::TermExit { .. }
+            | HubToApp::Reply { .. } => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = start_hub(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "tag".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let tid = new_id();
+    let t = Thread {
+        id: tid,
+        project: p.id,
+        title: "tag".into(),
+        agent: AgentKind::Claude,
+        machine: None,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: 0,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let add = async |ts: i64, v: Value| {
+        let e: Event = serde_json::from_value(v).unwrap();
+        hub.append(tid, None, ts, e).await.unwrap();
+    };
+    for (turn, ts) in [("t1", 100), ("t2", 200)] {
+        add(ts, json!({ "kind": "turn_started", "turn": turn, "settings": {}, "input": [{ "type": "text", "text": turn }] })).await;
+        add(ts + 1, json!({ "kind": "item_completed", "turn": turn, "item": { "id": format!("{turn}-m"), "type": "agent_message", "text": turn } })).await;
+        add(
+            ts + 2,
+            json!({ "kind": "turn_completed", "turn": turn, "outcome": "completed" }),
+        )
+        .await;
+    }
+    let old_last = hub.db().event_at(tid, 6).await.unwrap().unwrap();
+    let old_tag = corra_hub::hub::threads::event_tag(&old_last);
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/app?client=web&mobile=0&enc=deflate"
+    ))
+    .await
+    .unwrap();
+    let _ = next_app_msg(&mut ws).await;
+
+    ws.send(Message::Text(
+        json!({ "id": 1, "op": "subscribe", "thread": tid, "after_seq": 6, "after_tag": old_tag, "tail": 4 })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let (reset1, evs1, last1) = read_sub_frames(&mut ws, 1, tid).await;
+    assert!(!reset1 && evs1.is_empty() && last1 == 6);
+
+    hub.db().delete_events_after(tid, 3).await.unwrap();
+    for (turn, ts) in [("t2-new", 300), ("t3-new", 400)] {
+        add(ts, json!({ "kind": "turn_started", "turn": turn, "settings": {}, "input": [{ "type": "text", "text": turn }] })).await;
+        add(ts + 1, json!({ "kind": "item_completed", "turn": turn, "item": { "id": format!("{turn}-m"), "type": "agent_message", "text": turn } })).await;
+        add(
+            ts + 2,
+            json!({ "kind": "turn_completed", "turn": turn, "outcome": "completed" }),
+        )
+        .await;
+    }
+    ws.send(Message::Text(
+        json!({ "id": 2, "op": "subscribe", "thread": tid, "after_seq": 6, "after_tag": old_tag, "tail": 4 })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let (reset2, evs2, last2) = read_sub_frames(&mut ws, 2, tid).await;
+    assert!(reset2, "rewind reusing seqs should trigger reset");
+    assert_eq!(last2, 9);
+    assert!(
+        evs2.iter()
+            .any(|e| matches!(&e.event, Event::TurnStarted { turn, .. } if turn == "t2-new")),
+        "new turn after rewind should be sent"
+    );
+
+    let cur_ev6 = hub.db().event_at(tid, 6).await.unwrap().unwrap();
+    let cur_tag = corra_hub::hub::threads::event_tag(&cur_ev6);
+    let conn = crate::db_file(dir.path());
+    conn.execute(
+        "UPDATE events SET ts = 999 WHERE thread = ?1 AND seq = 6",
+        [tid.to_string()],
+    )
+    .unwrap();
+    ws.send(Message::Text(
+        json!({ "id": 3, "op": "subscribe", "thread": tid, "after_seq": 6, "after_tag": cur_tag, "tail": 4 })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let (reset3, evs3, _) = read_sub_frames(&mut ws, 3, tid).await;
+    assert!(
+        reset3 && !evs3.is_empty(),
+        "restored DB with different event at after_seq should trigger reset"
+    );
+}
+
+#[tokio::test]
+async fn subscribe_catches_live_events_committed_during_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = start_hub(dir.path()).await;
+    let heavy = seed_realistic(&hub).await;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/app?client=web&mobile=0&enc=deflate"
+    ))
+    .await
+    .unwrap();
+    let _ = next_app_msg(&mut ws).await;
+
+    let writer_hub = hub.clone();
+    let writer = tokio::spawn(async move {
+        for i in 0..20 {
+            let e: Event = serde_json::from_value(json!({
+                "kind": "item_completed",
+                "turn": "t5",
+                "item": { "id": format!("live-{i}"), "type": "agent_message", "text": "live" }
+            }))
+            .unwrap();
+            writer_hub.append(heavy, None, 2000 + i, e).await.unwrap();
+        }
+    });
+
+    ws.send(Message::Text(
+        json!({ "id": 1, "op": "subscribe", "thread": heavy, "after_seq": 5, "tail": 4 })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let mut got: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    let mut from_seq = 0_i64;
+    let sub_last = loop {
+        let (_, _, msg) = next_app_msg(&mut ws).await;
+        if let HubToApp::Window {
+            events,
+            from_seq: f,
+            ..
+        } = msg
+        {
+            from_seq = f;
+            for e in events {
+                got.insert(e.seq);
+            }
+        } else if let HubToApp::Events { events, .. } = msg {
+            for e in events {
+                got.insert(e.seq);
+            }
+        } else if let HubToApp::Reply { id: 1, ok, err } = msg {
+            assert!(err.is_none());
+            break ok.unwrap()["last_seq"].as_i64().unwrap();
+        }
+    };
+    writer.await.unwrap();
+    let db_last = hub.db().thread(heavy).await.unwrap().unwrap().last_seq;
+    while got.last().copied().unwrap_or(0) < db_last {
+        let (_, _, msg) = next_app_msg(&mut ws).await;
+        if let HubToApp::Events { events, .. } = msg {
+            for e in events {
+                got.insert(e.seq);
+            }
+        }
+    }
+    assert!(sub_last >= from_seq && from_seq > 0);
+    for seq in from_seq..=db_last {
+        assert!(
+            got.contains(&seq),
+            "lost seq {seq} in [{from_seq}..={db_last}]"
+        );
+    }
+}
+
+#[tokio::test]
+async fn create_thread_with_client_id_deduplicates_concurrent_and_sequential_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_addr, hub) = start_hub(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "dedup".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let make = |cid: &str| {
+        let hub = hub.clone();
+        let cid = cid.to_string();
+        async move {
+            hub.create_thread_once(
+                corra_hub::hub::NewThread::new(p.id, AgentKind::Claude),
+                vec![],
+                Some(cid),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let (a, b) = tokio::join!(make("cid-same"), make("cid-same"));
+    let c = make("cid-same").await;
+    assert_eq!(a.id, b.id);
+    assert_eq!(a.id, c.id);
+    let d = make("cid-other").await;
+    assert_ne!(a.id, d.id);
+    assert_eq!(hub.db().threads().await.unwrap().len(), 2);
 }

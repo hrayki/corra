@@ -529,6 +529,7 @@ async fn handle_subscribe(
     thread: ThreadId,
     after_seq: i64,
     tail: Option<u32>,
+    after_tag: Option<String>,
 ) -> Result<Value> {
     if subs.lock().unwrap().insert(thread) {
         hub.watch(thread, true);
@@ -541,7 +542,17 @@ async fn handle_subscribe(
         .await?
         .map(|t| t.last_seq)
         .unwrap_or(0);
-    if after > last {
+    let mut stale = after > last;
+    if !stale
+        && after > 0
+        && let Some(tag) = after_tag.as_deref()
+    {
+        let actual = hub.db().event_at(thread, after).await?;
+        stale = actual
+            .as_ref()
+            .is_none_or(|ev| crate::hub::threads::event_tag(ev) != tag);
+    }
+    if stale {
         tx.send(&HubToApp::Reset { thread }).await;
         after = 0;
     }
@@ -560,20 +571,18 @@ async fn handle_subscribe(
         })
         .await;
     }
-    if after < last {
-        loop {
-            let mut events = hub.db().events_after(thread, after, 500).await?;
-            let n = events.len();
-            if let Some(last_ev) = events.last() {
-                after = last_ev.seq;
-            }
-            if n > 0 {
-                crate::hub::threads::slim_events(&mut events);
-                tx.send(&HubToApp::Events { thread, events }).await;
-            }
-            if n < 500 {
-                break;
-            }
+    loop {
+        let mut events = hub.db().events_after(thread, after, 500).await?;
+        let n = events.len();
+        if let Some(last_ev) = events.last() {
+            after = last_ev.seq;
+        }
+        if n > 0 {
+            crate::hub::threads::slim_events(&mut events);
+            tx.send(&HubToApp::Events { thread, events }).await;
+        }
+        if n < 500 {
+            break;
         }
     }
     if let Some(status) = hub.live_status(thread).await {
@@ -644,7 +653,8 @@ async fn handle_app_call(
             thread,
             after_seq,
             tail,
-        } => handle_subscribe(hub, tx, subs, thread, after_seq, tail).await?,
+            after_tag,
+        } => handle_subscribe(hub, tx, subs, thread, after_seq, tail, after_tag).await?,
         AppCall::Unsubscribe { thread } => {
             if subs.lock().unwrap().remove(&thread) {
                 hub.watch(thread, false);
