@@ -60,8 +60,6 @@ export function jumpKeys(order: () => string[], go: (id: string) => void) {
   window.addEventListener('keyup', up, true)
   window.addEventListener('pointermove', hideUnlessCtrl, true)
   window.addEventListener('pointerdown', hideUnlessCtrl, true)
-  window.addEventListener('focusin', hide, true)
-  window.addEventListener('focus', hide)
   window.addEventListener('blur', hide)
   document.addEventListener('visibilitychange', hide)
   return () => {
@@ -71,8 +69,6 @@ export function jumpKeys(order: () => string[], go: (id: string) => void) {
     window.removeEventListener('keyup', up, true)
     window.removeEventListener('pointermove', hideUnlessCtrl, true)
     window.removeEventListener('pointerdown', hideUnlessCtrl, true)
-    window.removeEventListener('focusin', hide, true)
-    window.removeEventListener('focus', hide)
     window.removeEventListener('blur', hide)
     document.removeEventListener('visibilitychange', hide)
   }

@@ -57,17 +57,18 @@ async function hintsUp(page: Page) {
   await page.waitForFunction(() => document.querySelector('output')?.textContent === 'ctrl')
 }
 
-test('Ctrl held alone shows the hints, and moving the pointer with Ctrl still held keeps them', () =>
+test('Ctrl held alone shows the hints, and moving the pointer or focus with Ctrl still held keeps them', () =>
   withPage(async (page) => {
     await hintsUp(page)
     await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointermove', { ctrlKey: true, bubbles: true })))
+    await page.getByLabel('Find a thread').focus()
     assert.equal(await shown(page), 'ctrl')
   }))
 
 for (const [what, without] of [
   ['the pointer moves', (page: Page) => page.mouse.move(40, 40)],
   ['a click lands', (page: Page) => page.mouse.click(40, 40)],
-  ['focus moves', (page: Page) => page.getByLabel('Find a thread').focus()],
+  ['the window loses focus', (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('blur')))],
   ['a key is pressed', (page: Page) => page.keyboard.press('a')],
 ] as const) {
   test(`hints whose Ctrl keyup never came hide once ${what} without Ctrl`, () =>
