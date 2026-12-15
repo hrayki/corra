@@ -405,7 +405,8 @@ where the format allows. Images share the room a request has left: the hub count
 compacted before reading it. Each new image gets an equal share of what's left of half the context window and of 90% of
 the request's bytes, and images past the agent's count or with too little room go as files, with a notice. The agent
 gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
-`~/.corra/blobs` for 30 days, which is also where Desktop shows a local thread's images from without the hub. A message
+`~/.corra/blobs` for 30 days, and for as long as an event not yet sent to the hub names them, which is also where
+Desktop shows a local thread's images from without the hub. A message
 to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread shows, and both
 hub sockets take frames up to that limit.
 

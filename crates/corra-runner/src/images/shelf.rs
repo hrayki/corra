@@ -81,7 +81,7 @@ impl Shelf {
         Ok(bytes)
     }
 
-    pub fn sweep(&self, older_than: std::time::Duration) {
+    pub fn sweep(&self, older_than: std::time::Duration, keep: &std::collections::HashSet<String>) {
         let Ok(dirs) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -91,6 +91,9 @@ impl Shelf {
                 continue;
             };
             for f in files.flatten() {
+                if f.file_name().to_str().is_some_and(|n| keep.contains(n)) {
+                    continue;
+                }
                 let old = f
                     .metadata()
                     .and_then(|m| m.modified())

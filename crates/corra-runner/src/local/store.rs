@@ -523,6 +523,25 @@ impl LocalStore {
         Ok(out)
     }
 
+    pub fn unsent_images(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT event FROM events WHERE synced = 0 AND event LIKE '%\"stored_image\"%'",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut named = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(0)?;
+            let Ok(event) = serde_json::from_str::<Event>(&raw) else {
+                continue;
+            };
+            for image in event.images() {
+                named.extend(image.blobs().into_iter().map(|(sha, _)| sha));
+            }
+        }
+        Ok(named)
+    }
+
     pub fn unsynced_event_count(&self) -> Result<u64> {
         let conn = self.conn.lock().unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM events WHERE synced = 0", [], |r| {

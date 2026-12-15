@@ -210,7 +210,12 @@ impl Runner {
     pub(super) fn park_idle(&mut self) {
         secrets::sweep(&secrets::dir(), secrets::KEPT_FOR);
         if !self.hub_url.trim().is_empty() {
-            crate::images::Shelf::here().sweep(crate::images::KEPT_FOR);
+            match self.log.store().unsent_images() {
+                Ok(keep) => crate::images::Shelf::here().sweep(crate::images::KEPT_FOR, &keep),
+                Err(e) => tracing::warn!(
+                    "couldn't read which images unsent events name, so the image shelf wasn't swept: {e:#}"
+                ),
+            }
         }
         let limit = park_after();
         for s in self.sessions.values_mut() {

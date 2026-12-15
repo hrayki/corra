@@ -270,3 +270,70 @@ async fn a_local_thread_with_old_inline_images_keeps_them_on_the_shelf() {
         ("image/jpeg", 384, 192)
     );
 }
+
+#[test]
+fn the_shelf_keeps_old_images_that_unsent_events_still_name() {
+    use corra_proto::images::{ImageRef, Thumb};
+    use corra_runner::images::{KEPT_FOR, Shelf};
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Shelf::at(dir.path().join("blobs"));
+    let store = LocalStore::open(&dir.path().join("local.db")).unwrap();
+    let (unsent, unsent_thumb, sent, unnamed) = (
+        shelf.put(b"unsent").unwrap(),
+        shelf.put(b"unsent thumb").unwrap(),
+        shelf.put(b"sent").unwrap(),
+        shelf.put(b"unnamed").unwrap(),
+    );
+    let month_ago = std::time::SystemTime::now() - KEPT_FOR - std::time::Duration::from_secs(60);
+    for sha in [&unsent, &unsent_thumb, &sent, &unnamed] {
+        std::fs::File::options()
+            .write(true)
+            .open(shelf.path(sha).unwrap())
+            .unwrap()
+            .set_modified(month_ago)
+            .unwrap();
+    }
+    let image = |sha: &str, thumb: Option<&str>| {
+        InputPart::StoredImage(ImageRef {
+            media_type: "image/png".into(),
+            sha256: sha.into(),
+            size: 6,
+            name: None,
+            width: None,
+            height: None,
+            path: None,
+            thumb: thumb.map(|t| Thumb {
+                media_type: "image/jpeg".into(),
+                sha256: t.into(),
+                size: 12,
+            }),
+        })
+    };
+    let said = |part: InputPart| Event::TurnStarted {
+        turn: "t".into(),
+        input: vec![part],
+        settings: AgentSettings::default(),
+        cause: None,
+    };
+    let (local, hubs) = (new_id(), new_id());
+    store
+        .append_event(hubs, 1, 1, &said(image(&sent, None)))
+        .unwrap();
+    store.mark_acked(hubs, 1).unwrap();
+    store
+        .append_event(local, 1, 1, &said(image(&unsent, Some(&unsent_thumb))))
+        .unwrap();
+
+    shelf.sweep(KEPT_FOR, &store.unsent_images().unwrap());
+
+    let kept = |sha: &str| shelf.has(sha);
+    assert_eq!(
+        [
+            kept(&unsent),
+            kept(&unsent_thumb),
+            kept(&sent),
+            kept(&unnamed)
+        ],
+        [true, true, false, false]
+    );
+}
