@@ -2010,3 +2010,71 @@ async fn turns_kept_before_estimates_are_estimated_once_the_hub_opens() {
         ]
     );
 }
+
+#[tokio::test]
+async fn deleting_a_thread_leaves_no_row_that_names_it() {
+    let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
+    let hub = migrate(dir.path()).await;
+    let lead = hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.title == "lead the fixture work")
+        .unwrap();
+    let naming = |c: &rusqlite::Connection| -> BTreeMap<String, i64> {
+        let columns: Vec<(String, String)> = c
+            .prepare(
+                "SELECT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+                 WHERE m.type = 'table' AND f.\"table\" = 'threads'
+                 UNION SELECT m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
+                 WHERE m.type = 'table' AND c.name = 'thread' AND m.name != 'usage_turns'",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        columns
+            .into_iter()
+            .map(|(table, column)| {
+                let n = c
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{column}\" = ?1"),
+                        [lead.id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (format!("{table}.{column}"), n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    };
+    let before = naming(&crate::db_file(dir.path()));
+    for table in [
+        "events.thread",
+        "queue.thread",
+        "reminders.thread",
+        "session_files.thread",
+        "session_chunks.thread",
+        "event_blobs.thread",
+        "threads.started_by",
+    ] {
+        assert!(
+            before.contains_key(table),
+            "the fixture has no {table} row: {before:?}"
+        );
+    }
+    hub.change_thread(
+        lead.id,
+        corra_hub::hub::ThreadChange {
+            hidden: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    hub.delete_thread(lead.id).await.unwrap();
+    assert_eq!(naming(&crate::db_file(dir.path())), BTreeMap::new());
+}

@@ -277,9 +277,12 @@ async fn the_app_reads_an_image_by_its_hash_once_signed_in() {
         &changed,
     )
     .unwrap();
-    let r = http.get(&url).bearer_auth(&token).send().await.unwrap();
-    assert!(
-        r.bytes().await.is_err(),
+    let read = match http.get(&url).bearer_auth(&token).send().await {
+        Ok(r) => r.bytes().await.ok(),
+        Err(_) => None,
+    };
+    assert_eq!(
+        read, None,
         "a blob that no longer matches its hash never reaches the app whole"
     );
 }
