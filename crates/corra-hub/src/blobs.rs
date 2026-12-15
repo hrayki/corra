@@ -171,7 +171,12 @@ impl Store {
             hash.update(&chunk);
             file.write_all(&chunk).await?;
         }
+        file.flush().await?;
         file.sync_all().await?;
+        let kept = file.metadata().await?.len();
+        if kept != size {
+            bail!("the disk kept {kept} of the {size} bytes received");
+        }
         Ok(Some(Spooled {
             path,
             sha256: hex(&hash.finalize()),

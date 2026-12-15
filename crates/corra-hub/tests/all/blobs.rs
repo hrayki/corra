@@ -339,3 +339,39 @@ async fn a_blob_outlives_its_last_thread_by_the_grace_period() {
     );
     assert!(hub.blob(&sha).await.is_err());
 }
+
+const FULL_DISK: &str = "all::blobs::a_spool_cut_short_by_a_full_disk_is_refused";
+
+#[test]
+fn a_spool_cut_short_by_a_full_disk_is_refused() {
+    if std::env::var_os("CORRA_TEST_FULL_DISK").is_some() {
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+            limit.rlim_cur = 2816 << 10;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = corra_hub::blobs::Store::new(dir.path(), None);
+        let data: Vec<u8> = (0..(3u32 << 20)).map(|i| (i * 7 % 251) as u8).collect();
+        let chunks = [&data[..5 << 19], &data[5 << 19..]]
+            .map(|c| Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(c)));
+        let spooled = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(store.spool(futures_util::stream::iter(chunks), 8 << 20));
+        assert!(spooled.is_err(), "a spool the disk cut short was kept");
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", FULL_DISK, "--test-threads=1"])
+        .env("CORRA_TEST_FULL_DISK", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
