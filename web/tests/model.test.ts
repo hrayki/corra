@@ -154,6 +154,18 @@ test('removing a thread drops it from the source it came from', () => {
   assert.equal(s.threads['t-new'], undefined)
 })
 
+test('a project the hub removed stays gone after the local runner sends its next snapshot', () => {
+  const s = online()
+  reduce(s, { t: 'project', project: project('p-other') }, 'hub')
+  reduce(s, { t: 'project_removed', project: 'p-other' }, 'hub')
+  reduce(
+    s,
+    snapshot([project('p-local', 'm-laptop')], [machine('m-laptop', 'connected')], [thread('t-new', 'p-local', 'm-laptop', 'idle')]),
+    'local',
+  )
+  assert.deepEqual(Object.keys(s.projects), ['p-hub'])
+})
+
 test('a message the hub could not deliver comes back to the draft', () => {
   const s = initialState()
   s.pending['t'] = [
