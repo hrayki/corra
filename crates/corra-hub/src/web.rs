@@ -11,21 +11,9 @@ use rust_embed::{Embed, EmbeddedFile};
 struct Assets;
 
 pub fn csp() -> String {
-    [
-        "default-src 'self'".to_string(),
-        "script-src 'self' 'wasm-unsafe-eval'".into(),
-        "style-src 'self' 'unsafe-inline'".into(),
-        "img-src 'self' data: blob:".into(),
-        "media-src 'self' blob:".into(),
-        "font-src 'self' data:".into(),
-        "connect-src 'self' data:".into(),
-        "worker-src 'self' blob:".into(),
-        "object-src 'none'".into(),
-        "base-uri 'none'".into(),
-        "form-action 'self'".into(),
-        "frame-ancestors 'none'".into(),
-    ]
-    .join("; ")
+    let directives: Vec<String> = serde_json::from_str(include_str!("../../../web/csp.json"))
+        .expect("web/csp.json is a list of directives");
+    directives.join("; ")
 }
 
 pub fn build() -> Option<String> {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import directives from "../../../web/csp.json" with { type: "json" };
 
 export const CORRA_APP_SCHEME = "corra-app";
 export const CORRA_APP_ORIGIN = `${CORRA_APP_SCHEME}://local`;
@@ -82,20 +83,10 @@ export function resolveStaticAsset(
 }
 
 export function appCsp(hubUrl: string | null): string {
-  return [
-    "default-src 'self'",
-    "script-src 'self' 'wasm-unsafe-eval'",
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
-    "media-src 'self' blob:",
-    "font-src 'self' data:",
-    ["connect-src 'self' data:", hubSocket(hubUrl)].filter(Boolean).join(" "),
-    "worker-src 'self' blob:",
-    "object-src 'none'",
-    "base-uri 'none'",
-    "form-action 'self'",
-    "frame-ancestors 'none'",
-  ].join("; ");
+  const socket = hubSocket(hubUrl);
+  return directives
+    .map((d) => (socket && d.startsWith("connect-src ") ? `${d} ${socket}` : d))
+    .join("; ");
 }
 
 function hubSocket(hubUrl: string | null): string | null {

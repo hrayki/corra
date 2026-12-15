@@ -307,8 +307,9 @@ while the machine doesn't hold the sign-in. A manager project's setup installs `
 name it.
 
 The app is served with a Content-Security-Policy: scripts only from itself, plus WebAssembly for the terminal, no
-frames, and connections only to its own address. Desktop serves the app from its own files under the same policy, plus
-the hub's WebSocket address, which the app there connects to directly.
+frames, and connections only to its own address. The policy is `web/csp.json`, which the hub builds in and Desktop
+bundles; Desktop serves the app from its own files under it, adding only the hub's WebSocket address, which the app
+there connects to directly.
 
 ## Storage
 

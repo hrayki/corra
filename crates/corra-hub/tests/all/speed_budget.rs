@@ -214,6 +214,24 @@ async fn static_index_sends_etag_and_answers_304() {
     assert_eq!(wrong_variant.status(), reqwest::StatusCode::OK);
 }
 
+#[tokio::test]
+async fn the_app_is_served_under_the_policy_in_web_csp_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, _hub) = start_hub(dir.path()).await;
+    let page = reqwest::Client::new()
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap();
+    let file = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/csp.json"))
+        .unwrap();
+    let directives: Vec<String> = serde_json::from_str(&file).unwrap();
+    assert_eq!(
+        page.headers()["content-security-policy"],
+        directives.join("; ").as_str()
+    );
+}
+
 async fn next_app_msg(
     ws: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
