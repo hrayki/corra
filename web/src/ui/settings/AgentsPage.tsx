@@ -22,7 +22,7 @@ import { Btn, InlineConfirm, Toggle, inputClass } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { TextBox } from '../SetupFields'
-import { ExtLink, KeyRow, code, hasSecret, refreshKeys } from './shared'
+import { ExtLink, KeyRow, hasSecret, refreshKeys } from './shared'
 import { SignInForm } from '../SignInForm'
 
 const NONE: SharedAgentSettings = {
@@ -458,12 +458,7 @@ function ClaudeAgent() {
         onOpen={setAdding}
         name="claude.token"
         label="Subscription token"
-        hint={
-          <>
-            Sign in with Claude to make one, or run <code class={code}>claude setup-token</code> yourself and paste it. Used before an API
-            key.
-          </>
-        }
+        hint="Sign in with Claude to make one, or paste one you have. Used before an API key."
         extra={
           <Show when={!active()}>
             <Btn small kind="plain" class="ml-2" disabled={busy() || state.conn !== 'open'} onClick={signIn}>
