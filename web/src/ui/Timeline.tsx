@@ -622,6 +622,7 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
       <Match when={props.entry.type === 'notice' && props.entry}>
         {(e) => {
           const n = e() as { level: string; text: string; ts: number }
+          const cut = n.text.indexOf('\n\n')
           return (
             <div
               tabIndex={-1}
@@ -632,7 +633,12 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
                 'text-mute bg-ink/[0.03]': n.level === 'info',
               }}
             >
-              <span class="min-w-0 flex-1">{n.text}</span>
+              <div class="min-w-0 flex-1 break-words whitespace-pre-wrap">
+                {cut < 0 ? n.text : n.text.slice(0, cut)}
+                <Show when={cut >= 0}>
+                  <div class="mt-1.5 border-l-2 border-ink/15 pl-3 text-mute">{n.text.slice(cut + 2)}</div>
+                </Show>
+              </div>
               <Show when={n.ts > 0}>
                 <time
                   class="num shrink-0 text-[11px] text-faint opacity-0 transition-opacity duration-100 group-hover/note:opacity-100 group-focus/note:opacity-100"
