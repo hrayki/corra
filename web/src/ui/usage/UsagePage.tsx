@@ -65,17 +65,17 @@ export function UsagePage() {
   return (
     <div class="relative min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto max-w-5xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
-        <div class="mb-3 flex items-center gap-2 md:hidden">
-          <a
-            href={href({ kind: 'home' })}
-            aria-label="Back"
-            class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5"
-          >
-            <ArrowLeft size={18} />
-          </a>
-        </div>
         <header class="mb-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          <h1 class="min-w-0 flex-1 basis-40 text-[20px] font-semibold tracking-tight">Usage</h1>
+          <div class="flex min-w-0 flex-1 basis-40 items-center gap-2">
+            <a
+              href={href({ kind: 'home' })}
+              aria-label="Back"
+              class="-ml-1 flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
+            >
+              <ArrowLeft size={18} />
+            </a>
+            <h1 class="text-[20px] font-semibold tracking-tight">Usage</h1>
+          </div>
           <Segmented label="Time range" value={range()} options={RANGES} onChange={setRange} />
         </header>
         <Show when={filtered(filter())}>
