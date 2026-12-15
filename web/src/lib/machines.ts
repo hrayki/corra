@@ -90,6 +90,7 @@ export function folderBasename(cwd: string | undefined): string {
 }
 
 export function ownFolder(t: Thread): string | undefined {
+  if (t.worktree) return 'worktree'
   const p = state.projects[t.project]
   const cwd = t.cwd.trim().replace(/\/+$/, '')
   if (!cwd || (p && cwd === projectFolder(p).replace(/\/+$/, ''))) return undefined
@@ -107,7 +108,7 @@ export function recentFolders(project: Project): string[] {
   const seen = new Set<string>([home])
   const out: string[] = []
   const list = Object.values(state.threads)
-    .filter((t) => !t.hidden_at && t.project === project.id && t.cwd.trim())
+    .filter((t) => !t.hidden_at && !t.worktree && t.project === project.id && t.cwd.trim())
     .sort((a, b) => b.updated_at - a.updated_at)
   for (const t of list) {
     const c = t.cwd.trim()
