@@ -1,12 +1,12 @@
-# How corra works
+# How Corra works
 
 ## The parts
 
 - **Hub** (`crates/corra-hub`): the always-on service. It keeps every thread and its events in SQLite, holds the keys
   encrypted with the master key, starts machines and puts them to sleep, serves the app and each machine its project's setup, carries out
-  the agents' corra tools, and relays everything between apps and machines. It never runs agent code.
+  the agents' Corra tools, and relays everything between apps and machines. It never runs agent code.
 - **Launcher** (`crates/corra-launcher`): the image's entry point and PID 1. It runs the hub version it's been told to,
-  from corra's releases, and goes back to the one before when a new one doesn't come up.
+  from Corra's releases, and goes back to the one before when a new one doesn't come up.
 - **Runner** (`crates/corra-runner`): on each machine. It connects out to the hub over one WebSocket, runs the harness,
   proxies local git traffic and file transfers, and serves the thread's panel (changes, files, streaming downloads,
   terminal). When started with `--local-socket` (default `~/.corra/local.sock`, mode `0600`), it also speaks native
@@ -35,7 +35,7 @@
   calls it for each part. `helpers/modal` is a small Go helper
   since Modal's SDK has no Rust version, and `machines` holds the base image's Dockerfile.
 
-The harnesses and sandboxes corra supports, and what's particular to each, are in [providers.md](providers.md).
+The harnesses and sandboxes Corra supports, and what's particular to each, are in [providers.md](providers.md).
 
 ## Inside the hub
 
@@ -59,7 +59,7 @@ on mismatch (rewind or database restore). Embedded static files send an encoding
 `agents/` runs the harnesses. Each is a `Harness` (in `agents/mod.rs`): where it's installed, how it updates, where its
 session files are, and how it runs a session. Claude Code has its own driver in `agents/claude/`; Antigravity, Codex and
 OpenCode share the ACP driver in `agents/acp/` and add what's particular to each through `AcpAgent` in their own file.
-Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer corra's tools
+Both drivers report turns, approvals, background work and output through `agents/session.rs`, and answer Corra's tools
 from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
 socket; a message from either reaches a session by one path, `commands.rs`. `setup.rs` applies a project's setup and
 `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event goes into one log, the local
@@ -128,22 +128,22 @@ A paired computer gets its own project, named after it, when it pairs (or, added
 first connects), running there with its folder at `~`; other projects can run on it too. Threads Desktop starts on it
 while the hub is away join its own project. Agents use that computer's own installs and logins unless "Use the hub's
 agent logins" is on for it in Settings. Corra installs and writes nothing there, neither a project's setup
-nor the shared skills, unless "Apply corra's setup on this computer" is on for it; the shared rules and the settings an
-agent takes per session reach corra's threads either way.
+nor the shared skills, unless "Apply Corra's setup on this computer" is on for it; the shared rules and the settings an
+agent takes per session reach Corra's threads either way.
 
 ## A project's setup
 
-A project names its repos, its rules (what its agents read first), the tools corra installs with mise (by mise name, like
+A project names its repos, its rules (what its agents read first), the tools Corra installs with mise (by mise name, like
 `node@22`), the system packages it installs with apt, an optional setup script for the rest, and its env vars. The hub
 keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when the
 project changes while the machine is awake, and on Re-run setup. A message that woke the machine waits until it's done.
 A paired computer applies a project's setup the first time a thread of that project starts after it connects: its repos
-always, and the rest only while "Apply corra's setup on this computer" is on for it.
+always, and the rest only while "Apply Corra's setup on this computer" is on for it.
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
 as it is, saying so in the log. It writes the tools into `~/.corra/setup/<project id>/mise.toml` and installs them,
 installs the packages apt doesn't have yet, trusts each repo's own mise config files by name and installs their tools,
-then runs the script with bash in the project folder. The project's tools reach only corra's own processes for that
+then runs the script with bash in the project folder. The project's tools reach only Corra's own processes for that
 project (its threads' agents, their terminals and its setup script) through `MISE_SYSTEM_CONFIG_FILE` and mise's shims
 first on `PATH`, so nobody's own mise config changes. mise reads that file as its system config: a repo's own mise
 config, and on a paired computer the user's global one, win where they name the same tool. The script gets the project's
@@ -153,7 +153,7 @@ threads show when it failed.
 
 Before projects held their own setup, a setup kit from a GitHub repo wrote rules, skill links and Claude Code settings
 into the home folder. The first time a runner connects, it removes what that kit left, once (`cleanup.rs`, versioned in
-`~/.corra/cleaned`): on a machine corra made, the kit's `~/.claude/CLAUDE.md`, `~/.gemini/AGENTS.md`, skill links, the
+`~/.corra/cleaned`): on a machine Corra made, the kit's `~/.claude/CLAUDE.md`, `~/.gemini/AGENTS.md`, skill links, the
 keys it merged into `~/.claude/settings.json`, the `AGENTS.md` and `CLAUDE.md` it wrote into project folders and
 `~/.corra/kit`; on a paired computer, only its skill links into `~/.corra/kit` and that folder.
 
@@ -162,11 +162,11 @@ keys it merged into `~/.claude/settings.json`, the `AGENTS.md` and `CLAUDE.md` i
 Settings → Agents holds what every agent gets: shared rules, skills (folders with a `SKILL.md`), a git identity, and
 whether agent memory, AI attribution and telemetry are on, all off until turned on. The hub keeps them, skills as files
 in its database. Every thread gets the rules, the git identity and the three switches. Skills land on cloud machines, and
-on a paired computer while "Apply corra's setup on this computer" is on for it; turning it off takes back what corra put
+on a paired computer while "Apply Corra's setup on this computer" is on for it; turning it off takes back what Corra put
 there.
 
 What an agent allows per session is set when the runner starts it, so its files in the home folder stay as they are:
-the rules join corra's own system prompt, the git identity is the session's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, and
+the rules join Corra's own system prompt, the git identity is the session's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, and
 memory, attribution and telemetry go through each agent's own flags, environment or config override. A project's setup
 lists the skills' files by SHA-256, and the runner fetches the ones it lacks from the hub's `/runner/skill/<sha256>` into
 `~/.corra/agents/.claude/skills/`, one skill at a time, so one that fails leaves the others in place. Skills hold up to
@@ -234,17 +234,17 @@ in workflows that run only on the default branch or tags.
 Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback,
 and runners reject P-256 CA certificate chains.
 
-Beside the harness's own tools, agents get corra's over MCP: GitHub (pull requests with their reviews and inline review
+Beside the harness's own tools, agents get Corra's over MCP: GitHub (pull requests with their reviews and inline review
 comments, checks, re-running a workflow run, issues, merging, and creating a repo, which joins the thread's project at
 once so its machine can push to it), `secret.request`, the thread tools, one-shot reminders (`reminders.set`,
 `reminders.list`, `reminders.cancel`), `usage.limits`, which reads the same limit windows as the sidebar's usage
 popover for the thread's agent or every agent, and Exa web search tools when `exa.api_key` is saved in Settings. A requested
 secret goes straight to the machine, which keeps it a day in `~/.corra/secrets/`; the hub never stores it. Everything
-else an agent does is governed by the harness's own permission mode, picked per thread; corra adds no approvals of its
+else an agent does is governed by the harness's own permission mode, picked per thread; Corra adds no approvals of its
 own. A thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same
 session to pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
 
-A manager project is trusted with everything but the hub's keys: its threads get the tools that manage corra (projects
+A manager project is trusted with everything but the hub's keys: its threads get the tools that manage Corra (projects
 and their setup, machines, env vars, the shared agent settings, and threads in every project) and `gh` signed in as the
 hub's GitHub account, and its machine every repo with no push guard and merging without asking. It gets no agent, cloud
 or Exa key: its `env.*` tools save, attach and remove env vars but never read a value, and the env vars attached to it
@@ -273,9 +273,9 @@ follow the thread as above. It can still list and read every thread.
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
 any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether pushing to
-the default branch and merging wait for a yes, the names of the env vars corra sets, never their values, and the
+the default branch and merging wait for a yes, the names of the env vars Corra sets, never their values, and the
 project's repos when it has more than one. The shared rules from Settings → Agents come next, then the project's rules;
-corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
+Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
 `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt`, and
 OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP server has no system prompt.
 A change to any of them restarts an idle thread's agent on the same session at its next message.
@@ -517,7 +517,7 @@ of which `files.list` shows the first 500 entries and counts the rest, and `file
 button does and streams the file, or a folder as a zip, from that machine through the hub into the caller's
 `~/.corra/uploads/<thread>/`, never holding it whole. A download wakes the thread's machine if it sleeps, or waits for
 it while it starts, and waits until the machine starts sending before the app gets its one-time link, so a missing file
-or an unreachable machine shows as an error in corra rather than as a failed browser download; the browser then writes
+or an unreachable machine shows as an error in Corra rather than as a failed browser download; the browser then writes
 the stream to disk. The link works for five minutes, and opening it again, as some browsers do to resume, starts the
 transfer again. A fetched image also reaches the agent as an image, which the caller's runner sizes for its agent as it
 does any other. Claude's stream records it in the tool call's result; for ACP agents, whose streams carry no images, the

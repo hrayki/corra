@@ -5,11 +5,11 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 ## Harnesses
 
 - **Claude Code**: supported. The runner drives it through its stream-json interface, which isn't documented, so a
-  Claude Code update can break corra. It signs in with `claude.token` or `anthropic.api_key`.
+  Claude Code update can break Corra. It signs in with `claude.token` or `anthropic.api_key`.
 - **Antigravity** (`agy`): supported, through `agy`'s Agent Client Protocol server. Each machine signs in with Google
   through `agy`'s own login, or uses `gemini.api_key`. Google's terms (section 6, changed November 30, 2026) allow
   running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens outside `agy` or turning it
-  into a raw model proxy, so corra only talks ACP to `agy` and never reads its credentials.
+  into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
 
 - **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
   with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It uses the
@@ -36,7 +36,7 @@ takes telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false`
 on its app-server, since it reads them only at start. Telemetry off also stops Claude Code fetching its feature flags,
 which a few of its features need. Forking a thread from Antigravity, Codex or OpenCode forks their whole session, so
 it's offered on the last turn only. Subagents, background commands and waits reach the app in one shape whichever
-harness ran them, and corra's MCP tools are named `corra.<tool>` in the timeline whatever name the harness gave them.
+harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline whatever name the harness gave them.
 
 ## Sandboxes
 
@@ -45,7 +45,7 @@ harness ran them, and corra's MCP tools are named `corra.<tool>` in the timeline
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours
   at most, so one still awake is put to sleep before then, even mid-turn. Modal rewrites `/etc/resolv.conf` on every
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
-- **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so corra
+- **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so Corra
   offers no sizes. The runner runs as a sprite service and, through the sprite's API socket, holds a task that keeps it
   awake, since a sprite otherwise pauses about 30 seconds after its last command and an outgoing WebSocket doesn't
   count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk; waking
@@ -57,7 +57,7 @@ harness ran them, and corra's MCP tools are named `corra.<tool>` in the timeline
   awake is put to sleep before then.
 - **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B, whose API is at
   `api.<domain>` and sandboxes at `49983-<id>.<domain>`. A sandbox starts from the `base` template, or the one in
-  `e2b.template`, with that template's CPUs and memory (base has 2 CPUs and 512 MB), so corra offers no sizes. The
+  `e2b.template`, with that template's CPUs and memory (base has 2 CPUs and 512 MB), so Corra offers no sizes. The
   runner runs as root, started through the sandbox's process API. Asleep, a sandbox is paused with its memory, so
   programs are still running when it wakes; one whose memory can't be restored is rebooted from its disk. Corra asks for
   24 hours with auto-pause, the most E2B allows on Pro; when the team's plan allows less, as Hobby's hour does, it asks

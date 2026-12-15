@@ -1,4 +1,4 @@
-# Working on corra
+# Working on Corra
 
 `mise install` sets up Rust, Zig, cargo-nextest, deslop-please, Node, pnpm, shellcheck and actionlint, at the versions
 CI uses. You also need Go for the Modal helper and Python 3.11 or newer for `scripts/guard`. Turn on the git hooks once

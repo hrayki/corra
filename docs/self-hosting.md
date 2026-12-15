@@ -35,12 +35,12 @@ And if you need them:
 - `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15.
 - `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
   keys and pairing codes are rate limited per visitor rather than per proxy.
-- `CORRA_RELEASES`: where to look for releases. Default is corra's GitHub releases; a folder made by `scripts/release all`
+- `CORRA_RELEASES`: where to look for releases. Default is Corra's GitHub releases; a folder made by `scripts/release all`
   works too.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
-- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of corra's
-  own. The app needs Device Flow on; corra sends no client secret.
+- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of Corra's
+  own. The app needs Device Flow on; Corra sends no client secret.
 
 Open the address, sign in with the key, and in Settings add:
 
@@ -67,7 +67,7 @@ with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` wit
 (or `CORRA_TOKEN`).
 
 Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
-Settings › Machines to send them the hub's agent logins instead, and "Apply corra's setup on this computer" to let corra install
+Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra install
 projects' tools, packages and setup scripts and the shared skills there. Pass `--local-socket` (default `~/.corra/local.sock`) so Corra
 Desktop can talk to the runner directly when offline. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process
 with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS rejects
@@ -76,7 +76,7 @@ and revokes its token.
 
 ## Projects
 
-A project is a name, where it runs, and what its machine needs: its repos, its rules, tools corra installs with mise
+A project is a name, where it runs, and what its machine needs: its repos, its rules, tools Corra installs with mise
 (like `node@22`), system packages it installs with apt, and a setup script for the rest, which has to be safe to run
 twice. A repo's own `mise.toml` is installed too. Make one from New project; its page changes it, and an awake machine
 applies a change at once.
