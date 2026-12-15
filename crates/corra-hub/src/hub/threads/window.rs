@@ -192,48 +192,6 @@ pub fn slim_events(events: &mut [StoredEvent]) {
     }
 }
 
-fn turn_outcome_name(o: TurnOutcome) -> &'static str {
-    match o {
-        TurnOutcome::Completed => "completed",
-        TurnOutcome::Interrupted => "interrupted",
-        TurnOutcome::Failed => "failed",
-    }
-}
-
-fn notice_level_name(l: NoticeLevel) -> &'static str {
-    match l {
-        NoticeLevel::Info => "info",
-        NoticeLevel::Warning => "warning",
-        NoticeLevel::Error => "error",
-    }
-}
-
-pub fn event_tag(ev: &StoredEvent) -> String {
-    let ts = ev.ts;
-    match &ev.event {
-        Event::Session { session_id, .. } => format!("{ts}:session:{session_id}"),
-        Event::TurnStarted { turn, .. } => format!("{ts}:turn_started:{turn}"),
-        Event::ItemStarted { turn, item } => format!("{ts}:item_started:{turn}:{}", item.id),
-        Event::ItemCompleted { turn, item } => format!("{ts}:item_completed:{turn}:{}", item.id),
-        Event::Request { id, turn, .. } => format!("{ts}:request:{turn}:{id}"),
-        Event::RequestResolved { id, .. } => format!("{ts}:request_resolved:{id}"),
-        Event::TurnCompleted { turn, outcome, .. } => {
-            format!("{ts}:turn_completed:{turn}:{}", turn_outcome_name(*outcome))
-        }
-        Event::SettingsChanged { .. } => format!("{ts}:settings_changed"),
-        Event::Checkpoint { turn, .. } => format!("{ts}:checkpoint:{turn}"),
-        Event::Status { .. } => format!("{ts}:status"),
-        Event::Compacted { trigger, .. } => {
-            format!("{ts}:compacted:{}", trigger.as_deref().unwrap_or(""))
-        }
-        Event::Notice { level, text } => {
-            let head: String = text.chars().take(32).collect();
-            format!("{ts}:notice:{}:{head}", notice_level_name(*level))
-        }
-        Event::Unread { item } => format!("{ts}:unread:{item}"),
-    }
-}
-
 impl Hub {
     fn tail_bounds(
         starts: &[i64],

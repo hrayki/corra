@@ -649,13 +649,10 @@ async fn tail_window_caps_a_giant_older_turn_and_earlier_pages_back_whole() {
     );
 }
 
-#[tokio::test]
-async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = hub(dir.path()).await;
+async fn blank_thread(hub: &HubRef, name: &str, status: ThreadStatus) -> Thread {
     let p = hub
         .create_project(NewProject {
-            name: "stubs".into(),
+            name: name.into(),
             ..Default::default()
         })
         .await
@@ -663,13 +660,13 @@ async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
     let t = Thread {
         id: new_id(),
         project: p.id,
-        title: "stubs".into(),
+        title: name.into(),
         agent: AgentKind::Claude,
         machine: None,
         session_id: None,
         cwd: "~".into(),
         settings: AgentSettings::default(),
-        status: ThreadStatus::Running,
+        status,
         last_seq: 0,
         last_reply_seq: 0,
         seen_seq: 0,
@@ -683,6 +680,14 @@ async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+#[tokio::test]
+async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let t = blank_thread(&hub, "stubs", ThreadStatus::Running).await;
     let big = "z".repeat(4000);
     let add = async |ts: i64, e: Value| hub.append(t.id, None, ts, ev(e)).await.unwrap();
     add(100, json!({ "kind": "turn_started", "turn": "t1", "settings": {}, "input": [{ "type": "text", "text": "go" }] })).await;
@@ -696,13 +701,10 @@ async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
     add(171, json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "u1", "type": "user_message", "content": [{ "type": "text", "text": "hi" }] } })).await;
 
     let raw = hub.db().events_after(t.id, 0, 50).await.unwrap();
-    let raw_tags: Vec<String> = raw.iter().map(corra_hub::hub::threads::event_tag).collect();
+    let raw_tags: Vec<String> = raw.iter().map(StoredEvent::tag).collect();
     let mut slim = raw.clone();
     corra_hub::hub::threads::slim_events(&mut slim);
-    let slim_tags: Vec<String> = slim
-        .iter()
-        .map(corra_hub::hub::threads::event_tag)
-        .collect();
+    let slim_tags: Vec<String> = slim.iter().map(StoredEvent::tag).collect();
     assert_eq!(slim.len(), raw.len());
     assert_eq!(slim_tags, raw_tags);
     assert_eq!(slim[7], raw[7]);

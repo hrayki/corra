@@ -451,13 +451,10 @@ async fn read_sub_frames(
     }
 }
 
-#[tokio::test]
-async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
-    let dir = tempfile::tempdir().unwrap();
-    let (addr, hub) = start_hub(dir.path()).await;
+async fn empty_thread(hub: &HubRef, name: &str) -> ThreadId {
     let p = hub
         .create_project(NewProject {
-            name: "tag".into(),
+            name: name.into(),
             ..Default::default()
         })
         .await
@@ -466,7 +463,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
     let t = Thread {
         id: tid,
         project: p.id,
-        title: "tag".into(),
+        title: name.into(),
         agent: AgentKind::Claude,
         machine: None,
         session_id: None,
@@ -486,6 +483,14 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
+    tid
+}
+
+#[tokio::test]
+async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = start_hub(dir.path()).await;
+    let tid = empty_thread(&hub, "tag").await;
     let add = async |ts: i64, v: Value| {
         let e: Event = serde_json::from_value(v).unwrap();
         hub.append(tid, None, ts, e).await.unwrap();
@@ -500,7 +505,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
         .await;
     }
     let old_last = hub.db().event_at(tid, 6).await.unwrap().unwrap();
-    let old_tag = corra_hub::hub::threads::event_tag(&old_last);
+    let old_tag = old_last.tag();
 
     let (mut ws, _) = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/app?client=web&mobile=0&enc=deflate"
@@ -546,7 +551,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
     );
 
     let cur_ev6 = hub.db().event_at(tid, 6).await.unwrap().unwrap();
-    let cur_tag = corra_hub::hub::threads::event_tag(&cur_ev6);
+    let cur_tag = cur_ev6.tag();
     let conn = crate::db_file(dir.path());
     conn.execute(
         "UPDATE events SET ts = 999 WHERE thread = ?1 AND seq = 6",

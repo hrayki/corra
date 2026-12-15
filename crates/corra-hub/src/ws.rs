@@ -548,9 +548,7 @@ async fn handle_subscribe(
         && let Some(tag) = after_tag.as_deref()
     {
         let actual = hub.db().event_at(thread, after).await?;
-        stale = actual
-            .as_ref()
-            .is_none_or(|ev| crate::hub::threads::event_tag(ev) != tag);
+        stale = actual.as_ref().is_none_or(|ev| ev.tag() != tag);
     }
     if stale {
         tx.send(&HubToApp::Reset { thread }).await;

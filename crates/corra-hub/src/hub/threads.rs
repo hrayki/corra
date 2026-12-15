@@ -19,7 +19,7 @@ mod window;
 
 pub(crate) use landing::Landing;
 pub use landing::{Approved, UploadTarget};
-pub use window::{TAIL_MAX_EVENTS, event_tag, slim_events};
+pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
 
@@ -443,7 +443,7 @@ impl Hub {
                 .clone()
         };
         let _guard = lock.lock().await;
-        let tid = client_thread_id(&cid);
+        let tid = Self::client_thread_id(&cid);
         if let Some(existing) = self.db.thread(tid).await? {
             return Ok(existing);
         }
@@ -1477,6 +1477,18 @@ impl Hub {
             })
             .await
     }
+    fn client_thread_id(client_id: &str) -> ThreadId {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"corra-create-thread:");
+        h.update(client_id.as_bytes());
+        let digest = h.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        bytes[6] = (bytes[6] & 0x0f) | 0x50;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        uuid::Uuid::from_bytes(bytes)
+    }
 }
 
 fn row_queued(r: &rusqlite::Row) -> rusqlite::Result<Queued> {
@@ -1491,17 +1503,4 @@ fn queue_of(c: &rusqlite::Connection, thread: ThreadId) -> rusqlite::Result<Vec<
     c.prepare("SELECT id, input, at FROM queue WHERE thread = ?1 ORDER BY seq")?
         .query_map([thread.to_string()], row_queued)?
         .readable("a thread's queue")
-}
-
-fn client_thread_id(client_id: &str) -> ThreadId {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b"corra-create-thread:");
-    h.update(client_id.as_bytes());
-    let digest = h.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    uuid::Uuid::from_bytes(bytes)
 }
