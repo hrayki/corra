@@ -469,6 +469,7 @@ async fn app_loop(
                 });
                 continue;
             }
+            hub.app_used();
             let id = req.id;
             let hub = hub.clone();
             let tx2 = tx.clone();

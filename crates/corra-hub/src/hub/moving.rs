@@ -11,9 +11,9 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::Hub;
 use crate::blobs::{Content, sha256_hex};
-use crate::db::Shrink;
 use crate::schema;
 use crate::session_files as files;
+use crate::shrink::{Shrink, shrink};
 
 const PACE: u64 = 4 << 20;
 const IN_FLIGHT: usize = 4;
@@ -111,24 +111,11 @@ impl Hub {
     }
 
     pub async fn shrink_database(&self) -> Result<Shrink> {
-        self.db.shrink(self.connected_machines()).await
+        shrink(&self.db, self.connected_machines(), self.app_in_use()).await
     }
 
     async fn shrink_once_moved(&self) -> Result<bool> {
-        match self.shrink_database().await? {
-            Shrink::NotNeeded => {}
-            Shrink::TurnRunning => {
-                tracing::info!(
-                    "a turn is running, so the database file shrinks on a try 10 minutes from now"
-                );
-                return Ok(false);
-            }
-            Shrink::Done(took) => tracing::info!(
-                "shrank the database file, holding writes for {:.1} s",
-                took.as_secs_f64()
-            ),
-        }
-        Ok(true)
+        Ok(self.shrink_database().await?.reported())
     }
 
     async fn move_all(&self, waiting: &[ThreadId]) -> bool {

@@ -324,7 +324,6 @@ pub enum Checkpoints {
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const READERS: usize = 8;
 const PROGRESS_STEPS: i32 = 1 << 16;
-const SHRINK_FROM: i64 = 64 << 20;
 
 struct Pool {
     path: std::path::PathBuf,
@@ -354,38 +353,6 @@ fn in_transaction<T, E: Into<anyhow::Error>>(
     tx.commit()?;
     committed(&out);
     Ok(out)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shrink {
-    NotNeeded,
-    TurnRunning,
-    Done(std::time::Duration),
-}
-
-fn shrink(conn: &mut Connection, checkpoints: Checkpoints, connected: &str) -> Result<Shrink> {
-    let (pages, free, page): (i64, i64, i64) = conn.query_row(
-        "SELECT page_count, freelist_count, page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    if free * page < SHRINK_FROM || free * 2 < pages {
-        return Ok(Shrink::NotNeeded);
-    }
-    let running: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM threads WHERE status IN ('starting', 'running') AND machine IN (SELECT value FROM json_each(?1)))",
-        [connected],
-        |r| r.get(0),
-    )?;
-    if running {
-        return Ok(Shrink::TurnRunning);
-    }
-    let began = std::time::Instant::now();
-    conn.execute_batch("PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = DEFAULT;")?;
-    if checkpoints == Checkpoints::Sqlite {
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    }
-    Ok(Shrink::Done(began.elapsed()))
 }
 
 impl Pool {
@@ -430,6 +397,7 @@ fn bring_forward(
     conn: &mut Connection,
     progress: impl FnMut() -> bool + Send + 'static,
 ) -> Result<()> {
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "OFF")?;
     conn.progress_handler(PROGRESS_STEPS, Some(progress))?;
@@ -1466,11 +1434,31 @@ impl Db {
         .await
     }
 
-    pub async fn shrink(&self, connected: Vec<MachineId>) -> Result<Shrink> {
+    pub(crate) async fn rewrite_file(&self) -> Result<std::time::Duration> {
         let checkpoints = self.pool.checkpoints;
-        let connected = serde_json::to_string(&connected)?;
         self.pool
-            .on_writer(move |conn| shrink(conn, checkpoints, &connected))
+            .on_writer(move |conn| {
+                let began = std::time::Instant::now();
+                conn.execute_batch(
+                    "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = DEFAULT;",
+                )?;
+                if checkpoints == Checkpoints::Sqlite {
+                    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+                }
+                Ok(began.elapsed())
+            })
+            .await
+    }
+
+    pub(crate) async fn fold_wal(&self) -> Result<()> {
+        if self.pool.checkpoints == Checkpoints::Litestream {
+            return Ok(());
+        }
+        self.pool
+            .on_writer(|conn| {
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+                Ok(())
+            })
             .await
     }
 

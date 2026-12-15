@@ -350,10 +350,13 @@ out images still carried inside events, keeping bytes that aren't base64 exactly
 each thread's agent holds; a thread counts as moved only once it's counted, and a fork moves its source first. The hub
 reads one old file part and one event at a time, so the move needs little more memory than the largest part. Resuming a
 thread that hasn't moved yet first moves that thread's session files, and opening or reading it first moves its images;
-both speed up the part in flight. Each chunk is in the store before its old rows go, and once every thread has moved the
-hub runs VACUUM if more than half the database file, and at least 64 MiB, is free and no turn is running on a connected
-machine, since VACUUM holds every write until it ends; a turn left showing on a machine that's away can't write, so it
-doesn't hold the shrink back.
+both speed up the part in flight. Each chunk is in the store before its old rows go. Once every thread has moved and more
+than half the database file, and at least 64 MiB, is free, the hub gives the space back. The first time that takes a
+VACUUM, which holds every write until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until no
+turn is running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a machine
+that's away can't write, so it doesn't hold the shrink back. That VACUUM also switches the file to incremental
+auto-vacuum, as new databases start, so every later shrink frees pages in steps of about 100 ms, with writes going on
+between them.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from

@@ -85,6 +85,8 @@ impl EphemeralMachine {
     }
 }
 
+const APP_IN_USE_MS: i64 = 10 * 60 * 1000;
+
 pub struct Hub {
     data: std::path::PathBuf,
     db: Db,
@@ -92,6 +94,7 @@ pub struct Hub {
     session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     hurried: moving::Hurried,
     old_part: tokio::sync::Mutex<()>,
+    app_used: std::sync::atomic::AtomicI64,
     unsaved: runner::Unsaved,
     runners: Mutex<HashMap<MachineId, runner::RunnerConn>>,
     connecting: tokio::sync::Mutex<()>,
@@ -234,6 +237,7 @@ impl Hub {
             session_locks: Mutex::new(HashMap::new()),
             hurried: moving::Hurried::default(),
             old_part: tokio::sync::Mutex::new(()),
+            app_used: std::sync::atomic::AtomicI64::new(0),
             unsaved: runner::Unsaved::default(),
             runners: Mutex::new(HashMap::new()),
             apps,
@@ -1282,6 +1286,15 @@ impl Hub {
                 tracing::debug!("couldn't stop the Claude sign-in on its machine: {e:#}");
             }
         });
+    }
+
+    pub fn app_used(&self) {
+        self.app_used
+            .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn app_in_use(&self) -> bool {
+        now_ms() - self.app_used.load(std::sync::atomic::Ordering::Relaxed) < APP_IN_USE_MS
     }
 
     pub fn app_joined(&self, app: &str) {

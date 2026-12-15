@@ -3,8 +3,9 @@ use std::path::Path;
 
 use base64::Engine;
 use corra_hub::blobs::sha256_hex;
-use corra_hub::db::{NewMachine, Shrink};
+use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
+use corra_hub::shrink::Shrink;
 use corra_proto::files::{CHUNK, Missing, SessionFile};
 use corra_proto::*;
 use serde_json::json;
@@ -476,18 +477,59 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
         .machine
         .unwrap();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.attach_runner(machine, tx, Default::default()).await;
+    hub.attach_runner(machine, tx.clone(), Default::default())
+        .await;
     assert_eq!(hub.shrink_database().await.unwrap(), Shrink::TurnRunning);
     assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
     hub.detach_runner(machine);
+    assert_eq!(
+        corra_hub::shrink::shrink(hub.db(), vec![], true)
+            .await
+            .unwrap(),
+        Shrink::InUse
+    );
+    assert_eq!(std::fs::metadata(&db).unwrap().len(), full);
     assert!(matches!(
-        hub.shrink_database().await.unwrap(),
-        Shrink::Done(_)
+        corra_hub::shrink::shrink(hub.db(), vec![], false)
+            .await
+            .unwrap(),
+        Shrink::Rewritten(_)
     ));
     let small = std::fs::metadata(&db).unwrap().len();
     assert!(small < full / 10, "{full} -> {small}");
     files_read_back(&hub, &old).await;
     assert_eq!(hub.shrink_database().await.unwrap(), Shrink::NotNeeded);
+
+    big.execute_batch(
+        "CREATE TABLE ballast (data BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+         INSERT INTO ballast SELECT randomblob(1 << 20) FROM n;
+         DROP TABLE ballast;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    running("running");
+    hub.attach_runner(machine, tx.clone(), Default::default())
+        .await;
+    let shrinking = tokio::spawn({
+        let hub = hub.clone();
+        async move {
+            corra_hub::shrink::shrink(hub.db(), vec![machine], true)
+                .await
+                .unwrap()
+        }
+    });
+    let mut written_meanwhile = 0;
+    while !shrinking.is_finished() {
+        hub.app_used();
+        hub.note_sent(old.thread).await;
+        written_meanwhile += usize::from(!shrinking.is_finished());
+    }
+    assert!(matches!(shrinking.await.unwrap(), Shrink::Reclaimed(_)));
+    assert!(written_meanwhile > 0);
+    let again = std::fs::metadata(&db).unwrap().len();
+    assert!(again < full / 10, "{full} -> {again}");
+    files_read_back(&hub, &old).await;
 }
 
 struct Rig {

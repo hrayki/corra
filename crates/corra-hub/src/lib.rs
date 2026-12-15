@@ -28,6 +28,7 @@ pub mod schedule;
 pub mod schema;
 pub mod secrets;
 pub mod session_files;
+pub mod shrink;
 pub mod starting;
 pub mod storage;
 pub mod tools;
