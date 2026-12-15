@@ -304,7 +304,7 @@ pub struct SessionCtx {
 
 pub fn runtime_context(ctx: &SessionCtx) -> String {
     let mut out = format!(
-        "You are working in a corra thread on this machine. The project folder is {}.",
+        "You are working in a Corra thread on this machine. The project folder is {}.",
         ctx.cwd.display()
     );
     if !ctx.extra_dirs.is_empty() {

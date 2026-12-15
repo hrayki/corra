@@ -64,16 +64,16 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         "Corra runtime for this thread:\n\
          - Project: web. It is not a manager project: this machine reaches only this project's repos and holds none of the hub's keys, and its threads can read every thread but can't control a manager project's threads or threads on a paired computer or a manager machine other than this one.\n\
          - Pushing to the default branch or a tag, and merging pull requests (allow_main is off): each waits for the user's yes in this thread; other branches push without asking.\n\
-         - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
+         - Env vars Corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );
 
     let manager = hub.runtime_context(&ops, &hub.project_env(&ops).await);
     assert_eq!(
         manager,
         "Corra runtime for this thread:\n\
-         - Project: ops. It is a manager project: you have the tools that manage corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com use the hub's GitHub sign-in while every open thread on this machine is a manager thread.\n\
+         - Project: ops. It is a manager project: you have the tools that manage Corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com use the hub's GitHub sign-in while every open thread on this machine is a manager thread.\n\
          - Pushing to the default branch or a tag, and merging pull requests (allow_main is on): allowed without asking, in any repo.\n\
-         - Env vars corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
+         - Env vars Corra sets for you, by name only; read their values from the environment: STRIPE_KEY.\n"
     );
 
     for text in [&normal, &manager] {

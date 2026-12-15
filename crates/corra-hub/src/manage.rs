@@ -177,7 +177,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
         ),
         tool(
             "machines.destroy",
-            "Destroy a machine corra made, disk and all. Its threads carry on on a new machine at their next message.",
+            "Destroy a machine Corra made, disk and all. Its threads carry on on a new machine at their next message.",
             json!({ "machine": { "type": "string" } }),
             &["machine"],
         ),

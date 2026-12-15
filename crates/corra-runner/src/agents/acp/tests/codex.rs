@@ -53,7 +53,7 @@ async fn the_shared_rules_then_the_projects_follow_corras_context_in_the_system_
     let new = cx.expect("session/new").await;
     assert_eq!(
         new["params"]["systemPrompt"]["content"][0]["text"],
-        "You are working in a corra thread on this machine. The project folder is /tmp.\n\nCorra runtime for this thread:\n- Project: web.\n\nAnswer plainly.\n\nRun make check before pushing."
+        "You are working in a Corra thread on this machine. The project folder is /tmp.\n\nCorra runtime for this thread:\n- Project: web.\n\nAnswer plainly.\n\nRun make check before pushing."
     );
 }
 
@@ -73,7 +73,7 @@ async fn codex_signs_in_with_its_key_appends_context_and_maps_mcp_calls_and_chil
     assert_eq!(new["params"]["systemPrompt"]["mode"], "append");
     assert_eq!(
         new["params"]["systemPrompt"]["content"][0]["text"],
-        "You are working in a corra thread on this machine. The project folder is /tmp.\n\nCorra runtime for this thread:\n- Project: web."
+        "You are working in a Corra thread on this machine. The project folder is /tmp.\n\nCorra runtime for this thread:\n- Project: web."
     );
     assert!(new["params"].get("_meta").is_none());
     cx.answer(&new, codex_session()).await;

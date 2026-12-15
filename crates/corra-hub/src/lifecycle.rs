@@ -730,7 +730,7 @@ pub async fn orphans(hub: &Arc<Hub>) {
         }
         let known = known_refs(hub, &mine).await;
         for r in running.into_iter().filter(|r| !known.contains(r)) {
-            tracing::warn!(provider = name, machine = %r, "stopping a machine corra had lost track of");
+            tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
             if let Err(e) = provider.destroy(hub, &r).await {
                 tracing::warn!(provider = name, machine = %r, "couldn't stop it: {e:#}");
             }
