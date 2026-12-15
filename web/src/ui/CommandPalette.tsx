@@ -16,7 +16,7 @@ import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, setChoice, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
-import { escapeCloses, keyLabel, pressed, useKeys } from '../lib/keymap'
+import { escapeCloses, keyLabel } from '../lib/keymap'
 
 type PaletteEntry = {
   id: string
@@ -33,11 +33,6 @@ export function CommandPalette() {
   const [selected, setSelected] = createSignal(0)
   let inputRef: HTMLInputElement | undefined
 
-  useKeys('global', (e) => {
-    if (!pressed(e, 'mod+k')) return false
-    setPaletteOpen((v) => !v)
-    return true
-  })
   escapeCloses(paletteOpen, () => setPaletteOpen(false), 'dialog')
 
   createEffect(() => {

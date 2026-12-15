@@ -1,24 +1,18 @@
-import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
+import { Match, Show, Suspense, Switch, createSignal, lazy, onMount } from 'solid-js'
 import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
-import { Settings } from './ui/Settings'
-import { UsagePage } from './ui/usage/UsagePage'
-import { Gate } from './ui/Gate'
-import { DesktopSetup } from './ui/DesktopSetup'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
 import { RenameDialog, ToastHost } from './ui/Overlays'
-import { CommandPalette } from './ui/CommandPalette'
-import { NewProject } from './ui/NewProject'
-import { ImportSession } from './ui/ImportSession'
-import { ProjectPage } from './ui/ProjectPage'
 import { hubOrigin } from './lib/auth'
 import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
+import { paletteOpen, setPaletteOpen } from './lib/dialogs'
 import { canLeaveHubSetup, hubConfigured, hubDown, localConnected, localUnsynced, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
+import { lazyPart } from './lib/version'
 import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -30,7 +24,16 @@ import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
 import { href } from './lib/route'
-import { keyLabel } from './lib/keymap'
+import { keyLabel, pressed, useKeys } from './lib/keymap'
+
+const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
+const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
+const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
+const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
+const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
+const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
+const ImportSession = lazy(lazyPart(() => import('./ui/ImportSession').then((m) => ({ default: m.ImportSession }))))
+const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
 export default function App() {
   onMount(() => {
@@ -43,7 +46,9 @@ export default function App() {
         <div class="h-full" />
       </Match>
       <Match when={screen() === 'setup'}>
-        <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
+        <Suspense>
+          <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
+        </Suspense>
       </Match>
       <Match when={screen() === 'unreachable'}>
         <div class="flex h-full items-center justify-center bg-bg p-6 text-center text-ink">
@@ -70,7 +75,9 @@ export default function App() {
         </div>
       </Match>
       <Match when={screen() === 'signin'}>
-        <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
+        <Suspense>
+          <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
+        </Suspense>
       </Match>
       <Match when={screen() === 'ready'}>
         <Main />
@@ -83,13 +90,22 @@ function Main() {
   const r = route
   const [dragging, setDragging] = createSignal(false)
   const offline = () => hubConfigured() && hubDown()
+  useKeys('global', (e) => {
+    if (!pressed(e, 'mod+k')) return false
+    setPaletteOpen((v) => !v)
+    return true
+  })
   return (
     <div class="flex h-full">
       <PictureViewer />
       <ContextMenuHost />
       <ToastHost />
       <RenameDialog />
-      <CommandPalette />
+      <Show when={paletteOpen()}>
+        <Suspense>
+          <CommandPalette />
+        </Suspense>
+      </Show>
       <Show when={sidebarCollapsed()}>
         <div class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-line bg-panel md:flex">
           <div class="flex flex-col items-center gap-1 py-2.5">
@@ -171,19 +187,31 @@ function Main() {
             {(id) => <ThreadPane id={id} />}
           </Match>
           <Match when={r().kind === 'settings'}>
-            <Settings />
+            <Suspense>
+              <Settings />
+            </Suspense>
           </Match>
           <Match when={r().kind === 'usage'}>
-            <UsagePage />
+            <Suspense>
+              <UsagePage />
+            </Suspense>
           </Match>
           <Match when={r().kind === 'new-project'}>
-            <NewProject />
+            <Suspense>
+              <NewProject />
+            </Suspense>
           </Match>
           <Match when={r().kind === 'import'}>
-            <ImportSession machine={(r() as { machine?: string }).machine} />
+            <Suspense>
+              <ImportSession machine={(r() as { machine?: string }).machine} />
+            </Suspense>
           </Match>
           <Match when={r().kind === 'project' && (r() as { id: string }).id} keyed>
-            {(id) => <ProjectPage id={id} />}
+            {(id) => (
+              <Suspense>
+                <ProjectPage id={id} />
+              </Suspense>
+            )}
           </Match>
           <Match when={true}>
             <NewThread project={(r() as { project?: string }).project} />
