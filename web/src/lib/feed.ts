@@ -20,11 +20,44 @@ const CACHE_INITIAL_SAVE_MS = 80
 const raw = new Map<string, StoredEvent[]>()
 const subscribed = new Set<string>()
 const subSent = new Set<string>()
+const subInFlight = new Set<string>()
+const subGen = new Map<string, number>()
 const hydrating = new Map<string, Promise<void>>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const catching = new Map<string, StoredEvent[]>()
 const stoppedAt = new Map<string, number>()
 let pendingId = 0
+
+export function eventTag(e: StoredEvent): string {
+  switch (e.kind) {
+    case 'session':
+      return `${e.ts}:session:${e.session_id}`
+    case 'turn_started':
+      return `${e.ts}:turn_started:${e.turn}`
+    case 'item_started':
+      return `${e.ts}:item_started:${e.turn}:${e.item.id}`
+    case 'item_completed':
+      return `${e.ts}:item_completed:${e.turn}:${e.item.id}`
+    case 'request':
+      return `${e.ts}:request:${e.turn}:${e.id}`
+    case 'request_resolved':
+      return `${e.ts}:request_resolved:${e.id}`
+    case 'turn_completed':
+      return `${e.ts}:turn_completed:${e.turn}:${e.outcome}`
+    case 'settings_changed':
+      return `${e.ts}:settings_changed`
+    case 'checkpoint':
+      return `${e.ts}:checkpoint:${e.turn}`
+    case 'status':
+      return `${e.ts}:status`
+    case 'compacted':
+      return `${e.ts}:compacted:${e.trigger ?? ''}`
+    case 'notice':
+      return `${e.ts}:notice:${e.level}:${Array.from(e.text).slice(0, 32).join('')}`
+    case 'unread':
+      return `${e.ts}:unread:${e.item}`
+  }
+}
 
 function scheduleSave(thread: string, immediate = false) {
   const prev = persistTimers.get(thread)
@@ -129,8 +162,13 @@ function returnUnread(thread: string, fresh: StoredEvent[]) {
 
 function addEvents(thread: string, events: StoredEvent[]) {
   const list = raw.get(thread) ?? []
-  const last = list.length ? list[list.length - 1].seq : 0
-  const fresh = events.filter((e) => e.seq > last)
+  let last = list.length ? list[list.length - 1].seq : 0
+  const fresh: StoredEvent[] = []
+  for (const e of events) {
+    if (e.seq <= last) continue
+    last = e.seq
+    fresh.push(e)
+  }
   if (!fresh.length) return
   const seen = model.userMessages(list)
   list.push(...fresh)
@@ -161,13 +199,17 @@ async function subscribe(id: string) {
     subSent.delete(id)
     return
   }
-  if (!raw.has(id)) {
-    catching.set(id, [])
-    setState('loading', id, true)
-  }
-  const after = raw.get(id)?.at(-1)?.seq ?? 0
-  void call({ op: 'subscribe', thread: id, after_seq: after, tail: TAIL })
+  const gen = (subGen.get(id) ?? 0) + 1
+  subGen.set(id, gen)
+  if (!raw.has(id)) setState('loading', id, true)
+  catching.set(id, [])
+  subInFlight.add(id)
+  const lastEv = raw.get(id)?.at(-1)
+  const after = lastEv?.seq ?? 0
+  const afterTag = lastEv ? eventTag(lastEv) : undefined
+  void call({ op: 'subscribe', thread: id, after_seq: after, tail: TAIL, after_tag: afterTag })
     .then(() => {
+      if (subGen.get(id) !== gen) return
       const caught = catching.get(id)
       catching.delete(id)
       if (!caught) return
@@ -179,11 +221,16 @@ async function subscribe(id: string) {
       else if (!raw.has(id)) showHistory(id, [], null, false)
     })
     .catch((e) => {
+      if (subGen.get(id) !== gen) return
       console.warn(`couldn't subscribe to ${id}`, e)
       catching.delete(id)
       subSent.delete(id)
     })
-    .finally(() => setState('loading', id, false))
+    .finally(() => {
+      if (subGen.get(id) !== gen) return
+      subInFlight.delete(id)
+      setState('loading', id, false)
+    })
 }
 
 export function resubscribe(which: (thread: string, loaded: boolean) => boolean) {
@@ -199,18 +246,24 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
     case 'reset':
       dropThreadCache(m.thread)
       raw.set(m.thread, [])
+      if (catching.has(m.thread)) catching.set(m.thread, [])
       setState('views', m.thread, emptyView())
       setState('earlier', m.thread, null)
-      subSent.delete(m.thread)
-      if (subscribed.has(m.thread) && transportReady(m.thread)) void subscribe(m.thread)
+      if (!subInFlight.has(m.thread)) {
+        subSent.delete(m.thread)
+        if (subscribed.has(m.thread) && transportReady(m.thread)) void subscribe(m.thread)
+      }
       return
     case 'events':
       if (catching.has(m.thread)) catching.get(m.thread)!.push(...m.events)
       else addEvents(m.thread, m.events)
       return
-    case 'window':
-      showHistory(m.thread, [...m.events], m.earlier ? m.from_seq : null)
+    case 'window': {
+      const winLast = m.events.at(-1)?.seq ?? 0
+      const newer = (raw.get(m.thread) ?? []).filter((e) => e.seq > winLast)
+      showHistory(m.thread, newer.length ? [...m.events, ...newer] : [...m.events], m.earlier ? m.from_seq : null)
       return
+    }
   }
 }
 
@@ -236,6 +289,9 @@ export function openThread(id: string) {
 
 export function closeThread(id: string) {
   if (!subscribed.delete(id)) return
+  subGen.set(id, (subGen.get(id) ?? 0) + 1)
+  catching.delete(id)
+  subInFlight.delete(id)
   const wasSent = subSent.delete(id)
   if (wasSent && transportReady(id)) {
     void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn(`couldn't unsubscribe from ${id}`, e))

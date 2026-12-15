@@ -2,7 +2,7 @@ import { produce } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
 import { authState, clearDeviceToken, deviceToken, setHubOrigin } from './auth'
 import { desktop } from './bridge'
-import { cacheScope, clearCache, loadCachedSnapshot, saveCachedSnapshot, type SnapshotMessage } from './cache'
+import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCachedSnapshot, type SnapshotMessage } from './cache'
 import { Conn, deviceQuery } from './conn'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, isLocalThread, reduce, type HubPhase, type Source, type StateMessage } from './model'
@@ -66,6 +66,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'hub_update':
     case 'github_auth':
     case 'chatgpt_auth':
+    case 'claude_auth':
     case 'queue':
     case 'not_sent':
       return false
@@ -131,6 +132,10 @@ function flushQueued() {
     }),
   )
   for (const id of removed) dropThreadCache(id)
+  if (hubSnap && activeScope) {
+    const keep = new Set(state.sources.hub?.threads.map((t) => t.id) ?? [])
+    void pruneCachedThreads(activeScope, keep)
+  }
   if (hubChanged) scheduleSnapshotSave(hubSnap)
   if (localSnap) resubscribe((t, loaded) => isLocalThread(state, t) && !loaded)
 }

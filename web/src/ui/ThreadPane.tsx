@@ -1,4 +1,4 @@
-import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
@@ -8,7 +8,7 @@ import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
-import { liveStatus, loaded, state, threadHarness } from '../lib/state'
+import { liveStatus, state, synced, threadHarness } from '../lib/state'
 import { isLocalThread } from '../lib/model'
 import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
@@ -21,7 +21,7 @@ import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
 import { isCompactCommand, openRequest, type TurnView } from '../lib/timeline'
 import { askedFor } from './Requests'
-import { IconBtn } from './controls'
+import { IconBtn, LazyPane } from './controls'
 import { Menu, type MenuItem } from './menus'
 import { ProviderIcon } from './icons'
 import { StatusMark } from './status'
@@ -548,9 +548,13 @@ export function ThreadPane(props: { id: string }) {
           <Composer thread={thread()!} waiting={waiting()} />
         </div>
         <Show when={panel()}>
-          <Suspense>
+          <LazyPane
+            what="the side panel"
+            onClose={() => setPanel(null)}
+            class="w-80 shrink-0 border-l border-line bg-bg max-md:fixed max-md:inset-0 max-md:z-30 max-md:w-full"
+          >
             <SidePanel thread={props.id} />
-          </Suspense>
+          </LazyPane>
         </Show>
       </div>
     </Show>
@@ -560,7 +564,7 @@ export function ThreadPane(props: { id: string }) {
 function Missing(props: { id: string }) {
   return (
     <div class="flex flex-1 items-center justify-center p-8 text-[13px] text-mute">
-      <Show when={loaded()} fallback={state.hubFailed ? '' : 'Loading'}>
+      <Show when={synced()} fallback={state.hubFailed ? '' : 'Loading'}>
         <div class="text-center">
           <div>This thread isn't here.</div>
           <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href={href({ kind: 'home' })}>

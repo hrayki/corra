@@ -202,6 +202,7 @@ test('cached snapshot hydrates before live data arrives and never overwrites a l
   if (cachedSnap.t !== 'snapshot') throw new Error('expected snapshot')
   hydrateSnapshot(s, cachedSnap, { sent: { 't-cached': 99 } })
   assert.equal(s.hubLoaded, true)
+  assert.equal(s.hubSynced, false)
   assert.equal(s.threads['t-cached'].last_seq, 2)
   assert.equal(s.sent['t-cached'], 99)
 
@@ -211,4 +212,12 @@ test('cached snapshot hydrates before live data arrives and never overwrites a l
   assert.equal(s.projects['p-stale'], undefined)
   assert.equal(s.projects['p-cached']?.id, 'p-cached')
   assert.equal(s.sent['t-cached'], 99)
+
+  reduce(
+    s,
+    snapshot([project('p-cached')], [machine('m-cached', 'connected')], [thread('t-new-live', 'p-cached', 'm-cached', 'idle', 1)]),
+    'hub',
+  )
+  assert.equal(s.hubSynced, true)
+  assert.equal(s.threads['t-new-live']?.id, 't-new-live')
 })

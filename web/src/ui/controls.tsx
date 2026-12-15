@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type JSX } from 'solid-js'
+import { ErrorBoundary, For, Show, Suspense, createSignal, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
 
 export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
@@ -181,5 +181,38 @@ export function InlineConfirm(props: {
         </Btn>
       </span>
     </Show>
+  )
+}
+
+export function LazyPane(props: { what?: string; backHref?: string; onClose?: () => void; class?: string; children: JSX.Element }) {
+  return (
+    <ErrorBoundary
+      fallback={(_err, reset) => (
+        <div class={`flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-mute ${props.class ?? ''}`}>
+          <p>Couldn&apos;t load {props.what ?? 'this view'}. Check your connection and try again.</p>
+          <div class="flex items-center gap-3">
+            <Btn small onClick={reset}>
+              Try again
+            </Btn>
+            <Show when={props.onClose}>
+              {(close) => (
+                <Btn small kind="ghost" onClick={() => close()()}>
+                  Close
+                </Btn>
+              )}
+            </Show>
+            <Show when={props.backHref}>
+              {(to) => (
+                <a href={to()} class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink md:hidden">
+                  Back
+                </a>
+              )}
+            </Show>
+          </div>
+        </div>
+      )}
+    >
+      <Suspense>{props.children}</Suspense>
+    </ErrorBoundary>
   )
 }

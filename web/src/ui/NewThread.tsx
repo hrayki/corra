@@ -111,6 +111,7 @@ export function NewThread(props: { project?: string }) {
       prefs.lastProject.set(p.name)
       prefs.lastFolder(p.id).set(cwd)
       const useFresh = makes() && fresh()
+      const createId = crypto.randomUUID()
       const createOpts = (initialInput: InputPart[]): CallOf<'create_thread'> => ({
         op: 'create_thread',
         project: p.id,
@@ -119,6 +120,7 @@ export function NewThread(props: { project?: string }) {
         settings: settings(),
         input: initialInput,
         fresh: useFresh || undefined,
+        client_id: createId,
       })
       const pendingImages = input.images()
       if (pendingFiles.length || pendingImages.length) {

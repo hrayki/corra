@@ -56,6 +56,7 @@ export type State = {
   conn: ConnState | 'none'
   connDown: boolean
   hubLoaded: boolean
+  hubSynced: boolean
   hubFailed: boolean
   localLoaded: boolean
   local: LocalRunner
@@ -92,6 +93,7 @@ export function initialState(): State {
     conn: 'none',
     connDown: false,
     hubLoaded: false,
+    hubSynced: false,
     hubFailed: false,
     localLoaded: false,
     local: { connected: false, unsynced: 0, hubUrl: '', machine: null, project: null, threads: {} },
@@ -210,6 +212,7 @@ export function hydrateSnapshot(
 ) {
   if (s.hubLoaded) return
   reduce(s, snapshot, 'hub')
+  s.hubSynced = false
   if (extras?.sent) for (const [k, v] of Object.entries(extras.sent)) s.sent[k] = v
   if (extras?.usage) for (const u of Object.values(extras.usage)) if (u) merge(s.usage, u.agent, u)
   if (extras?.projectStatus) for (const [k, v] of Object.entries(extras.projectStatus)) merge(s.projectStatus, k, v)
@@ -221,6 +224,7 @@ export function reduce(s: State, m: StateMessage, source: Source) {
       const snap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
       if (source === 'hub') {
         s.sources.hub = snap
+        s.hubSynced = true
         remerge(s, 'hub', true)
         if (m.settings) s.settings = m.settings
         s.providers = m.providers

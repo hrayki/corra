@@ -48,9 +48,11 @@ how an event moves a thread's status is one function, `status_after` in `hub/run
 the machine sweep, compaction, housekeeping) runs as its own task, so a slow one holds up none of the others. App
 WebSockets that pass `enc=deflate` receive zlib-compressed binary frames for messages of 1 KiB or more, and `ping`
 replies go ahead of queued data frames. Opening a thread sends at most its last 4 turns capped at 600 events (at least
-one whole turn), drops superseded `item_started` events and defers large tool inputs and outputs until expanded.
-Embedded static files send a strong SHA-256 `ETag` for `304` revalidation, and already-compressed assets such as
-`.woff2` fonts skip HTTP compression.
+one whole turn), stubs superseded `item_started` events (keeping id, parent, kind, tool name and timestamp), defers
+large tool inputs and outputs (including running tools over 2 KiB of input) until expanded, and catches up any events
+committed while the window was sent. Subscribes also verify the cached tail event with `after_tag` and reset on
+mismatch (rewind or database restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304`
+revalidation, and already-compressed assets such as `.woff2` fonts skip HTTP compression.
 
 ## Inside the runner
 
@@ -76,10 +78,14 @@ words and tones are in `status.ts`, a machine's in `machines.ts`, links in `rout
 and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
 approval card and the composer. `connect.ts` opens `/app` directly and checks `/auth/state` only if the upgrade is
 refused, while `cache.ts` keeps the last hub snapshot and up to 30 recent threads in IndexedDB per hub origin so reloads
-paint before the socket finishes syncing (cleared on sign-out). The service worker (`web/public/sw.js`) caches hashed
-`/assets/*` files cache-first, and secondary screens load lazily. `conn.ts` treats any received frame as proof the
-socket is alive, reconnects once with no delay after a drop, probes with a 1.2 s timeout when a hidden tab becomes
-visible, and `connect.ts` waits 1.5 s before showing the reconnecting banner unless the browser is offline.
+paint before the socket finishes syncing (pruned against each hub snapshot, validated by `after_tag` on subscribe, and
+cleared on sign-out); unknown thread or project IDs stay loading until a live snapshot lands. The service worker
+(`web/public/sw.js`) caches hashed `/assets/*` files cache-first, and secondary screens load lazily behind an inline
+retry error boundary, reloading only when the hub reports a newer build and no calls are unsent. `conn.ts` treats any
+received frame as proof the socket is alive, reconnects once with no delay after a drop, probes when a hidden tab
+becomes visible with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send` and `create_thread`
+calls that carry a `client_id` the hub deduplicates, and `connect.ts` waits 1.5 s before showing the reconnecting banner
+unless the browser is offline.
 
 ## Machines
 

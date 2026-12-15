@@ -167,6 +167,22 @@ export async function deleteCachedThread(scope: string, thread: string): Promise
   }
 }
 
+export async function pruneCachedThreads(scope: string, keep: Set<string>): Promise<void> {
+  const db = await openDb()
+  if (!db) return
+  try {
+    const tx = db.transaction(THREADS, 'readwrite')
+    const store = tx.objectStore(THREADS)
+    const all = (await reqValue(store.index('scope').getAll(scope))) as CachedThread[]
+    for (const entry of all) {
+      if (!keep.has(entry.thread)) store.delete(entry.key)
+    }
+    await txDone(tx)
+  } catch (e) {
+    console.warn("couldn't prune deleted cached threads", e)
+  }
+}
+
 export async function clearCache(scope: string): Promise<void> {
   const db = await openDb()
   if (!db) return

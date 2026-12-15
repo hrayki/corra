@@ -418,3 +418,73 @@ test('compressed binary frames inflate cleanly and preserve FIFO order with text
   assert.deepEqual(received, ['first:1', 'second:2', 'third:3'])
   conn.close()
 })
+
+test('adaptive wake probe keeps a healthy slow-RTT socket alive across tab switches', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  mock.timers.tick(2_800)
+  latest().open()
+  for (let i = 0; i < 3; i++) {
+    fakeDocument.visibilityState = 'hidden'
+    fakeDocument.dispatchEvent(new Event('visibilitychange'))
+    fakeDocument.visibilityState = 'visible'
+    fakeDocument.dispatchEvent(new Event('visibilitychange'))
+    const pings = bodies(latest()).filter((b) => b.op === 'ping')
+    const ping = pings[pings.length - 1]
+    mock.timers.tick(1_400)
+    assert.equal(FakeSocket.all.length, 1)
+    latest().reply(ping.id, null)
+  }
+  fakeDocument.visibilityState = 'hidden'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  fakeDocument.visibilityState = 'visible'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  mock.timers.tick(1_400)
+  assert.equal(FakeSocket.all.length, 1)
+  mock.timers.tick(2_800)
+  assert.equal(FakeSocket.all.length, 2)
+  conn.close()
+  mock.timers.reset()
+})
+
+test('create_thread with a client_id resends on reconnect and reports unsent while in flight', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  latest().open()
+  assert.equal(conn.hasUnsent(), false)
+  const created = conn.call({
+    op: 'create_thread',
+    project: 'p1',
+    agent: 'claude',
+    settings: {},
+    input: [{ type: 'text', text: 'hello' }],
+    client_id: 'cid-42',
+  })
+  assert.equal(conn.hasUnsent(), true)
+  const firstSent = bodies(latest())[0]
+  assert.equal(firstSent.op, 'create_thread')
+  assert.equal(firstSent.client_id, 'cid-42')
+  latest().drop()
+  assert.equal(conn.hasUnsent(), true)
+  assert.equal(FakeSocket.all.length, 2)
+  latest().open()
+  const resent = bodies(latest())[0]
+  assert.equal(resent.op, 'create_thread')
+  assert.equal(resent.client_id, 'cid-42')
+  latest().reply(resent.id, { id: 't-42' })
+  const result = await created
+  assert.equal((result as { id: string }).id, 't-42')
+  assert.equal(conn.hasUnsent(), false)
+  conn.close()
+  mock.timers.reset()
+})

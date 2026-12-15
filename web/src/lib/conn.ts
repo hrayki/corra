@@ -7,6 +7,7 @@ export const SIGNED_OUT = 4401
 export const HEARTBEAT_MS = 15_000
 export const PROBE_TIMEOUT_MS = 5_000
 export const WAKE_PROBE_TIMEOUT_MS = 1_200
+export const WAKE_PROBE_MAX_MS = 10_000
 export const CALL_PROBE_MS = 3_000
 export const CONNECT_TIMEOUT_MS = 10_000
 const STALE_CONNECT_MS = 3_000
@@ -51,6 +52,8 @@ export class Conn {
   private quickUsed = false
   private quickTimer?: ReturnType<typeof setTimeout>
   private connectingSince = 0
+  private rttMs = 0
+  private lastRttMs = 0
   private rxSeq = 0
   private wasHidden = false
   private retry?: ReturnType<typeof setTimeout>
@@ -136,6 +139,7 @@ export class Conn {
     ws.onopen = () => {
       opened = true
       this.hadOpen = true
+      this.recordRtt(Math.round((Date.now() - this.connectingSince) / 2))
       clearTimeout(this.connectTimer)
       clearTimeout(this.quickTimer)
       this.quickTimer = setTimeout(() => {
@@ -278,25 +282,46 @@ export class Conn {
     }, HEARTBEAT_MS)
   }
 
-  probe(timeoutMs = PROBE_TIMEOUT_MS) {
+  private recordRtt(sample: number) {
+    if (sample <= 0) return
+    this.lastRttMs = sample
+    this.rttMs = this.rttMs ? Math.round(this.rttMs * 0.7 + sample * 0.3) : sample
+  }
+
+  private probeTimeout(floor: number): number {
+    const rtt = Math.max(this.rttMs, this.lastRttMs)
+    return Math.min(WAKE_PROBE_MAX_MS, Math.max(floor, Math.ceil(rtt * 3)))
+  }
+
+  hasUnsent(): boolean {
+    for (const p of this.pending.values()) if (p.again) return true
+    return false
+  }
+
+  probe(timeoutMs = this.probeTimeout(PROBE_TIMEOUT_MS)) {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN || this.probing) return
+    const sentAt = Date.now()
     this.probing = setTimeout(() => this.drop(ws), timeoutMs)
     const id = this.nextId++
-    const done = () => {
+    const clear = () => {
       if (this.ws !== ws) return
       clearTimeout(this.probing)
       this.probing = undefined
     }
-    this.pending.set(id, { resolve: done, reject: done, text: JSON.stringify({ op: 'ping', id }), sent: false, again: false })
+    const ok = () => {
+      this.recordRtt(Date.now() - sentAt)
+      clear()
+    }
+    this.pending.set(id, { resolve: ok, reject: clear, text: JSON.stringify({ op: 'ping', id }), sent: false, again: false })
     this.transmit(id, this.pending.get(id)!, false)
   }
 
   wake(fast = false) {
     if (this.stopped) return
     if (!this.ws) this.open()
-    else if (this.ws.readyState === WebSocket.OPEN) this.probe(fast ? WAKE_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS)
-    else if (Date.now() - this.connectingSince > STALE_CONNECT_MS) this.drop(this.ws)
+    else if (this.ws.readyState === WebSocket.OPEN) this.probe(this.probeTimeout(fast ? WAKE_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS))
+    else if (Date.now() - this.connectingSince > this.probeTimeout(STALE_CONNECT_MS)) this.drop(this.ws)
   }
 
   private watchCall(id: number, p: Pending, seen: number) {
@@ -307,7 +332,7 @@ export class Conn {
         return
       }
       this.probe()
-    }, CALL_PROBE_MS)
+    }, this.probeTimeout(CALL_PROBE_MS))
   }
 
   private transmit(id: number, p: Pending, watch = true) {
@@ -331,7 +356,7 @@ export class Conn {
   call<C extends AppCall>(body: C): Promise<Reply<C>> {
     const id = this.nextId++
     const text = JSON.stringify({ ...body, id })
-    const again = body.op === 'send' && !!body.client_id
+    const again = (body.op === 'send' || body.op === 'create_thread') && !!body.client_id
     return new Promise<Reply<C>>((resolve, reject) => {
       const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }
       if (this.ws?.readyState === WebSocket.OPEN) {

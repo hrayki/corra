@@ -1,6 +1,8 @@
 import { persistDrafts } from './drafts'
 import { desktop } from './bridge'
 import { prefs } from './prefs'
+import { state } from './state'
+import { hasUnsentCalls } from './transport'
 
 const own = (() => {
   const assets = [...document.querySelectorAll('script[src], link[href]')]
@@ -8,6 +10,12 @@ const own = (() => {
     .filter((p) => p.startsWith('/assets/'))
   return assets.length ? assets.join(' ') : null
 })()
+
+let updateAvailable = false
+
+export function canReloadForUpdate(): boolean {
+  return !desktop() && state.conn === 'open' && updateAvailable && !hasUnsentCalls()
+}
 
 export function reloadForUpdate(): boolean {
   if (Date.now() - prefs.reloadedAt.get() < 30_000) return false
@@ -18,17 +26,20 @@ export function reloadForUpdate(): boolean {
 
 export function checkBuild(theirs: string | undefined) {
   if (desktop()) return
-  if (own && theirs && own !== theirs) reloadForUpdate()
+  if (own && theirs && own !== theirs) {
+    updateAvailable = true
+    if (!hasUnsentCalls()) reloadForUpdate()
+  }
 }
 
 export function lazyPart<T>(load: () => Promise<T>): () => Promise<T> {
   return () =>
     load().catch((e) => {
-      reloadForUpdate()
+      if (canReloadForUpdate()) reloadForUpdate()
       throw e
     })
 }
 
 window.addEventListener('vite:preloadError', (e) => {
-  if (reloadForUpdate()) e.preventDefault()
+  if (canReloadForUpdate() && reloadForUpdate()) e.preventDefault()
 })

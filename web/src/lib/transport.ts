@@ -24,6 +24,10 @@ function target(c: AppCall) {
   })
 }
 
+export function hasUnsentCalls(): boolean {
+  return !!conn?.hasUnsent() || Object.values(state.pending).some((l) => l.length > 0)
+}
+
 export function sendsLocally(thread: string): boolean {
   return target({ op: 'send', thread, input: [], queue: false }) === 'local'
 }

@@ -8,7 +8,7 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import Plus from 'lucide-solid/icons/plus'
 import KeyRound from 'lucide-solid/icons/key-round'
 import X from 'lucide-solid/icons/x'
-import { backgroundOn, state } from '../lib/state'
+import { backgroundOn, state, synced } from '../lib/state'
 import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
 import { agoText } from '../lib/format'
@@ -102,7 +102,7 @@ export function ProjectPage(props: { id: string }) {
   return (
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto max-w-2xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
-        <Show when={p()} fallback={<p class="text-[13.5px] text-mute">This project isn't on the hub.</p>}>
+        <Show when={p()} fallback={<p class="text-[13.5px] text-mute">{synced() ? "This project isn't on the hub." : 'Loading'}</p>}>
           <div class="mb-5 flex items-center gap-2">
             <a
               href={href({ kind: 'home' })}

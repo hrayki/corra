@@ -1,7 +1,9 @@
-import { Match, Show, Suspense, Switch, createSignal, lazy, onMount } from 'solid-js'
+import { Match, Show, Switch, createSignal, lazy, onMount } from 'solid-js'
 import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
+import { Gate } from './ui/Gate'
+import { LazyPane } from './ui/controls'
 import { ContextMenuHost } from './ui/menus'
 import { PictureViewer } from './ui/pictures'
 import { RenameDialog, ToastHost } from './ui/Overlays'
@@ -28,7 +30,6 @@ import { keyLabel, pressed, useKeys } from './lib/keymap'
 
 const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
 const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
-const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.Gate }))))
 const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
 const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
@@ -46,9 +47,9 @@ export default function App() {
         <div class="h-full" />
       </Match>
       <Match when={screen() === 'setup'}>
-        <Suspense>
+        <LazyPane what="hub setup" class="h-full">
           <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
-        </Suspense>
+        </LazyPane>
       </Match>
       <Match when={screen() === 'unreachable'}>
         <div class="flex h-full items-center justify-center bg-bg p-6 text-center text-ink">
@@ -75,9 +76,7 @@ export default function App() {
         </div>
       </Match>
       <Match when={screen() === 'signin'}>
-        <Suspense>
-          <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
-        </Suspense>
+        <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
       </Match>
       <Match when={screen() === 'ready'}>
         <Main />
@@ -102,9 +101,9 @@ function Main() {
       <ToastHost />
       <RenameDialog />
       <Show when={paletteOpen()}>
-        <Suspense>
+        <LazyPane what="the command palette" onClose={() => setPaletteOpen(false)} class="fixed inset-0 z-50 bg-bg/80 backdrop-blur-xs">
           <CommandPalette />
-        </Suspense>
+        </LazyPane>
       </Show>
       <Show when={sidebarCollapsed()}>
         <div class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-line bg-panel md:flex">
@@ -187,30 +186,30 @@ function Main() {
             {(id) => <ThreadPane id={id} />}
           </Match>
           <Match when={r().kind === 'settings'}>
-            <Suspense>
+            <LazyPane what="Settings" backHref={href({ kind: 'home' })}>
               <Settings />
-            </Suspense>
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'usage'}>
-            <Suspense>
+            <LazyPane what="Usage" backHref={href({ kind: 'home' })}>
               <UsagePage />
-            </Suspense>
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'new-project'}>
-            <Suspense>
+            <LazyPane what="New project" backHref={href({ kind: 'home' })}>
               <NewProject />
-            </Suspense>
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'import'}>
-            <Suspense>
+            <LazyPane what="Import session" backHref={href({ kind: 'home' })}>
               <ImportSession machine={(r() as { machine?: string }).machine} />
-            </Suspense>
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'project' && (r() as { id: string }).id} keyed>
             {(id) => (
-              <Suspense>
+              <LazyPane what="this project" backHref={href({ kind: 'home' })}>
                 <ProjectPage id={id} />
-              </Suspense>
+              </LazyPane>
             )}
           </Match>
           <Match when={true}>

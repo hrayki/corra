@@ -1,4 +1,4 @@
-import { ErrorBoundary, Show, createMemo, lazy, type JSX } from 'solid-js'
+import { Show, createMemo, lazy, type JSX } from 'solid-js'
 import X from 'lucide-solid/icons/x'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import FileDiff from 'lucide-solid/icons/file-diff'
@@ -14,26 +14,10 @@ import { AgentPanel } from './panel/AgentPanel'
 import { DiffPanel } from './panel/DiffPanel'
 import { FilesPanel } from './panel/FilesPanel'
 import { StartedPanel } from './panel/StartedPanel'
+import { LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
-
-function Part(props: { what: string; children: JSX.Element }) {
-  return (
-    <ErrorBoundary
-      fallback={
-        <div class="p-6 text-[13px] text-mute">
-          Couldn't load {props.what}. Corra may have been updated since this page opened.{' '}
-          <button class="underline decoration-line underline-offset-4 hover:text-ink" onClick={() => location.reload()}>
-            Reload
-          </button>
-        </div>
-      }
-    >
-      {props.children}
-    </ErrorBoundary>
-  )
-}
 
 export function SidePanel(props: { thread: string }) {
   const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
@@ -115,9 +99,9 @@ export function SidePanel(props: { thread: string }) {
           <FilesPanel thread={props.thread} />
         </Show>
         <Show when={tab() === 'terminal'}>
-          <Part what="the terminal">
+          <LazyPane what="the terminal">
             <TerminalPanel thread={props.thread} />
-          </Part>
+          </LazyPane>
         </Show>
         <Show when={panel()?.kind === 'agent' && (panel() as { tool: string }).tool} keyed>
           {(tool) => <AgentPanel thread={props.thread} tool={tool} />}
