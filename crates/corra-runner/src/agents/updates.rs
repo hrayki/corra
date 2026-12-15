@@ -352,7 +352,12 @@ pub(super) async fn fetch_checked<D: Digest>(
             hash.update(&chunk);
             file.write_all(&chunk).await?;
         }
+        file.flush().await?;
         file.sync_all().await?;
+        let kept = file.metadata().await?.len();
+        if kept != size {
+            bail!("the disk kept {kept} of the download's {size} bytes");
+        }
         drop(file.into_std().await);
         Ok(hex(&hash.finalize()))
     })
@@ -1301,5 +1306,50 @@ mod tests {
             installed_version(&modal.agy_bin(), RUN_WAIT).as_deref(),
             Some("1.5.19")
         );
+    }
+
+    const FULL_DISK: &str = "agents::updates::tests::a_download_the_disk_cuts_short_is_refused";
+
+    #[test]
+    fn a_download_the_disk_cuts_short_is_refused() {
+        if std::env::var_os("CORRA_TEST_FULL_DISK").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", FULL_DISK, "--test-threads=1"])
+                .env("CORRA_TEST_FULL_DISK", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let data: Vec<u8> = (0..(3u32 << 20)).map(|i| (i * 7 % 251) as u8).collect();
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+            limit.rlim_cur = data.len() as u64 - 100;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("agent");
+        let got = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let files = Files::default();
+            files.lock().unwrap().insert("/agent".into(), data.clone());
+            let base = serve(files).await;
+            fetch_checked::<sha2::Sha256>(
+                &client(),
+                &format!("{base}/agent"),
+                &to,
+                8 << 20,
+                &sha256(&data),
+            )
+            .await
+        });
+        assert!(got.is_err(), "a download the disk cut short was kept");
+        assert!(!to.exists());
     }
 }
