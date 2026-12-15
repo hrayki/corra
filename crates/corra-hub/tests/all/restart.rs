@@ -667,13 +667,11 @@ fn push(rig: &Rig, url: &str) -> tokio::task::JoinHandle<String> {
 }
 
 async fn asked(hub: &HubRef, thread: ThreadId) -> String {
-    for _ in 0..300 {
-        if let Some(id) = open_hub_requests(hub, thread).await.pop() {
-            return id;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("nothing asked");
+    crate::until(hub, "the push asking", move || async move {
+        !open_hub_requests(hub, thread).await.is_empty()
+    })
+    .await;
+    open_hub_requests(hub, thread).await.pop().unwrap()
 }
 
 async fn pushed_before_restart(rig: &Rig, url: &str, hub: HubRef) -> (String, String, HubRef) {
@@ -802,11 +800,13 @@ async fn antigravity_usage_is_checked_on_a_working_machine_at_most_every_five_mi
         },
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let stored = corra_hub::usage::load(&hub, AgentKind::Antigravity, now_ms())
-        .await
-        .unwrap();
-    assert_eq!(stored.windows[0].used_pct, Some(42.0));
+    let h = &hub;
+    crate::until(&hub, "the usage reading arriving", move || async move {
+        corra_hub::usage::load(h, AgentKind::Antigravity, now_ms())
+            .await
+            .is_some_and(|u| u.windows.first().is_some_and(|w| w.used_pct == Some(42.0)))
+    })
+    .await;
 
     corra_hub::usage::antigravity::check(&hub, true).await;
     corra_hub::usage::refresh_for(&hub, None).await.unwrap();

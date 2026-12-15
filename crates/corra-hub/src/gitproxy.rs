@@ -327,7 +327,7 @@ async fn handle(
                             return a;
                         }
                         tokio::select! {
-                            _ = shutdown.changed() => return Err("the hub is restarting; run the push again".to_string()),
+                            _ = shutdown.wait_for(|down| *down) => return Err("the hub is restarting; run the push again".to_string()),
                             res = rx.changed() => {
                                 if res.is_err() {
                                     return Err("the push was cancelled".to_string());
