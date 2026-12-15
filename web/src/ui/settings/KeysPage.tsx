@@ -87,18 +87,12 @@ function GitHub() {
       case 'signed_in':
         return { tone: 'ok', text: `Signed in as ${a.login}` }
       case 'expired':
-        return { tone: 'warn', text: 'Sign-in expired' }
+        return { tone: 'warn', text: `Sign-in as ${a.login} expired` }
       case 'waiting':
         return { tone: 'accent', text: 'Waiting for GitHub' }
       default:
         return { tone: 'off', text: 'Not signed in' }
     }
-  }
-  const detail = () => {
-    const a = auth()
-    if (a?.state === 'expired') return `Sign in again as ${a.login} to keep using repos, PRs and issues.`
-    if (a?.state === 'signed_in') return 'Repos, PRs, issues, and gh on manager machines. Corra refreshes the sign-in on its own.'
-    return 'Repos, PRs, issues, and gh on manager machines.'
   }
   return (
     <>
@@ -111,13 +105,13 @@ function GitHub() {
             <Dot tone={status().tone} text={status().text} />
           </>
         }
-        detail={detail()}
+        detail="Repos, PRs, issues, and gh on manager machines."
       >
         <Switch>
           <Match when={auth()?.state === 'signed_in'}>
             <InlineConfirm
-              label="Disconnect"
-              confirmLabel="Disconnect"
+              label="Sign out"
+              confirmLabel="Sign out"
               danger
               kind="plain"
               class="min-w-[4.5rem]"
@@ -126,7 +120,7 @@ function GitHub() {
           </Match>
           <Match when={auth()?.state === 'expired'}>
             <Btn small kind="ghost" onClick={() => void act('github_sign_out')}>
-              Disconnect
+              Sign out
             </Btn>
             <Btn small kind="primary" onClick={() => void act('github_sign_in')}>
               Sign in again
