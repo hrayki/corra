@@ -732,7 +732,7 @@ impl Hub {
     pub(crate) async fn waiting_on(&self, machine: MachineId) -> Result<Vec<(ThreadId, String)>> {
         let mut first = vec![];
         for t in self.db.threads_on_machine(machine).await? {
-            if self.busy(t.id).await {
+            if self.busy(t.id).await || self.delivering(t.id).await {
                 continue;
             }
             if let Some(q) = self
@@ -874,6 +874,12 @@ impl Hub {
                 && let Some(m) = self.machine_of(thread).await
             {
                 self.used_beyond_compacting(m);
+            }
+            if let Some(m) = self.removed_computer(thread).await? {
+                bail!(
+                    "{} was removed from Corra, so this thread has nowhere to run",
+                    m.name
+                );
             }
             if let Some(m) = self.offline_computer(thread).await? {
                 self.enqueue_checked(thread, input, client_id, approved, Some(m.id))

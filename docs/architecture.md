@@ -435,9 +435,13 @@ shows, and both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. A message to a thread whose paired computer is offline goes into the same queue, marked as
-waiting for that computer, and the first such message goes as soon as the computer connects; the rest follow one per
-turn, and any of them can be edited or removed meanwhile. The queue survives restarts and shows on every device. Stop works like the harness's own:
-nothing runs after it, and anything queued or unread goes back to the composer.
+waiting for that computer. When the computer connects, the hub first closes any turn it left behind and sends again the
+message it hadn't taken; then the first waiting message goes, unless that redelivered message is still running, in
+which case it waits its turn as it would have online. The rest follow one per turn, and any of them can be edited or
+removed meanwhile. Removing the computer takes its waiting messages out of the queue and shows each one's text in a
+notice in its thread, and the thread then refuses new messages, since it has nowhere to run. The queue survives
+restarts and shows on every device. Stop works like the harness's own: nothing runs after it, and anything queued or
+unread goes back to the composer.
 
 The hub keeps each message it sends a machine until the runner confirms it, and each carries an id from the app, so one
 sent twice goes once. The runner keeps each event until the hub acks it and sends it again when it reconnects, even

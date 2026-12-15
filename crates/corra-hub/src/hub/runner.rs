@@ -1140,9 +1140,9 @@ impl Hub {
         self.db.set_machine_info(machine, &info).await?;
         let api = info.api();
         let (threads, acks) = self.adopt(machine, threads).await?;
-        let waited = self.waiting_on(machine).await?;
         let live: HashSet<ThreadId> = threads.iter().map(|t| t.thread).collect();
         self.end_turns_left_behind(machine, &live).await?;
+        let waited = self.waiting_on(machine).await?;
         self.restore_background(&threads).await;
         self.resume_calls(machine, waiting, tx).await?;
         let handing = self.github_out.lock().await;

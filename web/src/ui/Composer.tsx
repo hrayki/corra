@@ -456,9 +456,12 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     const now = untrack(input.text).trimEnd()
     input.setText([...(now ? [now] : []), ...back.texts].join('\n\n'))
   })
-  const offline = () => {
+  const away = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
-    return m && paired(m.provider) && m.status !== 'connected' ? m.name : null
+    if (!m || !paired(m.provider) || m.status === 'connected') return null
+    return m.status === 'destroyed' || m.status === 'destroying'
+      ? `${m.name} was removed from Corra, so this thread has nowhere to run.`
+      : `${m.name} isn't answering. Messages send when it's back.`
   }
   const send = async (now = false) => {
     if (!input.hasContent() || uploading()) return
@@ -564,8 +567,8 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
         <Show when={error()}>
           <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
         </Show>
-        <Show when={offline()}>
-          <div class="mb-2 text-[12.5px] text-mute">{offline()} isn't answering. Messages send when it's back.</div>
+        <Show when={away()}>
+          <div class="mb-2 text-[12.5px] text-mute">{away()}</div>
         </Show>
         <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
         <RemindersTray thread={props.thread.id} />

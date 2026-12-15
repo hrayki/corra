@@ -560,6 +560,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
     }
     hub.kick_removed();
     hub.publish_machine(machine).await;
+    hub.give_back_waiting(machine, &m.name).await;
     settle_threads(hub, machine, notice).await;
     hub.forget_activity(machine);
     hub.github_recheck().await;

@@ -1,10 +1,12 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde::{Deserialize, Serialize};
 
-use crate::hub::Hub;
+use crate::db::uuid;
+use crate::hub::{Hub, input_text};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Approved {
@@ -44,6 +46,71 @@ impl Hub {
             Landing::Own(m) if self.offline_paired(&m) => Some(*m),
             Landing::Own(_) | Landing::Fresh(_) | Landing::Project => None,
         })
+    }
+
+    pub(crate) async fn removed_computer(&self, thread: ThreadId) -> Result<Option<Machine>> {
+        let Some(id) = self.db.thread(thread).await?.and_then(|t| t.machine) else {
+            return Ok(None);
+        };
+        Ok(self.db.machine(id).await?.filter(|m| {
+            self.paired(m)
+                && matches!(
+                    m.status,
+                    MachineStatus::Destroyed | MachineStatus::Destroying
+                )
+        }))
+    }
+
+    pub(crate) async fn give_back_waiting(&self, machine: MachineId, name: &str) {
+        let taken = self
+            .db
+            .write(move |tx| -> rusqlite::Result<Vec<(ThreadId, String)>> {
+                let taken = tx
+                    .prepare("SELECT thread, input FROM queue WHERE waits_for = ?1 ORDER BY seq")?
+                    .query_map([machine.to_string()], |r| Ok((uuid(r.get(0)?), r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                tx.execute(
+                    "DELETE FROM queue WHERE waits_for = ?1",
+                    [machine.to_string()],
+                )?;
+                Ok(taken)
+            })
+            .await;
+        let taken = match taken {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't give back the messages that waited for a removed computer: {e:#}");
+                return;
+            }
+        };
+        let mut threads = HashSet::new();
+        for (thread, input) in taken {
+            let input: Vec<InputPart> = serde_json::from_str(&input).unwrap_or_default();
+            let words = input_text(&input);
+            let attached = input
+                .iter()
+                .filter(|p| !matches!(p, InputPart::Text { .. }))
+                .count();
+            let with = match attached {
+                0 => String::new(),
+                1 => " with an attachment".to_string(),
+                n => format!(" with {n} attachments"),
+            };
+            let said = if words.is_empty() {
+                format!(
+                    "{name} was removed from Corra, so a message{with} waiting for it wasn't sent."
+                )
+            } else {
+                format!(
+                    "{name} was removed from Corra, so this message{with} waiting for it wasn't sent:\n\n{words}"
+                )
+            };
+            self.hub_notice(thread, NoticeLevel::Warning, said).await;
+            threads.insert(thread);
+        }
+        for thread in threads {
+            self.publish_queue(thread, self.queued(thread).await);
+        }
     }
 
     pub async fn upload_target(self: &Arc<Self>, thread: ThreadId) -> Result<UploadTarget> {
