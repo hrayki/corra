@@ -391,7 +391,7 @@ impl Choices {
         if !out.iter().any(|c| c.id == BYPASS) {
             out.push(Choice {
                 id: BYPASS.into(),
-                name: "Bypass Permissions".into(),
+                name: "Bypass permissions".into(),
                 hint: Some("Approve all tool calls without asking.".into()),
                 ..Default::default()
             });

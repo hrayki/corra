@@ -330,7 +330,7 @@ impl HarnessInfo {
                     mode("acceptEdits", "Accept edits"),
                     mode("plan", "Plan"),
                     mode("auto", "Auto"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("bypassPermissions", "Bypass permissions"),
                 ],
                 ..base
             },
@@ -350,7 +350,7 @@ impl HarnessInfo {
                     mode("default", "Default"),
                     mode("acceptEdits", "Accept edits"),
                     mode("plan", "Plan"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("bypassPermissions", "Bypass permissions"),
                 ],
                 ..base
             },
@@ -387,7 +387,7 @@ impl HarnessInfo {
                 modes: vec![
                     mode("build", "Build"),
                     mode("plan", "Plan"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("bypassPermissions", "Bypass permissions"),
                 ],
                 ..base
             },
