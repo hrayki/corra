@@ -752,44 +752,42 @@ impl Hub {
         machine: MachineId,
         first: Vec<(ThreadId, String)>,
     ) {
-        let threads: Vec<ThreadId> = match self
-            .db
-            .write(move |tx| -> rusqlite::Result<Vec<ThreadId>> {
-                let threads = tx
-                    .prepare(
-                        "UPDATE queue SET waits_for = NULL WHERE waits_for = ?1 RETURNING thread",
-                    )?
-                    .query_map([machine.to_string()], |r| Ok(uuid(r.get(0)?)))?
-                    .collect::<rusqlite::Result<HashSet<_>>>()?;
-                Ok(threads.into_iter().collect())
-            })
-            .await
-        {
-            Ok(t) => t,
+        match self.stop_waiting_for(machine).await {
+            Ok(threads) => {
+                for thread in threads {
+                    self.publish_queue(thread, self.queued(thread).await);
+                }
+            }
             Err(e) => {
                 tracing::warn!(%machine, "couldn't send the messages that waited for the computer: {e:#}");
                 return;
             }
-        };
-        for thread in threads {
-            self.publish_queue(thread, self.queued(thread).await);
         }
         for (thread, id) in first {
-            match self.take_queued(thread, Some(&id)).await {
-                Ok(Some((next, approved))) => {
-                    if let Err(e) = self
-                        .send_inner(thread, next.input, None, false, None, approved)
-                        .await
-                    {
-                        tracing::warn!(%thread, "couldn't send a message that waited for the computer: {e:#}");
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::warn!(%thread, "couldn't take a message that waited for the computer: {e:#}")
-                }
+            if let Err(e) = self.send_waited(thread, &id).await {
+                tracing::warn!(%thread, "couldn't send a message that waited for the computer: {e:#}");
             }
         }
+    }
+
+    async fn stop_waiting_for(&self, machine: MachineId) -> Result<HashSet<ThreadId>> {
+        self.db
+            .write(move |tx| {
+                tx.prepare(
+                    "UPDATE queue SET waits_for = NULL WHERE waits_for = ?1 RETURNING thread",
+                )?
+                .query_map([machine.to_string()], |r| Ok(uuid(r.get(0)?)))?
+                .collect::<rusqlite::Result<HashSet<_>>>()
+            })
+            .await
+    }
+
+    async fn send_waited(self: &Arc<Self>, thread: ThreadId, id: &str) -> Result<()> {
+        if let Some((next, approved)) = self.take_queued(thread, Some(id)).await? {
+            self.send_inner(thread, next.input, None, false, None, approved)
+                .await?;
+        }
+        Ok(())
     }
 
     pub async fn first_send(&self, id: &str) -> bool {
@@ -900,21 +898,25 @@ impl Hub {
                     hub.name_thread(thread, first).await;
                 }
                 if let Err(e) = delivered {
-                    hub.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
-                        .await;
-                    let _ = hub.set_thread_status(thread, ThreadStatus::Error).await;
-                    hub.tell_follower_text(thread, &format!("couldn't take a message: {e:#}"))
-                        .await;
-                    if let Some(client_id) = client_id {
-                        hub.publish(Outbound::Thread(
-                            thread,
-                            HubToApp::NotSent { thread, client_id },
-                        ));
-                    }
+                    hub.not_delivered(thread, client_id, &e).await;
                 }
             });
             Ok(false)
         })
+    }
+
+    async fn not_delivered(&self, thread: ThreadId, client_id: Option<String>, e: &anyhow::Error) {
+        self.hub_notice(thread, NoticeLevel::Error, format!("Couldn't send: {e:#}"))
+            .await;
+        let _ = self.set_thread_status(thread, ThreadStatus::Error).await;
+        self.tell_follower_text(thread, &format!("couldn't take a message: {e:#}"))
+            .await;
+        if let Some(client_id) = client_id {
+            self.publish(Outbound::Thread(
+                thread,
+                HubToApp::NotSent { thread, client_id },
+            ));
+        }
     }
 
     fn claim_delivery(&self, thread: ThreadId, only_if_free: bool) -> bool {

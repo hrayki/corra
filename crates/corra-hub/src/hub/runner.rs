@@ -1172,6 +1172,11 @@ impl Hub {
         }
         drop(handing);
         self.runner_up.notify_waiters();
+        self.welcomed(machine, waited).await;
+        Ok(())
+    }
+
+    async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
         self.computer_back(machine, waited).await;
         self.touch_machine(machine);
@@ -1181,7 +1186,6 @@ impl Hub {
         {
             tracing::warn!(%machine, "couldn't give the computer its project: {e:#}");
         }
-        Ok(())
     }
 
     async fn adopt(
