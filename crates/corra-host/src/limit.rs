@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 pub const UNIT: u64 = 64 << 10;
-const START: f64 = 1.0;
-const TOLERANCE: f64 = 2.0;
+const FLOOR: f64 = 2.0;
+const TOLERANCE: f64 = 1.5;
 const MIN_WINDOW: usize = 4;
 const RISE: f64 = 1.02;
 const PROBE_AFTER: usize = 8;
@@ -52,7 +52,7 @@ impl Limit {
         Limit {
             most: most.max(1),
             budget,
-            limit: START.min(most.max(1) as f64),
+            limit: FLOOR.min(most.max(1) as f64),
             best: None,
             window: Window::default(),
             last_rate: None,
@@ -65,8 +65,16 @@ impl Limit {
         (self.limit as usize).clamp(1, self.most)
     }
 
-    pub fn admits(&self, in_flight: usize, held: u64, bytes: u64) -> bool {
-        in_flight == 0 || (in_flight < self.allowed() && held + bytes <= self.budget)
+    fn at_floor(&self) -> bool {
+        self.limit <= FLOOR.min(self.most as f64)
+    }
+
+    pub fn charge(&self, bytes: u64) -> u64 {
+        bytes.min(self.budget / 2)
+    }
+
+    pub fn admits(&self, in_flight: usize, held: u64, charge: u64) -> bool {
+        in_flight < self.allowed() && held + charge <= self.budget
     }
 
     pub fn started(&mut self, in_flight: usize) {
@@ -94,7 +102,7 @@ impl Limit {
     }
 
     fn cut(&mut self, now: Duration, by: f64) {
-        self.limit = (self.limit * by).max(1.0);
+        self.limit = (self.limit * by).max(FLOOR);
         self.cut_at = Some(now);
         self.last_rate = None;
         self.window = Window {
@@ -113,13 +121,13 @@ impl Limit {
         );
         let latency = w.cost / w.done as f64;
         let best = match self.best {
-            Some(b) if self.allowed() > 1 => b.min(latency),
+            Some(b) if !self.at_floor() => b.min(latency),
             _ => latency,
         };
         self.best = Some(best);
         let gradient = (TOLERANCE * best / latency).min(1.0);
         if gradient < 1.0 {
-            self.limit = (self.limit * gradient.max(0.5)).max(1.0);
+            self.limit = (self.limit * gradient.max(0.5)).max(FLOOR);
             self.cut_at = Some(now);
             self.last_rate = None;
             return;

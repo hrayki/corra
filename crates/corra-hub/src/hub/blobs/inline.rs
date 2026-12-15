@@ -10,8 +10,8 @@ use rusqlite::params;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::Hub;
 use crate::blobs::{Content, sha256_hex};
+use crate::hub::Hub;
 
 const WAITING: [&str; 2] = ["queue", "deliveries"];
 
@@ -23,7 +23,7 @@ impl Hub {
         Ok(kept.iter().sum())
     }
 
-    pub(super) async fn keep_images_seen_in(
+    pub(in crate::hub) async fn keep_images_seen_in(
         &self,
         values: &mut [Value],
         rank: impl Rank,

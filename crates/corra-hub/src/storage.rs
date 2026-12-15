@@ -299,7 +299,10 @@ impl Storage {
         if r.status().is_success() {
             return Ok(Wrote::Created);
         }
-        if r.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+        if matches!(
+            r.status(),
+            reqwest::StatusCode::PRECONDITION_FAILED | reqwest::StatusCode::CONFLICT
+        ) {
             return Ok(Wrote::Existed);
         }
         Err(Answered(r.status()).into())

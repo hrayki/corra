@@ -2,7 +2,6 @@ mod approvals;
 mod blobs;
 pub mod browse;
 mod env;
-mod inline;
 pub mod machine_log;
 mod moving;
 mod projects;
@@ -93,6 +92,7 @@ pub struct Hub {
     store: crate::blobs::Store,
     session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     hurried: Arc<moving::Hurried>,
+    sending: blobs::Sending,
     old_part: tokio::sync::Mutex<()>,
     host: corra_host::Host,
     transfers: corra_host::Transfers,
@@ -239,6 +239,7 @@ impl Hub {
             store,
             session_locks: Mutex::new(HashMap::new()),
             hurried: Arc::default(),
+            sending: blobs::Sending::default(),
             old_part: tokio::sync::Mutex::new(()),
             host,
             transfers: corra_host::Transfers::for_host(host),

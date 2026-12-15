@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use corra_host::{Priority, Transfers, Tried};
+use corra_host::{Load, Priority, Transfers, Tried};
 use corra_proto::ThreadId;
 use corra_proto::files::{CHUNK, Missing, Needed, Upload};
 use futures_util::StreamExt;
@@ -100,7 +100,7 @@ impl Sender {
                     .path(&sha)
                     .and_then(|path| std::fs::metadata(path).ok())
                     .map_or(CHUNK, |m| m.len());
-                (size, move || {
+                (Load::in_memory(size), move || {
                     let (me, sha, link) = (me.clone(), sha.clone(), link.clone());
                     async move { me.put(thread, sha, link).await }
                 })

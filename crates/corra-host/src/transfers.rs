@@ -22,6 +22,25 @@ pub enum Priority {
     Background,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Load {
+    bytes: u64,
+    held: u64,
+}
+
+impl Load {
+    pub fn in_memory(bytes: u64) -> Load {
+        Load { bytes, held: bytes }
+    }
+
+    pub fn streamed(bytes: u64) -> Load {
+        Load {
+            bytes,
+            held: bytes.min(crate::UNIT),
+        }
+    }
+}
+
 pub trait Rank: Clone + Send + Sync + 'static {
     fn rank(&self) -> Priority;
 }
@@ -53,7 +72,7 @@ struct Gate {
     limit: Limit,
     in_flight: usize,
     held: u64,
-    waiting: [VecDeque<Waiter>; 2],
+    waiting: [VecDeque<Waiter>; 3],
 }
 
 pub enum Tried<T, E> {
@@ -98,7 +117,7 @@ impl Transfers {
                     limit: Limit::new(most, budget),
                     in_flight: 0,
                     held: 0,
-                    waiting: [VecDeque::new(), VecDeque::new()],
+                    waiting: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
                 }),
                 strain,
                 origin: Instant::now(),
@@ -118,26 +137,24 @@ impl Transfers {
         self.inner.gate.lock().unwrap().limit.allowed()
     }
 
-    pub async fn slot(&self, priority: Priority, bytes: u64) -> Slot {
-        self.take(priority, bytes, bytes).await
+    pub async fn slot(&self, priority: Priority, load: Load) -> Slot {
+        let holds = self.inner.gate.lock().unwrap().limit.charge(load.held);
+        self.take(1 + priority as usize, load.bytes, holds).await
     }
 
-    async fn again(&self, priority: Priority, slot: &Slot) -> Slot {
-        self.take(priority, slot.0.bytes, 0).await
+    async fn again(&self, slot: &Slot) -> Slot {
+        self.take(0, slot.0.bytes, 0).await
     }
 
-    async fn take(&self, priority: Priority, bytes: u64, holds: u64) -> Slot {
+    async fn take(&self, queue: usize, bytes: u64, holds: u64) -> Slot {
         let rx = {
             let mut gate = self.inner.gate.lock().unwrap();
-            let ahead = match priority {
-                Priority::Waited => !gate.waiting[0].is_empty(),
-                Priority::Background => gate.waiting.iter().any(|w| !w.is_empty()),
-            };
+            let ahead = gate.waiting[..=queue].iter().any(|w| !w.is_empty());
             if !ahead && gate.limit.admits(gate.in_flight, gate.held, holds) {
                 return Slot::taken(&self.inner, &mut gate, bytes, holds);
             }
             let (tx, rx) = oneshot::channel();
-            gate.waiting[priority as usize].push_back(Waiter { bytes, holds, tx });
+            gate.waiting[queue].push_back(Waiter { bytes, holds, tx });
             rx
         };
         match rx.await {
@@ -154,7 +171,7 @@ impl Transfers {
     ) -> impl Stream<Item = Result<T, E>> + Send + 'static
     where
         R: Rank,
-        S: Stream<Item = (u64, F)> + Send + Unpin + 'static,
+        S: Stream<Item = (Load, F)> + Send + Unpin + 'static,
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = Tried<T, E>> + Send + 'static,
         T: Send + 'static,
@@ -179,7 +196,7 @@ impl Transfers {
 impl Gate {
     fn grant(&mut self, inner: &Arc<Inner>) -> Vec<Slot> {
         let mut unwanted = vec![];
-        for queue in 0..2 {
+        for queue in 0..3 {
             while let Some(w) = self.waiting[queue].front() {
                 if w.tx.is_closed() {
                     self.waiting[queue].pop_front();
@@ -296,12 +313,7 @@ impl<T> Running<T> {
     }
 }
 
-async fn attempt<R: Rank, F, Fut, T, E>(
-    transfers: Transfers,
-    rank: R,
-    mut slot: Slot,
-    mut run: F,
-) -> Result<T, E>
+async fn attempt<F, Fut, T, E>(transfers: Transfers, mut slot: Slot, mut run: F) -> Result<T, E>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Tried<T, E>>,
@@ -331,7 +343,7 @@ where
         }
         tokio::time::sleep(BACKOFF * 2u32.pow(tries - 1)).await;
         tries += 1;
-        slot = transfers.again(rank.rank(), &slot).await;
+        slot = transfers.again(&slot).await;
     }
 }
 
@@ -339,7 +351,7 @@ struct Flow<R, S, F, T> {
     transfers: Transfers,
     rank: R,
     jobs: Option<S>,
-    next: Option<(u64, F)>,
+    next: Option<(Load, F)>,
     waiting: Option<Pin<Box<dyn Future<Output = Slot> + Send>>>,
     running: Running<T>,
 }
@@ -347,7 +359,7 @@ struct Flow<R, S, F, T> {
 impl<R, S, F, Fut, T, E> Flow<R, S, F, Result<T, E>>
 where
     R: Rank,
-    S: Stream<Item = (u64, F)> + Send + Unpin + 'static,
+    S: Stream<Item = (Load, F)> + Send + Unpin + 'static,
     F: FnMut() -> Fut + Send + 'static,
     Fut: Future<Output = Tried<T, E>> + Send + 'static,
     T: Send + 'static,
@@ -359,12 +371,11 @@ where
                 return None;
             }
             if self.waiting.is_none()
-                && let Some((bytes, _)) = &self.next
+                && let Some((load, _)) = &self.next
             {
-                let (transfers, priority, bytes) =
-                    (self.transfers.clone(), self.rank.rank(), *bytes);
+                let (transfers, priority, load) = (self.transfers.clone(), self.rank.rank(), *load);
                 self.waiting = Some(Box::pin(
-                    async move { transfers.slot(priority, bytes).await },
+                    async move { transfers.slot(priority, load).await },
                 ));
             }
             let pulling = self.next.is_none() && self.jobs.is_some();
@@ -378,7 +389,7 @@ where
                     self.waiting = None;
                     let (_, run) = self.next.take().expect("a job waiting for its slot");
                     let held = slot.clone();
-                    let job = attempt(self.transfers.clone(), self.rank.clone(), slot, run);
+                    let job = attempt(self.transfers.clone(), slot, run);
                     self.running.push(Box::pin(async move { (job.await, held) }));
                 }
                 job = async { self.jobs.as_mut().expect("jobs to pull").next().await }, if pulling => {

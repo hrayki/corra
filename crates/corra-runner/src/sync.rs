@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
-use corra_host::{Priority, Transfers, Tried};
+use corra_host::{Load, Priority, Transfers, Tried};
 use corra_proto::ThreadId;
 use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
 use futures_util::StreamExt;
@@ -211,7 +211,9 @@ where
         .collect();
     let jobs = futures_util::stream::iter(fetches).map(move |(sha, link)| {
         let get = get.clone();
-        (CHUNK, move || get(sha.clone(), link.clone()))
+        (Load::in_memory(CHUNK), move || {
+            get(sha.clone(), link.clone())
+        })
     });
     let mut fetched = std::pin::pin!(transfers.flow(Priority::Waited, jobs, true));
     for step in steps {
@@ -466,7 +468,7 @@ impl Syncer {
                 missing.uploads.get(sha).cloned(),
             );
             let net = self.net.clone();
-            sends.push((CHUNK, move || {
+            sends.push((Load::in_memory(CHUNK), move || {
                 let (net, (sha, source, link)) = (net.clone(), send.clone());
                 async move { net.send_chunk(thread, sha, source, idx, link).await }
             }));

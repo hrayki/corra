@@ -1,22 +1,20 @@
-use std::time::Duration;
+mod inline;
+mod storing;
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use axum::body::{Body, Bytes};
-use corra_host::{Priority, Rank, Tried};
+use corra_host::Priority;
 use corra_proto::{Event, InputPart, now_ms};
-use futures_util::future::BoxFuture;
-use futures_util::stream::BoxStream;
-use futures_util::{Stream, StreamExt};
-use tokio::sync::mpsc;
 
 use super::Hub;
-use crate::blobs::{self, Content, GRACE_MS, Reading, Spooled, Store, Wrote, sha256_hex};
-use crate::storage::{Answered, BlobUpload};
+use crate::blobs::{self, Content, GRACE_MS, Reading, Spooled, sha256_hex};
+use crate::storage::BlobUpload;
+
+pub(super) use storing::Sending;
 
 const SWEEP_BATCH: usize = 500;
-const BOOKKEEPING: usize = 256;
 pub const IMAGE_BLOB_BYTES: u64 = 64 << 20;
 
 #[derive(Debug)]
@@ -63,130 +61,6 @@ impl Hub {
         )
         .await?;
         Ok(sha256)
-    }
-
-    pub(crate) async fn put_blobs(
-        &self,
-        items: Vec<(String, Content)>,
-        rank: impl Rank,
-    ) -> Result<()> {
-        self.store_blobs(futures_util::stream::iter(items), rank)
-            .await
-    }
-
-    pub(crate) async fn store_blobs(
-        &self,
-        items: impl Stream<Item = (String, Content)> + Send + 'static,
-        rank: impl Rank,
-    ) -> Result<()> {
-        let mut later = self.store_some(items.boxed(), rank.clone()).await?;
-        for _ in 0..600 {
-            if later.is_empty() {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let again = futures_util::stream::iter(later).boxed();
-            later = self.store_some(again, rank.clone()).await?;
-        }
-        bail!("blobs stayed half deleted for a minute")
-    }
-
-    async fn store_some(
-        &self,
-        items: BoxStream<'static, (String, Content)>,
-        rank: impl Rank,
-    ) -> Result<Vec<(String, Content)>> {
-        let (to_send, sending) = mpsc::channel::<(String, Content)>(BOOKKEEPING);
-        let (to_record, recording) = mpsc::channel(BOOKKEEPING);
-        let (held_later, (recorded_later, existed), ()) = tokio::try_join!(
-            self.hold_all(items, to_send),
-            self.record_all(recording),
-            self.send_all(sending, to_record, rank.clone()),
-        )?;
-        let confirming = self.transfers.flow(
-            rank,
-            jobs(futures_util::stream::iter(existed), &self.store, confirm),
-            false,
-        );
-        let mut confirming = std::pin::pin!(confirming);
-        while let Some(confirmed) = confirming.next().await {
-            confirmed?;
-        }
-        Ok(held_later.into_iter().chain(recorded_later).collect())
-    }
-
-    async fn hold_all(
-        &self,
-        items: BoxStream<'static, (String, Content)>,
-        to_send: mpsc::Sender<(String, Content)>,
-    ) -> Result<Vec<(String, Content)>> {
-        let mut later = vec![];
-        let mut batches = items.ready_chunks(BOOKKEEPING);
-        while let Some(batch) = batches.next().await {
-            let shas: Vec<String> = batch.iter().map(|(sha, _)| sha.clone()).collect();
-            let held = self.db.write(move |c| blobs::hold(c, &shas)).await?;
-            for (item, held) in batch.into_iter().zip(held) {
-                match held {
-                    Some(true) => {}
-                    Some(false) => later.push(item),
-                    None if to_send.send(item).await.is_err() => return Ok(later),
-                    None => {}
-                }
-            }
-        }
-        Ok(later)
-    }
-
-    async fn send_all(
-        &self,
-        sending: mpsc::Receiver<(String, Content)>,
-        to_record: mpsc::Sender<(String, Content, Wrote)>,
-        rank: impl Rank,
-    ) -> Result<()> {
-        let items = futures_util::stream::unfold(sending, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        });
-        let sent = self
-            .transfers
-            .flow(rank, jobs(items, &self.store, write), false);
-        let mut sent = std::pin::pin!(sent);
-        while let Some(wrote) = sent.next().await {
-            if to_record.send(wrote?).await.is_err() {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    async fn record_all(
-        &self,
-        mut recording: mpsc::Receiver<(String, Content, Wrote)>,
-    ) -> Result<(Vec<(String, Content)>, Vec<(String, Content)>)> {
-        let (mut later, mut existed) = (vec![], vec![]);
-        let mut batch = Vec::with_capacity(BOOKKEEPING);
-        while recording.recv_many(&mut batch, BOOKKEEPING).await > 0 {
-            let rows: Vec<(String, u64)> = batch
-                .iter()
-                .map(|(sha, content, _): &(String, Content, Wrote)| (sha.clone(), content.size()))
-                .collect();
-            let now = now_ms();
-            let usable = self
-                .db
-                .write(move |c| -> rusqlite::Result<Vec<bool>> {
-                    rows.iter()
-                        .map(|(sha, size)| blobs::record(c, sha, *size, now))
-                        .collect()
-                })
-                .await?;
-            for ((sha, content, wrote), usable) in batch.drain(..).zip(usable) {
-                if !usable {
-                    later.push((sha, content));
-                } else if wrote == Wrote::Existed {
-                    existed.push((sha, content));
-                }
-            }
-        }
-        Ok((later, existed))
     }
 
     pub async fn blob(&self, sha256: &str) -> Result<Vec<u8>> {
@@ -343,66 +217,5 @@ impl Hub {
     async fn delete_blob(&self, sha256: String) -> Result<()> {
         self.store.remove(&sha256).await?;
         self.db.write(move |c| blobs::forget(c, &sha256)).await
-    }
-}
-
-type Job<T> = Box<dyn FnMut() -> BoxFuture<'static, Tried<T, anyhow::Error>> + Send>;
-
-fn jobs<T, Fut>(
-    items: impl Stream<Item = (String, Content)> + Send + 'static,
-    store: &Store,
-    act: fn(Store, String, Content) -> Fut,
-) -> impl Stream<Item = (u64, Job<T>)> + Send + Unpin + 'static
-where
-    Fut: Future<Output = Result<T>> + Send + 'static,
-    T: 'static,
-{
-    let store = store.clone();
-    items
-        .map(move |(sha, content)| {
-            let store = store.clone();
-            let bytes = content.size();
-            let job: Job<T> = Box::new(move || {
-                let tried = act(store.clone(), sha.clone(), content.clone());
-                Box::pin(async move { tried_by(tried.await) })
-            });
-            (bytes, job)
-        })
-        .boxed()
-}
-
-async fn write(store: Store, sha256: String, content: Content) -> Result<(String, Content, Wrote)> {
-    let wrote = store.write(&sha256, content.clone()).await?;
-    Ok((sha256, content, wrote))
-}
-
-async fn confirm(store: Store, sha256: String, content: Content) -> Result<()> {
-    let size = content.size();
-    if store.verify(&sha256, size).await? {
-        return Ok(());
-    }
-    store.write(&sha256, content).await?;
-    if !store.verify(&sha256, size).await? {
-        bail!("blob {sha256} doesn't read back as it was written");
-    }
-    Ok(())
-}
-
-fn tried_by<T>(result: Result<T>) -> Tried<T, anyhow::Error> {
-    let e = match result {
-        Ok(out) => return Tried::Done(out),
-        Err(e) => e,
-    };
-    if let Some(status) = e.downcast_ref::<Answered>().map(|a| a.0.as_u16()) {
-        return Tried::answered(status, e);
-    }
-    let sent = e
-        .chain()
-        .find_map(|c| c.downcast_ref::<reqwest::Error>())
-        .map(reqwest::Error::is_timeout);
-    match sent {
-        Some(true) => Tried::Throttled(e),
-        Some(false) => Tried::Failed(e),
-        None => Tried::Refused(e),
     }
 }

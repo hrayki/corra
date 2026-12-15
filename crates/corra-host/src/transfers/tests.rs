@@ -7,7 +7,11 @@ use super::*;
 use crate::UNIT;
 
 async fn warmed(at_least: usize) -> Transfers {
-    let t = Transfers::new(64, 1 << 30, Strain::default());
+    warmed_within(1 << 30, at_least).await
+}
+
+async fn warmed_within(budget: u64, at_least: usize) -> Transfers {
+    let t = Transfers::new(64, budget, Strain::default());
     while t.allowed() < at_least {
         let n = t.allowed();
         let mut slots = vec![];
@@ -16,7 +20,7 @@ async fn warmed(at_least: usize) -> Transfers {
                 tokio::time::advance(Duration::from_millis(10)).await;
                 slots.drain(..).for_each(|s: Slot| s.done());
             }
-            slots.push(t.slot(Priority::Background, UNIT).await);
+            slots.push(t.slot(Priority::Background, Load::in_memory(UNIT)).await);
         }
         tokio::time::advance(Duration::from_millis(10)).await;
         slots.drain(..).for_each(|s| s.done());
@@ -27,7 +31,10 @@ async fn warmed(at_least: usize) -> Transfers {
 #[tokio::test(start_paused = true)]
 async fn a_waited_for_transfer_takes_the_next_slot_before_background_ones() {
     let t = Transfers::new(64, 1 << 30, Strain::default());
-    let first = t.slot(Priority::Background, UNIT).await;
+    let mut busy = vec![];
+    while busy.len() < t.allowed() {
+        busy.push(t.slot(Priority::Background, Load::in_memory(UNIT)).await);
+    }
     let (got, mut order) = mpsc::unbounded_channel();
     for (priority, name) in [
         (Priority::Background, "background"),
@@ -35,12 +42,13 @@ async fn a_waited_for_transfer_takes_the_next_slot_before_background_ones() {
     ] {
         let (t, got) = (t.clone(), got.clone());
         tokio::spawn(async move {
-            let slot = t.slot(priority, UNIT).await;
+            let slot = t.slot(priority, Load::in_memory(UNIT)).await;
             got.send(name).unwrap();
             slot.done();
         });
         tokio::task::yield_now().await;
     }
+    let first = busy.pop().unwrap();
     first.done();
     drop(first);
     assert_eq!(order.recv().await, Some("waited"));
@@ -58,7 +66,7 @@ async fn the_next_transfer_starts_as_one_ends_and_ordered_results_keep_their_ord
         finish.push(Some(tx));
         let started = started.clone();
         let mut rx = Some(rx);
-        jobs.push((UNIT, move || {
+        jobs.push((Load::in_memory(UNIT), move || {
             let (started, rx) = (started.clone(), rx.take());
             async move {
                 started.send(i).unwrap();
@@ -97,7 +105,7 @@ async fn a_failed_try_is_tried_again_a_refused_one_is_not_and_tries_run_out() {
         .cloned()
         .enumerate()
         .map(|(job, n)| {
-            (UNIT, move || {
+            (Load::in_memory(UNIT), move || {
                 let tried = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 async move {
                     match (job, tried) {
@@ -126,4 +134,72 @@ async fn a_failed_try_is_tried_again_a_refused_one_is_not_and_tries_run_out() {
         .collect();
     assert_eq!(counts, vec![3, 1, TRIES]);
     assert_eq!(t.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_transfer_bigger_than_the_budget_leaves_room_for_the_rest() {
+    let t = Transfers::new(256, 32 << 20, Strain::default());
+    let big = t.slot(Priority::Waited, Load::in_memory(64 << 20)).await;
+    let small = tokio::time::timeout(
+        Duration::from_secs(600),
+        t.slot(Priority::Waited, Load::in_memory(UNIT)),
+    )
+    .await;
+    assert!(
+        small.is_ok(),
+        "a 64 KiB transfer waited behind one 64 MiB transfer"
+    );
+    drop(big);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ordered_flow_holds_no_more_than_its_budget_while_its_first_job_backs_off() {
+    let t = Transfers::new(4, 4 * UNIT, Strain::default());
+    let unyielded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let first_tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let jobs: Vec<_> = (0..2000usize)
+        .map(|i| {
+            let (unyielded, first_tries) = (unyielded.clone(), first_tries.clone());
+            (Load::in_memory(UNIT), move || {
+                let (unyielded, first_tries) = (unyielded.clone(), first_tries.clone());
+                async move {
+                    tokio::task::yield_now().await;
+                    if i == 0 && first_tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 4 {
+                        return Tried::Failed(());
+                    }
+                    unyielded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Tried::<usize, ()>::Done(i)
+                }
+            })
+        })
+        .collect();
+    let mut out =
+        std::pin::pin!(t.flow(Priority::Background, futures_util::stream::iter(jobs), true));
+    let mut peak = 0;
+    let mut got = 0;
+    while let Some(r) = out.next().await {
+        peak = peak.max(unyielded.load(std::sync::atomic::Ordering::SeqCst));
+        unyielded.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(r, Ok(got));
+        got += 1;
+    }
+    assert_eq!(got, 2000);
+    assert!(
+        peak <= 4,
+        "held {peak} finished transfers with a budget of 4"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn uploads_streamed_from_disk_hold_little_of_the_budget() {
+    let t = warmed_within(32 << 20, 3).await;
+    let first = t.slot(Priority::Background, Load::streamed(64 << 20)).await;
+    let second = t.slot(Priority::Background, Load::streamed(64 << 20)).await;
+    let small = tokio::time::timeout(
+        Duration::from_secs(600),
+        t.slot(Priority::Waited, Load::in_memory(UNIT)),
+    )
+    .await;
+    assert!(small.is_ok(), "two uploads from disk held the whole budget");
+    drop((first, second));
 }

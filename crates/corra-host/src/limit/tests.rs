@@ -76,10 +76,10 @@ fn simulate(
     let (mut now, mut pipe_free) = (0.0_f64, 0.0_f64);
     let (mut left, mut in_flight, mut held) = (jobs, 0usize, 0u64);
     while left > 0 || in_flight > 0 {
-        while left > 0 && limit.admits(in_flight, held, size) {
+        while left > 0 && limit.admits(in_flight, held, limit.charge(size)) {
             left -= 1;
             in_flight += 1;
-            held += size;
+            held += limit.charge(size);
             limit.started(in_flight);
             run.asked += 1;
             run.peak_in_flight = run.peak_in_flight.max(in_flight);
@@ -103,7 +103,7 @@ fn simulate(
         now = done as f64 / 1e9;
         let strain = strained(in_flight);
         in_flight -= 1;
-        held -= bytes;
+        held -= limit.charge(bytes);
         let outcome = outcomes[id];
         match outcome {
             Outcome::Done => {

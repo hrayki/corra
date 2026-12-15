@@ -40,6 +40,8 @@ pub struct FakeBucket {
     pass: tokio::sync::Semaphore,
     gate: tokio::sync::watch::Sender<Gate>,
     heads: AtomicUsize,
+    puts: Mutex<BTreeMap<String, usize>>,
+    conflicting: Mutex<HashSet<String>>,
 }
 
 impl FakeBucket {
@@ -57,6 +59,8 @@ impl FakeBucket {
             pass: tokio::sync::Semaphore::new(0),
             gate: tokio::sync::watch::Sender::default(),
             heads: AtomicUsize::new(0),
+            puts: Mutex::default(),
+            conflicting: Mutex::default(),
         })
     }
 
@@ -102,6 +106,11 @@ impl FakeBucket {
             .keys()
             .filter(|k| k.starts_with("hub/blobs/"))
             .count()
+    }
+
+    fn puts_of(&self, sha: &str) -> usize {
+        let key = format!("hub/blobs/{}/{sha}", &sha[..2]);
+        self.puts.lock().unwrap().get(&key).copied().unwrap_or(0)
     }
 
     fn put_raw(&self, sha: &str, bytes: &[u8], modified_ms: i64) {
@@ -172,7 +181,19 @@ async fn handle(
     let mut objects = b.objects.lock().unwrap();
     match method {
         Method::PUT => {
+            *b.puts.lock().unwrap().entry(key.clone()).or_default() += 1;
             let checksum = header("x-amz-checksum-sha256").map(str::to_string);
+            if header("if-none-match") == Some("*") && b.conflicting.lock().unwrap().remove(&key) {
+                objects.insert(
+                    key,
+                    Object {
+                        bytes: body,
+                        checksum,
+                        modified_ms: now_ms(),
+                    },
+                );
+                return StatusCode::CONFLICT.into_response();
+            }
             if let Some(sum) = &checksum {
                 let real = base64::engine::general_purpose::STANDARD
                     .encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
@@ -579,4 +600,58 @@ async fn a_reader_slower_than_two_minutes_still_gets_the_whole_blob_from_the_buc
     assert!(chunks > 6);
     assert_eq!(got.len(), data.len());
     assert!(got == data);
+}
+
+fn blob_rows(old: &Old, sha: &str) -> i64 {
+    rusqlite::Connection::open(old.dir.path().join("corra.db"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM blobs WHERE sha256 = ?1", [sha], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_chunk_a_file_repeats_is_sent_once() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    let zeros = vec![0u8; 4 * CHUNK as usize];
+    put_old_rows(
+        &old.dir.path().join("corra.db"),
+        &old.id,
+        &[("zeros.bin", vec![zeros.clone()])],
+        &[],
+    );
+    fake.open();
+    assert!(old.hub.move_old_data().await.unwrap());
+    let sha = sha256_hex(&zeros[..CHUNK as usize]);
+    assert_eq!(fake.puts_of(&sha), 1);
+    assert_eq!(fake.heads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_blob_another_writer_is_putting_at_the_same_time_is_checked_and_kept() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    fake.open();
+    let bytes = noise(1000, 77);
+    let sha = sha256_hex(&bytes);
+    fake.conflicting
+        .lock()
+        .unwrap()
+        .insert(format!("hub/blobs/{}/{sha}", &sha[..2]));
+    assert_eq!(old.hub.put_blob(bytes).await.unwrap(), sha);
+    assert_eq!(blob_rows(&old, &sha), 1);
+}
+
+#[tokio::test]
+async fn a_blob_the_bucket_holds_wrongly_is_not_recorded() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    fake.open();
+    let bytes = noise(1000, 78);
+    let sha = sha256_hex(&bytes);
+    fake.put_raw(&sha, b"something else", now_ms());
+    assert!(old.hub.put_blob(bytes).await.is_err());
+    assert_eq!(blob_rows(&old, &sha), 0);
 }

@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub use limit::UNIT;
 pub use strain::Strain;
-pub use transfers::{Priority, Rank, Slot, Transfers, Tried};
+pub use transfers::{Load, Priority, Rank, Slot, Transfers, Tried};
 
 const FALLBACK_MEMORY: u64 = 1 << 30;
 
