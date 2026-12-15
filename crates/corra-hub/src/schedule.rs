@@ -205,7 +205,11 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         let Some(t) = hub.db().thread(thread).await? else {
             continue;
         };
-        if t.hidden_at.is_some() || t.status == ThreadStatus::Waiting || hub.busy(thread).await {
+        if t.hidden_at.is_some()
+            || t.settled_at.is_some()
+            || t.status == ThreadStatus::Waiting
+            || hub.busy(thread).await
+        {
             continue;
         }
         add_try(hub.db(), thread).await?;
@@ -373,6 +377,7 @@ pub async fn compact_idle(hub: &HubRef, now: i64) -> Result<()> {
             continue;
         };
         if t.hidden_at.is_some()
+            || t.settled_at.is_some()
             || crate::usage::blocked(hub, t.agent, now).await
             || t.status != ThreadStatus::Idle
             || !hub.queued(thread).await.is_empty()

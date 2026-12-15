@@ -361,8 +361,22 @@ async fn a_limit_continues_once_at_its_reset_then_the_queue_drains() {
     );
 }
 
+async fn set_row(
+    hub: &HubRef,
+    thread: ThreadId,
+    change: impl FnOnce(&mut Thread) + Send + 'static,
+) {
+    hub.db()
+        .modify_thread(thread, move |t| {
+            change(t);
+            true
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
+async fn a_limit_doesnt_continue_a_settled_trashed_waiting_or_resumed_thread_or_loop() {
     use corra_hub::schedule::{continue_limited, planned_continue};
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
@@ -393,31 +407,26 @@ async fn a_limit_doesnt_continue_a_trashed_waiting_or_resumed_thread_or_loop() {
         .unwrap();
 
     limited(&hub, thread, "d", reset).await;
-    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
-    t.hidden_at = Some(now_ms());
-    let row = t.clone();
-    hub.db()
-        .modify_thread(t.id, move |t| {
-            *t = row;
-            true
-        })
-        .await
-        .unwrap();
+    set_row(&hub, thread, |t| t.hidden_at = Some(now_ms())).await;
     continue_limited(&hub, later).await.unwrap();
     assert_eq!(
         tried_to_send(&hub, thread).await,
         0,
         "continued a trashed thread"
     );
-    t.hidden_at = None;
-    let row = t.clone();
-    hub.db()
-        .modify_thread(t.id, move |t| {
-            *t = row;
-            true
-        })
-        .await
-        .unwrap();
+    set_row(&hub, thread, |t| t.hidden_at = None).await;
+
+    limited(&hub, thread, "s", reset).await;
+    set_row(&hub, thread, |t| t.settled_at = Some(now_ms())).await;
+    continue_limited(&hub, later).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        0,
+        "continued a settled thread"
+    );
+    let t = hub.db().thread(thread).await.unwrap().unwrap();
+    assert!(t.settled_at.is_some(), "reopened a settled thread");
+    set_row(&hub, thread, |t| t.settled_at = None).await;
 
     limited(&hub, thread, "e", reset).await;
     continue_limited(&hub, later).await.unwrap();
@@ -528,6 +537,35 @@ async fn an_idle_thread_compacts_once_before_its_cache_expires() {
         .await
         .unwrap();
     assert!(!hub.awake_only_to_compact(offline_machine));
+}
+
+#[tokio::test]
+async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    let asleep = new_id();
+    set_row(&hub, thread, move |t| {
+        t.machine = Some(asleep);
+        t.status = ThreadStatus::Idle;
+        t.settled_at = Some(now_ms());
+    })
+    .await;
+    let t0 = now_ms();
+    note_cache_use(&hub, thread, 400_000, t0).await;
+    compact_idle(&hub, t0 + 52 * 60 * 1000).await.unwrap();
+    assert_eq!(tried_to_send(&hub, thread).await, 0);
+    assert!(!hub.awake_only_to_compact(asleep));
+    let t = hub.db().thread(thread).await.unwrap().unwrap();
+    assert!(t.settled_at.is_some(), "reopened a settled thread");
+
+    set_row(&hub, thread, |t| t.settled_at = None).await;
+    compact_idle(&hub, t0 + 52 * 60 * 1000).await.unwrap();
+    assert_eq!(
+        tried_to_send(&hub, thread).await,
+        1,
+        "the same thread open compacts"
+    );
 }
 
 async fn told(hub: &HubRef, follower: ThreadId) -> usize {

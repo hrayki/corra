@@ -428,7 +428,7 @@ as it came. The app shows the sentence with the raw error under Details, push an
 sentence, and the notes other threads get carry the sentence and the raw error; anything unknown shows as it came.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
-continue, at most twice in a row. With Auto-resume after usage limit off in Settings, the hub plans no continues and
+continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With Auto-resume after usage limit off in Settings, the hub plans no continues and
 drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a
 local proxy in the runner, Antigravity's `agy /usage` and OpenCode Go's `https://opencode.ai/zen/go/v1/usage` (with the
 OpenCode key) every five minutes while a thread of theirs works and when the Usage page opens, and the ACP quota
@@ -478,8 +478,8 @@ A thread used after its prompt cache expires reads its whole history again at fu
 records its compact command and how long its cache lasts: Claude's about an hour on a subscription and five minutes
 with an API key, Codex's at least 30 minutes (OpenAI's default for GPT-5.6 and later). OpenCode's depends on the
 provider and Antigravity's isn't published, so neither has one. When on in Settings, the hub sends the compact command
-to an idle thread over `compact_over` tokens (default 200,000) shortly before its cache expires, unless its agent's
-usage limit is in force. The auto-compact setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it
+to an idle, unsettled thread over `compact_over` tokens (default 200,000) shortly before its cache expires, unless its
+agent's usage limit is in force. The auto-compact setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it
 into the agent's own: Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `DISABLE_AUTO_COMPACT`, Codex's
 `model_auto_compact_token_limit`, and OpenCode's `compaction.auto` for Off; an agent with no such setting is left as it
 is.
