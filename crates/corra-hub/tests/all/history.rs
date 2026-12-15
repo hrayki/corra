@@ -701,12 +701,9 @@ async fn slim_events_stubs_superseded_starts_and_defers_large_running_tools() {
     add(171, json!({ "kind": "item_completed", "turn": "t1", "item": { "id": "u1", "type": "user_message", "content": [{ "type": "text", "text": "hi" }] } })).await;
 
     let raw = hub.db().events_after(t.id, 0, 50).await.unwrap();
-    let raw_tags: Vec<String> = raw.iter().map(StoredEvent::tag).collect();
     let mut slim = raw.clone();
     corra_hub::hub::threads::slim_events(&mut slim);
-    let slim_tags: Vec<String> = slim.iter().map(StoredEvent::tag).collect();
     assert_eq!(slim.len(), raw.len());
-    assert_eq!(slim_tags, raw_tags);
     assert_eq!(slim[7], raw[7]);
 
     assert!(matches!(

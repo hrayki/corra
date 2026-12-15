@@ -487,10 +487,10 @@ async fn empty_thread(hub: &HubRef, name: &str) -> ThreadId {
 }
 
 #[tokio::test]
-async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
+async fn subscribe_after_ts_resets_on_rewind_and_restored_database() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = start_hub(dir.path()).await;
-    let tid = empty_thread(&hub, "tag").await;
+    let tid = empty_thread(&hub, "ts-check").await;
     let add = async |ts: i64, v: Value| {
         let e: Event = serde_json::from_value(v).unwrap();
         hub.append(tid, None, ts, e).await.unwrap();
@@ -504,8 +504,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
         )
         .await;
     }
-    let old_last = hub.db().event_at(tid, 6).await.unwrap().unwrap();
-    let old_tag = old_last.tag();
+    let old_ts = hub.db().event_at(tid, 6).await.unwrap().unwrap().ts;
 
     let (mut ws, _) = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/app?client=web&mobile=0&enc=deflate"
@@ -515,7 +514,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
     let _ = next_app_msg(&mut ws).await;
 
     ws.send(Message::Text(
-        json!({ "id": 1, "op": "subscribe", "thread": tid, "after_seq": 6, "after_tag": old_tag, "tail": 4 })
+        json!({ "id": 1, "op": "subscribe", "thread": tid, "after_seq": 6, "after_ts": old_ts, "tail": 4 })
             .to_string()
             .into(),
     ))
@@ -535,7 +534,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
         .await;
     }
     ws.send(Message::Text(
-        json!({ "id": 2, "op": "subscribe", "thread": tid, "after_seq": 6, "after_tag": old_tag, "tail": 4 })
+        json!({ "id": 2, "op": "subscribe", "thread": tid, "after_seq": 6, "after_ts": old_ts, "tail": 4 })
             .to_string()
             .into(),
     ))
@@ -550,8 +549,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
         "new turn after rewind should be sent"
     );
 
-    let cur_ev6 = hub.db().event_at(tid, 6).await.unwrap().unwrap();
-    let cur_tag = cur_ev6.tag();
+    let cur_ts = hub.db().event_at(tid, 6).await.unwrap().unwrap().ts;
     let conn = crate::db_file(dir.path());
     conn.execute(
         "UPDATE events SET ts = 999 WHERE thread = ?1 AND seq = 6",
@@ -559,7 +557,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
     )
     .unwrap();
     ws.send(Message::Text(
-        json!({ "id": 3, "op": "subscribe", "thread": tid, "after_seq": 6, "after_tag": cur_tag, "tail": 4 })
+        json!({ "id": 3, "op": "subscribe", "thread": tid, "after_seq": 6, "after_ts": cur_ts, "tail": 4 })
             .to_string()
             .into(),
     ))
@@ -568,7 +566,7 @@ async fn subscribe_after_tag_resets_on_rewind_and_restored_database() {
     let (reset3, evs3, _) = read_sub_frames(&mut ws, 3, tid).await;
     assert!(
         reset3 && !evs3.is_empty(),
-        "restored DB with different event at after_seq should trigger reset"
+        "restored DB with different ts at after_seq should trigger reset"
     );
 }
 
@@ -658,9 +656,8 @@ async fn create_thread_with_client_id_deduplicates_concurrent_and_sequential_cal
         })
         .await
         .unwrap();
-    let make = |cid: &str| {
+    let make = |cid: String| {
         let hub = hub.clone();
-        let cid = cid.to_string();
         async move {
             hub.create_thread_once(
                 corra_hub::hub::NewThread::new(p.id, AgentKind::Claude),
@@ -668,14 +665,41 @@ async fn create_thread_with_client_id_deduplicates_concurrent_and_sequential_cal
                 Some(cid),
             )
             .await
-            .unwrap()
         }
     };
-    let (a, b) = tokio::join!(make("cid-same"), make("cid-same"));
-    let c = make("cid-same").await;
+    let cid1 = new_id();
+    let (a, b) = tokio::join!(make(cid1.to_string()), make(cid1.to_string()));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let c = make(cid1.to_string()).await.unwrap();
+    assert_eq!(a.id, cid1);
     assert_eq!(a.id, b.id);
     assert_eq!(a.id, c.id);
-    let d = make("cid-other").await;
-    assert_ne!(a.id, d.id);
+    assert_eq!(a.id.get_version(), Some(uuid::Version::SortRand));
+
+    let cid2 = new_id();
+    let d = make(cid2.to_string()).await.unwrap();
+    assert_eq!(d.id, cid2);
     assert_eq!(hub.db().threads().await.unwrap().len(), 2);
+
+    hub.change_thread(
+        cid1,
+        corra_hub::hub::ThreadChange {
+            hidden: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    hub.delete_thread(cid1).await.unwrap();
+    assert!(make(cid1.to_string()).await.is_err());
+
+    for bad in [
+        String::new(),
+        "not-a-uuid".into(),
+        "550e8400-e29b-41d4-a716-446655440000".into(),
+        "886313e1-3b8a-5372-9b90-0c9aee199e5d".into(),
+    ] {
+        assert!(make(bad).await.is_err());
+    }
+    assert_eq!(hub.db().threads().await.unwrap().len(), 1);
 }

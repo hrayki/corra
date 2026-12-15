@@ -15,46 +15,6 @@ pub struct StoredEvent {
     pub event: Event,
 }
 
-impl StoredEvent {
-    pub fn tag(&self) -> String {
-        let ts = self.ts;
-        match &self.event {
-            Event::Session { session_id, .. } => format!("{ts}:session:{session_id}"),
-            Event::TurnStarted { turn, .. } => format!("{ts}:turn_started:{turn}"),
-            Event::ItemStarted { turn, item } => format!("{ts}:item_started:{turn}:{}", item.id),
-            Event::ItemCompleted { turn, item } => {
-                format!("{ts}:item_completed:{turn}:{}", item.id)
-            }
-            Event::Request { id, turn, .. } => format!("{ts}:request:{turn}:{id}"),
-            Event::RequestResolved { id, .. } => format!("{ts}:request_resolved:{id}"),
-            Event::TurnCompleted { turn, outcome, .. } => {
-                let name = match outcome {
-                    TurnOutcome::Completed => "completed",
-                    TurnOutcome::Interrupted => "interrupted",
-                    TurnOutcome::Failed => "failed",
-                };
-                format!("{ts}:turn_completed:{turn}:{name}")
-            }
-            Event::SettingsChanged { .. } => format!("{ts}:settings_changed"),
-            Event::Checkpoint { turn, .. } => format!("{ts}:checkpoint:{turn}"),
-            Event::Status { .. } => format!("{ts}:status"),
-            Event::Compacted { trigger, .. } => {
-                format!("{ts}:compacted:{}", trigger.as_deref().unwrap_or(""))
-            }
-            Event::Notice { level, text } => {
-                let name = match level {
-                    NoticeLevel::Info => "info",
-                    NoticeLevel::Warning => "warning",
-                    NoticeLevel::Error => "error",
-                };
-                let head: String = text.chars().take(32).collect();
-                format!("{ts}:notice:{name}:{head}")
-            }
-            Event::Unread { item } => format!("{ts}:unread:{item}"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]

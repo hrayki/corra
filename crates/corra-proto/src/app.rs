@@ -30,7 +30,7 @@ pub enum AppCall {
         tail: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
-        after_tag: Option<String>,
+        after_ts: Option<i64>,
     },
     Earlier {
         thread: ThreadId,

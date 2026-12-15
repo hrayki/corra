@@ -430,24 +430,21 @@ impl Hub {
         input: Vec<InputPart>,
         client_id: Option<String>,
     ) -> Result<Thread> {
-        let Some(cid) = client_id.filter(|s| !s.is_empty()) else {
+        let Some(cid) = client_id else {
             return self.create_thread(n, input).await;
         };
-        let lock = {
-            let mut map = self.client_creates.lock().unwrap();
-            if map.len() > 256 {
-                map.retain(|_, v| Arc::strong_count(v) > 1);
-            }
-            map.entry(cid.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
-        let _guard = lock.lock().await;
-        let tid = Self::client_thread_id(&cid);
+        let tid: ThreadId = cid
+            .parse()
+            .map_err(|_| anyhow!("client_id must be a v7 UUID"))?;
+        if tid.get_version() != Some(uuid::Version::SortRand)
+            || tid.get_variant() != uuid::Variant::RFC4122
+        {
+            bail!("client_id must be a v7 UUID");
+        }
         if let Some(existing) = self.db.thread(tid).await? {
             return Ok(existing);
         }
-        let key = format!("create:{cid}");
+        let key = format!("create:{tid}");
         let seen_key = key.clone();
         let seen: bool = self
             .db
@@ -463,7 +460,16 @@ impl Hub {
             bail!("no such thread");
         }
         n.id = tid;
-        let t = self.add_thread(n, &input).await?;
+        let t = match self.add_thread(n, &input).await {
+            Ok(t) => t,
+            Err(e) if Self::is_pk_conflict(&e) => {
+                if let Some(existing) = self.db.thread(tid).await? {
+                    return Ok(existing);
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         if !self.first_send(&key).await {
             tracing::debug!(%tid, "duplicate create_thread client key");
         }
@@ -1477,17 +1483,19 @@ impl Hub {
             })
             .await
     }
-    fn client_thread_id(client_id: &str) -> ThreadId {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(b"corra-create-thread:");
-        h.update(client_id.as_bytes());
-        let digest = h.finalize();
-        let mut bytes = [0u8; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        bytes[6] = (bytes[6] & 0x0f) | 0x50;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        uuid::Uuid::from_bytes(bytes)
+    fn is_pk_conflict(err: &anyhow::Error) -> bool {
+        err.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
+            matches!(
+                e,
+                rusqlite::Error::SqliteFailure(f, _)
+                    if f.code == rusqlite::ErrorCode::ConstraintViolation
+                        && matches!(
+                            f.extended_code,
+                            rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+                                | rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                        )
+            )
+        })
     }
 }
 

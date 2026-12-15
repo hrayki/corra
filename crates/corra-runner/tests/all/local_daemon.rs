@@ -193,7 +193,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             thread: offline_tid,
             after_seq: 0,
             tail: Some(4),
-            after_tag: None,
+            after_ts: None,
         },
     )
     .await;
