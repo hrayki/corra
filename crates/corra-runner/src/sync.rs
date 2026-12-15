@@ -669,6 +669,11 @@ impl Net {
         if status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED {
             return Tried::Done(());
         }
+        if status == reqwest::StatusCode::CONFLICT {
+            return Tried::Failed(anyhow!(
+                "chunk {sha} was being written by another upload at the same time"
+            ));
+        }
         Tried::answered(
             status.as_u16(),
             anyhow!("uploading chunk {sha} got {status}"),
@@ -751,8 +756,75 @@ pub fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) async fn bucket_answering(statuses: Vec<u16>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/blob", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for status in statuses {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut asked = Vec::new();
+                let mut buf = [0u8; 65536];
+                let body_at = loop {
+                    let n = conn.read(&mut buf).await.unwrap();
+                    asked.extend_from_slice(&buf[..n]);
+                    if let Some(at) = asked.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&asked[..body_at]).to_ascii_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map_or(0, |v| v.trim().parse().unwrap());
+                while asked.len() < body_at + length {
+                    let n = conn.read(&mut buf).await.unwrap();
+                    asked.extend_from_slice(&buf[..n]);
+                }
+                conn.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_chunk_another_upload_is_writing_at_once_is_tried_again() {
+        let url = bucket_answering(vec![409, 412]).await;
+        let net = Net {
+            http: crate::tls::hub_http_client(None),
+            bucket: crate::tls::third_party_http_builder().build().unwrap(),
+            base: "http://127.0.0.1:9".into(),
+            token: String::new(),
+        };
+        let data = Arc::new(noise(1000, 3));
+        let sha = sha256_hex(&data);
+        let link = Upload {
+            url,
+            headers: vec![("if-none-match".into(), "*".into())],
+        };
+        let thread = corra_proto::new_id();
+        let send = || {
+            net.send_chunk(
+                thread,
+                sha.clone(),
+                Source::Bytes(data.clone()),
+                0,
+                Some(link.clone()),
+            )
+        };
+        assert!(matches!(send().await, Tried::Failed(_)));
+        assert!(matches!(send().await, Tried::Done(())));
+    }
 
     fn noise(n: usize, seed: u32) -> Vec<u8> {
         let mut x = seed.wrapping_add(1);

@@ -173,6 +173,11 @@ impl Sender {
         if status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED {
             return Tried::Done(None);
         }
+        if status == reqwest::StatusCode::CONFLICT {
+            return Tried::Failed(anyhow!(
+                "image {sha} was being written by another upload at the same time"
+            ));
+        }
         if refused(status) {
             tracing::warn!(%thread, "the hub refused image {sha} with {status}; it shows a notice in its place");
             return Tried::Done(Some(sha));
@@ -181,5 +186,32 @@ impl Sender {
             status.as_u16(),
             anyhow!("uploading image {sha} got {status}"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_image_another_upload_is_writing_at_once_is_tried_again_not_given_up() {
+        let url = crate::sync::tests::bucket_answering(vec![409, 412]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = Shelf::at(dir.path().to_path_buf());
+        let sha = shelf.put(b"an image").unwrap();
+        let sender = Sender::new(
+            "http://127.0.0.1:9",
+            "",
+            shelf,
+            Transfers::for_host(corra_host::Host::read()),
+        );
+        let link = Upload {
+            url,
+            headers: vec![("if-none-match".into(), "*".into())],
+        };
+        let thread = corra_proto::new_id();
+        let put = || sender.put(thread, sha.clone(), Some(link.clone()));
+        assert!(matches!(put().await, Tried::Failed(_)));
+        assert!(matches!(put().await, Tried::Done(None)));
     }
 }
