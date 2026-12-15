@@ -421,8 +421,12 @@ async fn make_the_schema_fixture() {
         std::fs::remove_dir_all(&blobs).unwrap();
     }
     copy_tree(&dir.path().join("blobs"), &blobs);
-    rusqlite::Connection::open(dir.path().join("corra.db"))
-        .unwrap()
-        .execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
+    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    c.execute(
+        "INSERT INTO tool_calls_to_upgrade (thread) VALUES (?1)",
+        [lead.id.to_string()],
+    )
+    .unwrap();
+    c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
         .unwrap();
 }

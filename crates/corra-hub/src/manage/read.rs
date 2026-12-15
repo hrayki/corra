@@ -156,6 +156,7 @@ async fn final_message(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value>
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
     let key = super::text(input, "thread")?;
     let t = find_thread_scoped(hub, &key, from, Reach::Read).await?;
+    hub.thread_ready(t.id).await?;
     if input["final"].as_bool().unwrap_or(false) {
         return final_message(hub, &t, input).await;
     }

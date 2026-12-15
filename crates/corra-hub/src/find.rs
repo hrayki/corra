@@ -136,7 +136,7 @@ impl Messages {
 
 impl Hub {
     pub async fn find(&self, thread: ThreadId, query: &str) -> Result<Found> {
-        self.images_ready(thread).await?;
+        self.thread_ready(thread).await?;
         let needle = fold(query);
         if needle.is_empty() {
             return Ok(Found::default());

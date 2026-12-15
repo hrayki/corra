@@ -341,7 +341,10 @@ every upload carries that sha256, so an object always holds the bytes its name s
 itself counts only once the bucket reports that sha256 for it. A blob nothing names (no event, session file, or message
 queued or on its way) is deleted after seven days, so a bad write never removes the last good copy; a chunk uploaded
 through a link but never saved in a manifest is found by listing the store, a page at a time, and deleted after the same
-seven days. Threads from before the blob store move into it in the background after the hub starts, paced to 4 MiB/s
+seven days. Tool calls that old runners stored under the names they used then are renamed after the hub starts rather
+than while it migrates, so a start reads no event bodies: the background move renames every thread's first, and opening
+or reading a thread renames its own first. Threads from before the blob store move into it in the background after the
+hub starts, paced to 4 MiB/s
 when the store is a bucket, and the hub tries again every 10 minutes until every thread has moved. The move also takes
 out images still carried inside events, keeping bytes that aren't base64 exactly as they are, and recounts the images
 each thread's agent holds; a thread counts as moved only once it's counted, and a fork moves its source first. The hub

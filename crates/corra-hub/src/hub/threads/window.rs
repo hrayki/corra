@@ -237,7 +237,7 @@ impl Hub {
         turns: i64,
         max_events: Option<i64>,
     ) -> Result<History> {
-        self.images_ready(thread).await?;
+        self.thread_ready(thread).await?;
         let starts = self
             .db
             .turn_starts_before(thread, before, turns + 1)

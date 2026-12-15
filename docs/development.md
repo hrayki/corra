@@ -93,7 +93,11 @@ A new hub database starts at schema version 18 (`SCHEMA` in `crates/corra-hub/sr
 is a function in `MIGRATIONS` there that moves the stored data forward and stays. Write a migration with SQL and code of
 its own in `schema.rs`, never the hub's live code, so a later change to the hub can't break a database that hasn't
 reached it yet; work that needs the hub's own code, like pricing old turns, runs at each start after the migrations and
-is safe to repeat. The runner's local store follows the same rule in `crates/corra-runner/src/local/schema.rs`. A
+is safe to repeat. A migration runs while the launcher waits for the hub to answer, on a database that can be gigabytes
+on a one-CPU box, so it reaches rows through an index and never reads every event's body; one that must look at every
+event marks the threads instead, and the hub rewrites each thread after it starts, with that migration's own code,
+before anything reads the thread (`Hub::thread_ready`). Each migration logs how long it took. The runner's local store
+follows the same rule in `crates/corra-runner/src/local/schema.rs`. A
 schema bump needs `crates/corra-hub/tests/old/corra-v{N}.db` and its `corra-v{N}.blobs` folder: make them with
 `cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
 stores.

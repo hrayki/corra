@@ -583,6 +583,16 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
 
     let hub = open(dir.path()).await.unwrap();
     assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
+    let started_as_stored: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM events WHERE thread = ?1 AND json_extract(data, '$.item.name') = 'acp:execute'",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(started_as_stored, 1201);
+    hub.thread_ready(thread).await.unwrap();
     let mut names = vec![];
     let mut subagents = vec![];
     let mut early = vec![];
@@ -641,6 +651,78 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
             .map(|s| (s.description.as_str(), s.prompt.as_str(), s.background))
             .collect::<Vec<_>>(),
         [("Count files", "Count them.", true)]
+    );
+    hub.upgrade_tool_calls().await.unwrap();
+    let waiting: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM tool_calls_to_upgrade", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(waiting, 0);
+}
+
+fn bytes_this_thread_read() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/io")
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("rchar: "))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn migrating_reads_none_of_the_event_bodies_it_leaves_alone() {
+    let dir = fixture();
+    let path = dir.path().join("corra.db");
+    let body = "x".repeat(40 << 10);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let (tid, last): (String, i64) = c
+            .query_row(
+                "SELECT id, last_seq FROM threads WHERE title = 'lead the fixture work'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        for i in 1..=300 {
+            let (kind, data) = if i % 2 == 0 {
+                (
+                    "item_completed",
+                    json!({
+                        "kind": "item_completed",
+                        "turn": "t9",
+                        "item": { "id": format!("big-{i}"), "type": "tool_call", "name": "mcp__corra__threads_list", "input": {}, "output": body, "status": "completed" }
+                    }),
+                )
+            } else {
+                (
+                    "turn_started",
+                    json!({ "kind": "turn_started", "turn": format!("t{i}"), "input": [{ "type": "text", "text": body }] }),
+                )
+            };
+            c.execute(
+                "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![tid, last + i, 1_764_000_010_000 + i, kind, data.to_string()],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
+            rusqlite::params![tid, last + 300],
+        )
+        .unwrap();
+        c.execute_batch("COMMIT").unwrap();
+    }
+    let before = bytes_this_thread_read();
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite).unwrap());
+    let read = bytes_this_thread_read() - before;
+    assert!(
+        read < 2 << 20,
+        "migrating read {read} bytes, though the 12 MB of event bodies need no change at start"
     );
 }
 

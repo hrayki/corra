@@ -12,11 +12,13 @@ use tokio::sync::OwnedMutexGuard;
 use super::Hub;
 use crate::blobs::{Content, sha256_hex};
 use crate::db::Shrink;
+use crate::schema;
 use crate::session_files as files;
 
 const PACE: u64 = 4 << 20;
 const IN_FLIGHT: usize = 4;
 const HURRIED: usize = 32;
+const UPGRADE_BATCH: usize = 200;
 
 pub(super) struct Pace {
     per_second: Option<u64>,
@@ -96,6 +98,7 @@ impl Hub {
     }
 
     pub async fn move_old_data(&self) -> Result<bool> {
+        self.upgrade_tool_calls().await?;
         let waiting = self.db.read(files::all_waiting).await?;
         if !self.move_all(&waiting).await {
             tracing::info!(
@@ -153,7 +156,58 @@ impl Hub {
         moved == waiting.len()
     }
 
-    pub async fn images_ready(&self, thread: ThreadId) -> Result<()> {
+    pub async fn upgrade_tool_calls(&self) -> Result<()> {
+        let waiting = self.db.read(schema::tool_calls_to_upgrade).await?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let began = Instant::now();
+        let shutdown = self.subscribe_shutdown();
+        let mut done = 0;
+        for thread in waiting {
+            if *shutdown.borrow() {
+                break;
+            }
+            match self.upgrade_thread_tool_calls(thread.clone()).await {
+                Ok(()) => done += 1,
+                Err(e) => {
+                    tracing::warn!(%thread, "couldn't bring the thread's tool calls up to date: {e:#}")
+                }
+            }
+        }
+        tracing::info!(
+            "brought the tool calls of {done} threads up to date in {:.1} s",
+            began.elapsed().as_secs_f64()
+        );
+        Ok(())
+    }
+
+    async fn upgrade_thread_tool_calls(&self, thread: String) -> Result<()> {
+        let id = thread.clone();
+        let changes = self
+            .db
+            .read(move |c| schema::thread_tool_call_changes(c, &id))
+            .await?;
+        for batch in changes.chunks(UPGRADE_BATCH) {
+            let batch = batch.to_vec();
+            self.db
+                .write(move |tx| schema::apply_tool_call_changes(tx, &batch))
+                .await?;
+        }
+        self.db
+            .write(move |tx| schema::tool_calls_upgraded(tx, &thread))
+            .await
+    }
+
+    pub async fn thread_ready(&self, thread: ThreadId) -> Result<()> {
+        let id = thread.to_string();
+        if self
+            .db
+            .read(move |c| schema::tool_calls_waiting(c, &id))
+            .await?
+        {
+            self.upgrade_thread_tool_calls(thread.to_string()).await?;
+        }
         if !self
             .db
             .read(move |c| files::waiting_to_move(c, thread))

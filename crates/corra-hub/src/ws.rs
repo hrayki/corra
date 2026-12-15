@@ -534,7 +534,7 @@ async fn handle_subscribe(
     if subs.lock().unwrap().insert(thread) {
         hub.watch(thread, true);
     }
-    hub.images_ready(thread).await?;
+    hub.thread_ready(thread).await?;
     let mut after = after_seq;
     let last = hub
         .db()

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{
@@ -157,6 +158,7 @@ const MIGRATIONS: &[Migration] = &[
     model_names,
     held_images,
     queue_waits_for_computers,
+    tool_calls_by_thread,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -218,16 +220,27 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     }
     for (migration, to) in MIGRATIONS.iter().zip(FIRST_VERSION + 1..) {
         if at < to {
+            let began = Instant::now();
             migration(&tx)
                 .with_context(|| format!("moving the database to schema version {to}"))?;
+            tracing::info!(
+                "moved the database to schema version {to} in {:.2} s",
+                began.elapsed().as_secs_f64()
+            );
             at = to;
         }
     }
-    if at != found {
-        broken_references(&tx)?;
-        tx.pragma_update(None, "user_version", at)?;
+    if at == found {
+        return Ok(tx.commit()?);
     }
+    let began = Instant::now();
+    broken_references(&tx)?;
+    tx.pragma_update(None, "user_version", at)?;
     tx.commit()?;
+    tracing::info!(
+        "checked and saved the database at schema version {at} in {:.2} s",
+        began.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 
@@ -294,6 +307,60 @@ fn rewrite_table(tx: &Transaction, name: &str, sql: &str) -> Result<()> {
 }
 
 fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
+    let requests = tool_call_changes(
+        tx,
+        "(SELECT DISTINCT thread FROM events) t
+         JOIN events e INDEXED BY events_by_kind ON e.thread = t.thread AND e.kind = 'request'
+         WHERE json_extract(e.data, '$.request.type') = 'tool_approval'",
+        [],
+    )?;
+    apply_tool_call_changes(tx, &requests)?;
+    tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct ToolCallChange {
+    thread: String,
+    seq: i64,
+    path: &'static str,
+    name: Option<String>,
+    subagent: Option<String>,
+}
+
+pub fn thread_tool_call_changes(c: &Connection, thread: &str) -> Result<Vec<ToolCallChange>> {
+    tool_call_changes(
+        c,
+        "events e INDEXED BY events_by_kind
+         WHERE e.thread = ?1 AND e.kind IN ('item_started', 'item_completed')
+           AND json_extract(e.data, '$.item.type') = 'tool_call'",
+        [thread],
+    )
+}
+
+pub fn apply_tool_call_changes(c: &Connection, changes: &[ToolCallChange]) -> Result<()> {
+    let mut rename = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2",
+    )?;
+    let mut add_subagent = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2",
+    )?;
+    for ch in changes {
+        if let Some(name) = &ch.name {
+            rename.execute(params![ch.thread, ch.seq, ch.path, name])?;
+        }
+        if let Some(subagent) = &ch.subagent {
+            add_subagent.execute(params![ch.thread, ch.seq, subagent])?;
+        }
+    }
+    Ok(())
+}
+
+fn tool_call_changes(
+    c: &Connection,
+    candidates: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<ToolCallChange>> {
     let acp = |kind: &str| match kind {
         "execute" => Some("Bash"),
         "read" => Some("Read"),
@@ -320,78 +387,58 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
         };
         (to != name).then_some(to)
     };
-    let mut batch = tx.prepare(
-        "SELECT thread, seq, item_name, COALESCE(item_name, request_tool, ''), title, needs_subagent FROM (
-           SELECT thread, seq,
-             CASE WHEN json_type(data, '$.item.name') = 'text' THEN json_extract(data, '$.item.name') END AS item_name,
-             CASE WHEN json_type(data, '$.request.tool') = 'text' THEN json_extract(data, '$.request.tool') END AS request_tool,
-             CASE WHEN json_type(data, '$.item.name') = 'text'
-               THEN CASE WHEN json_type(data, '$.item.input.title') = 'text' THEN json_extract(data, '$.item.input.title') END
-               ELSE CASE WHEN json_type(data, '$.request.input.title') = 'text' THEN json_extract(data, '$.request.input.title') END
+    let mut rows = c.prepare(&format!(
+        "SELECT thread, seq, item_name IS NOT NULL, COALESCE(item_name, request_tool, ''), title, needs_subagent FROM (
+           SELECT e.thread, e.seq,
+             CASE WHEN json_type(e.data, '$.item.name') = 'text' THEN json_extract(e.data, '$.item.name') END AS item_name,
+             CASE WHEN json_type(e.data, '$.request.tool') = 'text' THEN json_extract(e.data, '$.request.tool') END AS request_tool,
+             CASE WHEN json_type(e.data, '$.item.name') = 'text'
+               THEN CASE WHEN json_type(e.data, '$.item.input.title') = 'text' THEN json_extract(e.data, '$.item.input.title') END
+               ELSE CASE WHEN json_type(e.data, '$.request.input.title') = 'text' THEN json_extract(e.data, '$.request.input.title') END
              END AS title,
-             json_extract(data, '$.item.type') IS 'tool_call' AND COALESCE(json_type(data, '$.item.subagent'), 'null') = 'null' AS needs_subagent
-           FROM events
-           WHERE (thread > ?1 OR (thread = ?1 AND seq > ?2))
-             AND ((kind IN ('item_started', 'item_completed') AND json_extract(data, '$.item.type') = 'tool_call')
-               OR (kind = 'request' AND json_extract(data, '$.request.type') = 'tool_approval'))
-           ORDER BY thread, seq
-           LIMIT ?3
-         )",
-    )?;
-    let mut input_of = tx.prepare(
+             json_extract(e.data, '$.item.type') IS 'tool_call' AND COALESCE(json_type(e.data, '$.item.subagent'), 'null') = 'null' AS needs_subagent
+           FROM {candidates}
+         )"
+    ))?;
+    let mut input_of = c.prepare(
         "SELECT CASE WHEN json_type(data, '$.item.name') = 'text' THEN json_extract(data, '$.item.input') ELSE json_extract(data, '$.request.input') END
          FROM events WHERE thread = ?1 AND seq = ?2",
     )?;
-    let mut update = tx.prepare(
-        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2",
-    )?;
-    let mut add_subagent = tx.prepare(
-        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2",
-    )?;
-    let mut after = (String::new(), 0_i64);
-    loop {
-        type Row = (String, i64, bool, String, Option<String>, bool);
-        let rows: Vec<Row> = batch
-            .query_map(params![after.0, after.1, 500], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get::<_, Option<String>>(2)?.is_some(),
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let Some(last) = rows.last() else {
-            break;
-        };
-        after = (last.0.clone(), last.1);
-        for (thread, seq, is_item, name, title, needs_subagent) in rows {
-            let to = renamed(&name, title.as_deref());
-            if let Some(to) = &to {
-                let path = if is_item {
-                    "$.item.name"
-                } else {
-                    "$.request.tool"
-                };
-                update.execute(params![thread, seq, path, to])?;
-            }
-            let name = to.as_deref().unwrap_or(&name);
-            if !needs_subagent || !matches!(name, "Agent" | "Task") {
-                continue;
-            }
+    let mut changes = vec![];
+    let mut found = rows.query(args)?;
+    while let Some(r) = found.next()? {
+        let (thread, seq): (String, i64) = (r.get(0)?, r.get(1)?);
+        let (is_item, name, title, needs_subagent): (bool, String, Option<String>, bool) =
+            (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+        let to = renamed(&name, title.as_deref());
+        let named = to.as_deref().unwrap_or(&name);
+        let subagent = if needs_subagent && matches!(named, "Agent" | "Task") {
             let input: Option<String> = input_of.query_row(params![thread, seq], |r| r.get(0))?;
             let input: serde_json::Value = match input {
                 Some(s) => serde_json::from_str(&s)
                     .with_context(|| format!("reading event {seq} of thread {thread}"))?,
                 None => serde_json::Value::Null,
             };
-            add_subagent.execute(params![thread, seq, json(&SubagentV19::of(&input))])?;
+            Some(json(&SubagentV19::of(&input)))
+        } else {
+            None
+        };
+        if to.is_none() && subagent.is_none() {
+            continue;
         }
+        changes.push(ToolCallChange {
+            thread,
+            seq,
+            path: if is_item {
+                "$.item.name"
+            } else {
+                "$.request.tool"
+            },
+            name: to,
+            subagent,
+        });
     }
-    tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
-    Ok(())
+    Ok(changes)
 }
 
 fn tool_name_v19(raw: &str) -> String {
@@ -713,8 +760,8 @@ ALTER TABLE new_swarm_workers RENAME TO swarm_workers;
 CREATE UNIQUE INDEX one_open_swarm ON swarms(coordinator) WHERE finished_at IS NULL;
 CREATE INDEX swarms_by_coordinator ON swarms(coordinator);
 CREATE INDEX swarm_workers_by_batch ON swarm_workers(batch);
-DELETE FROM events WHERE thread NOT IN (SELECT id FROM threads);
-DELETE FROM thread_files WHERE thread NOT IN (SELECT id FROM threads);
+DELETE FROM events WHERE thread IN (SELECT DISTINCT thread FROM events WHERE thread NOT IN (SELECT id FROM threads));
+DELETE FROM thread_files WHERE thread IN (SELECT DISTINCT thread FROM thread_files WHERE thread NOT IN (SELECT id FROM threads));
 "#;
 
 const EVENTS_WITH_THREAD: &str = "CREATE TABLE events (
@@ -1001,7 +1048,7 @@ fn hub_records(tx: &Transaction) -> Result<()> {
 
 fn session_lists(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
-        "UPDATE events SET data = json_insert(data, '$.tools', json('[]'), '$.slash_commands', json('[]'), '$.models', json('[]'), '$.efforts', json('[]'), '$.modes', json('[]'))
+        "UPDATE events INDEXED BY events_by_kind SET data = json_insert(data, '$.tools', json('[]'), '$.slash_commands', json('[]'), '$.models', json('[]'), '$.efforts', json('[]'), '$.modes', json('[]'))
          WHERE thread IN (SELECT id FROM threads) AND kind = 'session'
            AND (json_type(data, '$.tools') IS NULL OR json_type(data, '$.slash_commands') IS NULL
              OR json_type(data, '$.models') IS NULL OR json_type(data, '$.efforts') IS NULL
@@ -1298,13 +1345,19 @@ fn one_codex_and_opencode_key(tx: &Transaction) -> Result<()> {
 fn reasoning_tokens(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE usage_turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+         CREATE TEMP TABLE turn_reasoning AS
+           SELECT e.thread, json_extract(e.data, '$.turn') AS turn, e.seq,
+             json_extract(e.data, '$.usage.reasoning_tokens') AS tokens
+           FROM (SELECT DISTINCT thread FROM usage_turns WHERE turns = 1) u
+           JOIN events e INDEXED BY events_by_kind ON e.thread = u.thread AND e.kind = 'turn_completed'
+           WHERE json_type(e.data, '$.usage.reasoning_tokens') = 'integer';
+         CREATE INDEX temp.turn_reasoning_by_turn ON turn_reasoning(thread, turn, seq);
          UPDATE usage_turns SET reasoning_tokens = COALESCE((
-             SELECT json_extract(e.data, '$.usage.reasoning_tokens') FROM events e INDEXED BY events_by_kind
-             WHERE e.thread = usage_turns.thread AND e.kind = 'turn_completed'
-               AND json_extract(e.data, '$.turn') = usage_turns.turn
-               AND json_type(e.data, '$.usage.reasoning_tokens') = 'integer'
-             ORDER BY e.seq DESC LIMIT 1), 0)
-         WHERE turns = 1;",
+             SELECT r.tokens FROM temp.turn_reasoning r
+             WHERE r.thread = usage_turns.thread AND r.turn = usage_turns.turn
+             ORDER BY r.seq DESC LIMIT 1), 0)
+         WHERE turns = 1;
+         DROP TABLE temp.turn_reasoning;",
     )?;
     Ok(())
 }
@@ -1438,6 +1491,38 @@ fn held_images(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          INSERT INTO moving (thread)
            SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM moving);",
+    )?;
+    Ok(())
+}
+
+fn tool_calls_by_thread(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE tool_calls_to_upgrade (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+         ) WITHOUT ROWID;
+         INSERT INTO tool_calls_to_upgrade SELECT id FROM threads;",
+    )?;
+    Ok(())
+}
+
+pub fn tool_calls_to_upgrade(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    c.prepare("SELECT thread FROM tool_calls_to_upgrade ORDER BY thread")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+pub fn tool_calls_waiting(c: &Connection, thread: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tool_calls_to_upgrade WHERE thread = ?1)",
+        [thread],
+        |r| r.get(0),
+    )
+}
+
+pub fn tool_calls_upgraded(c: &Connection, thread: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM tool_calls_to_upgrade WHERE thread = ?1",
+        [thread],
     )?;
     Ok(())
 }
