@@ -878,7 +878,9 @@ impl Hub {
                     .await?;
                 return Ok(true);
             }
-            if queue && self.busy(thread).await {
+            if (queue && (self.busy(thread).await || self.delivering(thread).await))
+                || !self.claim_delivery(thread, queue)
+            {
                 self.enqueue_checked(thread, input, client_id, approved, None)
                     .await?;
                 return Ok(true);
@@ -889,7 +891,7 @@ impl Hub {
                 if let Some(first) = &first {
                     hub.title_from_first(thread, first).await;
                 }
-                let delivered = hub.deliver(thread, input, settings, approved).await;
+                let delivered = hub.deliver_claimed(thread, input, settings, approved).await;
                 if let (Ok(()), Some(first)) = (&delivered, &first) {
                     hub.name_thread(thread, first).await;
                 }
@@ -911,7 +913,39 @@ impl Hub {
         })
     }
 
+    fn claim_delivery(&self, thread: ThreadId, only_if_free: bool) -> bool {
+        let mut d = self.delivering.lock().unwrap();
+        let n = d.entry(thread).or_default();
+        if only_if_free && *n > 0 {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+
+    fn release_delivery(&self, thread: ThreadId) {
+        let mut d = self.delivering.lock().unwrap();
+        if let Some(n) = d.get_mut(&thread) {
+            *n -= 1;
+            if *n == 0 {
+                d.remove(&thread);
+            }
+        }
+    }
+
     async fn deliver(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+        settings: Option<AgentSettings>,
+        approved: Option<Approved>,
+    ) -> Result<()> {
+        self.claim_delivery(thread, false);
+        self.deliver_claimed(thread, input, settings, approved)
+            .await
+    }
+
+    async fn deliver_claimed(
         self: &Arc<Self>,
         thread: ThreadId,
         input: Vec<InputPart>,
@@ -933,18 +967,26 @@ impl Hub {
             d.at,
             d.approved.as_ref().map(json),
         );
-        self.db.write(move |c| {
+        let saved = self.db.write(move |c| {
             c.execute(
                 "INSERT INTO deliveries (id, thread, input, settings, at, approved) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![row.0, thread.to_string(), row.1, row.2, row.3, row.4],
             )
-        }).await?;
-        self.deliver_tracked(id, d).await
+        }).await;
+        if let Err(e) = saved {
+            self.release_delivery(thread);
+            return Err(e);
+        }
+        self.deliver_tracked_claimed(id, d).await
     }
 
     async fn deliver_tracked(self: &Arc<Self>, id: String, d: Delivery) -> Result<()> {
+        self.claim_delivery(d.thread, false);
+        self.deliver_tracked_claimed(id, d).await
+    }
+
+    async fn deliver_tracked_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<()> {
         let thread = d.thread;
-        *self.delivering.lock().unwrap().entry(thread).or_default() += 1;
         let r = self
             .deliver_now(thread, d.input, d.settings, Some(id.clone()), d.approved)
             .await;
@@ -956,13 +998,7 @@ impl Hub {
         {
             tracing::warn!(%thread, "couldn't drop a message that failed to go: {e:#}");
         }
-        let mut d = self.delivering.lock().unwrap();
-        if let Some(n) = d.get_mut(&thread) {
-            *n -= 1;
-            if *n == 0 {
-                d.remove(&thread);
-            }
-        }
+        self.release_delivery(thread);
         r
     }
 

@@ -1015,3 +1015,17 @@ async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_
         "compacted an agent whose cache lifetime isn't known"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    let (a, b) = tokio::join!(
+        hub.send_once(thread, text("first"), None, true, None),
+        hub.send_once(thread, text("second"), None, true, None),
+    );
+    let mut queued = [a.unwrap(), b.unwrap()];
+    queued.sort();
+    assert_eq!(queued, [false, true]);
+    assert_eq!(waiting(&hub, thread).await.len(), 1);
+}
