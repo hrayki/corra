@@ -17,12 +17,16 @@ pub use crate::storage::{Listed, Wrote};
 
 pub const GRACE_MS: i64 = 7 * 24 * 3600 * 1000;
 const LINK_TTL: Duration = Duration::from_secs(900);
+const CONNECT: Duration = Duration::from_secs(10);
+const CONTROL: Duration = Duration::from_secs(120);
+const READ_IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct Store {
     place: Arc<Place>,
     spool: PathBuf,
     http: reqwest::Client,
+    streams: reqwest::Client,
     checked: Arc<tokio::sync::OnceCell<()>>,
 }
 
@@ -113,7 +117,13 @@ impl Store {
             place: Arc::new(place),
             spool: data.join("spool"),
             http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(120))
+                .connect_timeout(CONNECT)
+                .timeout(CONTROL)
+                .build()
+                .expect("http client"),
+            streams: reqwest::Client::builder()
+                .connect_timeout(CONNECT)
+                .read_timeout(READ_IDLE)
                 .build()
                 .expect("http client"),
             checked: Arc::default(),
@@ -205,7 +215,7 @@ impl Store {
                         reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file))
                     }
                 };
-                st.put_blob(&self.http, sha256, checksum_of(sha256)?, body, size)
+                st.put_blob(&self.streams, sha256, checksum_of(sha256)?, body, size)
                     .await
             }
         }
@@ -221,7 +231,7 @@ impl Store {
                 tokio_util::io::ReaderStream::new(file).boxed()
             }
             Place::Bucket(st) => st
-                .open_blob(&self.http, sha256)
+                .open_blob(&self.streams, sha256)
                 .await?
                 .ok_or_else(|| anyhow!("blob {sha256} is missing from the bucket"))?
                 .map(|r| r.map_err(std::io::Error::other))

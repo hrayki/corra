@@ -571,3 +571,30 @@ async fn files_left_in_the_blob_folder_go_after_the_grace_period() {
     assert!(left[1].exists());
     assert_eq!(hub.blob(&kept).await.unwrap(), noise(100, 1));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_slower_than_two_minutes_still_gets_the_whole_blob_from_the_bucket() {
+    use futures_util::StreamExt;
+    let storage = serve(FakeBucket::new(true)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), Some(storage));
+    let data = noise(8 << 20, 7);
+    let sha = sha256_hex(&data);
+    store
+        .write(&sha, corra_hub::blobs::Content::Bytes(data.clone().into()))
+        .await
+        .unwrap();
+    let mut reading = store.open(&sha).await.unwrap();
+    let mut got = vec![];
+    let mut chunks = 0;
+    while let Some(chunk) = reading.next().await {
+        got.extend_from_slice(&chunk.unwrap());
+        chunks += 1;
+        if chunks <= 6 {
+            tokio::time::advance(Duration::from_secs(30)).await;
+        }
+    }
+    assert!(chunks > 6);
+    assert_eq!(got.len(), data.len());
+    assert!(got == data);
+}

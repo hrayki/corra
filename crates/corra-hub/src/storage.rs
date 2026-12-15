@@ -278,6 +278,7 @@ impl Storage {
         let up = self.blob_upload(sha256, checksum, Duration::from_secs(300));
         let mut req = http
             .put(&up.url)
+            .timeout(Duration::from_secs(120 + size / (64 << 10)))
             .header(reqwest::header::CONTENT_LENGTH, size)
             .body(body);
         for (k, v) in &up.headers {
