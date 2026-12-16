@@ -14,6 +14,7 @@ pub mod follow;
 pub mod github;
 pub mod github_auth;
 pub mod gitproxy;
+mod held_images;
 pub mod hub;
 pub mod import;
 pub mod keys;
