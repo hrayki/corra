@@ -1,4 +1,4 @@
-import { ErrorBoundary, For, Show, Suspense, createSignal, type JSX } from 'solid-js'
+import { ErrorBoundary, For, Show, createSignal, type JSX } from 'solid-js'
 import Plus from 'lucide-solid/icons/plus'
 
 export type BtnKind = 'primary' | 'plain' | 'ghost' | 'danger' | 'danger-ghost'
@@ -212,7 +212,7 @@ export function LazyPane(props: { what?: string; backHref?: string; onClose?: ()
         </div>
       )}
     >
-      <Suspense>{props.children}</Suspense>
+      {props.children}
     </ErrorBoundary>
   )
 }

@@ -90,3 +90,49 @@ async fn apps_hear_about_a_new_release_when_its_found_and_when_they_connect() {
     let on_connect = update_told(&mut later).await;
     assert_eq!(on_connect["version"], NEXT);
 }
+
+#[tokio::test]
+async fn the_hub_version_answers_at_once_while_the_release_server_hangs() {
+    let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let releases = held.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((s, _)) = held.accept().await {
+            open.push(s);
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_RELEASES", format!("http://{releases}/releases"));
+    env.set("CORRA_LAUNCHER", dir.path().join("no-launcher.sock"));
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().join("data"),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let addr = listen(corra_hub::finish(built.router)).await;
+    let (mut app, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/app"))
+        .await
+        .unwrap();
+    app.send(Message::Text(
+        json!({ "id": 1, "op": "hub_version", "check": false })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let v = next_text(&mut app).await;
+            if v["id"] == 1 {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("the version waited on the release server");
+    assert_eq!(answered["ok"]["managed"], true, "{answered}");
+}

@@ -207,7 +207,7 @@ pub fn changes(releases: &str, from: &str, to: &str) -> Option<String> {
     ))
 }
 
-pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
+pub async fn status(hub: &HubRef, check_now: bool) -> HubVersion {
     let mut out = HubVersion {
         version: VERSION.to_string(),
         managed: launcher().is_some(),
@@ -225,19 +225,21 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
     if !out.managed {
         return out;
     }
-    let stale = || {
-        LATEST
-            .lock()
-            .unwrap()
-            .at
-            .is_none_or(|at| check_now || now_ms() - at > FRESH_MS)
-    };
-    if stale() {
+    if check_now {
         let _one = CHECKING.lock().await;
-        if stale() {
-            check(hub.http(), &releases(), CHECK_WITHIN).await;
-            tell(hub).await;
-        }
+        check(hub.http(), &releases(), CHECK_WITHIN).await;
+        tell(hub).await;
+    } else if stale()
+        && let Ok(one) = CHECKING.try_lock()
+    {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            let _one = one;
+            if stale() {
+                check(hub.http(), &releases(), CHECK_WITHIN).await;
+                tell(&hub).await;
+            }
+        });
     }
     {
         let l = LATEST.lock().unwrap();
@@ -267,6 +269,14 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
         Err(e) => out.launcher_error = Some(format!("{e:#}")),
     }
     out
+}
+
+fn stale() -> bool {
+    LATEST
+        .lock()
+        .unwrap()
+        .at
+        .is_none_or(|at| now_ms() - at > FRESH_MS)
 }
 
 pub async fn switch(version: &str) -> Result<()> {
