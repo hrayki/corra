@@ -22,6 +22,7 @@ pub use landing::{Approved, UploadTarget};
 pub use window::{TAIL_MAX_EVENTS, slim_events};
 
 const STRAY_AFTER_MS: i64 = 60_000;
+const TAKEN_HOLD: Duration = Duration::from_secs(10);
 
 pub enum Cwd {
     Project,
@@ -211,6 +212,22 @@ impl Hub {
                     tracing::warn!(%thread, "couldn't check for messages on their way: {e:#}");
                     false
                 })
+            || self.taken_unshown(thread)
+    }
+
+    fn taken_unshown(&self, thread: ThreadId) -> bool {
+        let mut taken = self.taken.lock().unwrap();
+        let held = taken
+            .get(&thread)
+            .is_some_and(|until| tokio::time::Instant::now() < *until);
+        if !held {
+            taken.remove(&thread);
+        }
+        held
+    }
+
+    pub(crate) fn status_moved(&self, thread: ThreadId) {
+        self.taken.lock().unwrap().remove(&thread);
     }
 
     pub async fn start_pending(&self, t: &Thread) -> Result<bool> {
@@ -255,6 +272,24 @@ impl Hub {
 
     pub async fn took(&self, delivery: &str) {
         let id = delivery.to_string();
+        let found = id.clone();
+        let thread = self
+            .db
+            .read(move |c| {
+                c.query_row(
+                    "SELECT thread FROM deliveries WHERE id = ?1",
+                    [found],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            })
+            .await;
+        if let Ok(Some(thread)) = &thread {
+            let now = tokio::time::Instant::now();
+            let mut holds = self.taken.lock().unwrap();
+            holds.retain(|_, until| now < *until);
+            holds.insert(uuid(thread.clone()), now + TAKEN_HOLD);
+        }
         let taken = self
             .db
             .write(move |tx| -> rusqlite::Result<()> {
@@ -381,6 +416,7 @@ impl Hub {
             })
             .await?;
         if let Some(t) = changed {
+            self.status_moved(thread);
             self.publish_thread(&t);
         }
         Ok(())
@@ -399,6 +435,7 @@ impl Hub {
             })
             .await?;
         if let Some(t) = changed {
+            self.status_moved(thread);
             self.publish_thread(&t);
         }
         Ok(())

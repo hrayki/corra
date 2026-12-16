@@ -119,7 +119,17 @@ async fn a_message_the_runner_hasnt_taken_goes_again_when_it_reconnects() {
 
     hub.took(&id).await;
     assert!(hub.deliveries().await.is_empty());
+    assert!(
+        hub.delivering(thread).await,
+        "free before the runner reported the turn"
+    );
+    report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
     assert!(!hub.delivering(thread).await);
+    hub.took(&id).await;
+    assert!(
+        !hub.delivering(thread).await,
+        "held again by a message already taken"
+    );
 }
 
 #[tokio::test]
@@ -304,4 +314,155 @@ async fn an_older_apps_new_thread_with_an_inline_image_keeps_it_on_the_hub() {
         "{input:?}"
     );
     assert_eq!(hub.blob(&sha).await.unwrap(), picture);
+}
+
+async fn report(hub: &HubRef, machine: MachineId, msg: corra_proto::runner::RunnerMsg) {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    hub.from_runner(machine, &tx, msg).await.unwrap();
+}
+
+fn status(thread: ThreadId, status: ThreadStatus) -> corra_proto::runner::RunnerMsg {
+    corra_proto::runner::RunnerMsg::ThreadStatus { thread, status }
+}
+
+fn turn_event(
+    thread: ThreadId,
+    seq: i64,
+    outcome: Option<TurnOutcome>,
+) -> corra_proto::runner::RunnerMsg {
+    let event = match outcome {
+        None => Event::TurnStarted {
+            turn: "a".into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Some(outcome) => Event::TurnCompleted {
+            turn: "a".into(),
+            outcome,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    };
+    corra_proto::runner::RunnerMsg::Event {
+        thread,
+        seq,
+        ts: now_ms(),
+        event,
+    }
+}
+
+async fn queued(hub: &HubRef, thread: ThreadId, s: &str) -> bool {
+    hub.send_once(thread, text(s), None, true, None)
+        .await
+        .unwrap()
+}
+
+async fn idle_and_connected(
+    dir: &std::path::Path,
+) -> (HubRef, ThreadId, MachineId, mpsc::UnboundedReceiver<HubMsg>) {
+    let (hub, thread, machine) = setup(dir).await;
+    hub.set_thread_status(thread, ThreadStatus::Idle)
+        .await
+        .unwrap();
+    let rx = connect(&hub, machine, &[thread]).await;
+    (hub, thread, machine, rx)
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_taken_one_starts_its_turn_waits_for_that_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    report(&hub, machine, status(thread, ThreadStatus::Idle)).await;
+
+    assert!(
+        queued(&hub, thread, "second").await,
+        "sent into the turn that's starting"
+    );
+    assert!(rx.try_recv().is_err());
+
+    report(&hub, machine, status(thread, ThreadStatus::Running)).await;
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Completed)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_stop_while_the_turn_starts_waits_for_the_stopped_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    assert!(hub.interrupt(thread).await.unwrap().is_empty());
+    assert!(matches!(got(&mut rx).await, HubMsg::Interrupt { .. }));
+
+    assert!(
+        queued(&hub, thread, "second").await,
+        "sent into the stopped turn"
+    );
+
+    report(&hub, machine, turn_event(thread, 1, None)).await;
+    report(
+        &hub,
+        machine,
+        turn_event(thread, 2, Some(TurnOutcome::Interrupted)),
+    )
+    .await;
+    let next = got(&mut rx).await;
+    assert!(
+        matches!(&next, HubMsg::Prompt { input, .. } if *input == text("second")),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_taken_message_whose_turn_fails_to_start_or_never_shows_doesnt_hold_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine, mut rx) = idle_and_connected(dir.path()).await;
+    hub.set_thread_status(thread, ThreadStatus::Error)
+        .await
+        .unwrap();
+    assert!(!queued(&hub, thread, "first").await);
+    let first = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&first).await;
+    report(
+        &hub,
+        machine,
+        corra_proto::runner::RunnerMsg::ThreadEnded {
+            thread,
+            error: Some("the agent wouldn't start".into()),
+        },
+    )
+    .await;
+    assert!(
+        !queued(&hub, thread, "second").await,
+        "held after a failed start"
+    );
+
+    let second = delivery_of(&got(&mut rx).await).expect("no delivery id");
+    hub.took(&second).await;
+    assert!(hub.delivering(thread).await);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert!(
+        !hub.delivering(thread).await,
+        "a runner that never reports holds the thread for good"
+    );
+    assert!(!queued(&hub, thread, "third").await);
 }
