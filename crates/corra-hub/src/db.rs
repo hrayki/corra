@@ -999,7 +999,7 @@ impl Db {
         let agent = t.agent;
         let added = self.write(move |c| {
             c.execute(
-                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
+                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at, pinned_at, hidden_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
                 params![
                     t.id.to_string(),
                     t.project.to_string(),
@@ -1018,6 +1018,8 @@ impl Db {
                     t.worktree.as_ref().map(|w| w.path.clone()),
                     t.worktree.as_ref().map(|w| w.branch.clone()),
                     t.settled_at,
+                    t.pinned_at,
+                    t.hidden_at,
                 ],
             )
         }).await?;

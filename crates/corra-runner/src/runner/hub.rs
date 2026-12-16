@@ -297,6 +297,9 @@ impl Runner {
                 session_id: t.session_id,
                 created_at: t.created_at,
                 updated_at: t.updated_at,
+                pinned_at: t.pinned_at,
+                settled_at: t.settled_at,
+                hidden_at: t.hidden_at,
             });
         }
         self.outgoing.reconnected();

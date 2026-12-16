@@ -131,6 +131,12 @@ pub enum RunnerMsg {
         session_id: Option<String>,
         created_at: i64,
         updated_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden_at: Option<i64>,
     },
 }
 
