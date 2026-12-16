@@ -224,11 +224,22 @@ impl Hub {
         rank: impl Rank,
     ) -> Result<()> {
         let mut batch = Vec::with_capacity(BOOKKEEPING);
-        while recording.recv_many(&mut batch, BOOKKEEPING).await > 0 {
-            let usable = self.record(&batch).await?;
-            for (item, usable) in batch.drain(..).zip(usable) {
-                if !usable {
-                    self.store_again(item, rank.clone()).await?;
+        let mut again = futures_util::stream::FuturesUnordered::new();
+        let mut open = true;
+        while open || !again.is_empty() {
+            tokio::select! {
+                Some(stored) = again.next(), if !again.is_empty() => stored?,
+                n = recording.recv_many(&mut batch, BOOKKEEPING), if open => {
+                    if n == 0 {
+                        open = false;
+                        continue;
+                    }
+                    let usable = self.record(&batch).await?;
+                    for (item, usable) in batch.drain(..).zip(usable) {
+                        if !usable {
+                            again.push(self.store_again(item, rank.clone()));
+                        }
+                    }
                 }
             }
         }
