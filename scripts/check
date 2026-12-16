@@ -76,6 +76,10 @@ rust_test() {
     failed+=("cargo nextest")
     return
   fi
+  if [[ ! -f web/dist/index.html ]]; then
+    run node_modules_ready web || return
+    run in_dir web pnpm build || return
+  fi
   run cargo nextest run --workspace --features corra-proto/ts
   run cargo test --workspace --doc
   run proto_matches
