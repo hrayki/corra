@@ -836,7 +836,9 @@ impl Hub {
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
-        if matches!(self.offline_computer(thread).await, Ok(Some(_))) {
+        if matches!(self.offline_computer(thread).await, Ok(Some(_)))
+            || matches!(self.removed_computer(thread).await, Ok(Some(_)))
+        {
             return;
         }
         let (next, approved) = match self.take_queued(thread, None).await {
