@@ -24,8 +24,11 @@ curl -fsSL https://github.com/hrayki/corra/releases/latest/download/install-desk
 ```
 
 It installs into `~/.local/share/corra/desktop` with launchers in `~/.local/bin`, verifies downloads against
-`SHA256SUMS`, and updates itself from the Update button. When the hub is unreachable, local threads on your computer
-keep running through `corra-runner` and sync back when the hub returns.
+`SHA256SUMS`, and updates itself from the Update button. At launch it starts `corra-runner`, first installing its own
+release's runner if the computer has none, has one too old for it, or has an unpaired one from another release; the hub
+keeps a paired runner up to date. It pairs the computer with its hub on its own, once per hub. If you remove the
+computer in Settings › Machines, pair it again from Settings › General. When the hub is unreachable, local threads on
+your computer keep running through `corra-runner` and sync back when the hub returns.
 
 Corra drives harnesses through interfaces that aren't all documented, so an update to one can break it. It was built by
 AI with close to no supervision, and so were most of these docs.

@@ -64,9 +64,10 @@ Open the address, sign in with the key, and in Settings add:
 ## A machine of your own
 
 Any Linux computer can be paired from Settings › Machines with a one-time pairing code: run
-`corra-runner pair --hub URL --code CODE` (or pair directly from Corra Desktop). You can also add one from the hub CLI
-with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and `CORRA_TOKEN_FILE`
-(or `CORRA_TOKEN`).
+`corra-runner pair --hub URL --code CODE`. Corra Desktop pairs the computer it runs on by itself, once per hub; a
+computer removed in Settings › Machines stays unpaired until you pair it again from Settings › General. You can also add
+one from the hub CLI with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and
+`CORRA_TOKEN_FILE` (or `CORRA_TOKEN`).
 
 Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
 Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra

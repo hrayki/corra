@@ -23,9 +23,16 @@
   when the hub is offline. The runner owns its paths, flags and service: Desktop asks `corra-runner paths` where the
   local socket, uploads and image copies are, and starts, pairs and restarts it with `corra-runner up`, `pair --service`
   and `service restart`. Pairing stops the offline runner and starts the hub-connected runner as a user service on the
-  same socket and data, so threads started offline sync to the hub. Everything Desktop offers the app is one typed
-  contract, `desktop/src/shared/bridge.ts`, which its main process, preload and the app all check against. It also
-  handles multi-hub switching, the system tray, pop-out thread windows and signed self-updates.
+  same socket and data, so threads started offline sync to the hub. At launch Desktop checks the runner first
+  (`ensureRunner` in `desktop/src/main/runner.ts`): it keeps one that answers `paths` and either prints Desktop's
+  version from `--version` or has a token file, since the hub updates a paired runner. Otherwise it installs its own
+  release's `corra-runner` into `CORRA_RUNNER_BIN` or `~/.local/bin/corra-runner`, never restarting one that is already
+  running, and Settings shows why if that fails. It then starts the runner if it isn't running. Once the app is
+  connected to the hub and the runner and this computer isn't paired, Desktop pairs it. Its config remembers each hub it
+  paired with or found paired, so a computer removed in Settings › Machines stays unpaired; a failed attempt is tried
+  again at the next launch. Everything Desktop offers the app is one typed contract, `desktop/src/shared/bridge.ts`,
+  which its main process, preload and the app all check against. It also handles multi-hub switching, the system tray,
+  pop-out thread windows and signed self-updates.
 - `crates/corra-proto` holds the types everything shares (the app's are generated from them), including the launcher's
   contract with the hub: its socket requests and answers, exit code, health headers and bucket settings.
   `crates/corra-sign` signs releases with hybrid ML-DSA-87 and P-384 keys (its `corra-sign` binary makes keys, signs
@@ -406,9 +413,9 @@ Each push to main that passes CI publishes a release named for its commit time a
 `corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. CI then publishes
 the launcher's image, built from base images pinned by digest (the Rust one at the toolchain's version), to
 `ghcr.io/hrayki/corra`, one release at a time, tagged with the release's name and, when it is the newest release,
-`latest`. Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and
-desktop updater check the SHA-256 checksums and the signature against the built-in public key (or
-`CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
+`latest`. Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher, the
+desktop updater and Desktop's runner install check the SHA-256 checksums and the signature against the built-in public
+key (or `CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
 `CORRA_REQUIRE_SIGNED` is set; Desktop refuses a release without it, checks it before downloading, and installs a
 version only when the signed SHA256SUMS lists its VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not
 the signature.

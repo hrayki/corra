@@ -3,10 +3,15 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 
+const VERSION: &str = match option_env!("CORRA_VERSION") {
+    Some(v) => v,
+    None => "dev",
+};
+
 #[derive(Parser)]
 #[command(
     name = "corra-runner",
-    version,
+    version = VERSION,
     about = "Runs Corra's agents on a machine",
     args_conflicts_with_subcommands = true
 )]

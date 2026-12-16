@@ -196,6 +196,32 @@ export function verifyReleaseSignature(
   }
 }
 
+export async function fetchSignedSums(
+  fetchImpl: (url: string) => Promise<Response>,
+  base: string,
+  version: string,
+  pubKeyJson: string,
+): Promise<string> {
+  const sumsRes = await fetchImpl(`${base}/SHA256SUMS`);
+  if (!sumsRes.ok) {
+    throw new Error(`Failed to fetch SHA256SUMS (${sumsRes.status})`);
+  }
+  const sumsBytes = Buffer.from(await sumsRes.arrayBuffer());
+  const sigRes = await fetchImpl(`${base}/SHA256SUMS.sig`);
+  if (!sigRes.ok) {
+    throw new Error(`Failed to fetch SHA256SUMS.sig (${sigRes.status})`);
+  }
+  const sigBytes = Buffer.from(await sigRes.arrayBuffer());
+  verifyReleaseSignature(pubKeyJson, sumsBytes, sigBytes);
+  const sumsText = sumsBytes.toString("utf8");
+  verifySha256Sums(
+    sumsText,
+    "VERSION",
+    crypto.createHash("sha256").update(`${version}\n`).digest("hex"),
+  );
+  return sumsText;
+}
+
 const INSTALLING: UpdateStatus[] = ["downloading", "verifying", "restarting"];
 
 export class DesktopUpdater extends EventEmitter {
@@ -346,23 +372,11 @@ export class DesktopUpdater extends EventEmitter {
       fs.mkdirSync(parentDir, { recursive: true });
       this.patch({ status: "downloading", progressPct: 0, error: undefined });
 
-      const sumsRes = await this.fetchImpl(`${base}/SHA256SUMS`);
-      if (!sumsRes.ok) {
-        throw new Error(`Failed to fetch SHA256SUMS (${sumsRes.status})`);
-      }
-      const sumsBytes = Buffer.from(await sumsRes.arrayBuffer());
-
-      const sigRes = await this.fetchImpl(`${base}/SHA256SUMS.sig`);
-      if (!sigRes.ok) {
-        throw new Error(`Failed to fetch SHA256SUMS.sig (${sigRes.status})`);
-      }
-      const sigBytes = Buffer.from(await sigRes.arrayBuffer());
-      verifyReleaseSignature(this.pubKeyJson, sumsBytes, sigBytes);
-      const sumsText = sumsBytes.toString("utf8");
-      verifySha256Sums(
-        sumsText,
-        "VERSION",
-        crypto.createHash("sha256").update(`${targetVersion}\n`).digest("hex"),
+      const sumsText = await fetchSignedSums(
+        this.fetchImpl,
+        base,
+        targetVersion,
+        this.pubKeyJson,
       );
 
       const tarRes = await this.fetchImpl(`${base}/${asset}`);

@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { Menu, Notification, app } from "electron";
 import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
@@ -8,6 +7,7 @@ import { handle, send } from "./ipc.ts";
 import { LocalSocketClient, socketReachable } from "./localSocket.ts";
 import { NotificationCenter } from "./notifications.ts";
 import {
+  ensureRunner,
   pairRunner,
   restartRunner,
   runnerPaths,
@@ -49,6 +49,8 @@ const notifications = new NotificationCenter((payload, onClick) => {
 let lastWaitingThread: string | null = null;
 let localSocket: LocalSocketClient | null = null;
 let localDirs: LocalDirs | null = null;
+let runnerReady: Promise<void> = Promise.resolve();
+let runnerProblem: string | undefined;
 const localConnected = () => !!localSocket?.connected;
 const preloadPath = path.join(__dirname, "..", "preload", "index.cjs");
 const installDir = defaultInstallDir();
@@ -154,19 +156,35 @@ function registerIpc(): void {
     return localSocket.call(body);
   });
 
-  handle("corra:runner:status", () => runnerStatus(localConnected()));
+  handle("corra:runner:status", async () => {
+    await runnerReady;
+    const st = await runnerStatus(localConnected()).catch((e: Error) => ({
+      installed: false,
+      running: false,
+      socketReachable: localConnected(),
+      problem: e.message,
+    }));
+    return runnerProblem ? { ...st, problem: runnerProblem } : st;
+  });
   handle("corra:runner:pair", async (_e, req) => {
     const res = await pairRunner(req);
     localSocket?.retryNow();
     return res;
   });
   handle("corra:runner:start", async () => {
-    await startRunner();
-    localSocket?.retryNow();
+    await runnerReady;
+    await connectLocal();
   });
   handle("corra:runner:restart", async () => {
     await restartRunner();
     localSocket?.retryNow();
+  });
+  handle("corra:runner:claim-auto-pair", (_e, hubId) =>
+    config.claimAutoPair(hubId),
+  );
+  handle("corra:runner:auto-pair-failed", (_e, hubId) => {
+    config.autoPairFailed(hubId);
+    return true;
   });
 
   handle("corra:updates:state", () => updater.state());
@@ -194,27 +212,33 @@ function registerIpc(): void {
   });
 }
 
+async function checkRunner(): Promise<void> {
+  const res = await ensureRunner({ version: currentVersion });
+  if (res.kind === "failed") {
+    runnerProblem = res.error;
+    console.warn(res.error);
+  } else if (res.kind === "installed") {
+    console.info(`installed corra-runner ${currentVersion} at ${res.path}`);
+  }
+}
+
 async function connectLocal(): Promise<void> {
-  const paths = await runnerPaths().catch((e) => {
-    console.warn("couldn't ask corra-runner where its socket is", e);
-    return null;
-  });
-  if (!paths) return;
-  localDirs = { uploads: paths.uploads, blobs: paths.blobs };
-  const socket = new LocalSocketClient(paths.socket);
-  socket.on("message", (msg: HubToApp) =>
-    windows.broadcast("corra:local:message", msg),
-  );
-  socket.on("connected", (up: boolean) =>
-    windows.broadcast("corra:local:connected", up),
-  );
-  localSocket = socket;
-  socket.start();
-  if (fs.existsSync(paths.db) && !(await socketReachable(paths.socket))) {
-    await startRunner().catch((e) =>
-      console.warn("couldn't start the local runner", e),
+  const paths = await runnerPaths();
+  if (!localSocket) {
+    localDirs = { uploads: paths.uploads, blobs: paths.blobs };
+    const socket = new LocalSocketClient(paths.socket);
+    socket.on("message", (msg: HubToApp) =>
+      windows.broadcast("corra:local:message", msg),
     );
-    socket.retryNow();
+    socket.on("connected", (up: boolean) =>
+      windows.broadcast("corra:local:connected", up),
+    );
+    localSocket = socket;
+    socket.start();
+  }
+  if (!(await socketReachable(paths.socket))) {
+    await startRunner();
+    localSocket.retryNow();
   }
 }
 
@@ -239,9 +263,12 @@ if (gotLock) {
 
   void app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
+    runnerReady = checkRunner();
     registerIpc();
     updater.on("state", (st) => windows.broadcast("corra:updates:state", st));
-    void connectLocal();
+    void runnerReady
+      .then(connectLocal)
+      .catch((e) => console.warn("couldn't start the local runner", e));
     tray.init(windows.appIconPath());
     hubsChanged(false);
     const initial = parseCliTrigger(process.argv);

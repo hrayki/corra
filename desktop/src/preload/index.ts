@@ -37,6 +37,8 @@ const api: CorraDesktopApi = {
     pair: invoke("corra:runner:pair"),
     start: invoke("corra:runner:start"),
     restart: invoke("corra:runner:restart"),
+    claimAutoPair: invoke("corra:runner:claim-auto-pair"),
+    autoPairFailed: invoke("corra:runner:auto-pair-failed"),
   },
   updates: {
     state: invoke("corra:updates:state"),

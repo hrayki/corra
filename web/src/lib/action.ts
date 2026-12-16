@@ -1,8 +1,8 @@
 import { createSignal } from 'solid-js'
 
 export function errorText(e: unknown): string {
-  if (e instanceof Error) return e.message
-  return typeof e === 'string' ? e : String(e)
+  const text = e instanceof Error ? e.message : typeof e === 'string' ? e : String(e)
+  return text.replace(/^Error invoking remote method '[^']*': /, '').replace(/^(?:Error: )+/, '')
 }
 
 export type Action = {

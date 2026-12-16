@@ -11,6 +11,7 @@ export type DesktopConfig = {
   activeHubId: string | null;
   windowBounds?: WindowBounds;
   zoomLevel: number;
+  autoPairedHubs: string[];
 };
 
 export function defaultConfigDir(): string {
@@ -95,6 +96,7 @@ function writeJsonFile(file: string, value: unknown): void {
 export class ConfigStore {
   readonly filePath: string;
   private data: DesktopConfig;
+  private readonly autoPairFailedHubs = new Set<string>();
 
   constructor(dir: string = defaultConfigDir()) {
     this.filePath = path.join(dir, "config.json");
@@ -109,6 +111,9 @@ export class ConfigStore {
       activeHubId: typeof raw.activeHubId === "string" ? raw.activeHubId : null,
       windowBounds: isBounds(raw.windowBounds) ? raw.windowBounds : undefined,
       zoomLevel: clampZoom(Number(raw.zoomLevel ?? 0)),
+      autoPairedHubs: Array.isArray(raw.autoPairedHubs)
+        ? raw.autoPairedHubs.filter((h): h is string => typeof h === "string")
+        : [],
     };
   }
 
@@ -166,8 +171,30 @@ export class ConfigStore {
     return structuredClone(found);
   }
 
+  claimAutoPair(hubId: string): boolean {
+    if (
+      !this.data.hubs.some((h) => h.id === hubId) ||
+      this.autoPairFailedHubs.has(hubId) ||
+      this.data.autoPairedHubs.includes(hubId)
+    ) {
+      return false;
+    }
+    this.data.autoPairedHubs.push(hubId);
+    this.save();
+    return true;
+  }
+
+  autoPairFailed(hubId: string): void {
+    this.autoPairFailedHubs.add(hubId);
+    this.data.autoPairedHubs = this.data.autoPairedHubs.filter(
+      (h) => h !== hubId,
+    );
+    this.save();
+  }
+
   removeHub(id: string): void {
     this.data.hubs = this.data.hubs.filter((h) => h.id !== id);
+    this.data.autoPairedHubs = this.data.autoPairedHubs.filter((h) => h !== id);
     if (this.data.activeHubId === id) {
       this.data.activeHubId = this.data.hubs[0]?.id ?? null;
     }
