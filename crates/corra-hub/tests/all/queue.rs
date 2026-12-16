@@ -1014,10 +1014,40 @@ async fn each_agent_compacts_before_its_own_cache_expires_and_one_with_no_known_
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued() {
+    use corra_proto::runner::HubMsg;
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread) = setup(dir.path()).await;
+    let machine = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: "box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: String::new(),
+            token_hash: "box-hash".into(),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut t = hub.db().thread(thread).await.unwrap().unwrap();
+    t.machine = Some(machine);
+    let project = t.project;
+    hub.db()
+        .modify_thread(thread, move |row| {
+            *row = t;
+            true
+        })
+        .await
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    hub.mark_prepared(machine, project);
+
     let (a, b) = tokio::join!(
         hub.send_once(thread, text("first"), None, true, None),
         hub.send_once(thread, text("second"), None, true, None),
@@ -1026,4 +1056,9 @@ async fn two_messages_sent_at_once_to_an_idle_thread_go_one_now_and_one_queued()
     queued.sort();
     assert_eq!(queued, [false, true]);
     assert_eq!(waiting(&hub, thread).await.len(), 1);
+    let sent = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("nothing reached the runner")
+        .unwrap();
+    assert!(matches!(sent, HubMsg::Prompt { .. }), "{sent:?}");
 }
