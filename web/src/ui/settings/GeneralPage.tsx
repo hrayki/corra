@@ -4,10 +4,10 @@ import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
 import Server from 'lucide-solid/icons/server'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import { call } from '../../lib/transport'
-import { localConnected, state, thisComputer, thisComputerName } from '../../lib/state'
+import { localConnected, state, thisComputer } from '../../lib/state'
 import { openHubSetup } from '../../lib/connect'
 import { updateSettings } from '../../lib/hub'
-import { createPairingCode } from '../../lib/machines'
+import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
 import { desktop } from '../../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
@@ -387,7 +387,7 @@ function DesktopApp() {
     })
 
   const row = (): RunnerRow => {
-    if (pairing.busy()) return { kind: 'pairing' }
+    if (pairing.busy() || autoPairing()) return { kind: 'pairing' }
     if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
     const link = thisComputer()
     if (link.kind === 'paired') return { kind: 'paired' }
@@ -401,18 +401,15 @@ function DesktopApp() {
     const hub = activeHub()
     if (!hub || pairing.busy()) return
     await pairing.run(async () => {
-      const name = thisComputerName()
-      const { code } = await createPairingCode(name)
-      await d.runner.pair({ hubUrl: hub.url, code, name })
-      const deadline = Date.now() + 20000
-      while (thisComputer().kind !== 'paired' && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 250))
+      try {
+        await pairThisComputer(d, hub.url)
+      } finally {
+        await refetchRunner()
       }
-      await refetchRunner()
-      if (thisComputer().kind !== 'paired')
-        throw new Error("Paired, but the runner hasn't reached the hub yet. It keeps trying in the background.")
     })
   }
+
+  const runnerProblems = () => [runner()?.problem, autoPairError()].filter((p): p is string => !!p)
 
   const updateAction = (act: Action, f: () => Promise<{ status: string; error?: string | null }>) =>
     act.run(async () => {
@@ -476,7 +473,12 @@ function DesktopApp() {
             </IconBox>
           }
           title="Local runner"
-          detail={<Dot {...runnerStatus(row())} />}
+          detail={
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <Dot {...runnerStatus(row())} />
+              <For each={runnerProblems()}>{(p) => <span class="break-words text-bad">{p}</span>}</For>
+            </div>
+          }
         >
           <Switch>
             <Match when={row().kind === 'stopped'}>
