@@ -225,6 +225,25 @@ async fn a_message_sent_while_away_mid_turn_goes_once_the_left_turn_is_closed() 
 }
 
 #[tokio::test]
+async fn a_message_waiting_for_a_computer_being_removed_stays_queued_for_its_give_back() {
+    let o = computer(ThreadStatus::Idle).await;
+    o.hub
+        .send(o.thread, text("the train plan"), None, true)
+        .await
+        .unwrap();
+    o.hub
+        .db()
+        .retire_machine(o.machine, &hash_token(&new_token("removed")))
+        .await
+        .unwrap();
+    o.hub.settle_strays(i64::MAX / 2).await.unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [("the train plan".to_string(), Some(o.machine))]
+    );
+}
+
+#[tokio::test]
 async fn messages_waiting_for_a_removed_computer_are_given_back_in_the_thread() {
     let o = computer(ThreadStatus::Idle).await;
     o.hub
