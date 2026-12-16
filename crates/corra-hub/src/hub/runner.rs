@@ -219,17 +219,21 @@ impl Hub {
                         &event,
                         Event::Session { .. } | Event::SettingsChanged { .. }
                     )
-                    .then_some(false);
+                    .then_some((false, false));
                 };
+                let moved = t.status != next.status;
                 t.status = next.status;
                 t.last_seq = stored.seq;
                 t.updated_at = now_ms();
-                Some(next.drain)
+                Some((next.drain, moved))
             })
             .await?;
         let mut drain = false;
-        if let Some((t, drains)) = changed {
+        if let Some((t, (drains, moved))) = changed {
             drain = drains;
+            if moved {
+                self.status_moved(thread);
+            }
             self.publish_thread(&t);
         }
         self.publish(Outbound::Thread(
@@ -1380,6 +1384,7 @@ impl Hub {
             RunnerMsg::ThreadEnded { thread, error } => {
                 self.no_longer_live(machine, thread);
                 if owned {
+                    self.status_moved(thread);
                     let status = if error.is_some() {
                         ThreadStatus::Error
                     } else {

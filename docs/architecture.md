@@ -501,9 +501,11 @@ machines are left out. The queue survives restarts and shows on every device. St
 runs after it, and anything queued or unread goes back to the composer.
 
 The hub keeps each message it sends a machine until the runner confirms it, and each carries an id from the app, so one
-sent twice goes once. The runner keeps each event until the hub acks it and sends it again when it reconnects, even
-after a restart, so events from before a machine slept still arrive. A turn whose machine restarts or sleeps is closed
-as stopped.
+sent twice goes once. A confirmed message still counts as on its way until the thread's status next changes or its
+session ends, for at most 10 seconds, so a message queued meanwhile waits for the turn the first one starts instead of
+slipping into it. The runner keeps each event until the hub acks it and sends it again when it reconnects, even after a
+restart, so events from before a machine slept still arrive. A turn whose machine restarts or sleeps is closed as
+stopped.
 
 A failed turn keeps the agent's error as it came. A known one (overloaded, rate limited, a usage limit, a sign-in that
 expired, a conversation too long for the model, the provider's server error, a network failure) also gets one plain
