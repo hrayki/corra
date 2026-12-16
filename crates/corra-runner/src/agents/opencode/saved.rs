@@ -524,13 +524,30 @@ esac"#,
             )
             .await
             .expect("a hung export is stopped");
-            let pid = std::fs::read_to_string(&pid).unwrap();
-            let pid = pid.trim();
-            let gone = !Path::new(&format!("/proc/{pid}")).exists()
-                || std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                    .unwrap_or_default()
-                    .contains(") Z ");
-            assert!(gone, "{body}: nothing the export started is left running");
+            let pid: i32 = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            if fd >= 0 {
+                use std::os::fd::FromRawFd;
+                let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
+                let exited = unsafe {
+                    tokio::io::unix::AsyncFd::register_with_interest(
+                        fd,
+                        tokio::io::Interest::READABLE,
+                    )
+                }
+                .unwrap();
+                tokio::time::timeout(Duration::from_secs(5), exited.readable())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("{body}: nothing the export started is left running")
+                    })
+                    .unwrap()
+                    .retain_ready();
+            }
             if hangs {
                 assert!(done.is_err(), "{body}");
             } else {
