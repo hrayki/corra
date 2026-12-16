@@ -400,7 +400,8 @@ migration's. On SIGTERM it stops renewing, has Litestream copy its last changes,
 Each push to main that passes CI publishes a release named for its commit time and short hash, like
 `2026.11.26-143205-6793d3e`, holding the hub with the app built in, the runner, the Modal helper, Litestream,
 `corra-desktop-linux-x64.tar.gz`, `install-desktop.sh`, `VERSION`, `SHA256SUMS` and `SHA256SUMS.sig`. CI then publishes
-the launcher's image to `ghcr.io/hrayki/corra`, tagged with the release's name and, when it is the newest release,
+the launcher's image, built from base images pinned by digest (the Rust one at the toolchain's version), to
+`ghcr.io/hrayki/corra`, one release at a time, tagged with the release's name and, when it is the newest release,
 `latest`. Releases sign `SHA256SUMS` with hybrid ML-DSA-87 and P-384 keys (`crates/corra-sign`), and the launcher and
 desktop updater check the SHA-256 checksums and the signature against the built-in public key (or
 `CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a release without `SHA256SUMS.sig` unless
