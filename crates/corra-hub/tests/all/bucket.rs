@@ -44,6 +44,7 @@ pub struct FakeBucket {
     conflicting: Mutex<HashSet<String>>,
     timing_out: Mutex<HashSet<String>>,
     held_heads: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    late_heads: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
     heads_waiting: tokio::sync::watch::Sender<usize>,
 }
 
@@ -66,6 +67,7 @@ impl FakeBucket {
             conflicting: Mutex::default(),
             timing_out: Mutex::default(),
             held_heads: Mutex::default(),
+            late_heads: Mutex::default(),
             heads_waiting: tokio::sync::watch::Sender::default(),
         })
     }
@@ -243,13 +245,33 @@ async fn handle(
     else {
         return list(&b, &uri);
     };
-    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
-    if method == Method::PUT && header("content-length").is_none() {
+    if method == Method::PUT && !headers.contains_key("content-length") {
         return StatusCode::LENGTH_REQUIRED.into_response();
     }
+    let late = if method == Method::HEAD {
+        b.late_heads.lock().unwrap().remove(&key)
+    } else {
+        None
+    };
+    let answer = respond(&b, &method, key, &headers, body);
+    if let Some(gate) = late {
+        b.heads_waiting.send_modify(|n| *n += 1);
+        gate.acquire().await.unwrap().forget();
+    }
+    answer
+}
+
+fn respond(
+    b: &FakeBucket,
+    method: &Method,
+    key: String,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
     let mut objects = b.objects.lock().unwrap();
-    match method {
-        Method::PUT => put(&b, &mut objects, key, &headers, body),
+    match *method {
+        Method::PUT => put(b, &mut objects, key, headers, body),
         Method::GET => match objects.get(&key) {
             Some(o) => o.bytes.clone().into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -711,9 +733,13 @@ async fn a_blob_adopted_while_it_is_being_stored_ends_up_in_the_bucket() {
         .wait_for(|n| *n == 1)
         .await
         .unwrap();
-    assert_eq!(old.hub.put_blob(bytes.clone()).await.unwrap(), sha);
+    let storing = tokio::spawn({
+        let (hub, bytes) = (old.hub.clone(), bytes.clone());
+        async move { hub.put_blob(bytes).await }
+    });
     head.add_permits(1);
-    adopting.await.unwrap().unwrap();
+    assert!(!adopting.await.unwrap().unwrap());
+    assert_eq!(storing.await.unwrap().unwrap(), sha);
     assert_eq!(fake.blob(&sha).as_deref(), Some(&bytes[..]));
     assert_eq!(blob_rows(&old, &sha), 1);
 }
@@ -728,4 +754,71 @@ async fn a_blob_the_bucket_holds_wrongly_is_not_recorded() {
     fake.put_raw(&sha, b"something else", now_ms());
     assert!(old.hub.put_blob(bytes).await.is_err());
     assert_eq!(blob_rows(&old, &sha), 0);
+}
+
+async fn old_and_unrecorded(
+    fake: &FakeBucket,
+    old: &Old,
+    seed: u32,
+) -> (Vec<u8>, String, Arc<tokio::sync::Semaphore>) {
+    let bytes = noise(1000, seed);
+    let sha = old.hub.put_blob(bytes.clone()).await.unwrap();
+    rusqlite::Connection::open(old.dir.path().join("corra.db"))
+        .unwrap()
+        .execute("DELETE FROM blobs WHERE sha256 = ?1", [&sha])
+        .unwrap();
+    let key = format!("hub/blobs/{}/{sha}", &sha[..2]);
+    fake.objects
+        .lock()
+        .unwrap()
+        .get_mut(&key)
+        .unwrap()
+        .modified_ms = now_ms() - GRACE_MS - 60_000;
+    let answer = Arc::new(tokio::sync::Semaphore::new(0));
+    fake.late_heads.lock().unwrap().insert(key, answer.clone());
+    (bytes, sha, answer)
+}
+
+#[tokio::test]
+async fn a_chunk_adopted_while_the_sweeper_lists_it_stays_in_the_bucket() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    fake.open();
+    let (bytes, sha, answer) = old_and_unrecorded(&fake, &old, 83).await;
+    let adopting = tokio::spawn({
+        let (hub, sha) = (old.hub.clone(), sha.clone());
+        async move { hub.adopt_blob(&sha, 1000).await }
+    });
+    fake.heads_waiting
+        .subscribe()
+        .wait_for(|n| *n == 1)
+        .await
+        .unwrap();
+    assert_eq!(old.hub.sweep_blobs(now_ms()).await.unwrap(), 0);
+    answer.add_permits(1);
+    assert!(adopting.await.unwrap().unwrap());
+    assert_eq!(blob_rows(&old, &sha), 1);
+    assert_eq!(fake.blob(&sha).as_deref(), Some(&bytes[..]));
+}
+
+#[tokio::test]
+async fn a_chunk_stored_again_while_the_sweeper_lists_it_stays_in_the_bucket() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    fake.open();
+    let (bytes, sha, answer) = old_and_unrecorded(&fake, &old, 84).await;
+    let storing = tokio::spawn({
+        let (hub, bytes) = (old.hub.clone(), bytes.clone());
+        async move { hub.put_blob(bytes).await }
+    });
+    fake.heads_waiting
+        .subscribe()
+        .wait_for(|n| *n == 1)
+        .await
+        .unwrap();
+    assert_eq!(old.hub.sweep_blobs(now_ms()).await.unwrap(), 0);
+    answer.add_permits(1);
+    assert_eq!(storing.await.unwrap().unwrap(), sha);
+    assert_eq!(blob_rows(&old, &sha), 1);
+    assert_eq!(fake.blob(&sha).as_deref(), Some(&bytes[..]));
 }

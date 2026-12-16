@@ -21,7 +21,7 @@ const HALF_DELETED_WAIT: Duration = Duration::from_millis(100);
 #[derive(Default)]
 pub(in crate::hub) struct Sending(Arc<Mutex<HashMap<String, Arc<Notify>>>>);
 
-struct Claim {
+pub(in crate::hub) struct Claim {
     sending: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     sha256: String,
     _room: Option<OwnedSemaphorePermit>,
@@ -39,6 +39,19 @@ impl Sending {
             sha256: sha256.to_string(),
             _room: None,
         })
+    }
+
+    pub(in crate::hub) fn claimed(&self, sha256: &str) -> bool {
+        self.0.lock().unwrap().contains_key(sha256)
+    }
+
+    pub(in crate::hub) async fn claim_when_free(&self, sha256: &str) -> Claim {
+        loop {
+            if let Some(claim) = self.claim(sha256) {
+                return claim;
+            }
+            self.wait_for(sha256).await;
+        }
     }
 
     async fn wait_for(&self, sha: &str) {
@@ -146,12 +159,7 @@ impl Hub {
                 }
             }
             for (sha, content, room) in taken {
-                let mut claim = loop {
-                    match self.sending.claim(&sha) {
-                        Some(claim) => break claim,
-                        None => self.sending.wait_for(&sha).await,
-                    }
-                };
+                let mut claim = self.sending.claim_when_free(&sha).await;
                 let held = self.hold_one(&sha).await?;
                 if !self.needs_sending(&sha, held).await? {
                     continue;
@@ -163,6 +171,11 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    pub(in crate::hub) async fn wait_out_deleting(&self, sha: &str) -> Result<()> {
+        let held = self.hold_one(sha).await?;
+        self.needs_sending(sha, held).await.map(drop)
     }
 
     async fn needs_sending(&self, sha: &str, mut held: Option<bool>) -> Result<bool> {

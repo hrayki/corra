@@ -85,7 +85,12 @@ impl Hub {
     }
 
     pub async fn adopt_blob(&self, sha256: &str, size: u64) -> Result<bool> {
-        if !self.store.is_remote() || !self.store.verify(sha256, size).await? {
+        if !self.store.is_remote() {
+            return Ok(false);
+        }
+        let _claim = self.sending.claim_when_free(sha256).await;
+        self.wait_out_deleting(sha256).await?;
+        if !self.store.verify(sha256, size).await? {
             return Ok(false);
         }
         let sha = sha256.to_string();
@@ -189,14 +194,19 @@ impl Hub {
             let unrecorded = self.db.read(move |c| blobs::rowless(c, &old)).await?;
             for sha in unrecorded {
                 let claiming = sha.clone();
-                if self
+                if !self
                     .db
                     .write(move |c| blobs::claim_rowless(c, &claiming, now))
                     .await?
                 {
-                    self.delete_blob(sha).await?;
-                    gone += 1;
+                    continue;
                 }
+                if self.sending.claimed(&sha) {
+                    self.db.write(move |c| blobs::forget(c, &sha)).await?;
+                    continue;
+                }
+                self.delete_blob(sha).await?;
+                gone += 1;
             }
             match next {
                 Some(n) => after = Some(n),
