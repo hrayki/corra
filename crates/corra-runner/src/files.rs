@@ -108,6 +108,9 @@ pub async fn handle_with_git_proxy(
             crate::claude_setup::stop(&id).await;
             Ok(Value::Null)
         }
+        r @ (RunnerRequest::AgentSignIn { .. }
+        | RunnerRequest::AgentSignInCode { .. }
+        | RunnerRequest::AgentSignInStop { .. }) => crate::sign_in::handle(r).await,
         RunnerRequest::AgentUsage { agent } => Ok(serde_json::to_value(
             crate::agents::harness(agent).usage().await?,
         )?),

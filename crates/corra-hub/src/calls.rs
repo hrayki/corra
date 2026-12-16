@@ -119,6 +119,29 @@ fn to<'a, T: serde::Serialize + 'a>(
     Box::pin(async move { value(reply.await?) })
 }
 
+fn agent_sign_in(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
+    use crate::import::{cancel_sign_in, finish_sign_in, sign_in};
+    if let AppCall::AgentFinishSignIn {
+        machine,
+        attempt,
+        code,
+    } = call
+    {
+        return to(finish_sign_in(hub, machine, attempt, code), |r| {
+            r.agent_finish_sign_in
+        });
+    }
+    if let AppCall::AgentCancelSignIn { machine, attempt } = call {
+        return to(cancel_sign_in(hub, machine, attempt), |r| {
+            r.agent_cancel_sign_in
+        });
+    }
+    if let AppCall::AgentSignIn { machine, agent } = call {
+        return to(sign_in(hub, machine, agent), |r| r.agent_sign_in);
+    }
+    Box::pin(async { Err(anyhow!("not a sign-in call")) })
+}
+
 async fn interrupt(hub: &HubRef, thread: ThreadId) -> Result<Interrupted> {
     hub.interrupt(thread)
         .await
@@ -170,6 +193,9 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         AppCall::AgentSessions { machine } => {
             to(crate::import::sessions(hub, machine), |r| r.agent_sessions)
         }
+        c @ (AppCall::AgentSignIn { .. }
+        | AppCall::AgentFinishSignIn { .. }
+        | AppCall::AgentCancelSignIn { .. }) => agent_sign_in(hub, c),
         call @ AppCall::ImportSession { .. } => to(import_session(hub, call), |r| r.import_session),
         call @ AppCall::UpdateMachine { .. } => to(update_machine(hub, call), |r| r.update_machine),
         AppCall::CreatePairingCode { name } => to(ready(Ok(hub.pairing_command(name))), |r| {

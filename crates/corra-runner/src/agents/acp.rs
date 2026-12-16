@@ -15,6 +15,7 @@ mod agent;
 mod asks;
 mod children;
 pub mod found;
+pub mod login;
 mod open;
 mod quota;
 mod settings;

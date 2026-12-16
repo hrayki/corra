@@ -457,7 +457,9 @@ can fork from any turn or rewind to before one. Any agent's session already on a
 its whole history, and the thread's next message carries on that same session: Claude Code's are read from its session
 files, the other agents' through ACP's `session/list` and `session/load`. A session last used longer ago than the
 auto-settle setting arrives settled. Nothing comes in on its own; the app lists a machine's sessions and brings in the
-one picked. It lands in the project whose folder it ran in, else in the machine's own project (a paired computer's,
+one picked. An agent that isn't signed in on the machine is listed with the reason, and one that signs in on the machine
+itself (Antigravity) offers that sign-in right there, in the same link-and-code form a thread shows. It lands in the
+project whose folder it ran in, else in the machine's own project (a paired computer's,
 keeping the session's folder as the thread's), unless the app picks another; the hub never makes a project for it, and
 keeps no second thread on a session that already has one. A new thread shows its first message as its title until a real
 one comes: the agent's own, from ACP's `session_info_update`, for the agents that name their sessions (Antigravity,

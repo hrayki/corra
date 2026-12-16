@@ -1,10 +1,14 @@
-import { For, Show, createMemo, createResource, createSignal } from 'solid-js'
+import { For, Show, createMemo, createResource, createSignal, onCleanup } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Search from 'lucide-solid/icons/search'
 import { harnessOf, state } from '../lib/state'
-import { agentSessions, importSession, machineLook } from '../lib/machines'
+import { agentSessions, agentSignIn, cancelAgentSignIn, finishAgentSignIn, importSession, machineLook } from '../lib/machines'
 import type { FoundSession } from '../proto/FoundSession'
+import type { Missed } from '../proto/Missed'
+import type { AgentSignIn } from '../proto/AgentSignIn'
+import { SignInForm } from './SignInForm'
+import { Btn } from './controls'
 import { ago } from '../lib/format'
 import { Menu } from './menus'
 import { AgentIcon, ProviderIcon } from './icons'
@@ -28,7 +32,7 @@ export function ImportSession(props: { machine?: string }) {
   const machine = () => props.machine ?? listedMachines().find((m) => m.status === 'connected')?.id
   const picked = () => state.machines[machine() ?? '']
   const awake = () => picked()?.status === 'connected'
-  const [found] = createResource(
+  const [found, { refetch }] = createResource(
     () => (awake() ? machine() : undefined),
     (m) => agentSessions(m),
   )
@@ -172,14 +176,94 @@ export function ImportSession(props: { machine?: string }) {
         </div>
         <For each={listed()?.missed ?? []}>
           {(m) => (
-            <p class="mt-2 flex items-start gap-2 text-[12.5px] text-mute">
-              <AgentIcon agent={m.agent} size={13} class="mt-[2px]" />
-              <span>{m.error}</span>
-            </p>
+            <Show
+              when={m.sign_in}
+              fallback={
+                <p class="mt-2 flex items-start gap-2 text-[12.5px] text-mute">
+                  <AgentIcon agent={m.agent} size={13} class="mt-[2px]" />
+                  <span>{m.error}</span>
+                </p>
+              }
+            >
+              <SignInHere machine={machine()!} where={where()} missed={m} onDone={() => void refetch()} />
+            </Show>
           )}
         </For>
         <p class="mt-3 text-[12.5px] text-bad">{error()}</p>
       </div>
+    </div>
+  )
+}
+
+function SignInHere(props: { machine: string; where: string; missed: Missed; onDone: () => void }) {
+  const name = () => harnessOf(props.missed.agent).name
+  const [started, setStarted] = createSignal<AgentSignIn | null>(null)
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal('')
+  const start = async () => {
+    setError('')
+    setBusy(true)
+    try {
+      setStarted(await agentSignIn(props.machine, props.missed.agent))
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const finish = async (code: string) => {
+    const s = started()
+    if (!s) return
+    setError('')
+    try {
+      await finishAgentSignIn(props.machine, s.attempt, code)
+      setStarted(null)
+      props.onDone()
+    } catch (e) {
+      setStarted(null)
+      setError(errorText(e))
+    }
+  }
+  const cancel = () => {
+    const s = started()
+    setStarted(null)
+    if (s) void cancelAgentSignIn(props.machine, s.attempt).catch((e) => setError(errorText(e)))
+  }
+  onCleanup(cancel)
+  return (
+    <div class="mt-3 rounded-xl border border-line px-3 py-3">
+      <Show
+        when={started()}
+        fallback={
+          <div class="flex items-start gap-2">
+            <AgentIcon agent={props.missed.agent} size={15} class="mt-[2px]" />
+            <div class="min-w-0 flex-1">
+              <p class="text-[13.5px]">
+                {name()} isn't signed in on {props.where}, so Corra can't list its sessions.
+              </p>
+              <p class="mt-0.5 text-[12.5px] text-mute">Sign in here and they show up in the list.</p>
+            </div>
+            <Btn kind="primary" disabled={busy()} onClick={() => void start()}>
+              {busy() ? 'Starting…' : 'Sign in'}
+            </Btn>
+          </div>
+        }
+      >
+        {(s) => (
+          <SignInForm
+            title={`Sign in to ${name()} on ${props.where}`}
+            detail="Sign in on the page, then paste the code it shows you, or the address it lands on."
+            link="Open the sign-in page"
+            note={`The code goes straight to ${props.where}.`}
+            url={s().url}
+            onSend={finish}
+            onCancel={cancel}
+          />
+        )}
+      </Show>
+      <Show when={error()}>
+        <p class="mt-2 text-[12.5px] text-bad">{error()}</p>
+      </Show>
     </div>
   )
 }

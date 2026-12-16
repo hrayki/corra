@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use corra_proto::reply::{AgentSessions, Imported};
+use corra_proto::reply::{AgentSessions, AgentSignIn, Imported};
 use corra_proto::runner::{AgentEnv, RunnerRequest};
 use corra_proto::*;
 use serde::Deserialize;
@@ -12,6 +12,8 @@ use crate::hub::{Hub, HubRef};
 const LISTED: usize = 300;
 const LISTING_FOR: Duration = Duration::from_secs(90);
 const BRINGING_IN_FOR: Duration = Duration::from_secs(180);
+const SIGNING_IN_FOR: Duration = Duration::from_secs(90);
+const FINISHING_SIGN_IN_FOR: Duration = Duration::from_secs(120);
 
 fn same_folder(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
@@ -27,7 +29,7 @@ fn project_at(projects: &[Project], machine: MachineId, cwd: &str) -> Option<Pro
         .cloned()
 }
 
-async fn awake(hub: &HubRef, machine: MachineId) -> Result<()> {
+async fn awake(hub: &HubRef, machine: MachineId, so: &str) -> Result<()> {
     if hub.runner_connected(machine) {
         return Ok(());
     }
@@ -36,11 +38,57 @@ async fn awake(hub: &HubRef, machine: MachineId) -> Result<()> {
         .machine(machine)
         .await?
         .map_or_else(|| "That machine".to_string(), |m| m.name);
-    bail!("{name} isn't running, so Corra can't see its sessions; wake it or pick another machine")
+    bail!("{name} isn't running, so Corra can't {so}; wake it or pick another machine")
+}
+
+pub async fn sign_in(hub: &HubRef, machine: MachineId, agent: AgentKind) -> Result<AgentSignIn> {
+    awake(hub, machine, "sign in there").await?;
+    let attempt = new_id().to_string();
+    let env = hub.agent_env_for_machine(agent, machine).await?;
+    let started = hub
+        .runner_request_timeout(
+            machine,
+            RunnerRequest::AgentSignIn {
+                id: attempt.clone(),
+                agent,
+                env,
+            },
+            SIGNING_IN_FOR,
+        )
+        .await?;
+    let url = started["url"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{} didn't give a sign-in link", agent.name()))?
+        .to_string();
+    Ok(AgentSignIn { attempt, url })
+}
+
+pub async fn finish_sign_in(
+    hub: &HubRef,
+    machine: MachineId,
+    attempt: String,
+    code: String,
+) -> Result<()> {
+    awake(hub, machine, "sign in there").await?;
+    hub.runner_request_timeout(
+        machine,
+        RunnerRequest::AgentSignInCode { id: attempt, code },
+        FINISHING_SIGN_IN_FOR,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn cancel_sign_in(hub: &HubRef, machine: MachineId, attempt: String) -> Result<()> {
+    if hub.runner_connected(machine) {
+        hub.runner_request(machine, RunnerRequest::AgentSignInStop { id: attempt })
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<AgentSessions> {
-    awake(hub, machine).await?;
+    awake(hub, machine, "see its sessions").await?;
     let known: HashSet<(AgentKind, String)> = hub
         .db()
         .threads()
@@ -130,7 +178,7 @@ async fn landing(hub: &HubRef, w: &Wanted, cwd: &str) -> Result<Project> {
 }
 
 pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
-    awake(hub, w.machine).await?;
+    awake(hub, w.machine, "see its sessions").await?;
     let chosen = chosen(hub, &w).await?;
     let v = hub
         .runner_request_timeout(

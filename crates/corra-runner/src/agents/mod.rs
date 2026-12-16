@@ -45,6 +45,17 @@ pub struct Titled {
     pub models: Vec<ModelUsage>,
 }
 
+#[derive(Debug)]
+pub struct SignedOut(pub String);
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignedOut {}
+
 const LISTING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
@@ -71,6 +82,7 @@ pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
             Ok(list) => out.sessions.extend(list),
             Err(e) => out.missed.push(Missed {
                 agent,
+                sign_in: e.downcast_ref::<SignedOut>().is_some() && harness(agent).signs_in_here(),
                 error: format!("{e:#}"),
             }),
         }
@@ -108,6 +120,17 @@ pub trait Harness: Sync {
     fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>>;
+
+    fn signs_in_here(&self) -> bool {
+        false
+    }
+
+    fn sign_in(
+        &'static self,
+        _env: Env,
+    ) -> BoxFuture<'static, Result<Option<(acp::login::Login, String)>>> {
+        Box::pin(async { Ok(None) })
+    }
 
     fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>>;
 

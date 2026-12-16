@@ -6,10 +6,11 @@ use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use super::login::Login;
 use super::open::{initialize_acp, is_replay_update};
 use super::turn::{finish_turn, start_turn};
 use super::{Acp, AcpAgent, State, on_session_update};
-use crate::agents::{AgentOut, Brought, Env, SessionCtx, Wanted};
+use crate::agents::{AgentOut, Brought, Env, SessionCtx, SignedOut, Wanted};
 
 const MOST: usize = 500;
 
@@ -71,9 +72,18 @@ pub(super) async fn opened(agent: &'static dyn AcpAgent, ctx: &SessionCtx) -> Re
         if method.contains("api-key") {
             bail!(agent.key_refused(code, &msg));
         }
-        bail!(agent.signed_out());
+        return Err(SignedOut(agent.signed_out()).into());
     }
     Ok(acp)
+}
+
+pub async fn sign_in(agent: &'static dyn AcpAgent, env: Env) -> Result<Option<(Login, String)>> {
+    let (ctx, _seen) = detached(agent, crate::paths::home(), env);
+    let bin = agent.install(&ctx).await?;
+    let Some(cmd) = agent.login(&bin, &ctx) else {
+        return Ok(None);
+    };
+    Login::start(cmd, agent.program()).await.map(Some)
 }
 
 fn ms_of(at: &str) -> Option<i64> {

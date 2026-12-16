@@ -13,6 +13,7 @@ use futures_util::future::BoxFuture;
 
 use super::Harness;
 use super::SessionCtx;
+use super::acp::login::Login;
 use super::acp::{AcpAgent, Side, Watch, WatchCall};
 use super::updates::{
     Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
@@ -74,6 +75,14 @@ impl Harness for Antigravity {
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
         Box::pin(super::acp::found::load(self, wanted))
+    }
+
+    fn signs_in_here(&self) -> bool {
+        true
+    }
+
+    fn sign_in(&'static self, env: Env) -> BoxFuture<'static, Result<Option<(Login, String)>>> {
+        Box::pin(super::acp::found::sign_in(self, env))
     }
 
     fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
@@ -375,6 +384,8 @@ fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
 
 pub fn env(cmd: &mut Command) {
     cmd.env_remove("GEMINI_API_KEY")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }

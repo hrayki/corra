@@ -403,6 +403,19 @@ pub enum AppCall {
     AgentSessions {
         machine: MachineId,
     },
+    AgentSignIn {
+        machine: MachineId,
+        agent: AgentKind,
+    },
+    AgentFinishSignIn {
+        machine: MachineId,
+        attempt: String,
+        code: String,
+    },
+    AgentCancelSignIn {
+        machine: MachineId,
+        attempt: String,
+    },
     ImportSession {
         machine: MachineId,
         agent: AgentKind,
