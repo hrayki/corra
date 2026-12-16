@@ -1,4 +1,18 @@
-import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack, type JSX } from 'solid-js'
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  on,
+  onCleanup,
+  onMount,
+  untrack,
+  type JSX,
+  type Signal,
+} from 'solid-js'
+import { createStore, produce } from 'solid-js/store'
 import ArrowUp from 'lucide-solid/icons/arrow-up'
 import Bell from 'lucide-solid/icons/bell'
 import Square from 'lucide-solid/icons/square'
@@ -50,21 +64,23 @@ export function showSent(images: Image[], saved: Uploaded[]) {
   })
 }
 
-export function useUpload() {
-  const [progress, setProgress] = createSignal<UploadState | null>(null)
-  let controller: AbortController | null = null
-  const run = async (thread: string, items: Outgoing[]): Promise<Uploaded[]> => {
-    controller = new AbortController()
-    const to = sendsLocally(thread) ? `/local-upload/${encodeURIComponent(thread)}` : `/upload/${encodeURIComponent(thread)}`
-    try {
-      return await uploadAll(to, items, deviceToken(), setProgress, controller.signal)
-    } finally {
-      controller = null
-      setProgress(null)
-    }
+const [uploads, setUploads] = createStore<Record<string, UploadState>>({})
+const stops = new Map<string, AbortController>()
+
+export const uploadOf = (thread: string): UploadState | undefined => uploads[thread]
+
+export const cancelUpload = (thread: string) => stops.get(thread)?.abort()
+
+export async function upload(thread: string, items: Outgoing[]): Promise<Uploaded[]> {
+  const stop = new AbortController()
+  stops.set(thread, stop)
+  const to = sendsLocally(thread) ? `/local-upload/${encodeURIComponent(thread)}` : `/upload/${encodeURIComponent(thread)}`
+  try {
+    return await uploadAll(to, items, deviceToken(), (p) => setUploads(thread, p), stop.signal)
+  } finally {
+    stops.delete(thread)
+    setUploads(produce((u) => void delete u[thread]))
   }
-  onCleanup(() => controller?.abort())
-  return { progress, run, cancel: () => controller?.abort() }
 }
 
 export function UploadBar(props: { progress: UploadState; waking?: string | null; onCancel: () => void }) {
@@ -89,31 +105,58 @@ export function UploadBar(props: { progress: UploadState; waking?: string | null
   )
 }
 
+type Draft = {
+  text: Signal<string>
+  images: Signal<Image[]>
+  files: Signal<File[]>
+  uploaded: Signal<Uploaded[]>
+  error: Signal<string>
+}
+
+const blank = (text = '', images: Image[] = []): Draft => ({
+  text: createSignal(text),
+  images: createSignal(images),
+  files: createSignal<File[]>([]),
+  uploaded: createSignal<Uploaded[]>([]),
+  error: createSignal(''),
+})
+
+const drafts = new Map<string, Draft>()
+
+function draftOf(key: string): Draft {
+  let d = drafts.get(key)
+  if (!d) {
+    const saved = loadDraft(key)
+    d = blank(saved.text, saved.images)
+    drafts.set(key, d)
+  }
+  return d
+}
+
+type Next<T> = T | ((old: T) => T)
+const apply = <T,>(next: Next<T>, old: T): T => (typeof next === 'function' ? (next as (old: T) => T)(old) : next)
+
 export function useInput(key?: () => string) {
-  const [text, setTextRaw] = createSignal('')
-  const [images, setImagesRaw] = createSignal<Image[]>([])
-  const [files, setFiles] = createSignal<File[]>([])
-  const [uploaded, setUploaded] = createSignal<Uploaded[]>([])
+  const own = key ? undefined : blank()
+  const d = () => (key ? draftOf(key()) : own!)
   const [opened, setOpened] = createSignal(0)
-  if (key)
-    createEffect(
-      on(key, (k) => {
-        const d = loadDraft(k)
-        setTextRaw(d.text)
-        setImagesRaw(d.images)
-        setFiles([])
-        setUploaded([])
-        setOpened((n) => n + 1)
-      }),
-    )
+  if (key) createEffect(on(key, () => setOpened((n) => n + 1)))
+  const text = () => d().text[0]()
+  const images = () => d().images[0]()
+  const files = () => d().files[0]()
+  const uploaded = () => d().uploaded[0]()
+  const error = () => d().error[0]()
   const setText = (t: string) => {
-    setTextRaw(t)
+    d().text[1](t)
     if (key) saveDraftText(key(), t)
   }
-  const setImages = (next: Image[] | ((xs: Image[]) => Image[])) => {
-    setImagesRaw(next)
+  const setImages = (next: Next<Image[]>) => {
+    d().images[1](apply(next, images()))
     if (key) saveDraftImages(key(), images())
   }
+  const setFiles = (next: Next<File[]>) => d().files[1](apply(next, files()))
+  const setUploaded = (next: Next<Uploaded[]>) => d().uploaded[1](apply(next, uploaded()))
+  const setError = (e: string) => d().error[1](e)
   const addFile = (f: File) => {
     const image = picked(f)
     if (image) setImages((xs) => [...xs, image])
@@ -167,6 +210,8 @@ export function useInput(key?: () => string) {
     clear,
     addFile,
     opened,
+    error,
+    setError,
   }
 }
 
@@ -441,9 +486,8 @@ export type Waiting = { text: string; onShow?: () => void }
 
 export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const input = useInput(() => props.thread.id)
-  const [error, setError] = createSignal('')
-  const upload = useUpload()
-  const uploading = () => !!upload.progress()
+  const { error, setError } = input
+  const uploading = () => !!uploadOf(props.thread.id)
   const busy = () => holdsTurn(props.thread.status)
   createEffect(() => {
     if (!state.restore[props.thread.id]?.texts.length) return
@@ -472,7 +516,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
     let saved: Uploaded[] = []
     if (items.length) {
       try {
-        saved = await upload.run(props.thread.id, items)
+        saved = await upload(props.thread.id, items)
       } catch (e) {
         if (!(e instanceof UploadCancelled)) setError(errorText(e))
         return
@@ -570,7 +614,9 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
         <Show when={away()}>
           <div class="mb-2 text-[12.5px] text-mute">{away()}</div>
         </Show>
-        <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
+        <Show when={uploadOf(props.thread.id)}>
+          {(p) => <UploadBar progress={p()} waking={waking()} onCancel={() => cancelUpload(props.thread.id)} />}
+        </Show>
         <RemindersTray thread={props.thread.id} />
         <QueueTray thread={props.thread} onEdit={edit} />
         <Show when={props.waiting}>{(w) => <WaitingBar waiting={w()} />}</Show>

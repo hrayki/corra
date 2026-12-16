@@ -11,7 +11,7 @@ import { call } from '../lib/transport'
 import { harnessOf, loaded, state } from '../lib/state'
 import { rememberPick } from '../lib/hub'
 import { offers } from '../lib/harness'
-import { InputBox, SendButton, SettingsPickers, UploadBar, outgoing, showSent, useInput, useUpload } from './Composer'
+import { InputBox, SendButton, SettingsPickers, UploadBar, cancelUpload, outgoing, showSent, upload, uploadOf, useInput } from './Composer'
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
 import { UploadCancelled } from '../lib/upload'
@@ -28,8 +28,10 @@ import type { Project } from '../proto/Project'
 import { needsYou, toneText } from '../lib/status'
 import { prefs } from '../lib/prefs'
 import { href } from '../lib/route'
-import { go } from '../lib/nav'
+import { go, route } from '../lib/nav'
 import { errorText } from '../lib/action'
+
+const [uploading, setUploading] = createSignal<string | null>(null)
 
 export function NewThread(props: { project?: string }) {
   const projects = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
@@ -90,20 +92,20 @@ export function NewThread(props: { project?: string }) {
     setAgentRaw(a)
     setPicked({})
   }
-  const [error, setError] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
+  const input = useInput(() => 'new')
+  const { error, setError } = input
+  const [starting, setStarting] = createSignal(false)
+  const busy = () => starting() || !!uploading()
   const [fresh, setFresh] = createSignal(false)
   createEffect(() => {
     if (!makes()) setFresh(false)
   })
-  const input = useInput(() => 'new')
-  const upload = useUpload()
 
   const start = async () => {
     const p = project()
     if (!input.hasContent() || !p || busy()) return
     setError('')
-    setBusy(true)
+    setStarting(true)
     try {
       prefs.lastAgent.set(agent())
       const used = { agent: agent(), settings: settings() }
@@ -127,17 +129,20 @@ export function NewThread(props: { project?: string }) {
       if (pendingFiles.length || pendingImages.length) {
         const thread = await call(createOpts([]))
         const sent = { images: pendingImages, files: pendingFiles }
-        const saved = await upload.run(thread.id, outgoing(sent.images, sent.files)).catch(async (e: unknown) => {
-          await call({ op: 'update_thread', thread: thread.id, hidden: true })
-            .then(() => call({ op: 'delete_thread', thread: thread.id }))
-            .catch(() => {})
-          throw e
-        })
+        setUploading(thread.id)
+        const saved = await upload(thread.id, outgoing(sent.images, sent.files))
+          .catch(async (e: unknown) => {
+            await call({ op: 'update_thread', thread: thread.id, hidden: true })
+              .then(() => call({ op: 'delete_thread', thread: thread.id }))
+              .catch(() => {})
+            throw e
+          })
+          .finally(() => setUploading(null))
         const parts = input.parts(saved)
         showSent(sent.images, saved)
         addPending(thread.id, parts, false)
         input.clear(sent)
-        go({ kind: 'thread', id: thread.id })
+        if (route().kind === 'new') go({ kind: 'thread', id: thread.id })
         await call({
           op: 'send',
           thread: thread.id,
@@ -156,7 +161,7 @@ export function NewThread(props: { project?: string }) {
     } catch (e) {
       if (!(e instanceof UploadCancelled)) setError(errorText(e))
     } finally {
-      setBusy(false)
+      setStarting(false)
     }
   }
 
@@ -440,10 +445,10 @@ export function NewThread(props: { project?: string }) {
                 </>
               }
             />
-            <Show when={upload.progress()}>
+            <Show when={uploadOf(uploading() ?? '')}>
               {(p) => (
                 <div class="mt-3">
-                  <UploadBar progress={p()} onCancel={upload.cancel} />
+                  <UploadBar progress={p()} onCancel={() => cancelUpload(uploading()!)} />
                 </div>
               )}
             </Show>
