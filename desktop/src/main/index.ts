@@ -179,6 +179,13 @@ function registerIpc(): void {
     await restartRunner();
     localSocket?.retryNow();
   });
+  handle("corra:runner:claim-auto-pair", (_e, hubId) =>
+    config.claimAutoPair(hubId),
+  );
+  handle("corra:runner:auto-pair-failed", (_e, hubId) => {
+    config.autoPairFailed(hubId);
+    return true;
+  });
 
   handle("corra:updates:state", () => updater.state());
   handle("corra:updates:check", () => updater.check());

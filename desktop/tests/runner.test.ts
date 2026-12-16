@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { ConfigStore } from "../src/main/config.ts";
 import { ensureRunner } from "../src/main/runner.ts";
 import { makeTestReleaseKeys, sha256 } from "./release.ts";
 
@@ -147,4 +148,26 @@ test("a paired runner on another version is left for the hub to update", async (
       assert.deepEqual(ctx.requests, []);
     },
   );
+});
+
+test("Desktop pairs itself with each hub once, across restarts, and tries again next launch after a failure", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-cfg-"));
+  try {
+    const store = new ConfigStore(dir);
+    const work = store.addHub({ name: "Work", url: "https://work.test" });
+    const home = store.addHub({ name: "Home", url: "https://home.test" });
+    assert.equal(store.claimAutoPair(work.id), true);
+    assert.equal(store.claimAutoPair(work.id), false);
+    assert.equal(store.claimAutoPair("not-a-hub"), false);
+
+    const relaunched = new ConfigStore(dir);
+    assert.equal(relaunched.claimAutoPair(work.id), false);
+    assert.equal(relaunched.claimAutoPair(home.id), true);
+    relaunched.autoPairFailed(home.id);
+    assert.equal(relaunched.claimAutoPair(home.id), false);
+
+    assert.equal(new ConfigStore(dir).claimAutoPair(home.id), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

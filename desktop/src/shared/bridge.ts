@@ -70,6 +70,8 @@ export type Invokes = {
   "corra:runner:pair": (req: PairRequest) => PairResult;
   "corra:runner:start": () => void;
   "corra:runner:restart": () => void;
+  "corra:runner:claim-auto-pair": (hubId: string) => boolean;
+  "corra:runner:auto-pair-failed": (hubId: string) => boolean;
   "corra:updates:state": () => UpdateState;
   "corra:updates:check": () => UpdateState;
   "corra:updates:install": () => UpdateState;
@@ -114,6 +116,8 @@ export type CorraDesktopApi = {
     pair: Invoke<"corra:runner:pair">;
     start: Invoke<"corra:runner:start">;
     restart: Invoke<"corra:runner:restart">;
+    claimAutoPair: Invoke<"corra:runner:claim-auto-pair">;
+    autoPairFailed: Invoke<"corra:runner:auto-pair-failed">;
   };
   updates: {
     state: Invoke<"corra:updates:state">;
