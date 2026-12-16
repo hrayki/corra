@@ -92,7 +92,7 @@ pub struct Hub {
     store: crate::blobs::Store,
     session_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     readying: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
-    image_room: tokio::sync::Semaphore,
+    move_room: Arc<tokio::sync::Semaphore>,
     shrink_tries: crate::shrink::Tries,
     hurried: Arc<moving::Hurried>,
     sending: blobs::Sending,
@@ -200,10 +200,27 @@ impl Hub {
         data: std::path::PathBuf,
         store: crate::blobs::Store,
     ) -> HubRef {
+        Hub::for_host(
+            corra_host::Host::read(),
+            db,
+            providers,
+            secrets,
+            data,
+            store,
+        )
+    }
+
+    pub(crate) fn for_host(
+        host: corra_host::Host,
+        db: Db,
+        providers: Providers,
+        secrets: crate::secrets::Secrets,
+        data: std::path::PathBuf,
+        store: crate::blobs::Store,
+    ) -> HubRef {
         let (apps, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
         let (removed, _) = watch::channel(0);
-        let host = corra_host::Host::read();
         Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             quiet_stops: Mutex::new(HashMap::new()),
@@ -242,7 +259,7 @@ impl Hub {
             store,
             session_locks: Mutex::new(HashMap::new()),
             readying: Mutex::new(HashMap::new()),
-            image_room: tokio::sync::Semaphore::new((host.budget() >> 10) as usize),
+            move_room: Arc::new(tokio::sync::Semaphore::new((host.budget() >> 10) as usize)),
             shrink_tries: Default::default(),
             hurried: Arc::default(),
             sending: blobs::Sending::default(),

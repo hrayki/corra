@@ -354,22 +354,24 @@ the store without a pause between parts or files, and the files' manifests are s
 MiB of old parts per transaction, or one file's when it is larger. The move also takes out images still carried inside
 events, keeping bytes that aren't base64 exactly as they are, and recounts the images each thread's agent holds, reading
 them outside the write; a thread counts as moved only once it's counted, and a fork moves its source first. The hub
-reads one old file part at a time and holds as many of its chunks as the gate's budget. Events that carry images are
-read in batches, each taking room for three times its text (the text, its parsed form and the images' bytes) from one
-pool the size of the gate's budget: a quarter of the pool normally, so at most four batches are taken apart at once, and
-up to the whole pool for one large event, so the move goes past the budget only for an event larger than a third of it.
-Images are taken out on a blocking thread, not the async ones. Resuming a thread that hasn't moved yet first moves that
-thread's session files, and opening or reading it first moves its images; their transfers go ahead of the background
-move's, and while anyone waits the move runs at their priority so the part in flight finishes. Each chunk is in the
-store before its old rows go. Every 10 minutes, when more than half the database file, and at least 64 MiB, is free, the
-hub gives the space back. A file on incremental auto-vacuum, as new databases are, frees its pages in steps that each
-stop after 100 ms, with writes going on between them. An older file first needs one VACUUM, which holds every write
-until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until every thread has moved, no turn is
-running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a machine that's away
-can't write, so it doesn't hold the shrink back. A hub that is never that quiet stops waiting for the move and the app
-after the shrink has been due for a day, and for turns after three; the count starts again whenever no shrink is needed.
-A VACUUM that fails starts that count again too, and the next one waits an hour, twice as long after each further
-failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
+reads one old file part at a time; each chunk cut from it waits for room in one pool the size of the gate's budget and
+keeps it until the chunk is in the store and recorded, so beyond the part being read and the one chunk waiting for room,
+the move holds no more than that budget. Events that carry images are read in batches, each taking room for three times
+its text (the text, its parsed form and the images' bytes) from the same pool: a quarter of the pool normally, so at
+most four batches are taken apart at once, and up to the whole pool for one large event, so the move goes past the
+budget only for an event larger than a third of it. Images are taken out on a blocking thread, not the async ones.
+Resuming a thread that hasn't moved yet first moves that thread's session files, and opening or reading it first moves
+its images; their transfers go ahead of the background move's, and while anyone waits the move runs at their priority so
+the part in flight finishes. Each chunk is in the store before its old rows go. Every 10 minutes, when more than half
+the database file, and at least 64 MiB, is free, the hub gives the space back. A file on incremental auto-vacuum, as new
+databases are, frees its pages in steps that each stop after 100 ms, with writes going on between them. An older file
+first needs one VACUUM, which holds every write until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the
+hub waits until every thread has moved, no turn is running on a connected machine and the app hasn't been used for 10
+minutes; a turn left showing on a machine that's away can't write, so it doesn't hold the shrink back. A hub that is
+never that quiet stops waiting for the move and the app after the shrink has been due for a day, and for turns after
+three; the count starts again whenever no shrink is needed. A VACUUM that fails starts that count again too, and the
+next one waits an hour, twice as long after each further failure, up to a day. That VACUUM also switches the file to
+incremental auto-vacuum.
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
 the hub's blob writes, including the move above, and a runner's session-file chunks and images. It keeps at least two

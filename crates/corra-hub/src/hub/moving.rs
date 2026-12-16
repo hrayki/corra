@@ -286,7 +286,7 @@ impl Hub {
         &self,
         thread: ThreadId,
         paths: Vec<String>,
-        tx: tokio::sync::mpsc::Sender<(String, Content)>,
+        tx: tokio::sync::mpsc::Sender<blobs::Roomed>,
     ) -> Result<Vec<SessionFile>> {
         let mut read = vec![];
         for path in paths {
@@ -306,7 +306,7 @@ impl Hub {
                     return Ok(read);
                 }
                 let _reading = self.old_part.lock().await;
-                let (asked, tx) = (path.clone(), tx.clone());
+                let (asked, tx, room) = (path.clone(), tx.clone(), self.move_room.clone());
                 let (rest, pieces) = self
                     .db
                     .read(move |c| {
@@ -315,7 +315,13 @@ impl Hub {
                             files::old_part_chunks(c, thread, &asked, part, carry, |piece| {
                                 let sha = sha256_hex(&piece);
                                 pieces.push((sha.clone(), piece.len() as u64));
-                                tx.blocking_send((sha, Content::Bytes(piece.into())))
+                                let held = tokio::runtime::Handle::current()
+                                    .block_on(
+                                        room.clone()
+                                            .acquire_many_owned(blobs::kib(piece.len() as u64)),
+                                    )
+                                    .ok();
+                                tx.blocking_send((sha, Content::Bytes(piece.into()), held))
                                     .is_ok()
                             })?;
                         Ok::<_, rusqlite::Error>((rest, pieces))
@@ -331,7 +337,17 @@ impl Hub {
                 let sha = sha256_hex(&carry);
                 file.size += carry.len() as u64;
                 file.chunks.push(sha.clone());
-                if tx.send((sha, Content::Bytes(carry.into()))).await.is_err() {
+                let held = self
+                    .move_room
+                    .clone()
+                    .acquire_many_owned(blobs::kib(carry.len() as u64))
+                    .await
+                    .ok();
+                if tx
+                    .send((sha, Content::Bytes(carry.into()), held))
+                    .await
+                    .is_err()
+                {
                     return Ok(read);
                 }
             }
@@ -346,7 +362,7 @@ impl Hub {
         let whole = self.host.budget();
         let share = whole / 4;
         loop {
-            let mut room = self.image_room.acquire_many(kib(share)).await?;
+            let mut room = self.move_room.acquire_many(blobs::kib(share)).await?;
             let events = self
                 .db
                 .read(move |c| files::image_events(c, thread, after, share / BATCH_HOLDS))
@@ -359,8 +375,8 @@ impl Hub {
             if text * BATCH_HOLDS > share {
                 drop(room);
                 room = self
-                    .image_room
-                    .acquire_many(kib((text * BATCH_HOLDS).min(whole)))
+                    .move_room
+                    .acquire_many(blobs::kib((text * BATCH_HOLDS).min(whole)))
                     .await?;
             }
             let (replaced, images) =
@@ -374,10 +390,6 @@ impl Hub {
         self.db.recount_held_images(thread).await?;
         Ok(changed)
     }
-}
-
-fn kib(bytes: u64) -> u32 {
-    u32::try_from(bytes >> 10).unwrap_or(u32::MAX).max(1)
 }
 
 async fn thread_lock(
