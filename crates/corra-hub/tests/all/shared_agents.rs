@@ -76,7 +76,7 @@ async fn a_skill_reaches_the_machines_that_take_the_shared_settings() {
     let hub = test_hub(dir.path()).await;
     let p = hub
         .create_project(NewProject {
-            name: "arza".into(),
+            name: "atlas".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })
@@ -184,7 +184,7 @@ async fn a_machine_fetches_each_skill_file_by_its_hash_when_it_takes_the_skills(
     let (hub, base_url) = serve(dir.path()).await;
     let p = hub
         .create_project(NewProject {
-            name: "arza".into(),
+            name: "atlas".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })

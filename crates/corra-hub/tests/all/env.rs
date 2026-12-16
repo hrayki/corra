@@ -41,18 +41,18 @@ async fn two_projects_get_the_same_variable_from_different_secrets() {
         .await
         .unwrap();
     let b = hub
-        .save_env(None, "Railway — arza", "RAILWAY_TOKEN", Some("two"))
+        .save_env(None, "Railway — atlas", "RAILWAY_TOKEN", Some("two"))
         .await
         .unwrap();
     let corra = project(&hub, "corra", &[a.key.as_str()]).await;
-    let arza = project(&hub, "arza", &[b.key.as_str()]).await;
+    let atlas = project(&hub, "atlas", &[b.key.as_str()]).await;
     let shared = project(&hub, "docs", &[a.key.as_str()]).await;
     assert_eq!(
         env_of(&hub, &corra).await,
         vec![("RAILWAY_TOKEN".into(), "one".into())]
     );
     assert_eq!(
-        env_of(&hub, &arza).await,
+        env_of(&hub, &atlas).await,
         vec![("RAILWAY_TOKEN".into(), "two".into())]
     );
     assert_eq!(
@@ -71,16 +71,16 @@ async fn two_projects_get_the_same_variable_from_different_secrets() {
         .unwrap_err();
     assert!(err.to_string().contains("more than one"), "{err}");
     assert_eq!(
-        hub.resolve_env(&["Railway — arza".into()], true)
+        hub.resolve_env(&["Railway — atlas".into()], true)
             .await
             .unwrap(),
         vec![b.key.clone()]
     );
     assert_eq!(
-        hub.resolve_env(&["Railway — arza".into()], false)
+        hub.resolve_env(&["Railway — atlas".into()], false)
             .await
             .unwrap(),
-        vec!["Railway — arza".to_string()]
+        vec!["Railway — atlas".to_string()]
     );
 }
 
@@ -183,7 +183,7 @@ async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value()
         async move { corra_hub::tools::call(&hub, m, t, "turn", action, input).await }
     };
 
-    for (label, value) in [("Railway — corra", "one"), ("Railway — arza", "two")] {
+    for (label, value) in [("Railway — corra", "one"), ("Railway — atlas", "two")] {
         tool(
             "env.set",
             serde_json::json!({ "label": label, "var": "RAILWAY_TOKEN", "value": value }),
@@ -203,13 +203,13 @@ async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value()
     );
     tool(
         "env.attach",
-        serde_json::json!({ "env": "Railway — arza", "project": "web" }),
+        serde_json::json!({ "env": "Railway — atlas", "project": "web" }),
     )
     .await
     .unwrap();
     tool(
         "env.set",
-        serde_json::json!({ "env": "Railway — arza", "label": "Railway — arza", "var": "RAILWAY_TOKEN" }),
+        serde_json::json!({ "env": "Railway — atlas", "label": "Railway — atlas", "var": "RAILWAY_TOKEN" }),
     )
     .await
     .unwrap();
@@ -222,14 +222,14 @@ async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value()
     assert_eq!(
         listed,
         serde_json::json!([
-            { "label": "Railway — arza", "var": "RAILWAY_TOKEN", "projects": ["web"] },
+            { "label": "Railway — atlas", "var": "RAILWAY_TOKEN", "projects": ["web"] },
             { "label": "Railway — corra", "var": "RAILWAY_TOKEN", "projects": [] },
         ])
     );
 
     tool(
         "env.attach",
-        serde_json::json!({ "env": "Railway — arza", "project": "web", "attached": false }),
+        serde_json::json!({ "env": "Railway — atlas", "project": "web", "attached": false }),
     )
     .await
     .unwrap();

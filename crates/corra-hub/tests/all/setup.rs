@@ -62,9 +62,9 @@ async fn next_setup(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> (u64, MachineSe
 
 async fn project(hub: &HubRef) -> Project {
     hub.create_project(NewProject {
-        name: "arza".into(),
+        name: "atlas".into(),
         provider: Some("modal".into()),
-        repos: vec!["o/arza".into()],
+        repos: vec!["o/atlas".into()],
         ..Default::default()
     })
     .await
@@ -102,8 +102,8 @@ async fn a_change_to_a_projects_setup_reaches_its_awake_machine_and_nothing_else
 
     let (id, setup, force) = next_setup(&mut rx).await;
     assert!(!force);
-    assert_eq!((setup.project, setup.name.as_str()), (p.id, "arza"));
-    assert_eq!(setup.cwd, "~/projects/arza");
+    assert_eq!((setup.project, setup.name.as_str()), (p.id, "atlas"));
+    assert_eq!(setup.cwd, "~/projects/atlas");
     assert_eq!(setup.tools, ["go@latest", "node@26"]);
     assert_eq!(setup.packages, ["ffmpeg", "poppler-utils"]);
     assert_eq!(setup.script, "make deps\n");
