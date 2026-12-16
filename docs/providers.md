@@ -7,9 +7,10 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 - **Claude Code**: supported. The runner drives it through its stream-json interface, which isn't documented, so a
   Claude Code update can break Corra. It signs in with `claude.token` or `anthropic.api_key`.
 - **Antigravity** (`agy`): supported, through `agy`'s Agent Client Protocol server. Each machine signs in with Google
-  through `agy`'s own login, or uses `gemini.api_key`. Google's terms (section 6, changed November 30, 2026) allow
-  running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens outside `agy` or turning it
-  into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
+  through `agy`'s own login, or uses `gemini.api_key`. The runner starts `agy` without a display, so its sign-in never
+  waits on `agy`'s own onboarding page; the link and the code go through the app. Google's terms (section 6, changed
+  November 30, 2026) allow running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens
+  outside `agy` or turning it into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
 
 - **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
   with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It uses the
