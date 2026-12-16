@@ -30,6 +30,7 @@ export type RunnerStatus = {
   running: boolean;
   socketReachable: boolean;
   detail?: string;
+  problem?: string;
 };
 
 export type PairRequest = { hubUrl: string; code: string; name?: string };
