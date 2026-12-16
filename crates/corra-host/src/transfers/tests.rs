@@ -203,3 +203,36 @@ async fn uploads_streamed_from_disk_hold_little_of_the_budget() {
     assert!(small.is_ok(), "two uploads from disk held the whole budget");
     drop((first, second));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_transfer_keeps_going_while_its_caller_is_busy_elsewhere() {
+    let t = Transfers::new(64, 1 << 30, Strain::default());
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let (finished, mut ends) = mpsc::unbounded_channel();
+    let jobs: Vec<_> = (0..2)
+        .map(|i| {
+            let (go, finished) = (go.clone(), finished.clone());
+            (Load::in_memory(UNIT), move || {
+                let (go, finished) = (go.clone(), finished.clone());
+                async move {
+                    go.acquire().await.unwrap().forget();
+                    finished.send(i).unwrap();
+                    Tried::<usize, ()>::Done(i)
+                }
+            })
+        })
+        .collect();
+    let mut flow = Box::pin(t.flow(Priority::Waited, futures_util::stream::iter(jobs), false));
+    assert!(futures_util::FutureExt::now_or_never(flow.next()).is_none());
+    go.add_permits(2);
+    let ended = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut ended = vec![ends.recv().await, ends.recv().await];
+        ended.sort();
+        ended
+    })
+    .await;
+    assert_eq!(ended.ok(), Some(vec![Some(0), Some(1)]));
+    let mut got: Vec<Result<usize, ()>> = flow.collect().await;
+    got.sort();
+    assert_eq!(got, vec![Ok(0), Ok(1)]);
+}

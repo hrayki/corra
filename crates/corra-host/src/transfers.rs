@@ -2,11 +2,13 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::stream::{FuturesOrdered, FuturesUnordered};
 use futures_util::{Stream, StreamExt};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::Host;
@@ -90,6 +92,10 @@ impl<T, E> Tried<T, E> {
             _ => Tried::Failed(error),
         }
     }
+}
+
+pub fn bucket_timed_out(status: u16, body: &str) -> bool {
+    status == 400 && body.contains("<Code>RequestTimeout</Code>")
 }
 
 struct Waiter {
@@ -283,7 +289,27 @@ impl Drop for Held {
     }
 }
 
-type Job<T> = Pin<Box<dyn Future<Output = (T, Slot)> + Send>>;
+struct Spawned<T>(JoinHandle<T>);
+
+impl<T> Future for Spawned<T> {
+    type Output = T;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        match Pin::new(&mut self.0).poll(cx) {
+            Poll::Ready(Ok(out)) => Poll::Ready(out),
+            Poll::Ready(Err(e)) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Poll::Ready(Err(_)) | Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<T> Drop for Spawned<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+type Job<T> = Spawned<(T, Slot)>;
 
 enum Running<T> {
     Ordered(FuturesOrdered<Job<T>>),
@@ -390,7 +416,7 @@ where
                     let (_, run) = self.next.take().expect("a job waiting for its slot");
                     let held = slot.clone();
                     let job = attempt(self.transfers.clone(), slot, run);
-                    self.running.push(Box::pin(async move { (job.await, held) }));
+                    self.running.push(Spawned(tokio::spawn(async move { (job.await, held) })));
                 }
                 job = async { self.jobs.as_mut().expect("jobs to pull").next().await }, if pulling => {
                     match job {

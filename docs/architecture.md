@@ -332,58 +332,59 @@ when there is one, otherwise in `blobs/` in the data folder. Each image an agent
 and as a thumbnail; the runner sends both the way it sends session-file chunks, before the event that names them, and
 the event keeps only a reference (name, media type, size, dimensions and each copy's sha256) that the app loads from
 `/blob/<sha256>`, cached as immutable. The runner gives up on an image only when the hub refuses it (a 4xx other than
-408, 409 or 429; a 409 means another upload of it overlapped) or its own copy no longer matches its name, and retries
-anything else; an image that never reached the hub shows as a notice in its place. A thread's session files, each
-agent's own transcript and state that let the thread resume on any machine, are a manifest in the database (path, size
-and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub lacks,
-and a restore fetches only the chunks the machine lacks, each once, and writes them in order as they arrive, so it holds
-a few chunks at a time, never a whole file; with a bucket, both go straight to it through links the hub signs for 15
-minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256 it is sent with
-(it checks once by sending one that doesn't), and every upload carries that sha256, so an object always holds the bytes
-its name says; an object the hub didn't write itself counts only once the bucket reports that sha256 for it. A blob
-nothing names (no event, session file, or message queued or on its way) is deleted after seven days, so a bad write
-never removes the last good copy; a chunk uploaded through a link but never saved in a manifest is found by listing the
-store, a page at a time, and deleted after the same seven days. Tool calls that old runners stored under the names they
-used then are renamed after the hub starts rather than while it migrates, so a start reads no event bodies: the
-background move renames every thread's first, and opening or reading a thread renames its own first, one rename of a
-thread at a time. A rename changes an event only if it still holds what was read, so an event written in its place since
-is kept, and an event it can't read is left as it is, with a warning in the log. Threads from before the blob store move
-into it in the background after the hub starts, as fast as the transfer gate below allows, and the hub tries again every
-10 minutes until every thread has moved. Each thread's old files stream to the store without a pause between parts or
-files, and the files' manifests are saved once their chunks are in, at most 4 MiB of old parts per transaction, or one
-file's when it is larger. The move also takes out images still carried inside events, keeping bytes that aren't base64
-exactly as they are, and recounts the images each thread's agent holds, reading them outside the write; a thread counts
-as moved only once it's counted, and a fork moves its source first. The hub reads one old file part at a time and holds
-as many of its chunks as the gate's budget. Events that carry images are read in batches, each taking room for three
-times its text (the text, its parsed form and the images' bytes) from one pool the size of the gate's budget: a quarter
-of the pool normally, so at most four batches are taken apart at once, and up to the whole pool for one large event, so
-the move goes past the budget only for an event larger than a third of it. Images are taken out on a blocking thread,
-not the async ones. Resuming a thread that hasn't moved yet first moves that thread's session files, and opening or
-reading it first moves its images; their transfers go ahead of the background move's, and while anyone waits the move
-runs at their priority so the part in flight finishes. Each chunk is in the store before its old rows go. Every 10
-minutes, when more than half the database file, and at least 64 MiB, is free, the hub gives the space back. A file on
-incremental auto-vacuum, as new databases are, frees its pages in steps that each stop after 100 ms, with writes going
-on between them. An older file first needs one VACUUM, which holds every write until it ends (about 20 seconds for a 1.8
-GB file on one CPU), so the hub waits until every thread has moved, no turn is running on a connected machine and the
-app hasn't been used for 10 minutes; a turn left showing on a machine that's away can't write, so it doesn't hold the
-shrink back. A hub that is never that quiet stops waiting for the move and the app after the shrink has been due for a
-day, and for turns after three; the count starts again whenever no shrink is needed. A VACUUM that fails starts that
-count again too, and the next one waits an hour, twice as long after each further failure, up to a day. That VACUUM also
-switches the file to incremental auto-vacuum.
+408, 409, 429 or a bucket's RequestTimeout; a 409 means another upload of it overlapped) or its own copy no longer
+matches its name, and retries anything else; an image that never reached the hub shows as a notice in its place. A
+thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
+in the database (path, size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends
+only the chunks the hub lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in
+order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
+through links the hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes
+don't match the sha256 it is sent with (it checks once by sending one that doesn't), and every upload carries that
+sha256, so an object always holds the bytes its name says; an object the hub didn't write itself counts only once the
+bucket reports that sha256 for it. A blob nothing names (no event, session file, or message queued or on its way) is
+deleted after seven days, so a bad write never removes the last good copy; a chunk uploaded through a link but never
+saved in a manifest is found by listing the store, a page at a time, and deleted after the same seven days. Tool calls
+that old runners stored under the names they used then are renamed after the hub starts rather than while it migrates,
+so a start reads no event bodies: the background move renames every thread's first, and opening or reading a thread
+renames its own first, one rename of a thread at a time. A rename changes an event only if it still holds what was read,
+so an event written in its place since is kept, and an event it can't read is left as it is, with a warning in the log.
+Threads from before the blob store move into it in the background after the hub starts, as fast as the transfer gate
+below allows, and the hub tries again every 10 minutes until every thread has moved. Each thread's old files stream to
+the store without a pause between parts or files, and the files' manifests are saved once their chunks are in, at most 4
+MiB of old parts per transaction, or one file's when it is larger. The move also takes out images still carried inside
+events, keeping bytes that aren't base64 exactly as they are, and recounts the images each thread's agent holds, reading
+them outside the write; a thread counts as moved only once it's counted, and a fork moves its source first. The hub
+reads one old file part at a time and holds as many of its chunks as the gate's budget. Events that carry images are
+read in batches, each taking room for three times its text (the text, its parsed form and the images' bytes) from one
+pool the size of the gate's budget: a quarter of the pool normally, so at most four batches are taken apart at once, and
+up to the whole pool for one large event, so the move goes past the budget only for an event larger than a third of it.
+Images are taken out on a blocking thread, not the async ones. Resuming a thread that hasn't moved yet first moves that
+thread's session files, and opening or reading it first moves its images; their transfers go ahead of the background
+move's, and while anyone waits the move runs at their priority so the part in flight finishes. Each chunk is in the
+store before its old rows go. Every 10 minutes, when more than half the database file, and at least 64 MiB, is free, the
+hub gives the space back. A file on incremental auto-vacuum, as new databases are, frees its pages in steps that each
+stop after 100 ms, with writes going on between them. An older file first needs one VACUUM, which holds every write
+until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until every thread has moved, no turn is
+running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a machine that's away
+can't write, so it doesn't hold the shrink back. A hub that is never that quiet stops waiting for the move and the app
+after the shrink has been due for a day, and for turns after three; the count starts again whenever no shrink is needed.
+A VACUUM that fails starts that count again too, and the next one waits an hour, twice as long after each further
+failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
 the hub's blob writes, including the move above, and a runner's session-file chunks and images. It keeps at least two
 transfers going and adds more while throughput keeps rising and each 64 KiB takes no more than one and a half times the
-quickest it has seen with two going; it halves when the bucket throttles (408, 429, 503, 504 or a timeout), and cuts by
-a quarter on another failure or when the box strains (its async threads running over 50 ms late, or less than a tenth of
-its memory free). What transfers hold in memory is kept within a budget of a 32nd of the box's memory (8 to 512 MiB):
-one streamed from disk counts only its 64 KiB buffer, and one larger than half the budget counts as half, so it runs
-beside the others rather than shutting them out. A retry takes the next free place first, then a transfer someone waits
-on, like a restore, an image or a resume, then background ones. A failed try is tried again up to five times, a quarter
-of a second later and doubling; a refusal (another 4xx) or a failure on this side isn't. A blob already on its way is
-waited for rather than sent again, and when a write that mustn't overwrite is answered 409 or 412, the hub checks the
-object that is there. The hub keeps its record of the blobs it stores a batch at a time, up to 256 in a transaction,
-while the uploads go on.
+quickest it has seen with two going; it halves when the bucket throttles (408, 429, 503, 504, a 400 whose code is
+RequestTimeout, or a timeout), and cuts by a quarter on another failure or when the box strains (its async threads
+running over 50 ms late, or less than a tenth of its memory free). What transfers hold in memory is kept within a budget
+of a 32nd of the box's memory (8 to 512 MiB): one streamed from disk counts only its 64 KiB buffer, and one larger than
+half the budget counts as half, so it runs beside the others rather than shutting them out. A retry takes the next free
+place first, then a transfer someone waits on, like a restore, an image or a resume, then background ones. A failed try
+is tried again up to five times, a quarter of a second later and doubling; a refusal (another 4xx) or a failure on this
+side isn't. Each try runs as its own task, so an upload keeps going while whoever started it is busy with earlier
+results. A blob already on its way is waited for rather than sent again, and when a write that mustn't overwrite is
+answered 409 or 412, the hub checks the object that is there. The hub keeps its record of the blobs it stores a batch at
+a time, up to 256 in a transaction, while the uploads go on.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
 its ETag. A starting hub waits until the lease is released or 30 seconds old. The hub renews it every 5 seconds from the

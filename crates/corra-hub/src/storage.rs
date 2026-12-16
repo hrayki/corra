@@ -30,11 +30,17 @@ pub struct BlobUpload {
 }
 
 #[derive(Debug)]
-pub struct Answered(pub reqwest::StatusCode);
+pub struct Answered {
+    pub status: reqwest::StatusCode,
+    pub timed_out: bool,
+}
 
 impl std::fmt::Display for Answered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the storage bucket answered {} for a blob", self.0)
+        if self.timed_out {
+            return write!(f, "the storage bucket stopped waiting for a blob's bytes");
+        }
+        write!(f, "the storage bucket answered {} for a blob", self.status)
     }
 }
 
@@ -322,7 +328,13 @@ impl Storage {
         ) {
             return Ok(Wrote::Existed);
         }
-        Err(Answered(r.status()).into())
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        Err(Answered {
+            status,
+            timed_out: corra_host::bucket_timed_out(status.as_u16(), &body),
+        }
+        .into())
     }
 
     pub(crate) async fn checks_sha256(

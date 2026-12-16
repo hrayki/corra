@@ -245,8 +245,13 @@ fn tried_by<T>(result: Result<T>) -> Tried<T, anyhow::Error> {
         Ok(out) => return Tried::Done(out),
         Err(e) => e,
     };
-    if let Some(status) = e.downcast_ref::<Answered>().map(|a| a.0.as_u16()) {
-        return Tried::answered(status, e);
+    match e
+        .downcast_ref::<Answered>()
+        .map(|a| (a.status.as_u16(), a.timed_out))
+    {
+        Some((_, true)) => return Tried::Throttled(e),
+        Some((status, false)) => return Tried::answered(status, e),
+        None => {}
     }
     if e.is::<Unconfirmed>() {
         return Tried::Failed(e);

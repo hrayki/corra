@@ -8,7 +8,7 @@ use corra_proto::files::{CHUNK, Missing, Needed, Upload};
 use futures_util::StreamExt;
 
 use super::Shelf;
-use crate::sync::unsent;
+use crate::sync::{timed_out, unsent};
 
 pub struct Sent {
     pub here: Vec<String>,
@@ -166,16 +166,22 @@ impl Sender {
                     .await
             }
         };
-        let status = match sent {
-            Ok(r) => r.status(),
+        let r = match sent {
+            Ok(r) => r,
             Err(e) => return unsent(e),
         };
+        let status = r.status();
         if status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED {
             return Tried::Done(None);
         }
         if status == reqwest::StatusCode::CONFLICT {
             return Tried::Failed(anyhow!(
                 "image {sha} was being written by another upload at the same time"
+            ));
+        }
+        if timed_out(r).await {
+            return Tried::Throttled(anyhow!(
+                "the bucket stopped waiting for image {sha}'s bytes"
             ));
         }
         if refused(status) {
@@ -194,8 +200,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn an_image_another_upload_is_writing_at_once_is_tried_again_not_given_up() {
-        let url = crate::sync::tests::bucket_answering(vec![409, 412]).await;
+    async fn an_image_another_upload_is_writing_at_once_or_too_slowly_is_tried_again_not_given_up()
+    {
+        let url = crate::sync::tests::bucket_answering(vec![
+            (409, ""),
+            (400, crate::sync::tests::TIMED_OUT),
+            (412, ""),
+        ])
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let shelf = Shelf::at(dir.path().to_path_buf());
         let sha = shelf.put(b"an image").unwrap();
@@ -212,6 +224,7 @@ mod tests {
         let thread = corra_proto::new_id();
         let put = || sender.put(thread, sha.clone(), Some(link.clone()));
         assert!(matches!(put().await, Tried::Failed(_)));
+        assert!(matches!(put().await, Tried::Throttled(_)));
         assert!(matches!(put().await, Tried::Done(None)));
     }
 }

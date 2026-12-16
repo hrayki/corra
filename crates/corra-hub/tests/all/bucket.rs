@@ -42,6 +42,7 @@ pub struct FakeBucket {
     heads: AtomicUsize,
     puts: Mutex<BTreeMap<String, usize>>,
     conflicting: Mutex<HashSet<String>>,
+    timing_out: Mutex<HashSet<String>>,
     held_heads: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
     heads_waiting: tokio::sync::watch::Sender<usize>,
 }
@@ -63,6 +64,7 @@ impl FakeBucket {
             heads: AtomicUsize::new(0),
             puts: Mutex::default(),
             conflicting: Mutex::default(),
+            timing_out: Mutex::default(),
             held_heads: Mutex::default(),
             heads_waiting: tokio::sync::watch::Sender::default(),
         })
@@ -157,6 +159,61 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
     })
 }
 
+fn bucket_error(code: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code></Error>"),
+    )
+        .into_response()
+}
+
+fn put(
+    b: &FakeBucket,
+    objects: &mut BTreeMap<String, Object>,
+    key: String,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
+    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    *b.puts.lock().unwrap().entry(key.clone()).or_default() += 1;
+    if b.timing_out.lock().unwrap().remove(&key) {
+        return bucket_error("RequestTimeout");
+    }
+    let checksum = header("x-amz-checksum-sha256").map(str::to_string);
+    if header("if-none-match") == Some("*") && b.conflicting.lock().unwrap().remove(&key) {
+        objects.insert(
+            key,
+            Object {
+                bytes: body,
+                checksum,
+                modified_ms: now_ms(),
+            },
+        );
+        return StatusCode::CONFLICT.into_response();
+    }
+    if let Some(sum) = &checksum {
+        let real = base64::engine::general_purpose::STANDARD
+            .encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+        if let Some(code) = b.refusal
+            && *sum != real
+        {
+            return bucket_error(code);
+        }
+    }
+    if header("if-none-match") == Some("*") && objects.contains_key(&key) {
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
+    objects.insert(
+        key,
+        Object {
+            bytes: body,
+            checksum,
+            modified_ms: now_ms(),
+        },
+    );
+    StatusCode::OK.into_response()
+}
+
 async fn handle(
     State(b): State<Arc<FakeBucket>>,
     method: Method,
@@ -192,46 +249,7 @@ async fn handle(
     }
     let mut objects = b.objects.lock().unwrap();
     match method {
-        Method::PUT => {
-            *b.puts.lock().unwrap().entry(key.clone()).or_default() += 1;
-            let checksum = header("x-amz-checksum-sha256").map(str::to_string);
-            if header("if-none-match") == Some("*") && b.conflicting.lock().unwrap().remove(&key) {
-                objects.insert(
-                    key,
-                    Object {
-                        bytes: body,
-                        checksum,
-                        modified_ms: now_ms(),
-                    },
-                );
-                return StatusCode::CONFLICT.into_response();
-            }
-            if let Some(sum) = &checksum {
-                let real = base64::engine::general_purpose::STANDARD
-                    .encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
-                if let Some(code) = b.refusal
-                    && *sum != real
-                {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code></Error>"),
-                    )
-                        .into_response();
-                }
-            }
-            if header("if-none-match") == Some("*") && objects.contains_key(&key) {
-                return StatusCode::PRECONDITION_FAILED.into_response();
-            }
-            objects.insert(
-                key,
-                Object {
-                    bytes: body,
-                    checksum,
-                    modified_ms: now_ms(),
-                },
-            );
-            StatusCode::OK.into_response()
-        }
+        Method::PUT => put(&b, &mut objects, key, &headers, body),
         Method::GET => match objects.get(&key) {
             Some(o) => o.bytes.clone().into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -654,6 +672,22 @@ async fn a_blob_another_writer_is_putting_at_the_same_time_is_checked_and_kept()
         .insert(format!("hub/blobs/{}/{sha}", &sha[..2]));
     assert_eq!(old.hub.put_blob(bytes).await.unwrap(), sha);
     assert_eq!(blob_rows(&old, &sha), 1);
+}
+
+#[tokio::test]
+async fn a_blob_whose_bytes_the_bucket_stopped_waiting_for_is_sent_again() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 1, 0).await;
+    fake.open();
+    let bytes = noise(1000, 81);
+    let sha = sha256_hex(&bytes);
+    fake.timing_out
+        .lock()
+        .unwrap()
+        .insert(format!("hub/blobs/{}/{sha}", &sha[..2]));
+    assert_eq!(old.hub.put_blob(bytes.clone()).await.unwrap(), sha);
+    assert_eq!(fake.puts_of(&sha), 2);
+    assert_eq!(fake.blob(&sha).as_deref(), Some(&bytes[..]));
 }
 
 #[tokio::test]
