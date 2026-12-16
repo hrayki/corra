@@ -113,6 +113,9 @@ export function Sidebar() {
       })
       .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
   })
+  type Group = ReturnType<typeof groups>[number]
+  const groupKeys = createMemo(() => groups().map((g) => g.key))
+  const groupOf = createMemo(() => new Map(groups().map((g) => [g.key, g])))
   const settled = createMemo(() =>
     threads()
       .filter((t) => t.settled_at && !t.pinned_at && topLevel(t))
@@ -193,39 +196,40 @@ export function Sidebar() {
             <For each={pinned()}>{(t) => family(t, threadPlace(t), num(t))}</For>
           </Block>
         </Show>
-        <For each={groups()}>
-          {(g) => {
-            const open = () => !folded()[g.foldKey]
-            const listed = () => listedOf(g)
-            const hidden = () => g.open.length - listed().length
-            const p = () => hubProject(g.name)
+        <For each={groupKeys()}>
+          {(key) => {
+            const g = createMemo<Group>((last) => groupOf().get(key) ?? last, groupOf().get(key)!)
+            const open = () => !folded()[g().foldKey]
+            const listed = () => listedOf(g())
+            const hidden = () => g().open.length - listed().length
+            const p = () => hubProject(g().name)
             const machine = () => (p() ? projectMachine(p()!) : undefined)
-            const newHref = () => href({ kind: 'new', project: g.name })
+            const newHref = () => href({ kind: 'new', project: g().name })
             const onProjectPage = () => {
               const r = route()
               return r.kind === 'project' && r.id === p()?.id
             }
             return (
               <Block
-                title={g.name}
+                title={g().name}
                 folded={!open()}
-                activeCollapsed={onProjectPage() || (!open() && g.hasCurrent)}
-                count={open() ? undefined : g.open.length}
-                flag={open() ? undefined : g.flag}
-                onFold={() => setFolded((f) => ({ ...f, [g.foldKey]: !f[g.foldKey] }))}
+                activeCollapsed={onProjectPage() || (!open() && g().hasCurrent)}
+                count={open() ? undefined : g().open.length}
+                flag={open() ? undefined : g().flag}
+                onFold={() => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
                 newHref={newHref()}
                 settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
                 trusted={!!p()?.trusted}
-                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g.name} />}</Show>}
+                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g().name} />}</Show>}
               >
                 <Show when={open()}>
                   <For each={listed()}>{(t) => family(t, ownFolder(t), num(t))}</For>
-                  <Show when={hidden() > 0 || more()[g.foldKey]}>
+                  <Show when={hidden() > 0 || more()[g().foldKey]}>
                     <button
                       class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
-                      onClick={() => setMore((m) => ({ ...m, [g.foldKey]: !m[g.foldKey] }))}
+                      onClick={() => setMore((m) => ({ ...m, [g().foldKey]: !m[g().foldKey] }))}
                     >
-                      {more()[g.foldKey] ? 'Show fewer' : `Show ${hidden()} more`}
+                      {more()[g().foldKey] ? 'Show fewer' : `Show ${hidden()} more`}
                     </button>
                   </Show>
                 </Show>
