@@ -393,6 +393,19 @@ pub enum RunnerRequest {
     ClaudeSetupTokenStop {
         id: String,
     },
+    AgentSignIn {
+        id: String,
+        agent: AgentKind,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+    },
+    AgentSignInCode {
+        id: String,
+        code: String,
+    },
+    AgentSignInStop {
+        id: String,
+    },
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ pub mod reaper;
 pub mod secrets;
 pub mod service;
 pub mod setup;
+mod sign_in;
 mod skills;
 #[cfg(unix)]
 pub mod sprite;

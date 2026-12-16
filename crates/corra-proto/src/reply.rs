@@ -113,6 +113,16 @@ pub struct FoundSession {
 pub struct Missed {
     pub agent: AgentKind,
     pub error: String,
+    #[serde(default)]
+    pub sign_in: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AgentSignIn {
+    pub attempt: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +405,9 @@ pub struct AppReplies {
     pub thread_pr: Option<BranchPr>,
     pub list_folders: Folders,
     pub agent_sessions: AgentSessions,
+    pub agent_sign_in: AgentSignIn,
+    pub agent_finish_sign_in: (),
+    pub agent_cancel_sign_in: (),
     pub import_session: Imported,
     pub term_open: TermOpened,
     pub term_attach: TermScreen,
@@ -430,6 +443,35 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn no_app_call_has_a_field_the_request_envelope_already_carries() {
+        let decl = AppCall::decl(&Config::new());
+        let mut clashing = vec![];
+        for variant in decl.split("{ \"op\": \"").skip(1) {
+            let op = variant.split('"').next().unwrap();
+            let mut depth = 1;
+            let end = variant
+                .char_indices()
+                .find(|&(_, c)| {
+                    depth += match c {
+                        '{' => 1,
+                        '}' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .map_or(variant.len(), |(i, _)| i);
+            let fields = top_level_fields(&format!("{{{}}}", &variant[..end]));
+            if fields.iter().any(|f| f.trim_end_matches('?') == "id") {
+                clashing.push(op.to_string());
+            }
+        }
+        assert!(
+            clashing.is_empty(),
+            "{clashing:?} name a field `id`, which AppRequest's own id hides"
+        );
     }
 
     #[test]

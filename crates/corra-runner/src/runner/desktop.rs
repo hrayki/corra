@@ -301,7 +301,8 @@ impl Runner {
             AppCall::DestroyMachine { .. } | AppCall::RemoveMachine { .. } => None,
             AppCall::UpdateProject { .. } | AppCall::ThreadPr { .. } => None,
             AppCall::ImportSession { .. } | AppCall::PrepareDownload { .. } => None,
-            AppCall::AgentSessions { .. } => None,
+            AppCall::AgentSessions { .. } | AppCall::AgentSignIn { .. } => None,
+            AppCall::AgentFinishSignIn { .. } | AppCall::AgentCancelSignIn { .. } => None,
         };
         let Some(call) = call else {
             return needs_hub(&client);

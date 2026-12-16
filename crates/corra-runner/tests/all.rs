@@ -46,4 +46,5 @@ mod all {
     mod reliability;
     mod session_sync;
     mod setup;
+    mod sign_in;
 }

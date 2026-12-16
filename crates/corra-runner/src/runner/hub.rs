@@ -475,9 +475,10 @@ impl Runner {
             | RunnerRequest::Title { .. }
             | RunnerRequest::ClaudeSetupToken { .. }
             | RunnerRequest::ClaudeSetupTokenCode { .. }
-            | RunnerRequest::ClaudeSetupTokenStop { .. }) => {
-                self.handle_in_background(id, other, out)
-            }
+            | RunnerRequest::ClaudeSetupTokenStop { .. }
+            | RunnerRequest::AgentSignIn { .. }
+            | RunnerRequest::AgentSignInCode { .. }
+            | RunnerRequest::AgentSignInStop { .. }) => self.handle_in_background(id, other, out),
         }
     }
 
