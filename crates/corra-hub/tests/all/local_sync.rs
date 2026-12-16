@@ -131,6 +131,9 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         session_id: Some("sess-1".into()),
         created_at: now,
         updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
     };
     ws_a.send(Message::Text(
         serde_json::to_string(&sync_msg).unwrap().into(),
@@ -253,6 +256,9 @@ async fn local_thread_sync_replays_idempotently_and_enforces_ownership() {
         session_id: None,
         created_at: now,
         updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
     };
     ws_b.send(Message::Text(
         serde_json::to_string(&hijack).unwrap().into(),
@@ -395,6 +401,9 @@ async fn a_runner_message_over_the_old_16_mb_frame_cap_arrives_and_the_connectio
         session_id: None,
         created_at: now,
         updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
     })
     .await;
     assert_eq!(synced, (thread, 0));
@@ -466,6 +475,9 @@ async fn an_older_runners_inline_image_arrives_as_a_stored_image() {
         session_id: None,
         created_at: now,
         updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
     };
     ws.send(Message::Text(serde_json::to_string(&sync).unwrap().into()))
         .await
@@ -519,4 +531,72 @@ async fn an_older_runners_inline_image_arrives_as_a_stored_image() {
         })
     );
     assert_eq!(hub.blob(&sha).await.unwrap(), picture);
+}
+
+#[tokio::test]
+async fn a_local_thread_settled_pinned_or_hidden_before_pairing_stays_that_way_on_the_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, built.router)
+            .await
+            .expect("the hub serves");
+    });
+    let token = new_token("cm");
+    hub.db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let mut ws = connect_runner(&format!("ws://{addr}"), &token).await;
+    let now = now_ms();
+    let kept = [
+        (Some(now - 3), None, None),
+        (None, Some(now - 2), None),
+        (None, None, Some(now - 1)),
+    ];
+    let mut threads = vec![];
+    for (pinned_at, settled_at, hidden_at) in kept {
+        let thread = new_id();
+        let sync = RunnerMsg::SyncLocalThread {
+            thread,
+            title: "Before pairing".into(),
+            agent: AgentKind::Claude,
+            cwd: "~".into(),
+            settings: AgentSettings::default(),
+            session_id: None,
+            created_at: now - 10,
+            updated_at: now - 10,
+            pinned_at,
+            settled_at,
+            hidden_at,
+        };
+        ws.send(Message::Text(serde_json::to_string(&sync).unwrap().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_ack(&mut ws).await, (thread, 0));
+        threads.push(thread);
+    }
+    for (thread, want) in threads.into_iter().zip(kept) {
+        let t = hub.db().thread(thread).await.unwrap().unwrap();
+        assert_eq!((t.pinned_at, t.settled_at, t.hidden_at), want);
+    }
 }

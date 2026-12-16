@@ -481,6 +481,9 @@ impl Runner {
                 session_id: None,
                 created_at: now,
                 updated_at: now,
+                pinned_at: None,
+                settled_at: None,
+                hidden_at: None,
             });
         }
         if input.is_empty() {

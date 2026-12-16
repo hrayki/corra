@@ -96,7 +96,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             last_seq: 0,
             synced_thread: false,
             pinned_at: None,
-            settled_at: None,
+            settled_at: Some(now),
             hidden_at: None,
         })
         .unwrap();
@@ -284,8 +284,14 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
     let mut synced_seqs = vec![];
     while !saw_sync_thread || synced_seqs.len() < 2 {
         match next_ws(&mut ws).await {
-            RunnerMsg::SyncLocalThread { thread, title, .. } if thread == offline_tid => {
+            RunnerMsg::SyncLocalThread {
+                thread,
+                title,
+                settled_at,
+                ..
+            } if thread == offline_tid => {
                 assert_eq!(title, "Offline work");
+                assert_eq!(settled_at, Some(now));
                 saw_sync_thread = true;
                 let ack = HubMsg::Ack { thread, seq: 0 };
                 ws.send(Message::Text(serde_json::to_string(&ack).unwrap().into()))

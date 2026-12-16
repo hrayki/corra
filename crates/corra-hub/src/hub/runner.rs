@@ -31,6 +31,43 @@ pub struct LocalThreadSync {
     pub session_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub pinned_at: Option<i64>,
+    pub settled_at: Option<i64>,
+    pub hidden_at: Option<i64>,
+}
+
+impl LocalThreadSync {
+    fn of(msg: RunnerMsg) -> Option<Self> {
+        let RunnerMsg::SyncLocalThread {
+            thread,
+            title,
+            agent,
+            cwd,
+            settings,
+            session_id,
+            created_at,
+            updated_at,
+            pinned_at,
+            settled_at,
+            hidden_at,
+        } = msg
+        else {
+            return None;
+        };
+        Some(Self {
+            thread,
+            title,
+            agent,
+            cwd,
+            settings,
+            session_id,
+            created_at,
+            updated_at,
+            pinned_at,
+            settled_at,
+            hidden_at,
+        })
+    }
 }
 
 impl Hub {
@@ -91,9 +128,9 @@ impl Hub {
             seen_seq: 0,
             created_at: s.created_at,
             updated_at: s.updated_at,
-            pinned_at: None,
-            settled_at: None,
-            hidden_at: None,
+            pinned_at: s.pinned_at,
+            settled_at: s.settled_at,
+            hidden_at: s.hidden_at,
             started_by: None,
             nested: false,
             worktree: None,
@@ -1317,27 +1354,10 @@ impl Hub {
         };
         match msg {
             RunnerMsg::Hello { .. } => {}
-            RunnerMsg::SyncLocalThread {
-                thread,
-                title,
-                agent,
-                cwd,
-                settings,
-                session_id,
-                created_at,
-                updated_at,
-            } => {
-                let sync = LocalThreadSync {
-                    thread,
-                    title,
-                    agent,
-                    cwd,
-                    settings,
-                    session_id,
-                    created_at,
-                    updated_at,
-                };
-                self.answer_local_sync(machine, tx, sync).await;
+            sync @ RunnerMsg::SyncLocalThread { .. } => {
+                if let Some(sync) = LocalThreadSync::of(sync) {
+                    self.answer_local_sync(machine, tx, sync).await;
+                }
             }
             RunnerMsg::Event {
                 thread,
