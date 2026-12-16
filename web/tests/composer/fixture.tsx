@@ -1,0 +1,41 @@
+import '../../src/index.css'
+import { Match, Switch, createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import { Composer } from '../../src/ui/Composer'
+import { setState, state } from '../../src/lib/state'
+import type { Thread } from '../../src/proto/Thread'
+
+const thread = (id: string): Thread => ({
+  id,
+  project: 'p',
+  title: `thread ${id}`,
+  agent: 'claude',
+  cwd: '~',
+  settings: {},
+  status: 'idle',
+  last_seq: 0,
+  last_reply_seq: 0,
+  seen_seq: 0,
+  created_at: 0,
+  updated_at: 0,
+  nested: false,
+})
+
+setState({ hubLoaded: true, threads: { a: thread('a'), b: thread('b') } })
+
+function Fixture() {
+  const [open, setOpen] = createSignal('a')
+  return (
+    <main>
+      <button onClick={() => setOpen('a')}>Open a</button>
+      <button onClick={() => setOpen('b')}>Open b</button>
+      <Switch>
+        <Match when={open()} keyed>
+          {(id) => <Composer thread={state.threads[id]!} />}
+        </Match>
+      </Switch>
+    </main>
+  )
+}
+
+render(() => <Fixture />, document.getElementById('root')!)
