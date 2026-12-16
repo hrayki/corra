@@ -1,2 +1,3 @@
 #!/usr/bin/env bash
-exec "$(git rev-parse --show-toplevel)/scripts/check" all
+root=$(git rev-parse --show-toplevel) || exit
+exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX "$root/scripts/check" all
