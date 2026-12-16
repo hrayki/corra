@@ -65,16 +65,20 @@ pub(crate) fn unsent<T>(e: reqwest::Error) -> Tried<T, anyhow::Error> {
 
 #[derive(Clone)]
 enum Source {
-    File(PathBuf),
+    File(PathBuf, u64),
     Bytes(Arc<Vec<u8>>),
 }
 
 impl Source {
     async fn chunk(&self, idx: usize) -> Result<Vec<u8>> {
         match self {
-            Source::File(path) => {
+            Source::File(path, size) => {
                 let path = path.clone();
-                Ok(tokio::task::spawn_blocking(move || read_chunk(&path, idx)).await??)
+                let left = size.saturating_sub(idx as u64 * CHUNK).min(CHUNK) as usize;
+                let mut bytes =
+                    tokio::task::spawn_blocking(move || read_chunk(&path, idx)).await??;
+                bytes.truncate(left);
+                Ok(bytes)
             }
             Source::Bytes(data) => {
                 let start = (idx as u64 * CHUNK) as usize;
@@ -734,7 +738,7 @@ async fn snapshot(file: PathBuf, keep: Vec<String>) -> Result<(Source, Hashed)> 
         if is_append_only(&file.to_string_lossy()) {
             let grown = std::fs::metadata(&file)?.len() >= keep.len() as u64 * CHUNK;
             let hashed = hash_file(&file, if grown { &keep } else { &[] })?;
-            return Ok((Source::File(file), hashed));
+            return Ok((Source::File(file, hashed.size), hashed));
         }
         let data = std::fs::read(&file)?;
         let hashed = hash_bytes(&data);
@@ -847,6 +851,42 @@ pub(crate) mod tests {
         assert!(matches!(send().await, Tried::Throttled(_)));
         assert!(matches!(send().await, Tried::Refused(_)));
         assert!(matches!(send().await, Tried::Done(())));
+    }
+
+    #[tokio::test]
+    async fn a_session_file_that_grows_while_it_is_sent_sends_what_was_hashed() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.jsonl");
+        std::fs::write(&file, noise(CHUNK as usize + 1000, 5)).unwrap();
+        let (source, hashed) = snapshot(file.clone(), vec![]).await.unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(&noise(500, 6))
+            .unwrap();
+        let net = Net {
+            http: crate::tls::hub_http_client(None),
+            bucket: crate::tls::third_party_http_builder().build().unwrap(),
+            base: "http://127.0.0.1:9".into(),
+            token: String::new(),
+        };
+        let link = Upload {
+            url: bucket_answering(vec![(200, "")]).await,
+            headers: vec![],
+        };
+        let last = hashed.chunks.len() - 1;
+        let sent = net
+            .send_chunk(
+                corra_proto::new_id(),
+                hashed.chunks[last].clone(),
+                source,
+                last,
+                Some(link),
+            )
+            .await;
+        assert!(matches!(sent, Tried::Done(())));
     }
 
     fn noise(n: usize, seed: u32) -> Vec<u8> {
