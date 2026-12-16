@@ -1,10 +1,17 @@
 pub mod app;
 pub mod event;
+pub mod files;
+pub mod images;
+pub mod inline;
+pub mod launcher;
+pub mod reply;
 pub mod runner;
+pub mod turn_error;
 
 pub use event::*;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 pub type ThreadId = uuid::Uuid;
@@ -12,6 +19,10 @@ pub type ProjectId = uuid::Uuid;
 pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
+
+pub const RUNNER_API: u32 = 3;
+
+pub const RELEASED_RUNNER_API: u32 = 1;
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -24,9 +35,28 @@ pub fn new_id() -> uuid::Uuid {
     uuid::Uuid::now_v7()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub fn computer_project_name(computer: &str) -> String {
+    let name: String = computer
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.trim_matches('-').is_empty() {
+        "computer".into()
+    } else {
+        name
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum AgentKind {
     Claude,
     Antigravity,
@@ -64,22 +94,65 @@ impl AgentKind {
     pub fn harness(&self) -> HarnessInfo {
         HarnessInfo::of(*self)
     }
+    pub fn logins(&self) -> &'static [&'static [LoginKey]] {
+        const CLAUDE_TOKEN: LoginKey = LoginKey::new("claude.token", "CLAUDE_CODE_OAUTH_TOKEN");
+        const ANTHROPIC: LoginKey = LoginKey::new("anthropic.api_key", "ANTHROPIC_API_KEY");
+        const GEMINI: LoginKey = LoginKey::new("gemini.api_key", "GEMINI_API_KEY");
+        const OPENAI: LoginKey = LoginKey::new("openai.api_key", "OPENAI_API_KEY");
+        const CHATGPT: LoginKey = LoginKey::on_hub("codex.chatgpt", "CORRA_CHATGPT_API");
+        const OPENCODE: LoginKey = LoginKey::new("opencode.api_key", "OPENCODE_API_KEY");
+        match self {
+            AgentKind::Claude => &[&[CLAUDE_TOKEN, ANTHROPIC]],
+            AgentKind::Antigravity => &[&[GEMINI]],
+            AgentKind::Codex => &[&[CHATGPT, OPENAI]],
+            AgentKind::Opencode => &[&[OPENCODE], &[ANTHROPIC], &[OPENAI], &[GEMINI]],
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginKey {
+    pub key: &'static str,
+    pub var: &'static str,
+    pub on_hub: bool,
+}
+
+impl LoginKey {
+    const fn new(key: &'static str, var: &'static str) -> Self {
+        LoginKey {
+            key,
+            var,
+            on_hub: false,
+        }
+    }
+
+    const fn on_hub(key: &'static str, var: &'static str) -> Self {
+        LoginKey {
+            key,
+            var,
+            on_hub: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum HarnessProtocol {
     ClaudeStream,
     Acp,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct HarnessInfo {
     pub kind: AgentKind,
     pub name: String,
     pub vendor: String,
+    #[serde(default)]
+    pub model_provider: String,
     pub protocol: HarnessProtocol,
     #[serde(default)]
     pub supports_fork: bool,
@@ -105,13 +178,96 @@ pub struct HarnessInfo {
     pub installs_itself: bool,
     #[serde(default)]
     pub auto_mode_per_model: bool,
+    #[serde(default)]
+    pub titles_itself: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub title_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub default_model: Option<String>,
     #[serde(default)]
     pub models: Vec<Choice>,
     #[serde(default)]
     pub modes: Vec<Choice>,
+    #[serde(default)]
+    pub shared: SharedReach,
+    #[serde(default)]
+    pub compaction: Compaction,
+    #[serde(default)]
+    pub images: images::AgentImages,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Compaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cache_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub key_cache_minutes: Option<u32>,
+    #[serde(default)]
+    pub auto_off: bool,
+    #[serde(default)]
+    pub auto_window: bool,
+}
+
+pub const AUTO_COMPACT_VAR: &str = "CORRA_AUTO_COMPACT";
+
+impl Compaction {
+    fn of(
+        command: &str,
+        cache_minutes: Option<u32>,
+        key_cache_minutes: Option<u32>,
+        auto_off: bool,
+        auto_window: bool,
+    ) -> Self {
+        Compaction {
+            command: Some(command.into()),
+            cache_minutes,
+            key_cache_minutes,
+            auto_off,
+            auto_window,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum Reach {
+    #[default]
+    Session,
+    Files,
+    Missing,
+    Account,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SharedReach {
+    pub skills: Reach,
+    pub memory: Reach,
+    pub attribution: Reach,
+    pub telemetry: Reach,
+}
+
+impl SharedReach {
+    pub const fn new(skills: Reach, memory: Reach, attribution: Reach, telemetry: Reach) -> Self {
+        SharedReach {
+            skills,
+            memory,
+            attribution,
+            telemetry,
+        }
+    }
 }
 
 fn mode(id: &str, name: &str) -> Choice {
@@ -122,32 +278,44 @@ fn mode(id: &str, name: &str) -> Choice {
     }
 }
 
+fn base(kind: AgentKind) -> HarnessInfo {
+    HarnessInfo {
+        kind,
+        name: kind.name().into(),
+        vendor: String::new(),
+        model_provider: String::new(),
+        protocol: HarnessProtocol::Acp,
+        supports_fork: false,
+        supports_fork_at_turn: false,
+        supports_rewind: false,
+        supports_subagents: false,
+        supports_background_work: false,
+        supports_stop_task: false,
+        supports_usage: false,
+        supports_effort: false,
+        supports_permission_modes: true,
+        supports_images: true,
+        installs_itself: false,
+        auto_mode_per_model: false,
+        titles_itself: false,
+        title_model: None,
+        default_model: None,
+        models: vec![],
+        modes: vec![],
+        shared: SharedReach::default(),
+        compaction: Compaction::default(),
+        images: images::AgentImages::default(),
+    }
+}
+
 impl HarnessInfo {
     pub fn of(kind: AgentKind) -> Self {
-        let base = HarnessInfo {
-            kind,
-            name: kind.name().into(),
-            vendor: String::new(),
-            protocol: HarnessProtocol::Acp,
-            supports_fork: false,
-            supports_fork_at_turn: false,
-            supports_rewind: false,
-            supports_subagents: false,
-            supports_background_work: false,
-            supports_stop_task: false,
-            supports_usage: false,
-            supports_effort: false,
-            supports_permission_modes: true,
-            supports_images: true,
-            installs_itself: false,
-            auto_mode_per_model: false,
-            default_model: None,
-            models: vec![],
-            modes: vec![],
-        };
+        use Reach::{Account, Files, Missing, Session};
+        let base = base(kind);
         match kind {
             AgentKind::Claude => HarnessInfo {
                 vendor: "Anthropic".into(),
+                model_provider: "Anthropic".into(),
                 protocol: HarnessProtocol::ClaudeStream,
                 supports_fork: true,
                 supports_fork_at_turn: true,
@@ -158,36 +326,51 @@ impl HarnessInfo {
                 supports_usage: true,
                 supports_effort: true,
                 auto_mode_per_model: true,
+                title_model: Some("claude-haiku-5-5".into()),
+                images: images::claude(),
                 default_model: Some("default".into()),
+                compaction: Compaction::of("/compact", Some(60), Some(5), true, true),
                 modes: vec![
                     mode("default", "Manual"),
                     mode("acceptEdits", "Accept edits"),
                     mode("plan", "Plan"),
                     mode("auto", "Auto"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("bypassPermissions", "Bypass permissions"),
                 ],
                 ..base
             },
             AgentKind::Antigravity => HarnessInfo {
                 vendor: "Google, Gemini".into(),
+                model_provider: "Google".into(),
+                titles_itself: true,
+                title_model: Some("gemini-4-hydrogen".into()),
+                images: images::antigravity(),
                 supports_fork: true,
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_usage: true,
                 supports_effort: true,
                 installs_itself: true,
+                shared: SharedReach::new(Files, Missing, Missing, Session),
                 modes: vec![
                     mode("default", "Default"),
                     mode("acceptEdits", "Accept edits"),
                     mode("plan", "Plan"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("bypassPermissions", "Bypass permissions"),
                 ],
                 ..base
             },
             AgentKind::Codex => HarnessInfo {
                 vendor: "OpenAI".into(),
+                model_provider: "OpenAI".into(),
+                titles_itself: true,
+                title_model: Some("gpt-6-luna".into()),
+                images: images::codex(),
                 supports_effort: true,
+                supports_usage: true,
+                compaction: Compaction::of("/compact", Some(30), Some(30), false, true),
                 installs_itself: true,
+                shared: SharedReach::new(Files, Session, Account, Session),
                 modes: vec![
                     mode("agent", "Auto review"),
                     mode("read-only", "Read-only"),
@@ -199,14 +382,19 @@ impl HarnessInfo {
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
+                images: images::opencode(),
+                titles_itself: true,
+                compaction: Compaction::of("/compact", None, None, true, false),
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_effort: true,
+                supports_usage: true,
                 installs_itself: true,
+                shared: SharedReach::new(Files, Missing, Missing, Missing),
                 modes: vec![
                     mode("build", "Build"),
                     mode("plan", "Plan"),
-                    mode("bypassPermissions", "Bypass Permissions"),
+                    mode("bypassPermissions", "Bypass permissions"),
                 ],
                 ..base
             },
@@ -263,36 +451,38 @@ pub fn mcp_tool_name(server: &str, tool: &str) -> String {
     format!("{server}.{tool}")
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Choice {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub efforts: Option<Vec<Choice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub resolved_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub supports_auto_mode: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AgentSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub permission_mode: Option<String>,
 }
 
@@ -310,36 +500,44 @@ impl AgentSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum InputPart {
     Text {
         text: String,
     },
-    Image {
-        media_type: String,
-        data: String,
-    },
+    StoredImage(images::ImageRef),
     File {
         name: String,
         path: String,
         size: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         media_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        hub_copy: Option<String>,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum ThreadStatus {
     Idle,
     Starting,
     Running,
     Waiting,
     Error,
+}
+
+impl MachineInfo {
+    pub fn api(&self) -> u32 {
+        self.runner_api.unwrap_or(RELEASED_RUNNER_API)
+    }
 }
 
 impl ThreadStatus {
@@ -363,9 +561,10 @@ impl ThreadStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum MachineStatus {
     Creating,
     Connected,
@@ -401,145 +600,153 @@ impl MachineStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AgentPick {
     pub agent: AgentKind,
     #[serde(flatten)]
-    #[ts(flatten)]
+    #[cfg_attr(feature = "ts", ts(flatten))]
     pub settings: AgentSettings,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub repos: Vec<Repo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub default_machine: Option<MachineId>,
-    pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub computer: Option<MachineId>,
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub kind: Option<String>,
     pub size: String,
     pub settings: AgentSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub setup: Option<String>,
-    #[serde(default)]
+    pub rules: String,
+    pub tools: Vec<String>,
+    pub packages: Vec<String>,
+    pub script: String,
     pub env: Vec<String>,
-    #[serde(default)]
     pub allow_main: bool,
-    #[serde(default)]
     pub trusted: bool,
-    #[serde(default)]
-    pub personal: bool,
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SetupLog {
     pub ok: bool,
     pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub setup: Option<String>,
     pub log: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageWindow {
     pub key: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub used_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub resets_at: Option<i64>,
-    #[serde(default)]
     pub blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub source: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AgentUsage {
     pub agent: AgentKind,
     pub updated_at: i64,
-    #[serde(default)]
     pub windows: Vec<UsageWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
-    #[serde(default)]
     pub refreshable: bool,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub source: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Queued {
     pub id: String,
     pub input: Vec<InputPart>,
     pub at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub waits_for: Option<MachineId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Repo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub github: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Machine {
     pub id: MachineId,
     pub name: String,
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub kind: Option<String>,
     pub status: MachineStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub project: Option<ProjectId>,
     pub size: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub info: Option<MachineInfo>,
     pub created_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub last_seen: Option<i64>,
-    #[serde(default)]
     pub update_pending: bool,
-    #[serde(default)]
     pub sleeping: bool,
-    #[serde(default)]
     pub ephemeral: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub expires_at: Option<i64>,
-    #[serde(default)]
-    pub use_hub_claude: bool,
-    #[serde(default)]
-    pub apply_kit: bool,
+    pub use_hub_logins: bool,
+    pub apply_setup: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct MachineInfo {
     pub hostname: String,
     pub os: String,
@@ -547,42 +754,45 @@ pub struct MachineInfo {
     pub memory_mb: u64,
     pub runner_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub runner_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub runner_api: Option<u32>,
     pub home: String,
     #[serde(default)]
     pub agents: Vec<AgentAvailability>,
     #[serde(default)]
     pub disk_used_mb: u64,
-    #[serde(default)]
-    pub kvm: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AgentAvailability {
     pub kind: AgentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub update: Option<AgentUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub harness: Option<HarnessInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum AgentUpdate {
     Updating {
         to: String,
     },
     Failed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         to: Option<String>,
         error: String,
     },
@@ -591,127 +801,123 @@ pub enum AgentUpdate {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Thread {
     pub id: ThreadId,
     pub project: ProjectId,
     pub title: String,
     pub agent: AgentKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub machine: Option<MachineId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub session_id: Option<String>,
     pub cwd: String,
     pub settings: AgentSettings,
     pub status: ThreadStatus,
     pub last_seq: i64,
-    #[serde(default)]
     pub last_reply_seq: i64,
-    #[serde(default)]
     pub seen_seq: i64,
     pub created_at: i64,
     pub updated_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub pinned_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub settled_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub hidden_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub started_by: Option<ThreadId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub worker: Option<SwarmWorker>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum Workspace {
-    Worktree,
-    Fresh,
-    Inherit,
-}
-
-impl Workspace {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Workspace::Worktree => "worktree",
-            Workspace::Fresh => "fresh",
-            Workspace::Inherit => "inherit",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "worktree" => Some(Workspace::Worktree),
-            "fresh" => Some(Workspace::Fresh),
-            "inherit" => Some(Workspace::Inherit),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct SwarmWorker {
-    pub swarm: String,
-    pub role: String,
-    pub workspace: Workspace,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub worktree: Option<String>,
     #[serde(default)]
-    pub finished: bool,
+    pub nested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub worktree: Option<Worktree>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+impl Thread {
+    pub fn is_open(&self) -> bool {
+        (self.settled_at.is_none() && self.hidden_at.is_none())
+            || matches!(
+                self.status,
+                ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+            )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Worktree {
+    pub path: String,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct StartSpec {
     pub thread: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
     pub agent: AgentKind,
     pub cwd: String,
-    #[serde(default)]
     pub extra_dirs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub resume_session: Option<String>,
     pub settings: AgentSettings,
     pub next_seq: i64,
-    #[serde(default)]
     pub tools: Vec<ToolDef>,
-    #[serde(default)]
     pub repos: Vec<Repo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_env: Vec<(String, String)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moved_from: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_of: Option<ForkSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub shared: Option<SharedSession>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_sign_in: bool,
+    #[serde(default)]
+    pub images: images::HeldImages,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SharedSession {
+    pub rules: String,
+    pub git_name: String,
+    pub git_email: String,
+    pub memory: bool,
+    pub attribution: bool,
+    pub telemetry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum GithubSignIn {
-    Off,
     SignedOut {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         error: Option<String>,
     },
     Waiting {
@@ -727,24 +933,80 @@ pub enum GithubSignIn {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum ChatgptSignIn {
+    SignedOut {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    Waiting {
+        url: String,
+        expires_at: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    SignedIn {
+        email: String,
+        plan: bool,
+    },
+    Ended {
+        email: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum ClaudeSignIn {
+    Idle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    Waking {
+        machine: MachineId,
+    },
+    Starting {
+        machine: MachineId,
+    },
+    Waiting {
+        machine: MachineId,
+        url: String,
+    },
+    Finishing {
+        machine: MachineId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ForkSource {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub at_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub thread: Option<ThreadId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ToolDef {
     pub action: String,
     pub description: String,
-    #[ts(type = "unknown")]
+    #[cfg_attr(feature = "ts", ts(type = "unknown"))]
     pub input_schema: serde_json::Value,
 }
 
@@ -754,82 +1016,53 @@ impl ToolDef {
     }
 }
 
-pub fn glob_match(pattern: &str, s: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == s;
-    }
-    let mut rest = s;
-    for (i, part) in parts.iter().enumerate() {
-        if i == 0 {
-            match rest.strip_prefix(part) {
-                Some(r) => rest = r,
-                None => return false,
-            }
-        } else if i == parts.len() - 1 {
-            return rest.ends_with(part);
-        } else {
-            match rest.find(part) {
-                Some(pos) => rest = &rest[pos + part.len()..],
-                None => return false,
-            }
-        }
-    }
-    true
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EnvSecret {
     pub key: String,
     pub label: String,
     pub var: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct CredentialInfo {
     pub name: String,
     pub label: String,
     pub hint: String,
     pub set: bool,
-    #[serde(default)]
     pub optional: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct SizeChoice {
-    pub cpu: u32,
-    pub memory_gb: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SizeLimits {
     pub cpus: Vec<u32>,
     pub memory_gb: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct KindInfo {
     pub name: String,
     pub label: String,
     pub about: String,
-    pub sizes: Vec<SizeChoice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub limits: Option<SizeLimits>,
     pub sleeps: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub max_hours: Option<u32>,
-    pub kvm: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ProviderInfo {
     pub name: String,
     pub label: String,
@@ -838,17 +1071,16 @@ pub struct ProviderInfo {
     pub credentials: Vec<CredentialInfo>,
     pub kinds: Vec<KindInfo>,
     pub connected: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub keys_url: Option<String>,
-    #[serde(default)]
     pub sleep_keeps_machine: bool,
 }
 
 pub const EXISTING_PROVIDER: &str = "existing";
 pub const EXISTING_LABEL: &str = "Paired machine";
 pub const EXISTING_ABOUT: &str =
-    "Any Linux computer running corra's runner. Corra never starts or stops it.";
+    "Any Linux computer running Corra's runner. Corra never starts or stops it.";
 
 impl ProviderInfo {
     pub fn existing() -> Self {
@@ -866,65 +1098,51 @@ impl ProviderInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct ToolInfo {
-    pub name: String,
-    pub label: String,
-    pub about: String,
-    pub needs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub host: Option<String>,
-    pub ready: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub missing: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct HubVersion {
     pub version: String,
     pub managed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub latest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub update: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub changes: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub checked_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub check_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub previous: Option<String>,
-    #[serde(default)]
     pub trial: bool,
-    #[serde(default)]
     pub previous_too_old: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub failed: Option<HubFailure>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub launcher_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct HubFailure {
     pub version: String,
     pub reason: String,
     pub at: i64,
     #[serde(default)]
     pub log: Vec<String>,
+    #[serde(default)]
+    pub newer_database: bool,
 }
 
 #[cfg(test)]
@@ -972,7 +1190,7 @@ mod tests {
                 .iter()
                 .all(|k| AgentKind::parse(k.as_str()) == Some(*k))
         );
-        let stored: Thread = serde_json::from_str(r#"{"id":"01a223da-7d75-7006-b96f-623a0f665dee","project":"01a223da-7d75-7006-b96f-623a0f665dee","title":"t","agent":"opencode","cwd":"~","settings":{},"status":"idle","last_seq":0,"created_at":0,"updated_at":0}"#).unwrap();
+        let stored: Thread = serde_json::from_str(r#"{"id":"01a223da-7d75-7006-b96f-623a0f665dee","project":"01a223da-7d75-7006-b96f-623a0f665dee","title":"t","agent":"opencode","cwd":"~","settings":{},"status":"idle","last_seq":0,"last_reply_seq":0,"seen_seq":0,"created_at":0,"updated_at":0}"#).unwrap();
         assert_eq!(stored.agent, AgentKind::Opencode);
     }
 }

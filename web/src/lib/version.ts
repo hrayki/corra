@@ -1,7 +1,9 @@
+import { createEffect, createRoot, createSignal } from 'solid-js'
 import { persistDrafts } from './drafts'
-import { desktop } from './desktop'
-
-const RELOADED = 'corra:reloaded-at'
+import { desktop } from './bridge'
+import { prefs } from './prefs'
+import { state } from './state'
+import { hasUnsentCalls } from './transport'
 
 const own = (() => {
   const assets = [...document.querySelectorAll('script[src], link[href]')]
@@ -10,30 +12,44 @@ const own = (() => {
   return assets.length ? assets.join(' ') : null
 })()
 
+const [updateAvailable, setUpdateAvailable] = createSignal(false)
+
+export function canReloadForUpdate(): boolean {
+  return !desktop() && state.conn === 'open' && updateAvailable() && !hasUnsentCalls()
+}
+
 export function reloadForUpdate(): boolean {
-  try {
-    const last = Number(sessionStorage.getItem(RELOADED) ?? 0)
-    if (Date.now() - last < 30_000) return false
-    sessionStorage.setItem(RELOADED, String(Date.now()))
-  } catch {}
-  persistDrafts()
-  location.reload()
+  if (Date.now() - prefs.reloadedAt.get() < 30_000) return false
+  prefs.reloadedAt.set(Date.now())
+  void persistDrafts().finally(() => location.reload())
   return true
 }
 
+createRoot(() => {
+  createEffect(() => {
+    if (!canReloadForUpdate()) return
+    queueMicrotask(() => {
+      if (canReloadForUpdate()) reloadForUpdate()
+    })
+  })
+})
+
 export function checkBuild(theirs: string | undefined) {
   if (desktop()) return
-  if (own && theirs && own !== theirs) reloadForUpdate()
+  if (own && theirs && own !== theirs) {
+    setUpdateAvailable(true)
+    if (!hasUnsentCalls()) reloadForUpdate()
+  }
 }
 
 export function lazyPart<T>(load: () => Promise<T>): () => Promise<T> {
   return () =>
     load().catch((e) => {
-      reloadForUpdate()
+      if (canReloadForUpdate()) reloadForUpdate()
       throw e
     })
 }
 
 window.addEventListener('vite:preloadError', (e) => {
-  if (reloadForUpdate()) e.preventDefault()
+  if (canReloadForUpdate() && reloadForUpdate()) e.preventDefault()
 })

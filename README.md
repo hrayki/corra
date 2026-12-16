@@ -32,9 +32,9 @@ AI with close to no supervision, and so were most of these docs.
 
 ## Docs
 
-- [Self-hosting](docs/self-hosting.md): running the hub, its settings, machines of your own and the setup repo.
-- [Providers](docs/providers.md): the harnesses and sandboxes corra supports, and the ones it doesn't.
+- [Self-hosting](docs/self-hosting.md): running the hub, its settings, machines of your own and projects.
+- [Providers](docs/providers.md): the harnesses and sandboxes Corra supports, and the ones it doesn't.
 - [Architecture](docs/architecture.md): how it fits together and what it protects.
-- [Development](docs/development.md): working on corra.
+- [Development](docs/development.md): working on Corra.
 
 MIT licensed.

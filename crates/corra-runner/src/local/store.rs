@@ -54,7 +54,8 @@ impl LocalThread {
             settled_at: self.settled_at,
             hidden_at: self.hidden_at,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         }
     }
 }
@@ -69,48 +70,21 @@ impl LocalStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;
-             CREATE TABLE IF NOT EXISTS meta (
-                 key TEXT PRIMARY KEY,
-                 value TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS threads (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 agent TEXT NOT NULL,
-                 cwd TEXT NOT NULL,
-                 settings TEXT NOT NULL,
-                 session_id TEXT,
-                 status TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL,
-                 last_seq INTEGER NOT NULL DEFAULT 0,
-                 synced_thread INTEGER NOT NULL DEFAULT 0,
-                 pinned_at INTEGER,
-                 settled_at INTEGER,
-                 hidden_at INTEGER
-             );
-             CREATE TABLE IF NOT EXISTS events (
-                 thread_id TEXT NOT NULL,
-                 seq INTEGER NOT NULL,
-                 ts INTEGER NOT NULL,
-                 event TEXT NOT NULL,
-                 synced INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY (thread_id, seq)
-             );
-             CREATE INDEX IF NOT EXISTS idx_events_unsynced ON events(synced, thread_id, seq);
-             CREATE TABLE IF NOT EXISTS folders (
-                 path TEXT PRIMARY KEY,
-                 last_used INTEGER NOT NULL
-             );",
+             PRAGMA busy_timeout = 5000;",
         )?;
-        for col in ["pinned_at", "settled_at", "hidden_at"] {
-            let _ = conn.execute(&format!("ALTER TABLE threads ADD COLUMN {col} INTEGER"), []);
-        }
+        super::schema::migrate(&mut conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn in_memory() -> Result<Self> {
+        let mut conn = Connection::open_in_memory()?;
+        super::schema::migrate(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -141,12 +115,14 @@ impl LocalStore {
             return id;
         }
         let id = new_id();
-        let _ = self.meta_set("machine_id", &id.to_string());
+        self.set_machine_id(id);
         id
     }
 
     pub fn set_machine_id(&self, id: MachineId) {
-        let _ = self.meta_set("machine_id", &id.to_string());
+        if let Err(e) = self.meta_set("machine_id", &id.to_string()) {
+            tracing::warn!("couldn't save this computer's id in the local store: {e:#}");
+        }
     }
 
     pub fn project_id(&self) -> ProjectId {
@@ -156,7 +132,9 @@ impl LocalStore {
             return id;
         }
         let id = new_id();
-        let _ = self.meta_set("project_id", &id.to_string());
+        if let Err(e) = self.meta_set("project_id", &id.to_string()) {
+            tracing::warn!("couldn't save this computer's project id in the local store: {e:#}");
+        }
         id
     }
 
@@ -330,6 +308,7 @@ impl LocalStore {
                     usage: None,
                     error: None,
                     resets_at: None,
+                    summary: None,
                     anchor: None,
                 });
             }
@@ -473,15 +452,6 @@ impl LocalStore {
         Ok(Found { hits, capped })
     }
 
-    pub fn mark_thread_synced(&self, thread: ThreadId) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE threads SET synced_thread = 1 WHERE id = ?1",
-            [thread.to_string()],
-        )?;
-        Ok(())
-    }
-
     pub fn mark_acked(&self, thread: ThreadId, up_to_seq: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -491,6 +461,27 @@ impl LocalStore {
         conn.execute(
             "UPDATE threads SET synced_thread = 1 WHERE id = ?1",
             [thread.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn last_seq(&self, thread: ThreadId) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        let id = thread.to_string();
+        let seq = conn.query_row(
+            "SELECT MAX(COALESCE((SELECT last_seq FROM threads WHERE id = ?1), 0),
+                        COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ?1), 0))",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(seq)
+    }
+
+    pub fn forget_acked(&self, thread: ThreadId, up_to_seq: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM events WHERE thread_id = ?1 AND seq <= ?2",
+            params![thread.to_string(), up_to_seq],
         )?;
         Ok(())
     }
@@ -532,6 +523,25 @@ impl LocalStore {
         Ok(out)
     }
 
+    pub fn unsent_images(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT event FROM events WHERE synced = 0 AND event LIKE '%\"stored_image\"%'",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut named = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(0)?;
+            let Ok(event) = serde_json::from_str::<Event>(&raw) else {
+                continue;
+            };
+            for image in event.images() {
+                named.extend(image.blobs().into_iter().map(|(sha, _)| sha));
+            }
+        }
+        Ok(named)
+    }
+
     pub fn unsynced_event_count(&self) -> Result<u64> {
         let conn = self.conn.lock().unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM events WHERE synced = 0", [], |r| {
@@ -545,7 +555,11 @@ impl LocalStore {
         let mut stmt = conn.prepare(
             "SELECT t.id, t.last_seq FROM threads t
              WHERE t.synced_thread = 0
-                OR EXISTS (SELECT 1 FROM events e WHERE e.thread_id = t.id AND e.synced = 0)",
+                OR EXISTS (SELECT 1 FROM events e WHERE e.thread_id = t.id AND e.synced = 0)
+             UNION ALL
+             SELECT e.thread_id, MAX(e.seq) FROM events e
+             WHERE e.synced = 0 AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = e.thread_id)
+             GROUP BY e.thread_id",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         let mut out = vec![];

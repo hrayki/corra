@@ -1,85 +1,28 @@
-import { For, Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js'
 import Check from 'lucide-solid/icons/check'
 import Copy from 'lucide-solid/icons/copy'
-import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { providers } from '../../lib/catalog'
 import { deleteEnv, envSecrets, saveEnv, usedBy } from '../../lib/envs'
-import type { AgentKind } from '../../proto/AgentKind'
 import type { EnvSecret } from '../../proto/EnvSecret'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
-import { AgentIcon, Btn, ExaIcon, GitHubIcon, ProviderIcon, inputClass } from '../bits'
-import { AddRow, Card, Dot, IconBox, InlineConfirm, KeyRow, Page, Problem, Row, Section, hasSecret, secretNames, type Tone } from './shared'
-import { github, state } from '../../lib/store'
+import { ExaIcon, GitHubIcon, ProviderIcon } from '../icons'
+import { Btn, inputClass } from '../controls'
+import { AddRow, InlineConfirm } from '../controls'
+import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
+import { Dot } from '../status'
+import { ExtLink, KeyRow } from './shared'
+import type { Tone } from '../../lib/status'
+import { github } from '../../lib/hub'
+import { state } from '../../lib/state'
 import { now } from '../../lib/now'
 import type { GithubSignIn } from '../../proto/GithubSignIn'
-
-const KNOWN = new Set([
-  'claude.token',
-  'anthropic.api_key',
-  'gemini.api_key',
-  'openai.api_key',
-  'codex.access_token',
-  'opencode.api_key',
-  'openrouter.api_key',
-  'github.token',
-  'exa.api_key',
-])
-
-const OPENCODE_KEYS: [string, string][] = [
-  ['opencode.api_key', 'Zen'],
-  ['openrouter.api_key', 'OpenRouter'],
-  ['anthropic.api_key', 'Anthropic'],
-  ['openai.api_key', 'OpenAI'],
-  ['gemini.api_key', 'Gemini'],
-]
-
-const code = 'font-mono text-[12px] whitespace-nowrap'
-
-function ExtLink(props: { href: string; label: string }) {
-  return (
-    <a
-      href={props.href}
-      target="_blank"
-      rel="noreferrer"
-      class="inline-flex items-center gap-0.5 text-ink underline decoration-line underline-offset-2 hover:decoration-ink"
-    >
-      {props.label}
-      <ArrowUpRight size={12} />
-    </a>
-  )
-}
+import { errorText, useAction } from '../../lib/action'
 
 export function KeysPage() {
   const cloudProviders = () => providers().filter((p) => p.creates_machines && p.credentials.length > 0)
-  const others = () =>
-    (secretNames() ?? []).filter((n) => !KNOWN.has(n) && !providers().some((p) => p.credentials.some((c) => c.name === n)))
   return (
     <Page title="Keys">
-      <Section title="Agents">
-        <Card>
-          <ClaudeAgent />
-          <KeyRow
-            name="gemini.api_key"
-            label="Antigravity"
-            savedText="API key"
-            unsetText="Google sign-in"
-            icon={
-              <IconBox>
-                <AgentIcon agent="antigravity" size={16} />
-              </IconBox>
-            }
-            hint={
-              <>
-                Optional Gemini API key from <ExtLink href="https://aistudio.google.com/apikey" label="Google AI Studio" />. Without it,
-                each machine signs in with Google. OpenCode uses it too.
-              </>
-            }
-          />
-          <CodexAgent />
-          <OpencodeAgent />
-        </Card>
-      </Section>
       <Section title="Services">
         <Card>
           <GitHub />
@@ -108,23 +51,9 @@ export function KeysPage() {
         </Section>
       </Show>
       <EnvVars />
-      <Show when={others().length}>
-        <Section title="Other keys" hint="Saved earlier; nothing in corra reads them">
-          <Card>
-            <For each={others()}>{(n) => <KeyRow name={n} label={n} />}</For>
-          </Card>
-        </Section>
-      </Show>
     </Page>
   )
 }
-
-const tokenHint = () => (
-  <>
-    Fine-grained token (Contents, Pull requests and Issues write; Actions and Checks read) from{' '}
-    <ExtLink href="https://github.com/settings/personal-access-tokens/new" label="GitHub" />.
-  </>
-)
 
 const githubIcon = () => (
   <IconBox>
@@ -134,17 +63,15 @@ const githubIcon = () => (
 
 function GitHub() {
   const [error, setError] = createSignal('')
-  const [tokenOpen, setTokenOpen] = createSignal(false)
   const [copied, setCopied] = createSignal(false)
   createEffect(() => {
-    if (state.conn === 'open') void github('github_auth').catch((e) => setError((e as Error).message))
+    if (state.conn === 'open') void github('github_auth').catch((e) => setError(errorText(e)))
   })
   const act = (op: Parameters<typeof github>[0]) => {
     setError('')
-    return github(op).catch((e) => setError((e as Error).message))
+    return github(op).catch((e) => setError(errorText(e)))
   }
   const auth = () => state.github
-  const hasToken = () => hasSecret('github.token')
   const copy = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code)
@@ -160,30 +87,15 @@ function GitHub() {
       case 'signed_in':
         return { tone: 'ok', text: `Signed in as ${a.login}` }
       case 'expired':
-        return { tone: 'warn', text: 'Sign-in expired' }
+        return { tone: 'warn', text: `Sign-in as ${a.login} expired` }
       case 'waiting':
         return { tone: 'accent', text: 'Waiting for GitHub' }
       default:
-        return hasToken() ? { tone: 'ok', text: 'Token' } : { tone: 'off', text: 'Not set' }
+        return { tone: 'off', text: 'Not signed in' }
     }
   }
-  const detail = () => {
-    const a = auth()
-    if (a?.state === 'expired')
-      return hasToken()
-        ? `Sign in again as ${a.login}. Until then the saved token is used.`
-        : `Sign in again as ${a.login} to keep using repos, PRs and issues.`
-    if (a?.state === 'signed_in') return 'Repos, PRs, issues and setup repo. Corra refreshes the sign-in on its own.'
-    if (a?.state === 'waiting') return 'Repos, PRs, issues and setup repo.'
-    return 'Repos, PRs, issues and setup repo. Sign in with GitHub, or add a token.'
-  }
   return (
-    <Show
-      when={auth() && auth()!.state !== 'off'}
-      fallback={
-        <KeyRow name="github.token" label="GitHub" icon={githubIcon()} hint={<>Repos, PRs, issues and setup repo. {tokenHint()}</>} />
-      }
-    >
+    <>
       <Row
         wide
         icon={githubIcon()}
@@ -193,13 +105,13 @@ function GitHub() {
             <Dot tone={status().tone} text={status().text} />
           </>
         }
-        detail={detail()}
+        detail="Repos, PRs, issues, and gh on manager machines."
       >
         <Switch>
           <Match when={auth()?.state === 'signed_in'}>
             <InlineConfirm
-              label="Disconnect"
-              confirmLabel="Disconnect"
+              label="Sign out"
+              confirmLabel="Sign out"
               danger
               kind="plain"
               class="min-w-[4.5rem]"
@@ -208,7 +120,7 @@ function GitHub() {
           </Match>
           <Match when={auth()?.state === 'expired'}>
             <Btn small kind="ghost" onClick={() => void act('github_sign_out')}>
-              Disconnect
+              Sign out
             </Btn>
             <Btn small kind="primary" onClick={() => void act('github_sign_in')}>
               Sign in again
@@ -220,15 +132,6 @@ function GitHub() {
             </Btn>
           </Match>
           <Match when={auth()?.state === 'signed_out'}>
-            <Btn
-              small
-              kind={tokenOpen() ? 'ghost' : 'plain'}
-              class={tokenOpen() ? 'bg-ink/5 text-ink' : ''}
-              onClick={() => setTokenOpen(!tokenOpen())}
-            >
-              Token
-              <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': tokenOpen() }} />
-            </Btn>
             <Btn small kind="primary" onClick={() => void act('github_sign_in')}>
               Sign in with GitHub
             </Btn>
@@ -256,13 +159,10 @@ function GitHub() {
           </div>
         )}
       </Show>
-      <Show when={auth()?.state === 'signed_out' && tokenOpen()}>
-        <KeyRow inset indent name="github.token" label="Personal access token" hint={tokenHint()} />
-      </Show>
       <Show when={error() || (auth()?.state === 'signed_out' && (auth() as Extract<GithubSignIn, { state: 'signed_out' }>).error)}>
         {(e) => <p class="bg-panel px-4 py-2 text-[12.5px] text-bad sm:pl-[60px]">{e()}</p>}
       </Show>
-    </Show>
+    </>
   )
 }
 
@@ -270,176 +170,6 @@ function expiresIn(ms: number): string {
   if (ms <= 0) return 'Code expired'
   const min = Math.ceil(ms / 60000)
   return `Code expires in ${min} min`
-}
-
-function AgentKeys(props: {
-  agent: AgentKind
-  title: string
-  status: { tone: Tone; text: string }
-  detail: JSX.Element
-  children: JSX.Element
-}) {
-  const [open, setOpen] = createSignal(false)
-  return (
-    <>
-      <Row
-        wide
-        icon={
-          <IconBox>
-            <AgentIcon agent={props.agent} size={16} />
-          </IconBox>
-        }
-        title={
-          <>
-            {props.title}
-            <Dot tone={props.status.tone} text={props.status.text} />
-          </>
-        }
-        detail={props.detail}
-      >
-        <Btn
-          small
-          kind={open() ? 'ghost' : 'plain'}
-          class={`min-w-[4.5rem] ${open() ? 'bg-ink/5 text-ink' : ''}`}
-          onClick={() => setOpen(!open())}
-        >
-          Keys
-          <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': open() }} />
-        </Btn>
-      </Row>
-      <Show when={open()}>{props.children}</Show>
-    </>
-  )
-}
-
-function ClaudeAgent() {
-  const status = (): { tone: Tone; text: string } =>
-    hasSecret('claude.token')
-      ? { tone: 'ok', text: 'Subscription' }
-      : hasSecret('anthropic.api_key')
-        ? { tone: 'ok', text: 'API key' }
-        : { tone: 'off', text: 'Not set' }
-  return (
-    <AgentKeys
-      agent="claude"
-      title="Claude Code"
-      status={status()}
-      detail="Runs Claude threads on cloud machines. Use either a subscription token or an API key."
-    >
-      <KeyRow
-        inset
-        indent
-        name="claude.token"
-        label="Subscription token"
-        hint={
-          <>
-            Run <code class={code}>claude setup-token</code> on your computer and paste the token. Used before an API key.
-          </>
-        }
-      />
-      <KeyRow
-        inset
-        indent
-        name="anthropic.api_key"
-        label="Anthropic API key"
-        hint={
-          <>
-            Pay-as-you-go alternative from <ExtLink href="https://console.anthropic.com/settings/keys" label="Anthropic Console" />.
-            OpenCode uses it too.
-          </>
-        }
-      />
-    </AgentKeys>
-  )
-}
-
-function CodexAgent() {
-  const status = (): { tone: Tone; text: string } =>
-    hasSecret('codex.access_token')
-      ? { tone: 'ok', text: 'Access token' }
-      : hasSecret('openai.api_key')
-        ? { tone: 'ok', text: 'API key' }
-        : { tone: 'off', text: 'Machine sign-in' }
-  return (
-    <AgentKeys
-      agent="codex"
-      title="Codex"
-      status={status()}
-      detail={
-        <>
-          Uses an OpenAI API key or a Codex access token. Without either, each machine signs in with{' '}
-          <code class={code}>codex login --device-auth</code>.
-        </>
-      }
-    >
-      <KeyRow
-        inset
-        indent
-        name="openai.api_key"
-        label="OpenAI API key"
-        hint={
-          <>
-            From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. OpenCode uses it too.
-          </>
-        }
-      />
-      <KeyRow
-        inset
-        indent
-        name="codex.access_token"
-        label="Codex access token"
-        hint={
-          <>
-            For ChatGPT Business and Enterprise plans, from{' '}
-            <ExtLink href="https://learn.chatgpt.com/docs/enterprise/access-tokens" label="Access tokens" />. Used before an API key.
-          </>
-        }
-      />
-    </AgentKeys>
-  )
-}
-
-function OpencodeAgent() {
-  const status = (): { tone: Tone; text: string } => {
-    const named = OPENCODE_KEYS.filter(([k]) => hasSecret(k)).map(([, label]) => label)
-    return named.length ? { tone: 'ok', text: named.join(', ') } : { tone: 'off', text: 'Free models' }
-  }
-  return (
-    <AgentKeys
-      agent="opencode"
-      title="OpenCode"
-      status={status()}
-      detail={
-        <>
-          Uses the Anthropic, OpenAI and Gemini keys here, and its own. With none, it runs free models, or each machine signs in with{' '}
-          <code class={code}>opencode auth login</code>.
-        </>
-      }
-    >
-      <KeyRow
-        inset
-        indent
-        name="opencode.api_key"
-        label="OpenCode Zen API key"
-        hint={
-          <>
-            From <ExtLink href="https://opencode.ai/auth" label="OpenCode Zen" />, for its paid models.
-          </>
-        }
-      />
-      <KeyRow
-        inset
-        indent
-        name="openrouter.api_key"
-        label="OpenRouter API key"
-        hint={
-          <>
-            From <ExtLink href="https://openrouter.ai/settings/keys" label="OpenRouter" />.
-          </>
-        }
-      />
-    </AgentKeys>
-  )
 }
 
 function ProviderKeys(props: { p: ProviderInfo }) {
@@ -540,7 +270,7 @@ function EnvVars() {
   const [label, setLabel] = createSignal('')
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const ready = () => !!label().trim() && !!name().trim() && !!value()
   const close = () => {
     setAdding(false)
@@ -551,13 +281,10 @@ function EnvVars() {
   }
   const add = async () => {
     if (!ready()) return
-    setError('')
-    try {
+    return run(async () => {
       await saveEnv({ label: label().trim(), var: name().trim(), value: value() })
       close()
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   return (
     <Section title="Env vars" hint="Attached on each project's page">
@@ -596,7 +323,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const [label, setLabel] = createSignal('')
   const [name, setName] = createSignal('')
   const [value, setValue] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const users = () => usedBy(props.e.key)
   const toggle = () => {
     setLabel(props.e.label)
@@ -606,13 +333,10 @@ function EnvRow(props: { e: EnvSecret }) {
     setEditing(!editing())
   }
   const save = async () => {
-    setError('')
-    try {
+    return run(async () => {
       await saveEnv({ key: props.e.key, label: label().trim(), var: name().trim(), value: value() || undefined })
       setEditing(false)
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   return (
     <>
@@ -660,7 +384,7 @@ function EnvRow(props: { e: EnvSecret }) {
               kind="danger-ghost"
               confirmLabel={users().length ? `Remove from ${users().length === 1 ? '1 project' : `${users().length} projects`}` : 'Remove'}
               danger
-              onConfirm={() => deleteEnv(props.e.key).catch((e) => setError((e as Error).message))}
+              onConfirm={() => deleteEnv(props.e.key).catch((e) => setError(errorText(e)))}
             />
           </div>
           <Show when={error()}>

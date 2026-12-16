@@ -32,6 +32,10 @@
   --warn: #c2700a;
   --bad: #c92a2a;
   --done: oklch(0.56 0.16 250);
+  --series-1: #f47230;
+  --series-2: #00b894;
+  --series-3: #257de0;
+  --series-4: #f2a600;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 6px 24px -8px rgb(0 0 0 / 0.1);
   color-scheme: light;
 }
@@ -49,6 +53,10 @@
   --warn: #fcc419;
   --bad: #ff8787;
   --done: oklch(0.72 0.13 250);
+  --series-1: #e76624;
+  --series-2: #00a888;
+  --series-3: #338ced;
+  --series-4: #d28e05;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 28px -8px rgb(0 0 0 / 0.6);
   color-scheme: dark;
 }

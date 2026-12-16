@@ -242,3 +242,147 @@ test('only a bare /compact counts as a compaction command', () => {
   assert.ok(!isCompactCommand([{ type: 'text', text: '/compact keep the API notes' }]))
   assert.ok(!isCompactCommand([{ type: 'text', text: 'compact this' }]))
 })
+
+test('a slimmed window with stubbed item_started keeps the exact order and start times of full events', () => {
+  const full: StoredEvent[] = [
+    ev(1_000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'run' }], settings: {} }),
+    ev(2_000, {
+      kind: 'item_started',
+      turn: 't1',
+      item: { id: 'A', type: 'tool_call', name: 'Read', input: { file_path: 'a.rs' }, status: 'running' },
+    }),
+    ev(3_000, {
+      kind: 'item_started',
+      turn: 't1',
+      item: { id: 'B', type: 'tool_call', name: 'Read', input: { file_path: 'b.rs' }, status: 'running' },
+    }),
+    ev(4_000, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'B',
+        type: 'tool_call',
+        name: 'Read',
+        input: { file_path: 'b.rs' },
+        output: { text: 'b', is_error: false, images: [] },
+        status: 'completed',
+      },
+    }),
+    ev(5_000, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'A',
+        type: 'tool_call',
+        name: 'Read',
+        input: { file_path: 'a.rs' },
+        output: { text: 'a', is_error: false, images: [] },
+        status: 'completed',
+      },
+    }),
+    ev(10_000, {
+      kind: 'item_started',
+      turn: 't1',
+      item: {
+        id: 'AG',
+        type: 'tool_call',
+        name: 'Agent',
+        input: { description: 'check', prompt: 'long prompt' },
+        status: 'running',
+        subagent: { description: 'check', prompt: 'long prompt', background: false },
+      },
+    }),
+    ev(20_000, {
+      kind: 'item_started',
+      turn: 't1',
+      item: { id: 'CHILD', parent: 'AG', type: 'tool_call', name: 'Grep', input: { pattern: 'x' }, status: 'running' },
+    }),
+    ev(25_000, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'CHILD',
+        parent: 'AG',
+        type: 'tool_call',
+        name: 'Grep',
+        input: { pattern: 'x' },
+        output: { text: 'hit', is_error: false, images: [] },
+        status: 'completed',
+      },
+    }),
+    ev(30_000, {
+      kind: 'item_started',
+      turn: 't1',
+      item: { id: 'BASH', type: 'tool_call', name: 'Bash', input: { command: 'rm -rf tmp' }, status: 'running' },
+    }),
+    ev(31_000, {
+      kind: 'request',
+      id: 'req-1',
+      turn: 't1',
+      request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf tmp' }, tool_call: 'BASH' },
+    }),
+    ev(35_000, { kind: 'request_resolved', id: 'req-1', response: { type: 'allow', always: false } }),
+    ev(40_000, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'BASH',
+        type: 'tool_call',
+        name: 'Bash',
+        input: { command: 'rm -rf tmp' },
+        output: { text: 'ok', is_error: false, images: [] },
+        status: 'completed',
+      },
+    }),
+    ev(100_000, {
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'AG',
+        type: 'tool_call',
+        name: 'Agent',
+        input: { description: 'check', prompt: 'long prompt' },
+        output: { text: 'done', is_error: false, images: [] },
+        status: 'completed',
+        subagent: { description: 'check', prompt: 'long prompt', background: false },
+      },
+    }),
+    ev(101_000, { kind: 'turn_completed', turn: 't1', outcome: 'completed' }),
+  ]
+
+  const completed = new Set(full.filter((e) => e.kind === 'item_completed').map((e) => e.item.id))
+  const slimmed: StoredEvent[] = full.map((e) => {
+    if (e.kind === 'item_started' && completed.has(e.item.id) && e.item.type === 'tool_call') {
+      return {
+        ...e,
+        item: {
+          id: e.item.id,
+          parent: e.item.parent,
+          type: 'tool_call',
+          name: e.item.name,
+          input: null,
+          status: 'running',
+        },
+      }
+    }
+    return e
+  })
+
+  const fullView = buildView(full, false)
+  const slimView = buildView(slimmed, false)
+  const shape = (v: ReturnType<typeof buildView>) =>
+    v.turns[0].entries.map((e) =>
+      e.type === 'item'
+        ? { type: 'item', id: e.item.id, parent: e.item.parent, at: e.item.at, ended: e.item.ended }
+        : { type: e.type, id: e.type === 'request' ? e.request.id : '' },
+    )
+
+  assert.deepEqual(shape(slimView), shape(fullView))
+  assert.deepEqual(
+    shape(slimView).map((x) => x.id),
+    ['A', 'B', 'AG', 'CHILD', 'BASH', 'req-1'],
+  )
+  const ag = slimView.turns[0].entries.find((e) => e.type === 'item' && e.item.id === 'AG')
+  assert.ok(ag && ag.type === 'item')
+  assert.equal((ag.item.ended ?? 0) - (ag.item.at ?? 0), 90_000)
+})

@@ -5,7 +5,7 @@ import {
   nativeImage,
   type MenuItemConstructorOptions,
 } from "electron";
-import type { HubProfile, TrayStats } from "../shared/types.ts";
+import type { HubProfile, TrayStats } from "../shared/bridge.ts";
 
 export type TrayCallbacks = {
   onShow: () => void;
@@ -20,11 +20,12 @@ export type TrayCallbacks = {
 export function traySummaryLabel(stats: TrayStats): string {
   const parts: string[] = [];
   if (stats.working > 0) parts.push(`${stats.working} working`);
-  if (stats.waiting > 0) parts.push(`${stats.waiting} waiting`);
+  if (stats.waiting > 0)
+    parts.push(`${stats.waiting} need${stats.waiting === 1 ? "s" : ""} you`);
   const state = stats.hubConnected
     ? "Hub connected"
     : stats.localConnected
-      ? "Offline · local daemon"
+      ? "Hub offline · local computer active"
       : "Disconnected";
   return parts.length ? `${state} · ${parts.join(", ")}` : state;
 }
@@ -131,6 +132,10 @@ export class DesktopTray {
     this.hubs = hubs;
     this.activeHubId = activeHubId;
     this.refresh();
+  }
+
+  present(): boolean {
+    return !!this.tray && !this.tray.isDestroyed();
   }
 
   destroy(): void {

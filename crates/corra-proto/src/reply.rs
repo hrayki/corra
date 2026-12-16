@@ -1,0 +1,448 @@
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+use crate::app::{Found, HubSettings, UsageReport};
+use crate::{
+    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, ClaudeSignIn, EnvSecret, GithubSignIn,
+    HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
+    ThreadId,
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct History {
+    pub events: Vec<StoredEvent>,
+    pub from_seq: i64,
+    pub earlier: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Subscribed {
+    pub last_seq: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Sent {
+    pub queued: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Interrupted {
+    pub unsent: Vec<Queued>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Woken {
+    pub machine: MachineId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct ProjectRuntime {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub setup: Option<SetupLog>,
+    pub env_injected: Vec<String>,
+    pub tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct GithubRepo {
+    pub full_name: String,
+    pub private: bool,
+    pub description: Option<String>,
+    pub pushed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct ChecksSummary {
+    pub total: u32,
+    pub failing: u32,
+    pub pending: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct BranchPr {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub draft: bool,
+    pub state: String,
+    pub head: String,
+    pub base: String,
+    pub checks: Option<ChecksSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FoundSession {
+    pub agent: AgentKind,
+    pub id: String,
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub project: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Missed {
+    pub agent: AgentKind,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AgentSessions {
+    pub sessions: Vec<FoundSession>,
+    #[serde(default)]
+    pub missed: Vec<Missed>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Imported {
+    pub thread: ThreadId,
+    pub project: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct PairingCode {
+    pub code: String,
+    pub expires_in: u64,
+    pub hub_url: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum RunnerUpdate {
+    UpToDate,
+    Updating,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct RunnerUpdateReply {
+    pub status: RunnerUpdate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct TermOpened {
+    pub term: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct TermScreen {
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct ChangedFile {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    pub binary: bool,
+    pub untracked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct RepoChanges {
+    pub repo: String,
+    pub base: String,
+    pub branch: Option<String>,
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    pub git: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Folders {
+    pub path: String,
+    pub exists: bool,
+    pub git: bool,
+    pub parent: Option<String>,
+    pub home: String,
+    pub entries: Vec<FolderEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DirEntry {
+    pub name: String,
+    pub dir: bool,
+    pub link: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DirListing {
+    pub path: String,
+    pub entries: Vec<DirEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FileContent {
+    pub path: String,
+    pub size: u64,
+    pub truncated: bool,
+    pub text: Option<String>,
+    pub base64: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct Download {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct GitOutput {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DbStats {
+    pub db_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct PushKey {
+    pub key: String,
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum SignInMethod {
+    Key,
+    Pair,
+    Cli,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum DeviceForm {
+    Phone,
+    Tablet,
+    Desktop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SignedIn {
+    pub id: String,
+    pub current: bool,
+    pub push: bool,
+    pub method: SignInMethod,
+    pub title: String,
+    pub form: Option<DeviceForm>,
+    pub created: i64,
+    pub used: Option<i64>,
+    pub expires: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AppReplies {
+    pub subscribe: Subscribed,
+    pub earlier: History,
+    pub find: Found,
+    pub event_detail: StoredEvent,
+    pub unsubscribe: (),
+    pub create_project: Project,
+    pub add_repo: (),
+    pub remove_repo: Project,
+    pub delete_project: (),
+    pub wake_project: Woken,
+    pub sleep_project: (),
+    pub rerun_setup: SetupLog,
+    pub project_setup_log: ProjectRuntime,
+    pub reset_machine: (),
+    pub list_repos: Vec<GithubRepo>,
+    pub list_env: Vec<EnvSecret>,
+    pub set_env: EnvSecret,
+    pub delete_env: (),
+    pub update_machine: (),
+    pub create_pairing_code: PairingCode,
+    pub update_runner: RunnerUpdateReply,
+    pub fork_thread: Thread,
+    pub rewind_thread: (),
+    pub db_stats: DbStats,
+    pub hub_version: HubVersion,
+    pub switch_hub: (),
+    pub sessions: Vec<SignedIn>,
+    pub revoke_session: (),
+    pub get_settings: HubSettings,
+    pub set_settings: HubSettings,
+    pub set_skill: HubSettings,
+    pub delete_skill: HubSettings,
+    pub set_pick: Vec<AgentPick>,
+    pub refresh_usage: Vec<AgentUsage>,
+    pub usage_stats: UsageReport,
+    pub create_thread: Thread,
+    pub send: Sent,
+    pub delete_thread: (),
+    pub unqueue: (),
+    pub interrupt: Interrupted,
+    pub mark_seen: (),
+    pub mark_unread: (),
+    pub set_resume: (),
+    pub cancel_reminder: (),
+    pub stop_agent: (),
+    pub respond: (),
+    pub answer_secret: (),
+    pub update_thread: (),
+    pub set_secret: (),
+    pub delete_secret: (),
+    pub list_secrets: Vec<String>,
+    pub github_auth: GithubSignIn,
+    pub github_sign_in: GithubSignIn,
+    pub github_cancel_sign_in: GithubSignIn,
+    pub github_sign_out: GithubSignIn,
+    pub chatgpt_auth: ChatgptSignIn,
+    pub chatgpt_sign_in: ChatgptSignIn,
+    pub chatgpt_finish_sign_in: ChatgptSignIn,
+    pub chatgpt_cancel_sign_in: ChatgptSignIn,
+    pub chatgpt_sign_out: ChatgptSignIn,
+    pub claude_auth: ClaudeSignIn,
+    pub claude_sign_in: ClaudeSignIn,
+    pub claude_finish_sign_in: ClaudeSignIn,
+    pub claude_cancel_sign_in: ClaudeSignIn,
+    pub list_providers: Vec<ProviderInfo>,
+    pub presence: (),
+    pub push_key: PushKey,
+    pub push_subscribe: (),
+    pub push_unsubscribe: (),
+    pub push_test: (),
+    pub ping: (),
+    pub destroy_machine: (),
+    pub remove_machine: (),
+    pub update_project: Project,
+    pub list_dir: DirListing,
+    pub changes: Vec<RepoChanges>,
+    pub thread_pr: Option<BranchPr>,
+    pub list_folders: Folders,
+    pub agent_sessions: AgentSessions,
+    pub import_session: Imported,
+    pub term_open: TermOpened,
+    pub term_attach: TermScreen,
+    pub term_input: (),
+    pub term_resize: (),
+    pub term_close: (),
+    pub read_file: FileContent,
+    pub prepare_download: Download,
+    pub git: GitOutput,
+}
+
+#[cfg(all(test, feature = "ts"))]
+mod tests {
+    use super::AppReplies;
+    use crate::app::AppCall;
+    use ts_rs::{Config, TS};
+
+    fn top_level_fields(decl: &str) -> Vec<String> {
+        let body = &decl[decl.find('{').unwrap() + 1..decl.rfind('}').unwrap()];
+        let mut depth = 0;
+        let mut out = vec![];
+        let mut start = 0;
+        for (i, c) in body.char_indices() {
+            match c {
+                '{' | '<' | '(' | '[' => depth += 1,
+                '}' | '>' | ')' | ']' => depth -= 1,
+                ':' if depth == 0 => {
+                    let name = body[start..i].trim().trim_start_matches(',').trim();
+                    out.push(name.to_string());
+                }
+                ',' if depth == 0 => start = i,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_app_call_has_one_typed_reply() {
+        let cfg = Config::new();
+        let mut ops: Vec<String> = AppCall::decl(&cfg)
+            .split("\"op\": \"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect();
+        let mut replies = top_level_fields(&AppReplies::decl(&cfg));
+        ops.sort();
+        replies.sort();
+        assert_eq!(ops, replies);
+    }
+}

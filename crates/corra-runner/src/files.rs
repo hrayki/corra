@@ -1,33 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
+use corra_proto::reply::{DirEntry, DirListing, FileContent, FolderEntry, Folders, GitOutput};
 use corra_proto::runner::RunnerRequest;
 use serde_json::{Value, json};
 
-pub fn expand(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        return home().join(rest);
-    }
-    if path == "~" {
-        return home();
-    }
-    PathBuf::from(path)
-}
-
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
+pub use crate::paths::{expand, home, upload_dir};
 
 pub async fn handle(
     req: RunnerRequest,
     hub_url: &str,
     token: &str,
     git_token: &str,
-    sync: Option<crate::sync::SyncRef>,
 ) -> Result<Value> {
-    handle_with_git_proxy(req, hub_url, token, git_token, None, sync).await
+    handle_with_git_proxy(req, hub_url, token, git_token, None).await
 }
 
 pub async fn handle_with_git_proxy(
@@ -36,11 +22,12 @@ pub async fn handle_with_git_proxy(
     token: &str,
     git_token: &str,
     git_proxy: Option<&str>,
-    sync: Option<crate::sync::SyncRef>,
 ) -> Result<Value> {
     match req {
-        RunnerRequest::ListDir { path } => list_dir(&expand(&path)).await,
-        RunnerRequest::ReadFile { path, max_bytes } => read_file(&expand(&path), max_bytes).await,
+        RunnerRequest::ListDir { path } => to_value(list_dir(&expand(&path)).await?),
+        RunnerRequest::ReadFile { path, max_bytes } => {
+            to_value(read_file(&expand(&path), max_bytes).await?)
+        }
         RunnerRequest::StatFile { path } => stat_file(&expand(&path)).await,
         RunnerRequest::StreamFile { transfer, path } => {
             stream_file(hub_url, token, &transfer, expand(&path)).await
@@ -50,27 +37,16 @@ pub async fn handle_with_git_proxy(
             thread,
             name,
         } => receive_upload(hub_url, token, &transfer, thread, &name).await,
-        RunnerRequest::Git { cwd, args } => git(&expand(&cwd), &args).await,
-        RunnerRequest::Prepare {
-            cwd,
-            repos,
-            setup,
-            kit,
-            env,
-            force,
-        } => {
-            crate::kit::prepare(
-                &expand(&cwd),
-                &repos,
-                crate::kit::HubAuth {
+        RunnerRequest::Git { cwd, args } => to_value(git(&expand(&cwd), &args).await?),
+        RunnerRequest::Prepare { setup, force } => {
+            crate::setup::prepare(
+                &setup,
+                crate::setup::HubAuth {
                     url: hub_url,
                     token,
                     git_token,
                     git_proxy,
                 },
-                setup.as_deref(),
-                kit.as_deref(),
-                &env,
                 force,
             )
             .await
@@ -85,15 +61,9 @@ pub async fn handle_with_git_proxy(
             let done = crate::git::rewind_all(&root, &thread.to_string(), &turn, &turns).await?;
             Ok(json!({ "repos": done }))
         }
-        RunnerRequest::SaveWork { cwd, thread } => match sync {
-            Some(s) => {
-                Ok(json!({ "repos": crate::git::save_current(&s, thread, &expand(&cwd)).await? }))
-            }
-            None => Ok(json!({ "repos": 0 })),
-        },
-        RunnerRequest::Changes { cwd } => Ok(crate::git::uncommitted(&expand(&cwd)).await),
-        RunnerRequest::WorktreeAdd { cwd, dest, branch } => {
-            crate::worktree::add(&expand(&cwd), &expand(&dest), &branch).await
+        RunnerRequest::Changes { cwd } => to_value(crate::git::uncommitted(&expand(&cwd)).await),
+        RunnerRequest::WorktreeAdd { cwd, name, branch } => {
+            crate::worktree::add(&expand(&cwd), &crate::paths::worktree(&name)?, &branch).await
         }
         RunnerRequest::WorktreeRemove {
             cwd,
@@ -107,34 +77,40 @@ pub async fn handle_with_git_proxy(
         }
         RunnerRequest::WorkSummary { cwd } => Ok(crate::worktree::summary(&expand(&cwd)).await),
         RunnerRequest::Folders { path } => {
-            tokio::task::spawn_blocking(move || folders(&path)).await?
+            to_value(tokio::task::spawn_blocking(move || folders(&path)).await?)
         }
-        RunnerRequest::Title { prompt, env } => Ok(json!({
-            "title": crate::agents::claude::title(&prompt, env).await?
-        })),
-        RunnerRequest::ClaudeSessions => {
-            let list = tokio::task::spawn_blocking(crate::agents::import::list_sessions).await?;
-            Ok(json!(list))
-        }
-        RunnerRequest::ImportSession { session, cwd } => {
-            tokio::task::spawn_blocking(move || import_session(&session, &cwd)).await?
-        }
-        RunnerRequest::Secret { name, value } => {
-            let dir = crate::secrets::dir();
-            crate::secrets::sweep(&dir, crate::secrets::KEPT_FOR);
-            let path = crate::secrets::write(&dir, &name, &value)?;
-            Ok(json!({ "path": path.to_string_lossy() }))
-        }
-        RunnerRequest::AgentUsage { agent } => match agent {
-            corra_proto::AgentKind::Antigravity => {
-                let u = crate::agents::antigravity::fetch_usage().await?;
-                Ok(serde_json::to_value(u)?)
+        RunnerRequest::Title { agent, prompt, env } => {
+            let h = crate::agents::harness(agent);
+            if h.installed().is_none() {
+                bail!("{} isn't on this machine", agent.name());
             }
-            corra_proto::AgentKind::Claude => {
-                bail!("Claude usage updates automatically during turns")
-            }
-            other => bail!("{} doesn't report its usage to corra", other.name()),
-        },
+            to_value(h.title(prompt, env).await?)
+        }
+        RunnerRequest::AgentSessions { agents } => {
+            to_value(crate::agents::found_sessions(agents).await)
+        }
+        RunnerRequest::ImportSession {
+            agent,
+            session,
+            cwd,
+            env,
+        } => to_value(
+            crate::agents::harness(agent)
+                .bring_in(crate::agents::Wanted { session, cwd, env })
+                .await?,
+        ),
+        RunnerRequest::Secret { name, value } => save_secret(&name, &value),
+        RunnerRequest::ClaudeSetupToken { id } => crate::claude_setup::start(id).await,
+        RunnerRequest::ClaudeSetupTokenCode { id, code } => {
+            crate::claude_setup::code(&id, &code).await
+        }
+        RunnerRequest::ClaudeSetupTokenStop { id } => {
+            crate::claude_setup::stop(&id).await;
+            Ok(Value::Null)
+        }
+        RunnerRequest::AgentUsage { agent } => Ok(serde_json::to_value(
+            crate::agents::harness(agent).usage().await?,
+        )?),
         RunnerRequest::TermOpen { .. }
         | RunnerRequest::TermAttach { .. }
         | RunnerRequest::Stop { .. }
@@ -144,7 +120,18 @@ pub async fn handle_with_git_proxy(
     }
 }
 
-pub(crate) fn folders(path: &str) -> Result<Value> {
+fn to_value<T: serde::Serialize>(v: T) -> Result<Value> {
+    Ok(serde_json::to_value(v)?)
+}
+
+fn save_secret(name: &str, value: &str) -> Result<Value> {
+    let dir = crate::secrets::dir();
+    crate::secrets::sweep(&dir, crate::secrets::KEPT_FOR);
+    let path = crate::secrets::write(&dir, name, value)?;
+    Ok(json!({ "path": path.to_string_lossy() }))
+}
+
+pub(crate) fn folders(path: &str) -> Folders {
     let home = home();
     let path: PathBuf = if path.trim().is_empty() {
         home.clone()
@@ -163,7 +150,7 @@ pub(crate) fn folders(path: &str) -> Result<Value> {
                 .unwrap_or_default(),
         )
     };
-    let mut entries: Vec<Value> = vec![];
+    let mut entries: Vec<FolderEntry> = vec![];
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
@@ -173,39 +160,26 @@ pub(crate) fn folders(path: &str) -> Result<Value> {
             if !prefix.is_empty() && !name.to_lowercase().starts_with(&prefix) {
                 continue;
             }
-            entries.push(json!({ "name": name, "path": e.path().to_string_lossy(), "git": e.path().join(".git").exists() }));
+            entries.push(FolderEntry {
+                path: e.path().to_string_lossy().into_owned(),
+                git: e.path().join(".git").exists(),
+                name,
+            });
         }
     }
-    entries.sort_by_key(|e| e["name"].as_str().unwrap_or("").to_lowercase());
+    entries.sort_by_key(|e| e.name.to_lowercase());
     entries.truncate(200);
-    Ok(json!({
-        "path": dir.to_string_lossy(),
-        "exists": path.is_dir(),
-        "git": path.join(".git").exists(),
-        "parent": dir.parent().map(|p| p.to_string_lossy().to_string()),
-        "home": home.to_string_lossy(),
-        "entries": entries,
-    }))
+    Folders {
+        path: dir.to_string_lossy().into_owned(),
+        exists: path.is_dir(),
+        git: path.join(".git").exists(),
+        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        home: home.to_string_lossy().into_owned(),
+        entries,
+    }
 }
 
-fn import_session(session: &str, cwd: &Option<String>) -> Result<Value> {
-    use crate::agents::import;
-    let found = import::find_session(session)
-        .ok_or_else(|| anyhow!("there's no Claude Code session {session} on this machine"))?;
-    let target = match cwd {
-        Some(c) => c.clone(),
-        None if !found.cwd.is_empty() && Path::new(&found.cwd).is_dir() => found.cwd.clone(),
-        None => bail!(
-            "the session's folder {} isn't on this machine; pick a project",
-            found.cwd
-        ),
-    };
-    import::copy_into(&found, &expand(&target))?;
-    let history = import::history(&found)?;
-    Ok(json!({ "cwd": target, "title": found.title, "history": history }))
-}
-
-async fn list_dir(path: &Path) -> Result<Value> {
+async fn list_dir(path: &Path) -> Result<DirListing> {
     let mut rd = tokio::fs::read_dir(path)
         .await
         .with_context(|| format!("reading {}", path.display()))?;
@@ -214,28 +188,25 @@ async fn list_dir(path: &Path) -> Result<Value> {
         let name = e.file_name().to_string_lossy().to_string();
         let ft = e.file_type().await?;
         let meta = e.metadata().await.ok();
-        entries.push(json!({
-            "name": name,
-            "dir": ft.is_dir(),
-            "link": ft.is_symlink(),
-            "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
-        }));
+        entries.push(DirEntry {
+            name,
+            dir: ft.is_dir(),
+            link: ft.is_symlink(),
+            size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        });
     }
     entries.sort_by(|a, b| {
-        let ad = a["dir"].as_bool().unwrap_or(false);
-        let bd = b["dir"].as_bool().unwrap_or(false);
-        bd.cmp(&ad).then_with(|| {
-            a["name"]
-                .as_str()
-                .unwrap_or("")
-                .to_lowercase()
-                .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
-        })
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    Ok(json!({ "path": path.to_string_lossy(), "entries": entries }))
+    Ok(DirListing {
+        path: path.to_string_lossy().into_owned(),
+        entries,
+    })
 }
 
-async fn read_file(path: &Path, max_bytes: u64) -> Result<Value> {
+async fn read_file(path: &Path, max_bytes: u64) -> Result<FileContent> {
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(path)
         .await
@@ -259,9 +230,13 @@ async fn read_file(path: &Path, max_bytes: u64) -> Result<Value> {
             )
         }
     };
-    Ok(
-        json!({ "path": path.to_string_lossy(), "size": size, "truncated": truncated, "text": text, "base64": base64 }),
-    )
+    Ok(FileContent {
+        path: path.to_string_lossy().into_owned(),
+        size,
+        truncated,
+        text,
+        base64,
+    })
 }
 
 fn percent_encode(s: &str) -> String {
@@ -297,9 +272,12 @@ async fn stat_file(path: &Path) -> Result<Value> {
 }
 
 async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) -> Result<Value> {
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .with_context(|| format!("reading {}", path.display()))?;
+    let meta = match tokio::fs::metadata(&path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("There's no {} on the machine.", path.display())
+        }
+        found => found.with_context(|| format!("reading {}", path.display()))?,
+    };
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -363,10 +341,6 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
     Ok(json!({ "ok": true }))
 }
 
-pub fn upload_dir(thread: corra_proto::ThreadId) -> PathBuf {
-    home().join(".corra/uploads").join(thread.to_string())
-}
-
 pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {
     match tokio::fs::remove_dir_all(upload_dir(thread)).await {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -376,19 +350,37 @@ pub async fn cleanup_uploads(thread: corra_proto::ThreadId) {
     }
 }
 
-fn safe_upload_name(raw: &str) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-    let clean: String = base
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\'))
-        .take(180)
-        .collect();
-    let trimmed = clean.trim().trim_start_matches('.');
-    if trimmed.is_empty() {
-        "file".to_string()
-    } else {
-        trimmed.to_string()
+pub fn keep_sent_inline(v: &mut Value) -> Result<usize> {
+    let thread = v["thread"]
+        .as_str()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(corra_proto::new_id);
+    let dir = upload_dir(thread);
+    let mut n = 0;
+    for slot in corra_proto::inline::inline_images(v) {
+        let Some(found) = corra_proto::inline::read(slot) else {
+            continue;
+        };
+        n += 1;
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let name = found.name(n);
+        let id = corra_proto::new_id().simple().to_string();
+        let dest = dir.join(format!("{}-{name}", &id[id.len() - 8..]));
+        std::fs::write(&dest, &found.bytes)?;
+        *slot = serde_json::to_value(corra_proto::InputPart::File {
+            name,
+            path: dest.to_string_lossy().into_owned(),
+            size: found.bytes.len() as u64,
+            media_type: Some(found.media_type),
+            hub_copy: None,
+        })?;
     }
+    Ok(n)
 }
 
 async fn receive_upload(
@@ -401,7 +393,7 @@ async fn receive_upload(
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    let name = safe_upload_name(raw_name);
+    let name = corra_proto::files::safe_upload_name(raw_name);
     let dir = upload_dir(thread);
     tokio::fs::create_dir_all(&dir).await?;
     #[cfg(unix)]
@@ -453,7 +445,7 @@ async fn receive_upload(
 
 const GIT_READ_ONLY: &[&str] = &["status", "diff", "log", "show", "rev-parse", "ls-files"];
 
-async fn git(cwd: &Path, args: &[String]) -> Result<Value> {
+async fn git(cwd: &Path, args: &[String]) -> Result<GitOutput> {
     let Some(sub) = args.first() else {
         bail!("no git command")
     };
@@ -474,11 +466,11 @@ async fn git(cwd: &Path, args: &[String]) -> Result<Value> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .await?;
-    Ok(json!({
-        "code": out.status.code(),
-        "stdout": String::from_utf8_lossy(&out.stdout),
-        "stderr": String::from_utf8_lossy(&out.stderr),
-    }))
+    Ok(GitOutput {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -532,8 +524,8 @@ mod tests {
         assert!(!out.exists());
 
         let diff = git(&repo, &strings(&["diff", "--no-color"])).await.unwrap();
-        assert!(diff["stdout"].as_str().unwrap().contains("+two"));
+        assert!(diff.stdout.contains("+two"));
         let files = git(&repo, &strings(&["ls-files"])).await.unwrap();
-        assert_eq!(files["stdout"], "a.txt\n");
+        assert_eq!(files.stdout, "a.txt\n");
     }
 }

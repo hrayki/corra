@@ -1,0 +1,984 @@
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use corra_proto::app::{AppCall, Found, HubSettings, UsageReport};
+use corra_proto::reply::*;
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
+use corra_proto::*;
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+use std::future::{Future, ready};
+
+use crate::hub::HubRef;
+
+const EARLIER_TURNS: i64 = 6;
+
+pub async fn from_runner(
+    hub: &HubRef,
+    machine: MachineId,
+    tx: &tokio::sync::mpsc::UnboundedSender<HubMsg>,
+    msg: RunnerMsg,
+) -> Result<()> {
+    match msg {
+        RunnerMsg::AgentUsage { usage } => {
+            crate::usage::ingest_usage(hub, usage).await;
+            Ok(())
+        }
+        RunnerMsg::AgentToken { id, agent } => {
+            let hub = hub.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let (token, error) = match hub.agent_token(machine, agent).await {
+                    Ok(t) => (Some(t), None),
+                    Err(e) => (None, Some(format!("{e:#}"))),
+                };
+                crate::hub::tell(&tx, HubMsg::AgentToken { id, token, error });
+            });
+            Ok(())
+        }
+        RunnerMsg::Titled { thread, title } => {
+            if hub.owns(machine, thread).await {
+                hub.agent_titled(thread, title).await;
+            }
+            Ok(())
+        }
+        RunnerMsg::Call {
+            id,
+            thread,
+            turn,
+            action,
+            input,
+        } => {
+            if !hub.machine_of(thread).await.is_some_and(|m| m == machine) {
+                crate::hub::tell(
+                    tx,
+                    HubMsg::CallResult {
+                        id,
+                        ok: None,
+                        err: Some("not your thread".into()),
+                    },
+                );
+                return Ok(());
+            }
+            let hub = hub.clone();
+            let route = crate::hub::CallRoute::new(machine, id, tx.clone());
+            tokio::spawn(async move {
+                let r = crate::tools::call_routed(
+                    &hub,
+                    machine,
+                    Some(&route),
+                    thread,
+                    &turn,
+                    &action,
+                    input,
+                )
+                .await;
+                route.reply(r);
+                hub.forget_route(&route);
+            });
+            Ok(())
+        }
+        msg @ (RunnerMsg::Hello { .. }
+        | RunnerMsg::SyncLocalThread { .. }
+        | RunnerMsg::Event { .. }
+        | RunnerMsg::Delta { .. }
+        | RunnerMsg::ThreadStatus { .. }
+        | RunnerMsg::Status { .. }
+        | RunnerMsg::Agents { .. }
+        | RunnerMsg::TermOutput { .. }
+        | RunnerMsg::TermExit { .. }
+        | RunnerMsg::Took { .. }
+        | RunnerMsg::Saved { .. }
+        | RunnerMsg::ThreadEnded { .. }
+        | RunnerMsg::Reply { .. }) => hub.from_runner(machine, tx, msg).await,
+    }
+}
+
+fn value<T: serde::Serialize>(v: T) -> Result<Value> {
+    Ok(serde_json::to_value(v)?)
+}
+
+pub fn reply<T: serde::Serialize>(v: T, _op: fn(AppReplies) -> T) -> Result<Value> {
+    value(v)
+}
+
+async fn ask<T: serde::de::DeserializeOwned>(
+    hub: &HubRef,
+    machine: MachineId,
+    req: RunnerRequest,
+) -> Result<T> {
+    Ok(serde_json::from_value(
+        hub.runner_request(machine, req).await?,
+    )?)
+}
+
+fn to<'a, T: serde::Serialize + 'a>(
+    reply: impl Future<Output = Result<T>> + Send + 'a,
+    _op: fn(AppReplies) -> T,
+) -> BoxFuture<'a, Result<Value>> {
+    Box::pin(async move { value(reply.await?) })
+}
+
+async fn interrupt(hub: &HubRef, thread: ThreadId) -> Result<Interrupted> {
+    hub.interrupt(thread)
+        .await
+        .map(|unsent| Interrupted { unsent })
+}
+
+async fn db_stats(hub: &HubRef) -> DbStats {
+    DbStats {
+        db_bytes: hub.db().size_bytes().await.ok(),
+    }
+}
+
+fn misrouted() -> anyhow::Error {
+    anyhow!("the hub sent a call to the wrong handler")
+}
+
+pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
+    match call {
+        c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
+        c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
+        c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
+        call @ AppCall::CreateProject { .. } => to(create_project(hub, call), |r| r.create_project),
+        c @ AppCall::AddRepo { .. } => to(add_repo(hub, c), |r| r.add_repo),
+        c @ AppCall::RemoveRepo { .. } => to(remove_repo(hub, c), |r| r.remove_repo),
+        call @ AppCall::DeleteProject { .. } => to(delete_project(hub, call), |r| r.delete_project),
+        c @ AppCall::WakeProject { .. } => to(wake_project(hub, c), |r| r.wake_project),
+        call @ AppCall::SleepProject { .. } => to(sleep_project(hub, call), |r| r.sleep_project),
+        c @ AppCall::RerunSetup { .. } => to(rerun_setup(hub, c), |r| r.rerun_setup),
+        c @ AppCall::ProjectSetupLog { .. } => to(runtime_info(hub, c), |r| r.project_setup_log),
+        call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
+        AppCall::ListRepos => to(crate::github::list_repos(hub), |r| r.list_repos),
+        call @ AppCall::UpdateProject { .. } => to(update_project(hub, call), |r| r.update_project),
+        c @ AppCall::ThreadPr { .. } => to(thread_pr(hub, c), |r| r.thread_pr),
+        call @ AppCall::CreateThread { .. } => to(create_thread(hub, call), |r| r.create_thread),
+        c @ AppCall::Send { .. } => to(send_call(hub, c), |r| r.send),
+        call @ AppCall::DeleteThread { .. } => to(delete_thread(hub, call), |r| r.delete_thread),
+        c @ AppCall::Unqueue { .. } => to(unqueue(hub, c), |r| r.unqueue),
+        AppCall::Interrupt { thread } => to(interrupt(hub, thread), |r| r.interrupt),
+        c @ AppCall::MarkSeen { .. } => to(mark_seen(hub, c), |r| r.mark_seen),
+        c @ AppCall::MarkUnread { .. } => to(mark_unread(hub, c), |r| r.mark_unread),
+        c @ AppCall::SetResume { .. } => to(set_resume(hub, c), |r| r.set_resume),
+        c @ AppCall::CancelReminder { .. } => to(cancel_reminder(hub, c), |r| r.cancel_reminder),
+        c @ AppCall::StopAgent { .. } => to(stop_agent(hub, c), |r| r.stop_agent),
+        c @ AppCall::Respond { .. } => to(respond(hub, c), |r| r.respond),
+        call @ AppCall::AnswerSecret { .. } => to(answer_secret(hub, call), |r| r.answer_secret),
+        call @ AppCall::UpdateThread { .. } => to(update_thread(hub, call), |r| r.update_thread),
+        c @ AppCall::ForkThread { .. } => to(fork_thread(hub, c), |r| r.fork_thread),
+        call @ AppCall::RewindThread { .. } => to(rewind_thread(hub, call), |r| r.rewind_thread),
+        AppCall::AgentSessions { machine } => {
+            to(crate::import::sessions(hub, machine), |r| r.agent_sessions)
+        }
+        call @ AppCall::ImportSession { .. } => to(import_session(hub, call), |r| r.import_session),
+        call @ AppCall::UpdateMachine { .. } => to(update_machine(hub, call), |r| r.update_machine),
+        AppCall::CreatePairingCode { name } => to(ready(Ok(hub.pairing_command(name))), |r| {
+            r.create_pairing_code
+        }),
+        call @ AppCall::UpdateRunner { .. } => to(update_runner(hub, call), |r| r.update_runner),
+        call @ AppCall::RemoveMachine { .. } => to(remove_machine(hub, call), |r| r.remove_machine),
+        c @ AppCall::DestroyMachine { .. } => to(destroy_machine(hub, c), |r| r.destroy_machine),
+        c @ AppCall::TermOpen { .. } => to(term_open(hub, c), |r| r.term_open),
+        c @ AppCall::TermAttach { .. } => to(term_attach(hub, c), |r| r.term_attach),
+        c @ AppCall::TermInput { .. } => to(term_input(hub, c), |r| r.term_input),
+        c @ AppCall::TermResize { .. } => to(term_resize(hub, c), |r| r.term_resize),
+        c @ AppCall::TermClose { .. } => to(term_close(hub, c), |r| r.term_close),
+        c @ AppCall::Changes { .. } => to(changes(hub, c), |r| r.changes),
+        c @ AppCall::ListFolders { .. } => to(list_folders(hub, c), |r| r.list_folders),
+        c @ AppCall::ListDir { .. } => to(list_dir(hub, c), |r| r.list_dir),
+        c @ AppCall::ReadFile { .. } => to(read_file(hub, c), |r| r.read_file),
+        c @ AppCall::PrepareDownload { .. } => to(prepare_download(hub, c), |r| r.prepare_download),
+        c @ AppCall::Git { .. } => to(git_call(hub, c), |r| r.git),
+        AppCall::ListEnv => to(hub.env_secrets(), |r| r.list_env),
+        c @ AppCall::SetEnv { .. } => to(set_env(hub, c), |r| r.set_env),
+        c @ AppCall::DeleteEnv { .. } => to(delete_env(hub, c), |r| r.delete_env),
+        c @ AppCall::SetSecret { .. } => to(set_secret(hub, c), |r| r.set_secret),
+        call @ AppCall::DeleteSecret { .. } => to(delete_secret(hub, call), |r| r.delete_secret),
+        AppCall::ListSecrets => to(hub.credential_names(), |r| r.list_secrets),
+        AppCall::GithubAuth => to(github_auth(hub), |r| r.github_auth),
+        AppCall::GithubSignIn => to(crate::github_auth::start(hub), |r| r.github_sign_in),
+        AppCall::GithubCancelSignIn => to(github_cancel_sign_in(hub), |r| r.github_cancel_sign_in),
+        AppCall::GithubSignOut => to(github_sign_out(hub), |r| r.github_sign_out),
+        c @ (AppCall::ChatgptAuth
+        | AppCall::ChatgptSignIn
+        | AppCall::ChatgptFinishSignIn { .. }
+        | AppCall::ChatgptCancelSignIn
+        | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
+        c @ (AppCall::ClaudeAuth
+        | AppCall::ClaudeSignIn
+        | AppCall::ClaudeFinishSignIn { .. }
+        | AppCall::ClaudeCancelSignIn) => to(claude_call(hub, c, None), |r| r.claude_auth),
+        AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
+        AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
+        c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
+        c @ AppCall::SwitchHub { .. } => to(switch_hub(c), |r| r.switch_hub),
+        AppCall::Sessions => to(crate::auth::list_sessions(hub, None), |r| r.sessions),
+        call @ AppCall::RevokeSession { .. } => to(revoke_session(hub, call), |r| r.revoke_session),
+        AppCall::GetSettings => to(ready(Ok(hub.settings())), |r| r.get_settings),
+        c @ AppCall::SetSettings { .. } => to(set_settings(hub, c), |r| r.set_settings),
+        c @ AppCall::SetPick { .. } => to(set_pick(hub, c), |r| r.set_pick),
+        c @ AppCall::SetSkill { .. } => to(set_skill(hub, c), |r| r.set_skill),
+        c @ AppCall::DeleteSkill { .. } => to(delete_skill(hub, c), |r| r.delete_skill),
+        AppCall::RefreshUsage { agent } => {
+            to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
+        }
+        c @ AppCall::UsageStats { .. } => to(usage_stats(hub, c), |r| r.usage_stats),
+        AppCall::Subscribe { .. }
+        | AppCall::Unsubscribe { .. }
+        | AppCall::Presence { .. }
+        | AppCall::PushKey
+        | AppCall::PushSubscribe { .. }
+        | AppCall::PushUnsubscribe
+        | AppCall::PushTest
+        | AppCall::Ping => Box::pin(ready(Err(misrouted()))),
+    }
+}
+
+async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
+    let chatgpt = hub.chatgpt();
+    if let AppCall::ChatgptFinishSignIn { url } = &call {
+        return chatgpt.finish(url).await;
+    }
+    if matches!(call, AppCall::ChatgptSignIn) {
+        return chatgpt.start().await;
+    }
+    if matches!(call, AppCall::ChatgptSignOut) {
+        return chatgpt.sign_out().await;
+    }
+    if matches!(call, AppCall::ChatgptCancelSignIn) {
+        chatgpt.cancel().await;
+    }
+    Ok(chatgpt.status().await)
+}
+
+pub async fn claude_call(
+    hub: &HubRef,
+    call: AppCall,
+    owner: Option<String>,
+) -> Result<ClaudeSignIn> {
+    if let AppCall::ClaudeFinishSignIn { code } = &call {
+        return hub.finish_claude_sign_in(code).await;
+    }
+    if matches!(call, AppCall::ClaudeSignIn) {
+        return hub.start_claude_sign_in(owner).await;
+    }
+    if matches!(call, AppCall::ClaudeCancelSignIn) {
+        return Ok(hub.cancel_claude_sign_in());
+    }
+    Ok(hub.claude_sign_in_status())
+}
+
+async fn runtime_info(hub: &HubRef, call: AppCall) -> Result<ProjectRuntime> {
+    let AppCall::ProjectSetupLog { project } = call else {
+        return Err(misrouted());
+    };
+    hub.project_runtime_info(project).await
+}
+
+async fn github_auth(hub: &HubRef) -> Result<GithubSignIn> {
+    Ok(crate::github_auth::status(hub).await)
+}
+
+async fn list_providers(hub: &HubRef) -> Result<Vec<ProviderInfo>> {
+    Ok(hub.providers().info(hub).await)
+}
+
+async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
+    let AppCall::Earlier {
+        thread,
+        before_seq,
+        to_seq,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    let (turns, cap) = match to_seq {
+        Some(to) => (
+            EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to).await?),
+            None,
+        ),
+        None => (EARLIER_TURNS, Some(crate::hub::threads::TAIL_MAX_EVENTS)),
+    };
+    let mut h = hub.history_window(thread, before_seq, turns, cap).await?;
+    crate::hub::threads::slim_events(&mut h.events);
+    Ok(h)
+}
+
+async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
+    let AppCall::EventDetail { thread, seq } = call else {
+        return Err(misrouted());
+    };
+    hub.thread_ready(thread).await?;
+    hub.db()
+        .event_at(thread, seq)
+        .await?
+        .ok_or_else(|| anyhow!("no such event"))
+}
+
+async fn find_call(hub: &HubRef, call: AppCall) -> Result<Found> {
+    let AppCall::Find { thread, query } = call else {
+        return Err(misrouted());
+    };
+    hub.find(thread, &query).await
+}
+
+async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::CreateProject {
+        name,
+        repos,
+        machine,
+        path,
+        provider,
+        kind,
+        size,
+        rules,
+        tools,
+        packages,
+        script,
+        env,
+        permission_mode,
+        allow_main,
+        trusted,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.create_project(crate::hub::NewProject {
+        name,
+        repos,
+        machine,
+        computer: false,
+        path,
+        provider,
+        kind,
+        size,
+        rules,
+        tools,
+        packages,
+        script,
+        env,
+        permission_mode,
+        allow_main: allow_main.unwrap_or(false),
+        trusted: trusted.unwrap_or(false),
+    })
+    .await
+}
+
+async fn add_repo(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::AddRepo { project, github } = call else {
+        return Err(misrouted());
+    };
+    hub.attach_repo(project, &github).await?;
+    hub.reapply_setup(project).await;
+    Ok(())
+}
+
+async fn remove_repo(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::RemoveRepo { project, name } = call else {
+        return Err(misrouted());
+    };
+    hub.remove_repo(project, &name).await
+}
+
+async fn delete_project(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::DeleteProject { project } = call else {
+        return Err(misrouted());
+    };
+    hub.delete_project(project).await?;
+    Ok(())
+}
+
+async fn wake_project(hub: &HubRef, call: AppCall) -> Result<Woken> {
+    let AppCall::WakeProject { project } = call else {
+        return Err(misrouted());
+    };
+    Ok({
+        let m = hub.wake_project(project).await?;
+        Woken { machine: m }
+    })
+}
+
+async fn sleep_project(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::SleepProject { project } = call else {
+        return Err(misrouted());
+    };
+    hub.sleep_project(project).await?;
+    Ok(())
+}
+
+async fn rerun_setup(hub: &HubRef, call: AppCall) -> Result<SetupLog> {
+    let AppCall::RerunSetup { project } = call else {
+        return Err(misrouted());
+    };
+    hub.rerun_setup(project).await
+}
+
+async fn reset_machine(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::ResetMachine { project } = call else {
+        return Err(misrouted());
+    };
+    crate::lifecycle::reset_project(hub, project).await?;
+    Ok(())
+}
+
+async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::UpdateProject {
+        project,
+        repos,
+        default_machine,
+        provider,
+        kind,
+        size,
+        settings,
+        rules,
+        tools,
+        packages,
+        script,
+        env,
+        allow_main,
+        trusted,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.change_project(
+        project,
+        crate::hub::ProjectChange {
+            repos,
+            default_machine,
+            provider,
+            kind,
+            size,
+            settings,
+            rules,
+            tools,
+            packages,
+            script,
+            env,
+            env_by_name: false,
+            allow_main,
+            trusted,
+        },
+    )
+    .await
+}
+
+async fn thread_pr(hub: &HubRef, call: AppCall) -> Result<Option<BranchPr>> {
+    let AppCall::ThreadPr {
+        thread,
+        repo,
+        branch,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    Ok({
+        let t = hub
+            .db()
+            .thread(thread)
+            .await?
+            .ok_or_else(|| anyhow!("no such thread"))?;
+        let p = hub
+            .db()
+            .project(t.project)
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        crate::github::branch_pr(hub, &p, repo.as_deref(), &branch).await?
+    })
+}
+
+async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
+    let AppCall::CreateThread {
+        project,
+        agent,
+        machine,
+        cwd,
+        settings,
+        input,
+        fresh,
+        max_hours,
+        client_id,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.create_thread_once(
+        crate::hub::NewThread {
+            machine,
+            cwd: cwd.map_or(crate::hub::Cwd::Project, crate::hub::Cwd::Picked),
+            settings,
+            fresh: fresh
+                .unwrap_or(false)
+                .then_some(crate::hub::Fresh { max_hours }),
+            ..crate::hub::NewThread::new(project, agent)
+        },
+        input,
+        client_id,
+    )
+    .await
+}
+
+async fn send_call(hub: &HubRef, call: AppCall) -> Result<Sent> {
+    let AppCall::Send {
+        thread,
+        input,
+        settings,
+        queue,
+        client_id,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    Ok({
+        let queued = hub
+            .send_once(thread, input, settings, queue, client_id)
+            .await?;
+        Sent { queued }
+    })
+}
+
+async fn delete_thread(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::DeleteThread { thread } = call else {
+        return Err(misrouted());
+    };
+    hub.delete_thread(thread).await?;
+    Ok(())
+}
+
+async fn unqueue(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::Unqueue { thread, item, send } = call else {
+        return Err(misrouted());
+    };
+    if send && let Some(m) = hub.offline_computer(thread).await? {
+        bail!(
+            "{} isn't answering. The message sends when it's back.",
+            m.name
+        );
+    }
+    let queued = hub
+        .unqueue(thread, &item)
+        .await?
+        .ok_or_else(|| anyhow!("that message already went"))?;
+    if send {
+        hub.send(thread, queued.input, None, false).await?;
+    }
+    Ok(())
+}
+
+async fn mark_seen(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::MarkSeen { thread, seq } = call else {
+        return Err(misrouted());
+    };
+    hub.mark_seen(thread, seq).await?;
+    Ok(())
+}
+
+async fn mark_unread(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::MarkUnread { thread } = call else {
+        return Err(misrouted());
+    };
+    hub.mark_unread(thread).await?;
+    Ok(())
+}
+
+async fn set_resume(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::SetResume { thread, on } = call else {
+        return Err(misrouted());
+    };
+    crate::schedule::set_resume(hub, thread, on).await?;
+    Ok(())
+}
+
+async fn cancel_reminder(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::CancelReminder { thread, reminder } = call else {
+        return Err(misrouted());
+    };
+    crate::reminders::cancel(hub, thread, &reminder).await?;
+    Ok(())
+}
+
+async fn stop_agent(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::StopAgent { thread, tool } = call else {
+        return Err(misrouted());
+    };
+    hub.stop_task(thread, tool).await?;
+    Ok(())
+}
+
+async fn respond(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::Respond {
+        thread,
+        request,
+        response,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.until_attached(&request).await;
+    hub.respond(thread, request, response).await?;
+    Ok(())
+}
+
+async fn answer_secret(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::AnswerSecret {
+        thread,
+        request,
+        value,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.until_attached(&request).await;
+    hub.answer_secret(thread, request, value).await?;
+    Ok(())
+}
+
+async fn update_thread(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::UpdateThread {
+        thread,
+        title,
+        pinned,
+        settled,
+        hidden,
+        settings,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.change_thread(
+        thread,
+        crate::hub::ThreadChange {
+            title,
+            pinned,
+            settled,
+            hidden,
+            settings,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn fork_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
+    let AppCall::ForkThread { thread, turn } = call else {
+        return Err(misrouted());
+    };
+    hub.fork_thread(thread, turn).await
+}
+
+async fn rewind_thread(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::RewindThread { thread, turn } = call else {
+        return Err(misrouted());
+    };
+    hub.rewind_thread(thread, turn).await?;
+    Ok(())
+}
+
+async fn import_session(hub: &HubRef, call: AppCall) -> Result<Imported> {
+    let AppCall::ImportSession {
+        machine,
+        agent,
+        session,
+        project,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    crate::import::session(
+        hub,
+        crate::import::Wanted {
+            machine,
+            agent,
+            session,
+            project,
+        },
+    )
+    .await
+}
+
+async fn update_machine(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::UpdateMachine {
+        machine,
+        name,
+        use_hub_logins,
+        apply_setup,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.change_machine(machine, name.as_deref(), use_hub_logins, apply_setup)
+        .await?;
+    Ok(())
+}
+
+async fn update_runner(hub: &HubRef, call: AppCall) -> Result<RunnerUpdateReply> {
+    let AppCall::UpdateRunner { machine } = call else {
+        return Err(misrouted());
+    };
+    Ok({
+        if !hub.runner_connected(machine) {
+            anyhow::bail!("that machine isn't connected");
+        }
+        serde_json::from_value(
+            hub.runner_request_timeout(
+                machine,
+                RunnerRequest::UpdateRunner,
+                Duration::from_secs(15),
+            )
+            .await?,
+        )?
+    })
+}
+
+async fn remove_machine(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::RemoveMachine { machine } = call else {
+        return Err(misrouted());
+    };
+    crate::lifecycle::remove_paired(hub, machine).await?;
+    Ok(())
+}
+
+async fn destroy_machine(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::DestroyMachine { machine } = call else {
+        return Err(misrouted());
+    };
+    crate::lifecycle::delete_machine(hub, machine).await?;
+    Ok(())
+}
+
+async fn term_open(hub: &HubRef, call: AppCall) -> Result<TermOpened> {
+    let AppCall::TermOpen { thread, cols, rows } = call else {
+        return Err(misrouted());
+    };
+    Ok(TermOpened {
+        term: hub.open_term(thread, cols, rows).await?,
+    })
+}
+
+async fn term_attach(hub: &HubRef, call: AppCall) -> Result<TermScreen> {
+    let AppCall::TermAttach { thread, term } = call else {
+        return Err(misrouted());
+    };
+    Ok({
+        let m = hub.term_machine(thread, &term)?;
+        ask(hub, m, RunnerRequest::TermAttach { term }).await?
+    })
+}
+
+async fn term_input(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::TermInput { thread, term, data } = call else {
+        return Err(misrouted());
+    };
+    let m = hub.term_machine(thread, &term)?;
+    hub.send_runner_pub(m, HubMsg::TermInput { term, data })?;
+    Ok(())
+}
+
+async fn term_resize(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::TermResize {
+        thread,
+        term,
+        cols,
+        rows,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    let m = hub.term_machine(thread, &term)?;
+    hub.send_runner_pub(m, HubMsg::TermResize { term, cols, rows })?;
+    Ok(())
+}
+
+async fn term_close(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::TermClose { thread, term } = call else {
+        return Err(misrouted());
+    };
+    let m = hub.term_machine(thread, &term)?;
+    hub.send_runner_pub(m, HubMsg::TermClose { term })?;
+    Ok(())
+}
+
+async fn changes(hub: &HubRef, call: AppCall) -> Result<Vec<RepoChanges>> {
+    let AppCall::Changes { thread } = call else {
+        return Err(misrouted());
+    };
+    Ok({
+        let (t, m) = hub.machine_for_thread(thread).await?;
+        ask(hub, m, RunnerRequest::Changes { cwd: t.cwd }).await?
+    })
+}
+
+async fn list_folders(hub: &HubRef, call: AppCall) -> Result<Folders> {
+    let AppCall::ListFolders { machine, path } = call else {
+        return Err(misrouted());
+    };
+    Ok({ ask(hub, machine, RunnerRequest::Folders { path }).await? })
+}
+
+async fn list_dir(hub: &HubRef, call: AppCall) -> Result<DirListing> {
+    let AppCall::ListDir { thread, path } = call else {
+        return Err(misrouted());
+    };
+    hub.list_dir(thread, &path).await
+}
+
+async fn read_file(hub: &HubRef, call: AppCall) -> Result<FileContent> {
+    let AppCall::ReadFile { thread, path } = call else {
+        return Err(misrouted());
+    };
+    Ok({
+        let (t, m) = hub.machine_for_thread(thread).await?;
+        ask(
+            hub,
+            m,
+            RunnerRequest::ReadFile {
+                path: crate::hub::browse::resolve(&t.cwd, &path),
+                max_bytes: 4 << 20,
+            },
+        )
+        .await?
+    })
+}
+
+async fn prepare_download(hub: &HubRef, call: AppCall) -> Result<Download> {
+    let AppCall::PrepareDownload { thread, path } = call else {
+        return Err(misrouted());
+    };
+    let ticket = crate::downloads::prepare(hub, thread, &path).await?;
+    Ok(Download {
+        url: format!("/download/{ticket}"),
+    })
+}
+
+async fn git_call(hub: &HubRef, call: AppCall) -> Result<GitOutput> {
+    let AppCall::Git { thread, repo, args } = call else {
+        return Err(misrouted());
+    };
+    Ok({
+        let (t, m) = hub.machine_for_thread(thread).await?;
+        let cwd = match repo.as_deref() {
+            None | Some(".") | Some("") => t.cwd.clone(),
+            Some(r) if !r.contains("..") && !r.starts_with('/') => format!("{}/{}", t.cwd, r),
+            Some(_) => anyhow::bail!("bad repo name"),
+        };
+        ask(hub, m, RunnerRequest::Git { cwd, args }).await?
+    })
+}
+
+async fn set_env(hub: &HubRef, call: AppCall) -> Result<EnvSecret> {
+    let AppCall::SetEnv {
+        key,
+        label,
+        var,
+        value,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.save_env(key.as_deref(), &label, &var, value.as_deref())
+        .await
+}
+
+async fn delete_env(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::DeleteEnv { key } = call else {
+        return Err(misrouted());
+    };
+    hub.delete_env(&key).await?;
+    Ok(())
+}
+
+async fn set_secret(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::SetSecret { name, value } = call else {
+        return Err(misrouted());
+    };
+    hub.set_credential(&name, &value).await?;
+    Ok(())
+}
+
+async fn delete_secret(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::DeleteSecret { name } = call else {
+        return Err(misrouted());
+    };
+    hub.delete_credential(&name).await?;
+    Ok(())
+}
+
+async fn github_cancel_sign_in(hub: &HubRef) -> Result<GithubSignIn> {
+    Ok({
+        crate::github_auth::cancel(hub).await;
+        crate::github_auth::status(hub).await
+    })
+}
+
+async fn github_sign_out(hub: &HubRef) -> Result<GithubSignIn> {
+    Ok({
+        crate::github_auth::sign_out(hub).await?;
+        crate::github_auth::status(hub).await
+    })
+}
+
+async fn hub_version(hub: &HubRef, call: AppCall) -> Result<HubVersion> {
+    let AppCall::HubVersion { check } = call else {
+        return Err(misrouted());
+    };
+    Ok(crate::update::status(hub, check).await)
+}
+
+async fn switch_hub(call: AppCall) -> Result<()> {
+    let AppCall::SwitchHub { version } = call else {
+        return Err(misrouted());
+    };
+    crate::update::switch(&version).await?;
+    Ok(())
+}
+
+async fn revoke_session(hub: &HubRef, call: AppCall) -> Result<()> {
+    let AppCall::RevokeSession { session } = call else {
+        return Err(misrouted());
+    };
+    crate::auth::revoke_session(hub, &session).await?;
+    Ok(())
+}
+
+async fn set_settings(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
+    let AppCall::SetSettings { settings } = call else {
+        return Err(misrouted());
+    };
+    hub.change_setting(settings).await
+}
+
+async fn set_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
+    let AppCall::SetSkill { name, files } = call else {
+        return Err(misrouted());
+    };
+    hub.set_skill(&name, files).await
+}
+
+async fn delete_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
+    let AppCall::DeleteSkill { name } = call else {
+        return Err(misrouted());
+    };
+    hub.delete_skill(&name).await
+}
+
+async fn set_pick(hub: &HubRef, call: AppCall) -> Result<Vec<AgentPick>> {
+    let AppCall::SetPick { agent, settings } = call else {
+        return Err(misrouted());
+    };
+    hub.set_pick(agent, &settings).await
+}
+
+async fn usage_stats(hub: &HubRef, call: AppCall) -> Result<UsageReport> {
+    let AppCall::UsageStats {
+        range,
+        filter,
+        thread,
+        zone,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.db()
+        .usage_report(range, filter, thread, zone, now_ms())
+        .await
+}

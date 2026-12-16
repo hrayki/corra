@@ -1,9 +1,12 @@
-import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import X from 'lucide-solid/icons/x'
-import { call } from '../lib/store'
-import { closeRename, dismissToast, pushToast, renaming, toasts } from '../lib/toast'
-import { Btn, escapeCloses, inputClass } from './bits'
+import { call } from '../lib/transport'
+import { dismissToast, pushToast, toasts } from '../lib/toast'
+import { closeRename, renaming } from '../lib/dialogs'
+import { Btn, inputClass } from './controls'
+import { escapeCloses } from '../lib/keymap'
+import { errorText } from '../lib/action'
 
 export function ToastHost() {
   return (
@@ -54,10 +57,8 @@ export function RenameDialog() {
       inputRef?.focus()
       inputRef?.select()
     })
-    const onKey = escapeCloses(closeRename)
-    document.addEventListener('keydown', onKey)
-    onCleanup(() => document.removeEventListener('keydown', onKey))
   })
+  escapeCloses(renaming, closeRename, 'dialog')
 
   const save = async () => {
     const t = renaming()
@@ -68,7 +69,7 @@ export function RenameDialog() {
       await call({ op: 'update_thread', thread: t.id, title: next })
       closeRename()
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
       setSaving(false)
     }
   }

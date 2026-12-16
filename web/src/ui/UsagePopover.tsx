@@ -1,13 +1,15 @@
-import { For, Show, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Show, createMemo, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Gauge from 'lucide-solid/icons/gauge'
-import { loaded, refreshUsage, state } from '../lib/store'
-import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace } from '../lib/usage'
+import { loaded, state } from '../lib/state'
+import { refreshUsage } from '../lib/hub'
+import { activeWindows, formatReset, formatUpdatedAgo, limitedNow, windowPace, windowPct, windowTone, windowValue } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
-import { AgentIcon, escapeCloses } from './bits'
+import { AgentIcon } from './icons'
+import { escapeCloses } from '../lib/keymap'
+import { bySeries } from '../lib/usageStats'
 
-const providers = (): { agent: AgentKind; name: string; live: boolean }[] =>
-  state.harnesses.filter((h) => h.supports_usage).map((h) => ({ agent: h.kind, name: h.name, live: h.protocol === 'claude_stream' }))
+export const TEXT_TONE = { bad: 'text-bad', warn: 'text-warn', plain: 'text-ink' }
 
 export function UsageMeter() {
   const [open, setOpen] = createSignal(false)
@@ -15,14 +17,17 @@ export function UsageMeter() {
   const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
 
+  const providers = createMemo((): { agent: AgentKind; name: string }[] =>
+    state.harnesses
+      .filter((h) => h.supports_usage && activeWindows(state.usage[h.kind], now()).length > 0)
+      .sort((a, b) => bySeries(a.kind, b.kind))
+      .map((h) => ({ agent: h.kind, name: h.name })),
+  )
+
   const anyBlocked = createMemo(() => providers().some((p) => limitedNow(state.usage[p.agent], now())))
 
-  const close = () => {
-    setOpen(false)
-    document.removeEventListener('keydown', onKey)
-  }
-  const onKey = escapeCloses(close)
-  onCleanup(() => document.removeEventListener('keydown', onKey))
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
 
   const toggle = () => {
     if (open()) return close()
@@ -31,7 +36,6 @@ export function UsageMeter() {
     setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
     setOpen(true)
     void refreshUsage().catch(() => {})
-    document.addEventListener('keydown', onKey)
   }
 
   const style = (): JSX.CSSProperties => {
@@ -47,11 +51,7 @@ export function UsageMeter() {
     }
   }
 
-  const barTone = (pct: number, isBlocked: boolean) => {
-    if (isBlocked || pct >= 90) return 'bg-bad'
-    if (pct >= 70) return 'bg-warn'
-    return 'bg-ink/75'
-  }
+  const barTone = { bad: 'bg-bad', warn: 'bg-warn', plain: 'bg-ink/75' }
 
   return (
     <Show when={loaded()}>
@@ -82,8 +82,11 @@ export function UsageMeter() {
               style={style()}
               class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">Usage limits</div>
+              <div class="text-[11.5px] font-medium text-faint">Usage limits</div>
 
+              <Show when={!providers().length}>
+                <p class="mt-2.5 text-[12.5px] leading-relaxed text-mute">No agent has reported a usage limit yet.</p>
+              </Show>
               <div class="mt-3 space-y-4">
                 <For each={providers()}>
                   {(p, i) => {
@@ -105,26 +108,17 @@ export function UsageMeter() {
                         <div class="mt-2.5 space-y-3">
                           <For each={windows()}>
                             {(w) => {
-                              const pct = () => (w.blocked ? 100 : Math.min(100, Math.max(0, Math.round(w.used_pct ?? 0))))
+                              const pct = () => windowPct(w)
                               const pace = () => windowPace(w, now())
                               return (
                                 <div>
                                   <div class="flex items-baseline justify-between gap-2">
                                     <span class="text-[13px] font-medium text-ink/90">{w.label}</span>
-                                    <span
-                                      class="num text-[12.5px] font-medium"
-                                      classList={{
-                                        'text-bad': w.blocked || pct() >= 90,
-                                        'text-warn': !w.blocked && pct() >= 70 && pct() < 90,
-                                        'text-ink': !w.blocked && pct() < 70,
-                                      }}
-                                    >
-                                      {w.blocked ? 'Limited' : w.used_pct !== undefined ? `${pct()}%` : '—'}
-                                    </span>
+                                    <span class={`num text-[12.5px] font-medium ${TEXT_TONE[windowTone(w)]}`}>{windowValue(w)}</span>
                                   </div>
                                   <div class="relative mt-1.5 h-1.5 w-full rounded-full bg-ink/[0.09]">
                                     <div
-                                      class={`h-full rounded-full transition-[width] duration-200 ${barTone(pct(), w.blocked)}`}
+                                      class={`h-full rounded-full transition-[width] duration-200 ${barTone[windowTone(w)]}`}
                                       style={{ width: `${pct()}%` }}
                                     />
                                     <Show when={pace()}>
@@ -132,14 +126,14 @@ export function UsageMeter() {
                                         <span
                                           class="pointer-events-none absolute top-[-2px] h-[10px] w-[2px] -translate-x-1/2 rounded-full bg-ink/45"
                                           style={{ left: `${pc().elapsedPct}%` }}
-                                          title={`${pc().elapsedPct}% of window elapsed`}
+                                          title={`${pc().elapsedPct}% of the window has passed`}
                                         />
                                       )}
                                     </Show>
                                   </div>
-                                  <Show when={pace() || w.resets_at !== undefined || w.detail}>
+                                  <Show when={pace()?.text || w.resets_at !== undefined || w.detail}>
                                     <div class="mt-1.5 flex flex-col gap-0.5 text-[11.5px] leading-snug">
-                                      <Show when={pace()}>
+                                      <Show when={pace()?.text ? pace() : undefined}>
                                         {(pc) => (
                                           <span
                                             class="num"
@@ -167,14 +161,6 @@ export function UsageMeter() {
                               )
                             }}
                           </For>
-
-                          <Show when={!windows().length}>
-                            <p class="text-[12px] leading-relaxed text-mute">
-                              {p.live
-                                ? `Updates live during ${p.name} turns.`
-                                : `Updates every 5 minutes while ${p.name} works, and when you open this.`}
-                            </p>
-                          </Show>
                         </div>
                       </section>
                     )

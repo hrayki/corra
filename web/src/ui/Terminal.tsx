@@ -1,11 +1,14 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js'
 import { init, Terminal, FitAddon } from 'ghostty-web'
-import { b64bytes, call, listenTerm } from '../lib/store'
-import { WakeNotice, machineAway } from './Panel'
+import { b64bytes, listenTerm } from '../lib/connect'
+import { call } from '../lib/transport'
+import { mode } from '../lib/theme'
+import { prefs } from '../lib/prefs'
+import { machineAway } from '../lib/machines'
+import { WakeNotice } from './panel/WakeNotice'
+import { errorText } from '../lib/action'
 
 let ready: Promise<void> | undefined
-
-const key = (thread: string) => `corra_term:${thread}`
 
 export function TerminalPanel(props: { thread: string }) {
   let host!: HTMLDivElement
@@ -63,10 +66,10 @@ export function TerminalPanel(props: { thread: string }) {
     const cols = term.cols
     const rows = term.rows
     try {
-      id = fresh ? undefined : (sessionStorage.getItem(key(props.thread)) ?? undefined)
+      id = fresh ? undefined : prefs.terminal(props.thread).get()
       if (id) {
         try {
-          const r = await call<{ data: string }>({ op: 'term_attach', thread: props.thread, term: id })
+          const r = await call({ op: 'term_attach', thread: props.thread, term: id })
           term.write(b64bytes(r.data))
           void call({ op: 'term_resize', thread: props.thread, term: id, cols, rows })
         } catch {
@@ -74,13 +77,13 @@ export function TerminalPanel(props: { thread: string }) {
         }
       }
       if (!id) {
-        const r = await call<{ term: string }>({ op: 'term_open', thread: props.thread, cols, rows })
+        const r = await call({ op: 'term_open', thread: props.thread, cols, rows })
         id = r.term
-        sessionStorage.setItem(key(props.thread), id)
+        prefs.terminal(props.thread).set(id)
       }
     } catch (e) {
       setStatus('error')
-      setError((e as Error).message)
+      setError(errorText(e))
       return
     }
     const t = id
@@ -89,7 +92,7 @@ export function TerminalPanel(props: { thread: string }) {
       data: (b) => term?.write(b),
       exit: () => {
         setStatus('closed')
-        sessionStorage.removeItem(key(props.thread))
+        prefs.terminal(props.thread).clear()
       },
     })
     term.onData((d: string) => void call({ op: 'term_input', thread: props.thread, term: t, data: d }))
@@ -112,6 +115,15 @@ export function TerminalPanel(props: { thread: string }) {
     on(needsWake, (sleeping, prev) => {
       if (prev && !sleeping) void start(false)
     }),
+  )
+  createEffect(
+    on(
+      mode,
+      () => {
+        if (status() === 'open') void start(false)
+      },
+      { defer: true },
+    ),
   )
   onCleanup(() => {
     stop?.()

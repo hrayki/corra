@@ -1,0 +1,40 @@
+import type { Thread } from '../proto/Thread.ts'
+import { mostUrgent, working, type Shown } from './status.ts'
+
+const byAge = (a: Thread, b: Thread) => a.created_at - b.created_at || a.id.localeCompare(b.id)
+
+export function nestUnder(list: Thread[]) {
+  const ids = new Set(list.map((t) => t.id))
+  const children = new Map<string, Thread[]>()
+  const nested = new Set<string>()
+  for (const t of list) {
+    const parent = t.nested ? t.started_by : undefined
+    if (!parent || !ids.has(parent) || parent === t.id) continue
+    const kids = children.get(parent)
+    if (kids) kids.push(t)
+    else children.set(parent, [t])
+    nested.add(t.id)
+  }
+  for (const kids of children.values()) kids.sort(byAge)
+  return { children, nested }
+}
+
+export function startedBy(threads: Thread[], parent: string) {
+  return threads.filter((t) => t.started_by === parent && t.id !== parent && !t.hidden_at).sort(byAge)
+}
+
+export function nestedMark(shown: Shown[]): Shown {
+  return mostUrgent(shown) ?? (shown.some(working) ? 'running' : 'idle')
+}
+
+export function nestedTally(shown: Shown[]) {
+  const count = (f: (s: Shown) => boolean) => shown.filter(f).length
+  return [
+    [count(working), 'working'],
+    [count((s) => s === 'waiting'), 'waiting for you'],
+    [count((s) => s === 'error'), 'failed'],
+    [count((s) => s === 'idle' || s === 'done'), 'finished'],
+  ]
+    .filter(([n]) => n)
+    .map(([n, word]) => `${n} ${word}`)
+}

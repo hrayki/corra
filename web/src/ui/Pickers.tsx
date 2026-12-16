@@ -4,9 +4,10 @@ import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import ShieldOff from 'lucide-solid/icons/shield-off'
 import { fitEffort, pickerState } from '../lib/choices'
-import { harnessOf } from '../lib/store'
+import { harnessOf } from '../lib/state'
+import { prefs } from '../lib/prefs'
 import type { HarnessInfo } from '../proto/HarnessInfo'
-import { Menu } from './bits'
+import { Menu } from './menus'
 
 const pill =
   'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-line px-2 text-[12.5px] text-mute hover:border-faint hover:text-ink max-md:h-9'
@@ -14,28 +15,20 @@ const pill =
 const bypassPill =
   'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-warn/40 bg-warn/10 px-2 text-[12.5px] font-medium text-warn hover:border-warn/70 max-md:h-9'
 
-const choiceKey = (agent: AgentKind, what: 'models' | 'modes' | 'default') => `corra_${agent}_${what}`
-
-const remembered = (agent: AgentKind, what: 'models' | 'modes'): Choice[] | undefined => {
-  try {
-    return JSON.parse(localStorage.getItem(choiceKey(agent, what)) ?? 'null') ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
 export function rememberChoices(agent: AgentKind, v?: { model?: string; models?: Choice[]; modes?: Choice[] }) {
-  if (v?.models?.length) localStorage.setItem(choiceKey(agent, 'models'), JSON.stringify(v.models))
-  if (v?.modes?.length) localStorage.setItem(choiceKey(agent, 'modes'), JSON.stringify(v.modes))
-  if (v?.model) localStorage.setItem(choiceKey(agent, 'default'), v.model)
+  if (!v?.models?.length && !v?.modes?.length && !v?.model) return
+  const saved = prefs.choices(agent)
+  const was = saved.get()
+  saved.set({
+    models: v.models?.length ? v.models : was.models,
+    modes: v.modes?.length ? v.modes : was.modes,
+    model: v.model || was.model,
+  })
 }
 
 export function rememberedChoices(agent: AgentKind) {
-  return {
-    models: remembered(agent, 'models') ?? [],
-    modes: remembered(agent, 'modes'),
-    model: localStorage.getItem(choiceKey(agent, 'default')) ?? undefined,
-  }
+  const saved = prefs.choices(agent).get()
+  return { models: saved.models ?? [], modes: saved.modes, model: saved.model }
 }
 
 export function SettingsPickers(props: {
@@ -51,15 +44,16 @@ export function SettingsPickers(props: {
 }) {
   const agent = () => props.agent ?? 'claude'
   const harness = () => props.harness ?? harnessOf(agent())
-  const models = () => (props.models?.length ? props.models : (remembered(agent(), 'models') ?? []))
+  const saved = () => prefs.choices(agent()).get()
+  const models = () => (props.models?.length ? props.models : (saved().models ?? []))
   const st = createMemo(() =>
     pickerState({
       harness: harness(),
       settings: props.settings,
       models: models(),
-      modes: props.modes?.length ? props.modes : remembered(agent(), 'modes'),
+      modes: props.modes?.length ? props.modes : saved().modes,
       efforts: props.efforts,
-      model: props.model ?? localStorage.getItem(choiceKey(agent(), 'default')) ?? undefined,
+      model: props.model ?? saved().model,
       mode: props.mode,
     }),
   )

@@ -5,32 +5,38 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
 ## Harnesses
 
 - **Claude Code**: supported. The runner drives it through its stream-json interface, which isn't documented, so a
-  Claude Code update can break corra. It signs in with `claude.token` or `anthropic.api_key`.
+  Claude Code update can break Corra. It signs in with `claude.token` or `anthropic.api_key`.
 - **Antigravity** (`agy`): supported, through `agy`'s Agent Client Protocol server. Each machine signs in with Google
   through `agy`'s own login, or uses `gemini.api_key`. Google's terms (section 6, changed November 30, 2026) allow
   running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens outside `agy` or turning it
-  into a raw model proxy, so corra only talks ACP to `agy` and never reads its credentials.
+  into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
 
 - **Codex** (`codex-acp`): supported, through the `@agentclientprotocol/codex-acp` ACP server. The runner installs it
-  with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It signs in with
-  `codex.access_token` (a ChatGPT Business or Enterprise access token) or `openai.api_key`, or with a login saved by
-  `codex login --device-auth` on the machine.
+  with npm into `~/.corra/codex/` the first time a thread needs it, so the machine needs Node and npm. It uses the
+  ChatGPT plan the hub signed in to with Sign in with ChatGPT (see `architecture.md`), else `openai.api_key`, or on a
+  paired computer that keeps its own logins, the login Codex saved there. Codex lists only sessions made with the model
+  provider it runs with, so on the hub's ChatGPT sign-in it brings in only sessions made the same way.
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
-  Zen), `openrouter.api_key`, `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and any provider
-  `opencode auth login` set up on the machine. With none of these it runs OpenCode's free models.
+  Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
+  logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models.
 
 The runner keeps Antigravity, Codex and OpenCode up to date when it installed them itself, under `~/.corra/`, and Claude
 Code on machines the hub made. One you installed yourself is used instead and left alone; the project page says when
-it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so their
-login commands work in the machine's terminal.
+it's behind. When nothing else provides `codex` or `opencode`, the runner links its copies into `~/.local/bin` so they
+work in the machine's terminal.
 
-Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp.rs`) with a small adapter each. Each
-harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission
-modes), and the app shows only what the thread's harness supports. Forking a thread from Antigravity, Codex or OpenCode
-forks their whole session, so it's offered on the last turn only. Subagents, background commands and waits reach the app
-in one shape whichever harness ran them, and corra's MCP tools are named `corra.<tool>` in the timeline whatever name
-the harness gave them.
+Antigravity, Codex and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each
+one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.
+Each harness describes what it can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort,
+permission modes, the images each of its models takes, and how it takes each shared agent setting), and the app shows
+only what the thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in
+account, Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode sends no telemetry. Codex
+takes telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"`
+on its app-server, since it reads them only at start. Telemetry off also stops Claude Code fetching its feature flags,
+which a few of its features need. Forking a thread from Antigravity, Codex or OpenCode forks their whole session, so
+it's offered on the last turn only. Subagents, background commands and waits reach the app in one shape whichever
+harness ran them, and Corra's MCP tools are named `corra.<tool>` in the timeline whatever name the harness gave them.
 
 ## Sandboxes
 
@@ -39,7 +45,7 @@ the harness gave them.
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours
   at most, so one still awake is put to sleep before then, even mid-turn. Modal rewrites `/etc/resolv.conf` on every
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
-- **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so corra
+- **Sprites** (Fly.io): supported. A sprite has 8 CPUs, 100 GB of disk and memory that grows as it's needed, so Corra
   offers no sizes. The runner runs as a sprite service and, through the sprite's API socket, holds a task that keeps it
   awake, since a sprite otherwise pauses about 30 seconds after its last command and an outgoing WebSocket doesn't
   count. Asleep, the service is stopped, the task lapses within three minutes and the sprite pauses with its disk; waking
@@ -49,16 +55,16 @@ the harness gave them.
   memory limits (a Daytona core is two CPUs). It waits up to 20 minutes for the base image and 3 minutes for a sandbox
   to start or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still
   awake is put to sleep before then.
-- **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B, whose API is at
-  `api.<domain>` and sandboxes at `49983-<id>.<domain>`. A sandbox starts from the `base` template, or the one in
-  `e2b.template`, with that template's CPUs and memory (base has 2 CPUs and 512 MB), so corra offers no sizes. The
-  runner runs as root, started through the sandbox's process API. Asleep, a sandbox is paused with its memory, so
-  programs are still running when it wakes; one whose memory can't be restored is rebooted from its disk. Corra asks for
-  24 hours with auto-pause, the most E2B allows on Pro; when the team's plan allows less, as Hobby's hour does, it asks
-  for that, and the sandbox pauses when it runs out.
+- **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B. The API is at
+  `api.<domain>`, and sandboxes at `sandbox.<domain>` on E2B's own domains or `49983-<id>.<domain>` on any other. A
+  sandbox starts from the `base` template, or the one in `e2b.template`, with that template's CPUs and memory (base has
+  2 CPUs and 512 MB), so Corra offers no sizes. The runner runs as root, started through the sandbox's process API.
+  Asleep, a sandbox is paused with its memory, so programs are still running when it wakes; one whose memory can't be
+  restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows on Pro; when the
+  team's plan allows less, as Hobby's hour does, it asks for that, and the sandbox pauses when it runs out.
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
-  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Threads can pick any local folder, and Claude Code uses that
-  computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
+  [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder at
+  `~`, and Claude Code uses that computer's own binary and login by default. The hub never starts or stops it, and removing it in Settings revokes its
   token.
 
 ## Not supported

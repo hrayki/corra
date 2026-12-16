@@ -7,7 +7,9 @@ import {
   protocol,
   session,
   shell,
+  type WebContents,
 } from "electron";
+import type { Events } from "../shared/bridge.ts";
 import type { ConfigStore } from "./config.ts";
 import { hubPartition } from "./config.ts";
 import {
@@ -15,7 +17,9 @@ import {
   handleCorraAppRequest,
   isAllowedExternalUrl,
   resolveStartTarget,
+  type LocalDirs,
 } from "./protocol.ts";
+import { send } from "./ipc.ts";
 import { zoomAfter, zoomFactor } from "./zoom.ts";
 
 export function registerCorraAppScheme(): void {
@@ -35,36 +39,42 @@ export function registerCorraAppScheme(): void {
 export class WindowManager {
   private mainWindow: BrowserWindow | null = null;
   private popouts = new Map<string, BrowserWindow>();
-  private activeThreadId: string | null = null;
+  private shown = new Map<number, string | null>();
   private quitting = false;
   private readonly config: ConfigStore;
   private readonly preloadPath: string;
+  private readonly canHide: () => boolean;
+  private readonly localDirs: () => LocalDirs | null;
   private readonly registeredPartitions = new Set<string>();
 
-  constructor(config: ConfigStore, preloadPath: string) {
+  constructor(
+    config: ConfigStore,
+    preloadPath: string,
+    canHide: () => boolean,
+    localDirs: () => LocalDirs | null,
+  ) {
     this.config = config;
     this.preloadPath = preloadPath;
+    this.canHide = canHide;
+    this.localDirs = localDirs;
   }
 
   markQuitting(): void {
     this.quitting = true;
   }
 
-  setActiveThread(id: string | null): void {
-    this.activeThreadId = id;
+  setShownThread(sender: WebContents, id: string | null): void {
+    this.shown.set(sender.id, id);
   }
 
-  currentFocus(): { windowFocused: boolean; activeThreadId: string | null } {
+  threadOnScreen(): string | null {
     const focused = BrowserWindow.getFocusedWindow();
-    if (!focused) return { windowFocused: false, activeThreadId: null };
-    for (const [threadId, win] of this.popouts) {
-      if (win === focused)
-        return { windowFocused: true, activeThreadId: threadId };
-    }
-    return {
-      windowFocused: focused === this.mainWindow,
-      activeThreadId: this.activeThreadId,
-    };
+    return focused ? (this.shown.get(focused.webContents.id) ?? null) : null;
+  }
+
+  private track(win: BrowserWindow): void {
+    const id = win.webContents.id;
+    win.on("closed", () => this.shown.delete(id));
   }
 
   private packagedWebDir(): string {
@@ -107,6 +117,7 @@ export class WindowManager {
       handleCorraAppRequest(req, {
         webDir: () => this.packagedWebDir(),
         activeHubUrl: () => this.config.activeHub()?.url ?? null,
+        localDirs: this.localDirs,
       }),
     );
   }
@@ -152,7 +163,7 @@ export class WindowManager {
     void win.loadURL(target);
   }
 
-  createMain(): BrowserWindow {
+  createMain(hash?: string): BrowserWindow {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       return this.mainWindow;
     }
@@ -181,14 +192,13 @@ export class WindowManager {
         zoomFactor: zoomFactor(this.config.get().zoomLevel),
       },
     });
-    if (process.platform !== "darwin") {
-      win.removeMenu();
-    }
+    win.removeMenu();
     this.configureSecurity(win);
     this.configureZoom(win);
+    this.track(win);
     win.once("ready-to-show", () => win.show());
     win.on("close", (e) => {
-      if (!this.quitting && this.config.get().closeToTray) {
+      if (!this.quitting && this.canHide()) {
         e.preventDefault();
         win.hide();
         return;
@@ -202,12 +212,12 @@ export class WindowManager {
       if (this.mainWindow === win) this.mainWindow = null;
     });
     this.mainWindow = win;
-    this.loadTarget(win);
+    this.loadTarget(win, hash);
     return win;
   }
 
-  showOrFocus(): BrowserWindow {
-    const win = this.createMain();
+  showOrFocus(hash?: string): BrowserWindow {
+    const win = this.createMain(hash);
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -228,8 +238,16 @@ export class WindowManager {
   }
 
   navigate(hash: string): void {
-    const win = this.showOrFocus();
-    win.webContents.send("corra:navigate", hash);
+    const opening = !this.mainWindow || this.mainWindow.isDestroyed();
+    const win = this.showOrFocus(hash);
+    if (opening) return;
+    if (win.webContents.isLoading()) {
+      win.webContents.once("did-finish-load", () =>
+        send(win.webContents, "corra:navigate", hash),
+      );
+      return;
+    }
+    send(win.webContents, "corra:navigate", hash);
   }
 
   reloadForActiveHub(): void {
@@ -281,11 +299,10 @@ export class WindowManager {
         zoomFactor: zoomFactor(this.config.get().zoomLevel),
       },
     });
-    if (process.platform !== "darwin") {
-      win.removeMenu();
-    }
+    win.removeMenu();
     this.configureSecurity(win);
     this.configureZoom(win);
+    this.track(win);
     win.on("closed", () => {
       if (this.popouts.get(threadId) === win) this.popouts.delete(threadId);
     });
@@ -294,14 +311,7 @@ export class WindowManager {
     return win;
   }
 
-  broadcast(channel: string, payload: unknown): void {
-    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-      this.mainWindow.webContents.send(channel, payload);
-    }
-    for (const win of this.popouts.values()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(channel, payload);
-      }
-    }
+  broadcast<E extends keyof Events>(channel: E, payload: Events[E]): void {
+    for (const win of this.windows()) send(win.webContents, channel, payload);
   }
 }

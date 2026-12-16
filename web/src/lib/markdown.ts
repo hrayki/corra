@@ -26,10 +26,29 @@ export function renderMarkdown(src: string, opts?: { thread?: string; base?: str
         },
       }).parse(src, { async: false }) as string)
     : (marked.parse(src, { async: false }) as string)
-  return DOMPurify.sanitize(html, {
+  const body = DOMPurify.sanitize(html, {
     ALLOWED_URI_REGEXP: ALLOWED_URI,
     ADD_ATTR: ['data-media-path', 'loading', 'decoding'],
-  })
+    FORBID_TAGS: ['style', 'audio', 'video', 'source', 'track', 'svg', 'math'],
+    FORBID_ATTR: ['style', 'srcset', 'background', 'poster'],
+    RETURN_DOM: true,
+  }) as HTMLElement
+  for (const img of body.querySelectorAll('img')) {
+    const at = img.getAttribute('src') ?? ''
+    if (shownHere(at, opts?.thread)) continue
+    const link = body.ownerDocument.createElement('a')
+    if (at) link.setAttribute('href', at)
+    const title = img.getAttribute('title')
+    if (title) link.setAttribute('title', title)
+    link.textContent = img.getAttribute('alt') || at
+    img.replaceWith(link)
+  }
+  for (const el of body.querySelectorAll('[src]:not(img)')) el.removeAttribute('src')
+  return body.innerHTML
+}
+
+function shownHere(src: string, thread?: string): boolean {
+  return /^(data|blob):/i.test(src) || (!!thread && src.startsWith(`/media/${encodeURIComponent(thread)}?`))
 }
 
 const LANGS: Record<string, () => Promise<unknown>> = {

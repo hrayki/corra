@@ -1,6 +1,6 @@
 import { render } from 'solid-js/web'
 import { RequestCard } from '../../src/ui/Requests'
-import { ContextMenuHost, Menu, openContextMenu } from '../../src/ui/bits'
+import { ContextMenuHost, Menu, openContextMenu } from '../../src/ui/menus'
 
 function Fixture() {
   return (

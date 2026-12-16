@@ -8,58 +8,43 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import Plus from 'lucide-solid/icons/plus'
 import KeyRound from 'lucide-solid/icons/key-round'
 import X from 'lucide-solid/icons/x'
-import { backgroundOn, call, state } from '../lib/store'
+import { backgroundOn, state, synced } from '../lib/state'
+import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
-import type { SetupLog } from '../proto/SetupLog'
 import { agoText } from '../lib/format'
-import { kindOf, providerLabel, providerOf, sizeLabel, sizesFor } from '../lib/catalog'
+import { kindOf, providerLabel, providerOf } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
-import { Btn, Menu, ProviderIcon } from './bits'
-import { InlineConfirm } from './settings/shared'
+import { Btn } from './controls'
+import { Menu } from './menus'
+import { ProviderIcon } from './icons'
+import { InlineConfirm } from './controls'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
-import { machineLook, projectMachine, seenAgo } from '../lib/machines'
+import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
+import { toneText } from '../lib/status'
 import { agentVersions } from '../lib/agentversions'
 import { ThreadLine } from './ThreadLine'
-import { LimitPicker, MainAndTagsPicker, SetupPicker, projectPlaces, type SetupRow } from './ProjectForm'
-
-type RuntimeInfo = {
-  stage?: string
-  setup?: SetupLog
-  env_injected: string[]
-  manager_env: string[]
-  tools: string[]
-}
+import { LimitPicker, MainAndTagsPicker, projectPlaces } from './ProjectForm'
+import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
+import { href } from '../lib/route'
+import { go } from '../lib/nav'
+import { useAction } from '../lib/action'
+import type { CallOf } from '../lib/reply'
 
 export function ProjectPage(props: { id: string }) {
   const p = () => state.projects[props.id] as Project | undefined
-  const [setups] = createResource(() => call<SetupRow[]>({ op: 'list_setups' }).catch(() => []))
   const [runtime, { refetch: refetchRuntime }] = createResource(
     () => (p() ? [props.id, p()!.trusted, p()!.env.join(',')] : null),
-    () => call<RuntimeInfo>({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
+    () => call({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
   )
-  const [error, setError] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
-  const [confirmReset, setConfirmReset] = createSignal(false)
-  const [confirmManager, setConfirmManager] = createSignal(false)
-  const [confirmDelete, setConfirmDelete] = createSignal(false)
+  const { run, busy, error } = useAction()
+  const [confirming, setConfirming] = createSignal<'reset' | 'manager' | 'delete' | null>(null)
   const [logOpen, setLogOpen] = createSignal(false)
 
-  const run = async (f: () => Promise<unknown>) => {
-    setError('')
-    setBusy(true)
-    try {
-      await f()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
+  const send = async (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => {
+    await call({ op: 'update_project', project: props.id, ...fields })
+    void refetchRuntime()
   }
-  const update = (fields: Record<string, unknown>) =>
-    run(async () => {
-      await call({ op: 'update_project', project: props.id, ...fields })
-      void refetchRuntime()
-    })
+  const update = (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => run(() => send(fields))
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
@@ -75,12 +60,12 @@ export function ProjectPage(props: { id: string }) {
   const kinds = () => providerOf(p()?.provider)?.kinds ?? []
   const kind = () => kindOf(p()?.provider, p()?.kind)
   const canWake = () => makes() && (!machine() || machine()!.status === 'asleep' || machine()!.status === 'failed')
-  const canSleep = () => makes() && machine()?.status === 'connected' && !machine()?.sleeping
+  const canSleep = () => makes() && awake()
 
   const deleteProject = () =>
     run(async () => {
       await call({ op: 'delete_project', project: props.id })
-      location.hash = '#/'
+      go({ kind: 'home' })
     })
 
   const placeLabel = () => {
@@ -88,6 +73,7 @@ export function ProjectPage(props: { id: string }) {
     return makes() ? `${l} machine` : l
   }
   const look = () => (machine() ? machineLook(machine()!) : undefined)
+  const awake = () => !!machine() && isAwake(machine()!)
   const versions = () => (machine() ? agentVersions(machine()!, state.harnesses) : [])
   const details = () => {
     const m = machine()
@@ -95,7 +81,7 @@ export function ProjectPage(props: { id: string }) {
     const parts: string[] = []
     if (m.info?.disk_used_mb) parts.push(`${(m.info.disk_used_mb / 1024).toFixed(1)} GB of disk`)
     if (m.status === 'offline' && m.last_seen) parts.push(seenAgo(m.last_seen))
-    parts.push(makes() ? 'sleeps after 15 idle minutes' : 'paired by hand, so corra never starts or stops it')
+    parts.push(makes() ? 'sleeps after 15 idle minutes' : 'paired by hand, so Corra never starts or stops it')
     return parts.join(' · ')
   }
   const openThreads = createMemo(() =>
@@ -116,10 +102,10 @@ export function ProjectPage(props: { id: string }) {
   return (
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto max-w-2xl px-4 pt-4 pb-16 sm:px-6 md:pt-10">
-        <Show when={p()} fallback={<p class="text-[13.5px] text-mute">This project isn't on the hub.</p>}>
+        <Show when={p()} fallback={<p class="text-[13.5px] text-mute">{synced() ? "This project isn't on the hub." : 'Loading'}</p>}>
           <div class="mb-5 flex items-center gap-2">
             <a
-              href="#/"
+              href={href({ kind: 'home' })}
               aria-label="Back"
               class="-ml-1 flex size-10 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
             >
@@ -129,14 +115,14 @@ export function ProjectPage(props: { id: string }) {
             <Show when={p()!.trusted}>
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[12px] font-medium text-warn"
-                title="Manager: the hub's own keys, every repo, and the tools that manage corra"
+                title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra"
               >
                 <KeyRound size={12} />
                 Manager
               </span>
             </Show>
             <a
-              href={`#/new/${encodeURIComponent(p()!.name)}`}
+              href={href({ kind: 'new', project: p()!.name })}
               class="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-ink px-3 text-[13px] font-medium text-bg hover:opacity-90 max-md:h-10"
             >
               <Plus size={15} />
@@ -149,8 +135,8 @@ export function ProjectPage(props: { id: string }) {
               <span
                 class="flex size-10 shrink-0 items-center justify-center rounded-lg"
                 classList={{
-                  'bg-ok/10 text-ok': machine()?.status === 'connected' && !machine()?.sleeping,
-                  'bg-ink/[0.05] text-mute': machine()?.status !== 'connected' || !!machine()?.sleeping,
+                  'bg-ok/10 text-ok': awake(),
+                  'bg-ink/[0.05] text-mute': !awake(),
                 }}
               >
                 <ProviderIcon provider={machine()?.provider ?? p()?.provider ?? ''} size={18} />
@@ -188,20 +174,6 @@ export function ProjectPage(props: { id: string }) {
                       }))}
                     >
                       <span>{kind()?.label}</span>
-                      <ChevronDown size={13} class="text-faint" />
-                    </Menu>
-                  </Show>
-                  <Show when={makes() && !kind()?.limits && sizesFor(kind()).length}>
-                    <Menu
-                      label="Size"
-                      class={smallBtn}
-                      items={sizesFor(kind()).map((s) => ({
-                        label: sizeLabel(s),
-                        checked: s === p()!.size,
-                        onSelect: () => void update({ size: s }),
-                      }))}
-                    >
-                      <span>{sizeLabel(p()!.size)}</span>
                       <ChevronDown size={13} class="text-faint" />
                     </Menu>
                   </Show>
@@ -260,11 +232,11 @@ export function ProjectPage(props: { id: string }) {
                       Sleep now
                     </Btn>
                   </Show>
-                  <Show when={machine() && makes() && !confirmReset()}>
+                  <Show when={machine() && makes() && confirming() !== 'reset'}>
                     <button
                       class="h-8 rounded-lg px-2 text-[13px] text-bad hover:bg-bad/5 disabled:opacity-40"
                       disabled={busy() || !!stage()}
-                      onClick={() => setConfirmReset(true)}
+                      onClick={() => setConfirming('reset')}
                     >
                       Delete machine
                     </button>
@@ -274,7 +246,7 @@ export function ProjectPage(props: { id: string }) {
                   <Show when={look()}>
                     {(l) => (
                       <>
-                        <span class={`font-medium ${l().tone}`}>{l().word}</span>
+                        <span class={`font-medium ${toneText[l().tone]}`}>{l().word}</span>
                         {' · '}
                       </>
                     )}
@@ -317,7 +289,7 @@ export function ProjectPage(props: { id: string }) {
                 <span>{stage()}</span>
               </div>
             </Show>
-            <Show when={confirmReset()}>
+            <Show when={confirming() === 'reset'}>
               <div class="mt-3 rounded-lg border border-bad/30 bg-bad/5 p-3 text-[12.5px]">
                 <p class="text-ink">
                   Delete this machine? Its disk is erased, so anything not pushed is lost. The next message or Wake starts a fresh one.
@@ -329,13 +301,13 @@ export function ProjectPage(props: { id: string }) {
                     onClick={() =>
                       void run(async () => {
                         await call({ op: 'reset_machine', project: props.id })
-                        setConfirmReset(false)
+                        setConfirming(null)
                       })
                     }
                   >
                     Delete machine
                   </Btn>
-                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmReset(false)}>
+                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirming(null)}>
                     Cancel
                   </Btn>
                 </div>
@@ -391,10 +363,70 @@ export function ProjectPage(props: { id: string }) {
             </div>
 
             <div class={row}>
+              <span class={label}>Rules</span>
+              <div>
+                <TextBox
+                  label="Rules"
+                  mono
+                  rows={5}
+                  value={p()!.rules}
+                  busy={busy()}
+                  placeholder="# How to work on this project"
+                  onSave={(rules) => update({ rules })}
+                />
+                <p class={help}>{SETUP_HINTS.rules}</p>
+              </div>
+            </div>
+
+            <div class={row}>
+              <span class={label}>Tools</span>
+              <div>
+                <NamesInput
+                  label="Tools"
+                  names={p()!.tools}
+                  disabled={busy()}
+                  placeholder="node@22 go@latest"
+                  onChange={(tools) => void update({ tools })}
+                />
+                <p class={help}>{SETUP_HINTS.tools}</p>
+              </div>
+            </div>
+
+            <div class={row}>
+              <span class={label}>Packages</span>
+              <div>
+                <NamesInput
+                  label="System packages"
+                  names={p()!.packages}
+                  disabled={busy()}
+                  placeholder="ffmpeg sqlite3"
+                  onChange={(packages) => void update({ packages })}
+                />
+                <p class={help}>{SETUP_HINTS.packages}</p>
+              </div>
+            </div>
+
+            <div class={row}>
+              <span class={label}>Setup script</span>
+              <div>
+                <TextBox
+                  label="Setup script"
+                  mono
+                  code
+                  rows={4}
+                  value={p()!.script}
+                  busy={busy()}
+                  placeholder="For what tools and packages can't do"
+                  onSave={(script) => update({ script })}
+                />
+                <p class={help}>{SETUP_HINTS.script}</p>
+              </div>
+            </div>
+
+            <div class={row}>
               <span class={label}>Setup</span>
               <div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <SetupPicker setups={setups() ?? []} value={p()!.setup} onChange={(name) => void update({ setup: name ?? '' })} />
                   <button
                     class={smallBtn}
                     disabled={busy() || !!stage()}
@@ -408,8 +440,8 @@ export function ProjectPage(props: { id: string }) {
                     <RotateCw size={12} />
                     Re-run setup
                   </button>
+                  <span class="text-[12.5px] text-mute">A change applies at once on an awake machine, or at its next wake.</span>
                 </div>
-                <p class={help}>A change runs at the next wake, or now with Re-run setup.</p>
                 <Show when={setupLog()}>
                   {(s) => (
                     <div class="mt-2.5 rounded-lg border border-line bg-panel">
@@ -428,9 +460,6 @@ export function ProjectPage(props: { id: string }) {
                         </span>
                         <span class="text-faint">·</span>
                         <span class="text-mute">{agoText(s().at)}</span>
-                        <Show when={s().setup}>
-                          <span class="font-mono text-[11.5px] text-faint">({s().setup})</span>
-                        </Show>
                       </button>
                       <Show when={logOpen()}>
                         <pre class="max-h-64 overflow-auto border-t border-line px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-mute">
@@ -521,20 +550,19 @@ export function ProjectPage(props: { id: string }) {
                       const on = e.currentTarget.checked
                       if (on) {
                         e.currentTarget.checked = false
-                        setConfirmManager(true)
+                        setConfirming('manager')
                         return
                       }
-                      setConfirmManager(false)
+                      setConfirming(null)
                       void update({ trusted: false })
                     }}
                   />
                   Make this project a manager
                 </label>
-                <Show when={confirmManager()}>
+                <Show when={confirming() === 'manager'}>
                   <div class="mt-2 rounded-lg border border-warn/30 bg-warn/5 p-3 text-[12.5px]">
                     <p class="text-ink">
-                      Give this project's agents your real hub keys, push access to every repo without asking, and full control over
-                      projects, threads, machines, and credentials?
+                      Make <span class="font-medium">{p()!.name}</span> a manager?
                     </p>
                     <div class="mt-2 flex gap-2">
                       <Btn
@@ -542,20 +570,23 @@ export function ProjectPage(props: { id: string }) {
                         disabled={busy()}
                         onClick={() =>
                           void run(async () => {
-                            await update({ trusted: true })
-                            setConfirmManager(false)
+                            await send({ trusted: true })
+                            setConfirming(null)
                           })
                         }
                       >
                         Enable manager
                       </Btn>
-                      <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmManager(false)}>
+                      <Btn kind="ghost" disabled={busy()} onClick={() => setConfirming(null)}>
                         Cancel
                       </Btn>
                     </div>
                   </div>
                 </Show>
-                <p class={help}>Gets the hub's keys, every repo and the tools that manage corra.</p>
+                <p class={help}>
+                  Its agents push to every repo without asking, get gh signed in as the hub's GitHub account on machines running only
+                  manager threads, and control projects, machines, env vars, every agent's settings and every thread.
+                </p>
                 <Show when={runtime()}>
                   {(info) => (
                     <div class="mt-2.5 space-y-1.5 rounded-lg border border-line bg-panel px-3 py-2 text-[12px]">
@@ -565,14 +596,6 @@ export function ProjectPage(props: { id: string }) {
                           {(t) => <span class="rounded bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[11.5px]">{t}</span>}
                         </For>
                       </div>
-                      <Show when={p()!.trusted}>
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <span class="text-mute">Manager keys injected:</span>
-                          <For each={info().manager_env} fallback={<span class="text-faint">None configured in Settings</span>}>
-                            {(k) => <span class="rounded bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[11.5px]">{k}</span>}
-                          </For>
-                        </div>
-                      </Show>
                     </div>
                   )}
                 </Show>
@@ -582,12 +605,12 @@ export function ProjectPage(props: { id: string }) {
 
           <div class="mt-6">
             <Show
-              when={confirmDelete()}
+              when={confirming() === 'delete'}
               fallback={
                 <button
                   class="-ml-2 h-8 rounded-lg px-2 text-[13px] text-bad hover:bg-bad/5"
                   disabled={busy()}
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => setConfirming('delete')}
                 >
                   Delete project…
                 </button>
@@ -603,7 +626,7 @@ export function ProjectPage(props: { id: string }) {
                   <Btn kind="danger" disabled={busy()} onClick={() => void deleteProject()}>
                     Confirm delete
                   </Btn>
-                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirmDelete(false)}>
+                  <Btn kind="ghost" disabled={busy()} onClick={() => setConfirming(null)}>
                     Cancel
                   </Btn>
                 </div>

@@ -1,141 +1,99 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::runner::{HubMsg, WaitingCall};
 use corra_proto::*;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
 use super::Hub;
+use super::requests::{Answerer, CallRef, CallRoute, PushAnswer, RequestId, Waiter};
+use crate::db::{Readable, from_json, json, opt_uuid, uuid};
 
 const RESTARTED: &str = "The hub restarted while this waited for a yes, so the request was cancelled. Ask the agent to try again.";
 const DROPPED: &str = "The agent stopped waiting for this when its machine lost the connection to the hub, so the request was cancelled. Ask the agent to try again.";
 const NOT_BACK: &str = "The agent's machine hasn't reconnected since the hub restarted, so this can't go through yet. Try again in a moment.";
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Approval {
     pub thread: ThreadId,
-    #[serde(default)]
     pub machine: Option<MachineId>,
     pub turn: String,
     pub action: String,
-    #[serde(default)]
     pub input: Value,
-    #[serde(default)]
     pub call: Option<u64>,
 }
 
-pub struct CallRoute {
-    pub machine: MachineId,
-    pub id: u64,
-    tx: Mutex<mpsc::UnboundedSender<HubMsg>>,
+fn row_approval(r: &rusqlite::Row) -> rusqlite::Result<(String, Approval)> {
+    Ok((
+        r.get(0)?,
+        Approval {
+            thread: uuid(r.get(1)?),
+            machine: opt_uuid(r.get(2)?),
+            turn: r.get(3)?,
+            action: r.get(4)?,
+            input: from_json(5, r.get(5)?)?,
+            call: r.get::<_, Option<i64>>(6)?.map(|c| c as u64),
+        },
+    ))
 }
 
-pub type CallRef = Arc<CallRoute>;
-
-impl CallRoute {
-    pub fn new(machine: MachineId, id: u64, tx: mpsc::UnboundedSender<HubMsg>) -> CallRef {
-        Arc::new(CallRoute {
-            machine,
-            id,
-            tx: Mutex::new(tx),
-        })
-    }
-
-    fn send(&self, msg: HubMsg) {
-        let _ = self.tx.lock().unwrap().send(msg);
-    }
-
-    fn closed(&self) -> bool {
-        self.tx.lock().unwrap().is_closed()
-    }
-
-    pub fn reply(&self, result: Result<Value>) {
-        let (ok, err) = match result {
-            Ok(v) => (Some(v), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
-        };
-        self.send(HubMsg::CallResult {
-            id: self.id,
-            ok,
-            err,
-        });
-    }
-}
-
-pub enum Waiter {
-    Answer(oneshot::Receiver<RequestResponse>),
-    Secret(oneshot::Receiver<Option<String>>),
-}
-
-pub type PushAnswer = watch::Receiver<Option<Result<(), String>>>;
-
-fn record_key(id: &str) -> String {
-    format!("approval:{id}")
-}
+const APPROVAL_COLUMNS: &str =
+    "SELECT id, thread, machine, turn, action, input, call FROM approvals";
 
 impl Hub {
-    pub fn approval(&self, id: &str) -> Option<Approval> {
-        self.db
-            .kv_get(&record_key(id))
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str(&v).ok())
-    }
-
-    fn approvals(&self) -> Result<Vec<(String, Approval)>> {
-        let prefix = record_key("");
-        Ok(self
+    pub async fn approval(&self, id: &str) -> Option<Approval> {
+        let key = id.to_owned();
+        let found = self
             .db
-            .kv_keys(&prefix)?
-            .into_iter()
-            .filter_map(|k| {
-                let id = k.strip_prefix(&prefix)?.to_string();
-                let a = self.approval(&id)?;
-                Some((id, a))
+            .read(move |c| {
+                c.query_row(
+                    &format!("{APPROVAL_COLUMNS} WHERE id = ?1"),
+                    [key],
+                    row_approval,
+                )
+                .optional()
             })
-            .collect())
+            .await;
+        found
+            .unwrap_or_else(|e| {
+                tracing::warn!(approval = id, "couldn't read an approval: {e:#}");
+                None
+            })
+            .map(|(_, a)| a)
     }
 
-    fn forget_approval(&self, id: &str) {
-        let _ = self.db.kv_delete(&record_key(id));
+    async fn approvals(&self) -> Result<Vec<(String, Approval)>> {
+        self.db
+            .read(move |c| {
+                c.prepare(APPROVAL_COLUMNS)?
+                    .query_map([], row_approval)?
+                    .readable("the approvals")
+            })
+            .await
+    }
+
+    async fn forget_approval(&self, id: &str) {
+        let key = id.to_owned();
+        if let Err(e) = self
+            .db
+            .write(move |c| c.execute("DELETE FROM approvals WHERE id = ?1", [key]))
+            .await
+        {
+            tracing::warn!(approval = id, "couldn't forget an approval: {e:#}");
+        }
     }
 
     pub fn forget_route(&self, route: &CallRef) {
-        self.routes
-            .lock()
-            .unwrap()
-            .retain(|_, r| !Arc::ptr_eq(r, route));
-    }
-
-    fn wait_answer(&self, id: &str) -> oneshot::Receiver<RequestResponse> {
-        let (tx, rx) = oneshot::channel();
-        self.hub_requests.lock().unwrap().insert(id.to_string(), tx);
-        self.attached.notify_waiters();
-        rx
-    }
-
-    fn wait_secret(&self, id: &str) -> oneshot::Receiver<Option<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.secret_requests
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), tx);
-        self.attached.notify_waiters();
-        rx
-    }
-
-    fn has_waiter(&self, id: &str) -> bool {
-        self.hub_requests.lock().unwrap().contains_key(id)
-            || self.secret_requests.lock().unwrap().contains_key(id)
+        self.requests.forget_route(route);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open_approval(
+    async fn open_approval(
         &self,
-        id: &str,
+        id: uuid::Uuid,
         thread: ThreadId,
         turn: &str,
         action: &str,
@@ -148,8 +106,9 @@ impl Hub {
         }
         let machine = match route {
             Some(r) => Some(r.machine),
-            None => self.db.thread(thread)?.and_then(|t| t.machine),
+            None => self.db.thread(thread).await?.and_then(|t| t.machine),
         };
+        let wire = RequestId::Hub(id).to_string();
         let a = Approval {
             thread,
             machine,
@@ -158,36 +117,47 @@ impl Hub {
             input,
             call: route.map(|r| r.id),
         };
-        self.db
-            .kv_set(&record_key(id), &serde_json::to_string(&a)?)?;
+        let key = wire.clone();
+        self.db.write(move |c| {
+            c.execute(
+                "INSERT INTO approvals (id, thread, machine, turn, action, input, call) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    key,
+                    a.thread.to_string(),
+                    a.machine.map(|m| m.to_string()),
+                    a.turn,
+                    a.action,
+                    json(&a.input),
+                    a.call.map(|c| c as i64)
+                ],
+            )
+        }).await?;
         if let Some(r) = route {
-            self.routes
-                .lock()
-                .unwrap()
-                .insert(id.to_string(), r.clone());
+            self.requests.set_route(id, r.clone());
         }
-        let opened = self.append(
-            thread,
-            None,
-            now_ms(),
-            Event::Request {
-                id: id.to_string(),
-                turn: turn.to_string(),
-                request: AgentRequest::HubAction {
-                    action: action.to_string(),
-                    input: shown,
+        let opened = self
+            .append(
+                thread,
+                None,
+                now_ms(),
+                Event::Request {
+                    id: wire.clone(),
+                    turn: turn.to_string(),
+                    request: AgentRequest::HubAction {
+                        action: action.to_string(),
+                        input: shown,
+                    },
                 },
-            },
-        );
+            )
+            .await;
         if let Err(e) = opened {
-            self.forget_approval(id);
-            self.routes.lock().unwrap().remove(id);
+            self.forget_approval(&wire).await;
             return Err(e);
         }
         if let Some(r) = route {
             r.send(HubMsg::CallWaits {
                 id: r.id,
-                request: id.to_string(),
+                request: wire,
             });
         }
         Ok(())
@@ -213,10 +183,15 @@ impl Hub {
         input: Value,
         route: Option<&CallRef>,
     ) -> Result<RequestResponse> {
-        let id = format!("hub-{}", new_id());
-        let rx = self.wait_answer(&id);
-        if let Err(e) = self.open_approval(&id, thread, turn, action, shown.clone(), input, route) {
-            self.hub_requests.lock().unwrap().remove(&id);
+        let id = new_id();
+        let Waiter::Answer(rx) = self.requests.wait(id, false) else {
+            bail!("the request was dropped");
+        };
+        if let Err(e) = self
+            .open_approval(id, thread, turn, action, shown.clone(), input, route)
+            .await
+        {
+            self.requests.take_all(id);
             return Err(e);
         }
         rx.await.map_err(|_| anyhow!("the request was dropped"))
@@ -240,210 +215,237 @@ impl Hub {
         why: &str,
         route: Option<&CallRef>,
     ) -> Result<Option<String>> {
-        let id = format!("hub-{}", new_id());
-        let rx = self.wait_secret(&id);
+        let id = new_id();
+        let Waiter::Secret(rx) = self.requests.wait(id, true) else {
+            bail!("the request was dropped");
+        };
         let shown = json!({ "name": name, "why": why });
-        if let Err(e) = self.open_approval(
-            &id,
-            thread,
-            turn,
-            "secret.request",
-            shown.clone(),
-            shown,
-            route,
-        ) {
-            self.secret_requests.lock().unwrap().remove(&id);
+        if let Err(e) = self
+            .open_approval(
+                id,
+                thread,
+                turn,
+                "secret.request",
+                shown.clone(),
+                shown,
+                route,
+            )
+            .await
+        {
+            self.requests.take_all(id);
             return Err(e);
         }
         rx.await.map_err(|_| anyhow!("the request was dropped"))
     }
 
-    pub fn ask_push(
+    pub async fn push_answer(
         self: &Arc<Self>,
-        thread: ThreadId,
-        turn: &str,
-        shown: &Value,
         key: &str,
         branch: &str,
-    ) -> Result<PushAnswer> {
-        let id = format!("hub-{}", new_id());
-        let answer = self.push_waiter(&id, key, branch);
-        let input = json!({ "key": key, "branch": branch });
-        if let Err(e) =
-            self.open_approval(&id, thread, turn, "git.push", shown.clone(), input, None)
-        {
-            if let Some(tx) = self.hub_requests.lock().unwrap().remove(&id) {
-                let _ = tx.send(RequestResponse::Cancelled);
-            }
-            return Err(e);
-        }
-        Ok(answer)
+        asker: impl std::future::Future<Output = Option<(ThreadId, String, Value)>>,
+    ) -> Result<Option<PushAnswer>> {
+        self.requests
+            .push(key, async {
+                let Some((thread, turn, shown)) = asker.await else {
+                    return Ok(None);
+                };
+                let id = new_id();
+                let answer = self.push_waiter(id, key, branch);
+                let input = json!({ "key": key, "branch": branch });
+                if let Err(e) = self
+                    .open_approval(id, thread, &turn, "git.push", shown, input, None)
+                    .await
+                {
+                    if let Some(waiting) = self.requests.take_all(id) {
+                        waiting.cancel();
+                    }
+                    return Err(e);
+                }
+                Ok(Some(answer))
+            })
+            .await
     }
 
-    fn push_waiter(self: &Arc<Self>, id: &str, key: &str, branch: &str) -> PushAnswer {
-        let answer = self.wait_answer(id);
+    fn push_waiter(self: &Arc<Self>, id: uuid::Uuid, key: &str, branch: &str) -> PushAnswer {
+        let answer = self.requests.wait(id, false);
         let (tx, rx) = watch::channel(None);
-        self.git_pending
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), rx.clone());
         let hub = self.clone();
         let (key, branch) = (key.to_string(), branch.to_string());
         tokio::spawn(async move {
-            let result = match answer.await {
-                Ok(RequestResponse::Allow { .. }) => {
-                    let _ = hub
-                        .db
-                        .kv_set(&format!("push_ok:{key}"), &now_ms().to_string());
+            let said = match answer {
+                Waiter::Answer(rx) => rx.await.ok(),
+                Waiter::Secret(_) => None,
+            };
+            let result = match said {
+                Some(RequestResponse::Allow { .. }) => {
+                    let granted = key.clone();
+                    if let Err(e) = hub.db.write(move |c| {
+                        c.execute(
+                            "INSERT INTO push_grants (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at",
+                            rusqlite::params![granted, now_ms()],
+                        )
+                    }).await {
+                        tracing::warn!("couldn't record a push that was allowed: {e:#}");
+                    }
                     Ok(())
                 }
-                Ok(RequestResponse::Deny { message }) => Err(message
+                Some(RequestResponse::Deny { message }) => Err(message
                     .unwrap_or_else(|| format!("the push to {branch} or a tag was declined"))),
                 _ => Err("the push was cancelled".to_string()),
             };
             let _ = tx.send(Some(result));
-            hub.git_pending.lock().unwrap().remove(&key);
+            hub.requests.pushed(&key).await;
         });
         rx
     }
 
-    pub(crate) fn cancel_hub_request(&self, thread: ThreadId, id: &str) -> Result<()> {
-        let secret = self.secret_requests.lock().unwrap().remove(id);
-        let ask = self.hub_requests.lock().unwrap().remove(id);
-        self.forget_approval(id);
-        self.append(
+    pub(crate) async fn cancel_hub_request(&self, thread: ThreadId, id: uuid::Uuid) -> Result<()> {
+        let waiting = self.requests.take(id);
+        let wire = RequestId::Hub(id).to_string();
+        self.forget_approval(&wire).await;
+        Box::pin(self.append(
             thread,
             None,
             now_ms(),
             Event::RequestResolved {
-                id: id.to_string(),
+                id: wire,
                 response: RequestResponse::Cancelled,
             },
-        )?;
-        if let Some(tx) = secret {
-            let _ = tx.send(None);
-        }
-        if let Some(tx) = ask {
-            let _ = tx.send(RequestResponse::Cancelled);
+        ))
+        .await?;
+        if let Some(w) = waiting {
+            w.cancel();
         }
         Ok(())
     }
 
-    pub(crate) fn hub_request_pending(&self, id: &str) -> bool {
-        self.has_waiter(id) || self.approval(id).is_some()
+    pub(crate) async fn hub_request_pending(&self, id: uuid::Uuid) -> bool {
+        self.requests.waiting(id)
+            || self
+                .approval(&RequestId::Hub(id).to_string())
+                .await
+                .is_some()
     }
 
-    pub(crate) fn answer_hub(
+    pub(crate) async fn answer_hub(
         &self,
         thread: ThreadId,
-        request: String,
+        request: uuid::Uuid,
         response: RequestResponse,
     ) -> Result<()> {
-        if self.approval(&request).is_some_and(|a| a.thread != thread) {
+        let wire = RequestId::Hub(request).to_string();
+        if self
+            .approval(&wire)
+            .await
+            .is_some_and(|a| a.thread != thread)
+        {
             bail!("That request is no longer waiting.");
         }
-        if let Some(tx) = self.secret_requests.lock().unwrap().remove(&request) {
-            let response = match response {
-                RequestResponse::Allow { .. } => RequestResponse::Cancelled,
-                other => other,
-            };
-            self.forget_approval(&request);
-            self.append(
-                thread,
-                None,
-                now_ms(),
-                Event::RequestResolved {
-                    id: request,
-                    response,
-                },
-            )?;
-            let _ = tx.send(None);
-            return Ok(());
+        let Some(answer) = self.requests.take(request) else {
+            return self.not_waiting(thread, &wire).await;
+        };
+        self.forget_approval(&wire).await;
+        match answer {
+            Answerer::Secret(tx) => {
+                let response = match response {
+                    RequestResponse::Allow { .. } => RequestResponse::Cancelled,
+                    other => other,
+                };
+                self.append(
+                    thread,
+                    None,
+                    now_ms(),
+                    Event::RequestResolved { id: wire, response },
+                )
+                .await?;
+                let _ = tx.send(None);
+            }
+            Answerer::Answer(tx) => {
+                self.append(
+                    thread,
+                    None,
+                    now_ms(),
+                    Event::RequestResolved {
+                        id: wire,
+                        response: response.clone(),
+                    },
+                )
+                .await?;
+                let _ = tx.send(response);
+            }
         }
-        if let Some(tx) = self.hub_requests.lock().unwrap().remove(&request) {
-            self.forget_approval(&request);
-            self.append(
-                thread,
-                None,
-                now_ms(),
-                Event::RequestResolved {
-                    id: request,
-                    response: response.clone(),
-                },
-            )?;
-            let _ = tx.send(response);
-            return Ok(());
-        }
-        self.not_waiting(thread, &request)
+        Ok(())
     }
 
-    pub(crate) fn answer_hub_secret(
+    pub(crate) async fn answer_hub_secret(
         &self,
         thread: ThreadId,
-        request: String,
+        request: uuid::Uuid,
         value: String,
     ) -> Result<()> {
-        if self.approval(&request).is_some_and(|a| a.thread != thread) {
+        let wire = RequestId::Hub(request).to_string();
+        if self
+            .approval(&wire)
+            .await
+            .is_some_and(|a| a.thread != thread)
+        {
             bail!("that request is no longer waiting");
         }
-        let Some(tx) = self.secret_requests.lock().unwrap().remove(&request) else {
-            return self.not_waiting(thread, &request);
+        let Some(tx) = self.requests.take_secret(request) else {
+            return self.not_waiting(thread, &wire).await;
         };
-        self.forget_approval(&request);
+        self.forget_approval(&wire).await;
         self.append(
             thread,
             None,
             now_ms(),
             Event::RequestResolved {
-                id: request,
+                id: wire,
                 response: RequestResponse::Allow { always: false },
             },
-        )?;
+        )
+        .await?;
         let _ = tx.send(Some(value));
         Ok(())
     }
 
-    fn not_waiting(&self, thread: ThreadId, request: &str) -> Result<()> {
-        if self.approval(request).is_some() && self.request_open(thread, request)? {
+    async fn not_waiting(&self, thread: ThreadId, request: &str) -> Result<()> {
+        if self.approval(request).await.is_some() && self.request_open(thread, request).await? {
             bail!("{NOT_BACK}");
         }
         bail!("That request is no longer waiting.")
     }
 
     pub async fn until_attached(&self, request: &str) {
-        if !request.starts_with("hub-") {
+        let Some(id) = RequestId::hub_id(request) else {
             return;
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            let attached = self.attached.notified();
-            tokio::pin!(attached);
-            attached.as_mut().enable();
-            if self.has_waiter(request) || self.approval(request).is_none() {
-                return;
-            }
-            if tokio::time::timeout_at(deadline, attached).await.is_err() {
-                return;
-            }
-        }
+        };
+        self.requests
+            .until_waiting(id, || async move { self.approval(request).await.is_none() })
+            .await;
     }
 
-    pub fn restore_requests(self: &Arc<Self>) -> Result<()> {
-        for (id, a) in self.approvals()? {
-            if !self.request_open(a.thread, &id)? {
-                self.forget_approval(&id);
+    pub async fn restore_requests(self: &Arc<Self>) -> Result<()> {
+        for (id, a) in self.approvals().await? {
+            if !self.request_open(a.thread, &id).await? {
+                self.forget_approval(&id).await;
             }
         }
-        for t in self.db.threads()? {
-            let ids = self.open_request_ids(t.id)?;
-            for id in ids.into_iter().filter(|id| id.starts_with("hub-")) {
-                let a = self.approval(&id).filter(|a| a.thread == t.id);
+        for t in self.db.threads().await? {
+            let ids = self.open_request_ids(t.id).await?;
+            for (wire, id) in ids
+                .into_iter()
+                .filter_map(|w| RequestId::hub_id(&w).map(|u| (w, u)))
+            {
+                let a = self.approval(&wire).await.filter(|a| a.thread == t.id);
                 if let Some(a) = &a {
                     if a.action == "git.push"
                         && let (Some(key), Some(branch)) =
                             (a.input["key"].as_str(), a.input["branch"].as_str())
                     {
-                        self.push_waiter(&id, key, branch);
+                        self.requests
+                            .push(key, async { Ok(Some(self.push_waiter(id, key, branch))) })
+                            .await?;
                         continue;
                     }
                     if a.action != "git.push"
@@ -454,14 +456,14 @@ impl Hub {
                         continue;
                     }
                 }
-                self.cancel_hub_request(t.id, &id)?;
-                self.hub_notice(t.id, NoticeLevel::Warning, RESTARTED);
+                self.cancel_hub_request(t.id, id).await?;
+                self.hub_notice(t.id, NoticeLevel::Warning, RESTARTED).await;
             }
         }
         Ok(())
     }
 
-    pub fn resume_calls(
+    pub async fn resume_calls(
         self: &Arc<Self>,
         machine: MachineId,
         waiting: Vec<WaitingCall>,
@@ -471,69 +473,74 @@ impl Hub {
         for w in waiting {
             declared.insert(w.request.clone());
             let owned =
-                matches!(self.db.thread(w.thread), Ok(Some(t)) if t.machine == Some(machine));
-            if owned && self.reattach(machine, &w, tx) {
+                matches!(self.db.thread(w.thread).await, Ok(Some(t)) if t.machine == Some(machine));
+            if owned && self.reattach(machine, &w, tx).await {
                 let _ = tx.send(HubMsg::CallWaits {
                     id: w.id,
                     request: w.request,
                 });
                 continue;
             }
-            let why = self.lost_call(w.thread, &w.request, owned)?;
+            let why = self.lost_call(w.thread, &w.request, owned).await?;
             let _ = tx.send(HubMsg::CallResult {
                 id: w.id,
                 ok: None,
                 err: Some(why),
             });
         }
-        for (id, a) in self.approvals()? {
+        for (id, a) in self.approvals().await? {
             if a.machine == Some(machine)
                 && a.action != "git.push"
                 && !declared.contains(&id)
-                && self.request_open(a.thread, &id)?
+                && self.request_open(a.thread, &id).await?
+                && let Some(u) = RequestId::hub_id(&id)
             {
-                self.cancel_hub_request(a.thread, &id)?;
-                self.hub_notice(a.thread, NoticeLevel::Warning, DROPPED);
+                self.cancel_hub_request(a.thread, u).await?;
+                self.hub_notice(a.thread, NoticeLevel::Warning, DROPPED)
+                    .await;
             }
         }
         Ok(())
     }
 
-    fn reattach(
+    async fn reattach(
         self: &Arc<Self>,
         machine: MachineId,
         w: &WaitingCall,
         tx: &mpsc::UnboundedSender<HubMsg>,
     ) -> bool {
-        let live = self.routes.lock().unwrap().get(&w.request).cloned();
+        let Some(id) = RequestId::hub_id(&w.request) else {
+            return false;
+        };
+        let live = self.requests.route(id);
         if let Some(route) = live {
             if route.machine != machine || route.id != w.id {
                 return false;
             }
-            *route.tx.lock().unwrap() = tx.clone();
+            route.reconnect(tx.clone());
             return true;
         }
-        let Some(a) = self.approval(&w.request) else {
+        let Some(a) = self.approval(&w.request).await else {
             return false;
         };
         if a.thread != w.thread
             || a.machine != Some(machine)
             || a.call != Some(w.id)
-            || self.has_waiter(&w.request)
-            || !self.request_open(w.thread, &w.request).unwrap_or(false)
+            || self.requests.waiting(id)
+            || !self
+                .request_open(w.thread, &w.request)
+                .await
+                .unwrap_or(false)
         {
             return false;
         }
         let waiter = match a.action.as_str() {
-            "secret.request" => Waiter::Secret(self.wait_secret(&w.request)),
-            action if crate::tools::asks(action) => Waiter::Answer(self.wait_answer(&w.request)),
+            "secret.request" => self.requests.wait(id, true),
+            action if crate::tools::asks(action) => self.requests.wait(id, false),
             _ => return false,
         };
         let route = CallRoute::new(machine, w.id, tx.clone());
-        self.routes
-            .lock()
-            .unwrap()
-            .insert(w.request.clone(), route.clone());
+        self.requests.set_route(id, route.clone());
         let hub = self.clone();
         tokio::spawn(async move {
             let result = crate::tools::resume(&hub, a, waiter).await;
@@ -543,15 +550,17 @@ impl Hub {
         true
     }
 
-    fn lost_call(&self, thread: ThreadId, request: &str, owned: bool) -> Result<String> {
+    async fn lost_call(&self, thread: ThreadId, request: &str, owned: bool) -> Result<String> {
         if !owned {
             return Ok("That request is no longer waiting.".into());
         }
-        if self.request_open(thread, request)? {
-            self.cancel_hub_request(thread, request)?;
-            self.hub_notice(thread, NoticeLevel::Warning, DROPPED);
+        if self.request_open(thread, request).await?
+            && let Some(id) = RequestId::hub_id(request)
+        {
+            self.cancel_hub_request(thread, id).await?;
+            self.hub_notice(thread, NoticeLevel::Warning, DROPPED).await;
         }
-        Ok(match self.db.request_resolution(thread, request)? {
+        Ok(match self.db.request_resolution(thread, request).await? {
             Some(RequestResponse::Allow { .. }) => "The user allowed this, but the hub restarted before its result came back, so it may or may not have gone through. Check before trying again.".into(),
             Some(RequestResponse::Deny { message }) => {
                 message.unwrap_or_else(|| "The user declined this.".into())

@@ -2,38 +2,17 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
-use sha2::{Digest, Sha256};
+use anyhow::{Context, Result, bail};
+use corra_sign::release::{Policy, sha256_hex};
 
 pub fn own_build() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let bytes = std::fs::read(exe).ok()?;
-    Some(hex(&Sha256::digest(&bytes)))
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    Some(sha256_hex(&bytes))
 }
 
 fn signed_marker_path() -> PathBuf {
     crate::files::home().join(".corra/runner-signed")
-}
-
-fn runner_sum(sums: &[u8]) -> Result<String> {
-    let text = String::from_utf8_lossy(sums);
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let Some((hash, name)) = line.split_once(char::is_whitespace) else {
-            continue;
-        };
-        let name = name.trim().trim_start_matches('*');
-        if name == "corra-runner" {
-            if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-                bail!("SHA256SUMS has an invalid checksum for corra-runner");
-            }
-            return Ok(hash.to_ascii_lowercase());
-        }
-    }
-    Err(anyhow!("SHA256SUMS doesn't list corra-runner"))
 }
 
 async fn get_optional(client: &reqwest::Client, url: &str, token: &str) -> Result<Option<Vec<u8>>> {
@@ -56,8 +35,7 @@ async fn fetch_verified(
     hub: &str,
     token: &str,
     want: &str,
-    keys: Option<&corra_sign::PublicKeys>,
-    require_signed: bool,
+    policy: &Policy,
     marker: &Path,
 ) -> Result<Vec<u8>> {
     let base = hub.trim_end_matches('/');
@@ -71,45 +49,35 @@ async fn fetch_verified(
         .bytes()
         .await?
         .to_vec();
-    let got_hash = hex(&Sha256::digest(&bytes));
-    if got_hash != want {
+    if sha256_hex(&bytes) != want {
         bail!("the downloaded runner isn't the one the hub announced");
     }
-    if let Some(keys) = keys {
-        let enforce = require_signed || marker.exists();
-        let sums = get_optional(&client, &format!("{base}/dist/runner/sums"), token).await?;
-        let sig = get_optional(&client, &format!("{base}/dist/runner/sig"), token).await?;
-        match (sums, sig) {
-            (Some(sums), Some(sig)) => {
-                corra_sign::verify(keys, &sums, &sig)?;
-                let listed = runner_sum(&sums)?;
-                if listed != got_hash {
-                    bail!("the downloaded runner doesn't match the signed SHA256SUMS");
-                }
-                if let Some(parent) = marker.parent() {
-                    let _ = tokio::fs::create_dir_all(parent).await;
-                }
-                let _ = tokio::fs::write(marker, b"1\n").await;
-            }
-            (None, None) if !enforce => {}
-            _ => bail!("the hub's runner update isn't signed"),
+    let sums = get_optional(&client, &format!("{base}/dist/runner/sums"), token).await?;
+    let sig = get_optional(&client, &format!("{base}/dist/runner/sig"), token).await?;
+    let signed = match (&sums, &sig) {
+        (Some(sums), _) => policy.verify(sums, sig.as_deref(), &[("corra-runner", &bytes)]),
+        (None, Some(_)) => Err(anyhow::anyhow!(
+            "the hub sent a signature without the SHA256SUMS it signs"
+        )),
+        (None, None) => policy.verify(b"", None, &[]),
+    }
+    .context("the hub's runner update didn't check out")?;
+    if signed {
+        if let Some(parent) = marker.parent() {
+            tokio::fs::create_dir_all(parent).await?;
         }
+        tokio::fs::write(marker, b"1\n")
+            .await
+            .context("couldn't record that this hub signs its runner updates")?;
     }
     Ok(bytes)
 }
 
 pub async fn fetch(hub: &str, token: &str, want: &str) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("finding this runner")?;
-    let keys = corra_sign::release_public_keys()?;
-    let bytes = fetch_verified(
-        hub,
-        token,
-        want,
-        keys.as_ref(),
-        corra_sign::require_signed_env(),
-        &signed_marker_path(),
-    )
-    .await?;
+    let marker = signed_marker_path();
+    let policy = Policy::from_env()?.latched(marker.exists());
+    let bytes = fetch_verified(hub, token, want, &policy, &marker).await?;
     let next = exe.with_extension("next");
     tokio::fs::write(&next, &bytes).await?;
     tokio::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o755)).await?;
@@ -211,7 +179,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("runner-signed");
         let bin = b"#!/bin/sh\necho runner-v1\n".to_vec();
-        let hash = hex(&Sha256::digest(&bin));
+        let hash = sha256_hex(&bin);
+        let adopt = Policy::new(keys.public.clone(), false);
+        let latched = Policy::new(keys.public.clone(), true);
         let sums = format!("{hash}  corra-runner\n").into_bytes();
         let sig = corra_sign::sign(&sums, &keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64).unwrap();
 
@@ -222,21 +192,42 @@ mod tests {
         }));
         let hub = start_dist(state.clone()).await;
 
-        let got = fetch_verified(&hub, "tok", &hash, Some(&keys.public), false, &marker)
+        let got = fetch_verified(&hub, "tok", &hash, &adopt, &marker)
             .await
             .unwrap();
         assert_eq!(got, bin);
         assert!(marker.exists());
+
+        let blocked = dir.path().join("not-a-folder");
+        std::fs::write(&blocked, b"").unwrap();
+        assert!(
+            fetch_verified(&hub, "tok", &hash, &adopt, &blocked.join("runner-signed"))
+                .await
+                .is_err()
+        );
 
         {
             let mut st = state.lock().unwrap();
             st.sums = None;
             st.sig = None;
         }
-        let err = fetch_verified(&hub, "tok", &hash, Some(&keys.public), false, &marker)
+        let err = fetch_verified(&hub, "tok", &hash, &latched, &marker)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("isn't signed"), "{err:#}");
+        assert!(format!("{err:#}").contains("isn't signed"), "{err:#}");
+
+        {
+            let mut st = state.lock().unwrap();
+            st.sig =
+                Some(corra_sign::sign(b"", &keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64).unwrap());
+        }
+        let err = fetch_verified(&hub, "tok", &hash, &adopt, &marker)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("without the SHA256SUMS"),
+            "{err:#}"
+        );
 
         let mut bad_sig = sig.clone();
         let mid = bad_sig.len() / 2;
@@ -247,7 +238,7 @@ mod tests {
             st.sig = Some(bad_sig);
         }
         assert!(
-            fetch_verified(&hub, "tok", &hash, Some(&keys.public), false, &marker)
+            fetch_verified(&hub, "tok", &hash, &latched, &marker)
                 .await
                 .is_err()
         );

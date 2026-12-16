@@ -52,21 +52,23 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     let provider = std::sync::Arc::new(Snapshots::default());
-    hub.providers.add(provider.clone());
+    hub.providers().add(provider.clone());
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("snapshots".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "m".into(),
             provider: "snapshots".into(),
@@ -74,12 +76,24 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
             size: "4x8".into(),
             token_hash: "h".into(),
             provider_ref: Some("box-1".into()),
-            status: MachineStatus::Connected,
+            status: MachineStatus::Offline,
             kind: None,
         })
+        .await
         .unwrap()
         .id;
-    hub.db.set_machine_sleep_ref(m, Some("snap-old")).unwrap();
+    let (runner, _heard) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(m, runner, Default::default()).await;
+    assert!(
+        hub.db()
+            .move_machine(m, MachineStatus::Connected)
+            .await
+            .unwrap()
+    );
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap-old"))
+        .await
+        .unwrap();
     rusqlite::Connection::open(dir.path().join("corra.db"))
         .unwrap()
         .execute_batch(
@@ -93,7 +107,7 @@ async fn a_sleep_the_database_cannot_record_keeps_the_previous_one() {
         .unwrap();
 
     assert_eq!(
-        hub.db.machine_sleep_ref(m).unwrap().as_deref(),
+        hub.db().machine_sleep_ref(m).await.unwrap().as_deref(),
         Some("snap-old")
     );
     assert!(

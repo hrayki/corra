@@ -1,11 +1,14 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, on } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
-import { call, state } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { state } from '../../lib/state'
 import { setPanel } from '../../lib/panel'
 import { parseDiff, type FileDiff } from '../../lib/diff'
-import { changesOf, refreshChanges, totals, type ChangedFile } from '../../lib/changes'
+import { changesOf, refreshChanges, totals } from '../../lib/changes'
+import type { ChangedFile } from '../../proto/ChangedFile'
 import { agoText } from '../../lib/format'
-import { WakeNotice, machineAway, machineOf } from '../Panel'
+import { machineAway, threadMachine } from '../../lib/machines'
+import { WakeNotice } from './WakeNotice'
 
 type Range = { repo: string; from: string; to: string }
 
@@ -34,7 +37,7 @@ export function DiffPanel(props: { thread: string; turn?: string; file?: string 
 function Uncommitted(props: { thread: string; focus?: string }) {
   const c = () => changesOf(props.thread)
   const count = () => totals(props.thread).files
-  const connected = () => machineOf(props.thread)?.status === 'connected'
+  const connected = () => threadMachine(props.thread)?.status === 'connected'
   const away = () => machineAway(props.thread)
   createEffect(
     on(connected, (ok) => {
@@ -89,8 +92,8 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
       const args = f.untracked
         ? ['diff', '--no-color', '--no-index', '--', '/dev/null', f.path]
         : ['diff', '--no-color', '--find-renames', f.base, '--', f.path]
-      const res = await call<{ stdout: string; stderr: string; code: number }>({ op: 'git', thread: props.thread, repo: props.repo, args })
-      if (res.code > 1 || (res.code === 1 && !f.untracked)) throw new Error(plainGit(res.stderr))
+      const res = await call({ op: 'git', thread: props.thread, repo: props.repo, args })
+      if (res.code !== 0 && !(res.code === 1 && f.untracked)) throw new Error(plainGit(res.stderr))
       return parseDiff(res.stdout)[0]
     },
   )
@@ -123,7 +126,7 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
         <span class="num font-mono text-bad">−{props.f.removed}</span>
       </button>
       <Show when={open()}>
-        <Show when={!diff.error} fallback={<p class="px-3 pb-2 text-[12px] text-bad">{String(diff.error?.message ?? diff.error)}</p>}>
+        <Show when={!diff.error} fallback={<p class="px-3 pb-2 text-[12px] text-mute">{String(diff.error?.message ?? diff.error)}</p>}>
           <Show when={diff()} fallback={<p class="px-3 pb-2 text-[12px] text-faint">{diff.loading ? 'Loading' : 'No difference'}</p>}>
             {(d) => <Hunks f={d()} />}
           </Show>
@@ -164,7 +167,7 @@ function RepoDiff(props: { thread: string; range: Range; focus?: string }) {
   const [diff] = createResource(
     () => ({ ...props.range }),
     async (r) => {
-      const res = await call<{ stdout: string; stderr: string; code: number }>({
+      const res = await call({
         op: 'git',
         thread: props.thread,
         repo: r.repo,
@@ -179,7 +182,7 @@ function RepoDiff(props: { thread: string; range: Range; focus?: string }) {
       <Show when={props.range.repo !== '.'}>
         <div class="border-b border-line bg-panel px-3 py-1.5 text-[12px] font-medium text-mute">{props.range.repo}</div>
       </Show>
-      <Show when={!diff.error} fallback={<p class="p-4 text-[13px] text-bad">{String(diff.error?.message ?? diff.error)}</p>}>
+      <Show when={!diff.error} fallback={<p class="p-4 text-[13px] text-mute">{String(diff.error?.message ?? diff.error)}</p>}>
         <Show when={!diff.loading} fallback={<p class="p-4 text-[13px] text-faint">Loading</p>}>
           <For each={diff() ?? []}>{(f) => <FileDiffView f={f} focus={props.focus === f.path} />}</For>
         </Show>

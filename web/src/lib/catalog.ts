@@ -1,4 +1,5 @@
-import { refreshCatalogState, state } from './store'
+import { refreshCatalogState } from './hub'
+import { state } from './state'
 import type { KindInfo } from '../proto/KindInfo'
 
 export const providers = () => state.providers
@@ -18,15 +19,6 @@ export const makers = () => providers().filter((p) => p.creates_machines && p.co
 export function kindOf(provider: string | undefined, kind: string | undefined): KindInfo | undefined {
   const kinds = providerOf(provider)?.kinds ?? []
   return kinds.find((k) => k.name === kind) ?? kinds[0]
-}
-
-export function sizesFor(kind: KindInfo | undefined) {
-  return (kind?.sizes ?? []).map((s) => `${s.cpu}x${s.memory_gb}`)
-}
-
-export function sizeLabel(size: string) {
-  const [c, m] = size.split('x')
-  return m ? `${c} cores, ${m} GB` : size
 }
 
 export function parseSize(size: string) {

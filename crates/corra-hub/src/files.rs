@@ -7,34 +7,36 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use corra_proto::ThreadId;
+use corra_proto::files::{Missing, Needed, SessionFile};
 use corra_proto::runner::RunnerRequest;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::{AppState, request_authorized};
+use crate::hub::Refused;
 
-fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::MachineId> {
-    s.hub.auth_machine_bearer(headers)
+async fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::MachineId> {
+    s.hub.auth_machine_bearer(headers).await
 }
 
-fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
-    let Some(m) = machine_of(s, headers) else {
+async fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
+    let Some(m) = machine_of(s, headers).await else {
         return false;
     };
-    matches!(s.hub.db.thread(thread), Ok(Some(t)) if t.machine == Some(m))
+    matches!(s.hub.db().thread(thread).await, Ok(Some(t)) if t.machine == Some(m))
 }
 
-fn may_read(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
-    let Some(m) = machine_of(s, headers) else {
+async fn may_read(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
+    let Some(m) = machine_of(s, headers).await else {
         return false;
     };
-    let Ok(Some(t)) = s.hub.db.thread(thread) else {
+    let Ok(Some(t)) = s.hub.db().thread(thread).await else {
         return false;
     };
     if t.machine == Some(m) {
         return true;
     }
-    matches!(s.hub.db.machine(m), Ok(Some(mm)) if mm.project == Some(t.project))
+    matches!(s.hub.db().machine(m).await, Ok(Some(mm)) if mm.project == Some(t.project))
 }
 
 fn safe_rel(p: &str) -> Option<PathBuf> {
@@ -55,73 +57,152 @@ pub async fn list(
     headers: HeaderMap,
     UrlPath(thread): UrlPath<ThreadId>,
 ) -> Response {
-    if !may_read(&s, &headers, thread) {
+    if !may_read(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(files) = s.hub.db.file_sizes(thread) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    Json(json!(
-        files
-            .into_iter()
-            .map(|(p, n)| json!({ "path": p, "size": n }))
-            .collect::<Vec<_>>()
-    ))
-    .into_response()
+    match s.hub.session_files(thread).await {
+        Ok(files) => Json(files).into_response(),
+        Err(e) => failed("list a thread's files", &e),
+    }
 }
 
-#[derive(Deserialize)]
-pub struct FileQuery {
-    path: String,
-    #[serde(default)]
-    offset: u64,
-    #[serde(default)]
-    replace: bool,
-}
-
-pub async fn put(
+pub async fn save(
     State(s): State<AppState>,
     headers: HeaderMap,
     UrlPath(thread): UrlPath<ThreadId>,
-    Query(q): Query<FileQuery>,
+    Json(files): Json<Vec<SessionFile>>,
+) -> Response {
+    if !allowed(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if files.iter().any(|f| safe_rel(&f.path).is_none()) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match s.hub.save_session_files(thread, files).await {
+        Ok(Ok(())) => Json(json!({})).into_response(),
+        Ok(Err(missing)) => (
+            StatusCode::CONFLICT,
+            Json(Missing {
+                missing,
+                uploads: Default::default(),
+            }),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(%thread, "refused a thread's files: {e:#}");
+            (StatusCode::BAD_REQUEST, e.to_string()).into_response()
+        }
+    }
+}
+
+pub async fn missing(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(thread): UrlPath<ThreadId>,
+    Json(needed): Json<Needed>,
+) -> Response {
+    if !allowed(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.missing_chunks(needed.chunks).await {
+        Ok(m) => Json(m).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub async fn links(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(thread): UrlPath<ThreadId>,
+    Json(needed): Json<Needed>,
+) -> Response {
+    if !may_read(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.chunk_links(thread, needed.chunks).await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => failed("link a thread's chunks", &e),
+    }
+}
+
+pub async fn put_chunk(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
     body: Bytes,
 ) -> Response {
-    if !allowed(&s, &headers, thread) {
+    if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(rel) = safe_rel(&q.path) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let rel = rel.to_string_lossy().to_string();
-    if q.replace {
-        return match s.hub.db.file_replace(thread, &rel, &body) {
-            Ok(()) => Json(json!({ "size": body.len() })).into_response(),
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        };
-    }
-    match s.hub.db.file_append(thread, &rel, q.offset, &body) {
-        Ok(Ok(size)) => Json(json!({ "size": size })).into_response(),
-        Ok(Err(size)) => (StatusCode::CONFLICT, Json(json!({ "size": size }))).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    match s.hub.put_chunk(&sha256, body).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
 
-pub async fn get(
+pub async fn put_image(
     State(s): State<AppState>,
     headers: HeaderMap,
-    UrlPath(thread): UrlPath<ThreadId>,
-    Query(q): Query<FileQuery>,
+    UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
+    body: axum::body::Body,
 ) -> Response {
-    if !may_read(&s, &headers, thread) {
+    if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(rel) = safe_rel(&q.path) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let Err(e) = s.hub.put_image_blob(&sha256, body).await else {
+        return StatusCode::NO_CONTENT.into_response();
     };
-    match s.hub.db.file_read(thread, &rel.to_string_lossy()) {
+    let status = match e.downcast_ref::<Refused>() {
+        Some(Refused::TooBig) => StatusCode::PAYLOAD_TOO_LARGE,
+        Some(Refused::NotItsHash) => StatusCode::BAD_REQUEST,
+        None => {
+            tracing::warn!(%thread, "couldn't keep image {sha256}: {e:#}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    (status, e.to_string()).into_response()
+}
+
+pub async fn get_chunk(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
+) -> Response {
+    if !may_read(&s, &headers, thread).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match s.hub.session_chunk(thread, &sha256).await {
         Ok(Some(b)) => b.into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(e) => failed("read a chunk", &e),
+    }
+}
+
+fn failed(what: &str, e: &anyhow::Error) -> Response {
+    tracing::warn!("couldn't {what}: {e:#}");
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+pub async fn skill_file(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(sha256): UrlPath<String>,
+) -> Response {
+    let Some(machine) = machine_of(&s, &headers).await else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !s.hub.machine_prefs(machine).await.apply_setup {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match s.hub.db().skill_file_data(&sha256).await {
+        Ok(Some(data)) => {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response()
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::warn!("couldn't read a skill file: {e:#}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
 }
 
@@ -152,7 +233,7 @@ pub fn runner_build() -> Option<String> {
 }
 
 pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if machine_of(&s, &headers).is_none() {
+    if machine_of(&s, &headers).await.is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(p) = runner_path() else {
@@ -173,7 +254,7 @@ pub async fn runner_binary(State(s): State<AppState>, headers: HeaderMap) -> Res
 }
 
 async fn runner_sibling(s: AppState, headers: HeaderMap, name: &str) -> Response {
-    if machine_of(&s, &headers).is_none() {
+    if machine_of(&s, &headers).await.is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(path) = runner_path().and_then(|p| p.parent().map(|d| d.join(name))) else {
@@ -187,11 +268,11 @@ async fn runner_sibling(s: AppState, headers: HeaderMap, name: &str) -> Response
 }
 
 pub async fn runner_sums(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    runner_sibling(s, headers, "SHA256SUMS").await
+    runner_sibling(s, headers, corra_sign::release::SUMS).await
 }
 
 pub async fn runner_sig(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    runner_sibling(s, headers, "SHA256SUMS.sig").await
+    runner_sibling(s, headers, corra_sign::release::SUMS_SIG).await
 }
 
 #[derive(Deserialize)]
@@ -229,24 +310,29 @@ pub async fn media(
     UrlPath(thread): UrlPath<ThreadId>,
     Query(q): Query<MediaQuery>,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(mime) = image_mime(&q.path) else {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     };
-    let Ok(Some(t)) = s.hub.db.thread(thread) else {
+    let Ok(Some(t)) = s.hub.db().thread(thread).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let machine = t.machine.or_else(|| {
-        s.hub
-            .db
+    let machine = match t.machine {
+        Some(m) => Some(m),
+        None => s
+            .hub
+            .db()
             .machines()
-            .ok()?
-            .into_iter()
-            .find(|m| m.project == Some(t.project) && s.hub.runner_connected(m.id))
-            .map(|m| m.id)
-    });
+            .await
+            .ok()
+            .and_then(|ms| {
+                ms.into_iter()
+                    .find(|m| m.project == Some(t.project) && s.hub.runner_connected(m.id))
+            })
+            .map(|m| m.id),
+    };
     let Some(machine) = machine else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -299,5 +385,60 @@ pub async fn media(
             HeaderValue::from_static("private, max-age=300"),
         )
         .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(Deserialize)]
+pub struct BlobQuery {
+    #[serde(default, rename = "type")]
+    media_type: String,
+}
+
+fn shown_type(media_type: &str) -> HeaderValue {
+    let image = media_type.strip_prefix("image/").is_some_and(|sub| {
+        !sub.is_empty()
+            && sub
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+    });
+    match HeaderValue::from_str(media_type) {
+        Ok(v) if image => v,
+        _ => HeaderValue::from_static("application/octet-stream"),
+    }
+}
+
+pub async fn blob(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    UrlPath(sha256): UrlPath<String>,
+    Query(q): Query<BlobQuery>,
+) -> Response {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !crate::blobs::is_sha256(&sha256) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let reading = match s.hub.event_image(&sha256).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::warn!("couldn't read blob {sha256}: {e:#}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, shown_type(&q.media_type))
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        )
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable"),
+        )
+        .body(axum::body::Body::from_stream(reading))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

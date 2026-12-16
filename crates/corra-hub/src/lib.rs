@@ -1,4 +1,9 @@
 pub mod auth;
+pub mod batch;
+pub mod blobs;
+pub mod calls;
+pub mod chatgpt;
+pub mod claude_sign_in;
 pub mod context;
 pub mod db;
 pub mod downloads;
@@ -9,20 +14,26 @@ pub mod follow;
 pub mod github;
 pub mod github_auth;
 pub mod gitproxy;
+mod held_images;
 pub mod hub;
 pub mod import;
-pub mod kit;
+pub mod keys;
 pub mod lifecycle;
+pub mod limit_history;
 pub mod manage;
+pub mod model_prices;
 pub mod notify;
-pub mod prices;
 pub mod providers;
 pub mod reminders;
 pub mod schedule;
+pub mod schema;
 pub mod secrets;
+pub mod session_files;
+pub mod shrink;
+pub mod starting;
 pub mod storage;
-pub mod swarm;
 pub mod tools;
+pub mod ua;
 pub mod update;
 pub mod uploads;
 pub mod usage;
@@ -45,7 +56,7 @@ pub struct Options {
     pub data: PathBuf,
     pub public_url: String,
     pub dev_no_auth: bool,
-    pub checkpoints: db::Checkpoints,
+    pub storage: Option<std::sync::Arc<storage::Storage>>,
 }
 
 pub struct Built {
@@ -53,35 +64,63 @@ pub struct Built {
     pub state: AppState,
 }
 
-pub fn build(opts: Options) -> Result<Built> {
+pub async fn build(opts: Options) -> Result<Built> {
+    build_reporting(opts, &starting::Starting::default()).await
+}
+
+pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Result<Built> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     std::fs::create_dir_all(&opts.data)?;
-    let db = db::Db::open(&opts.data.join("corra.db"), opts.checkpoints)?;
-    let secrets = secrets::Secrets::open(db.clone(), &opts.data)?;
+    let checkpoints = match opts.storage {
+        Some(_) => db::Checkpoints::Litestream,
+        None => db::Checkpoints::Sqlite,
+    };
+    let path = opts.data.join("corra.db");
+    starting.phase("opening the database");
+    let ticker = starting.ticker();
+    let db =
+        tokio::task::spawn_blocking(move || db::Db::open(&path, checkpoints, ticker)).await??;
+    starting.phase("reading the keys");
+    let secrets = secrets::Secrets::open(db.clone(), &opts.data).await?;
+    let store = blobs::Store::new(&opts.data, opts.storage.clone());
+    store.clear_spool().await;
     let hub = Hub::new(
         db,
         Providers::new(opts.public_url.clone()),
         secrets,
         opts.data.clone(),
+        store,
     );
     let auth = auth::Auth::new(&opts.public_url, opts.dev_no_auth);
-    auth::load_access_key(&hub, &auth, &opts.data)?;
-    if let Err(e) = hub.move_manager_keys() {
-        tracing::warn!("couldn't move the manager keys into the saved env vars: {e:#}");
-    }
-    if let Err(e) = hub.restore_requests() {
+    auth::load_access_key(&hub, &auth, &opts.data).await?;
+    starting.phase("keeping the images of messages on their way");
+    hub.keep_waiting_images().await;
+    starting.phase("picking up the requests left from before the restart");
+    if let Err(e) = hub.restore_requests().await {
         tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }
-    hub.restore_held_finishes();
-    lifecycle::spawn(hub.clone());
+    hub.restore_held_finishes().await;
+    starting.phase("starting the hub's jobs");
+    lifecycle::spawn(hub.clone()).await;
     update::spawn(hub.clone());
     let state = AppState {
         hub,
         auth,
         data: opts.data.clone(),
     };
+    Ok(Built {
+        router: routes().with_state(state.clone()),
+        state,
+    })
+}
+
+fn routes() -> Router<AppState> {
     let large = Router::new()
-        .route("/runner/file/{thread}", get(files::get).put(files::put))
+        .route("/runner/files/{thread}", get(files::list).put(files::save))
+        .route(
+            "/runner/blob/{thread}/{sha256}",
+            axum::routing::put(files::put_image),
+        )
         .route("/git/{*path}", get(gitproxy::proxy).post(gitproxy::proxy))
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));
     let streams = Router::new()
@@ -92,22 +131,35 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/upload/{thread}", post(uploads::upload))
         .route("/runner/upload/{transfer}", get(uploads::serve_to_runner))
         .layer(axum::extract::DefaultBodyLimit::disable());
-    let router = Router::new()
+    Router::new()
         .route("/runner", get(ws::runner_ws))
         .route("/app", get(ws::app_ws))
         .route("/download/{ticket}", get(downloads::serve))
         .route("/media/{thread}", get(files::media))
+        .route("/blob/{sha256}", get(files::blob))
         .route("/auth/state", get(auth::state))
         .route("/auth/logout", post(auth::logout))
-        .route("/runner/files/{thread}", get(files::list))
+        .route("/runner/chunks/{thread}", post(files::missing))
+        .route("/runner/chunks/{thread}/links", post(files::links))
+        .route(
+            "/runner/chunk/{thread}/{sha256}",
+            get(files::get_chunk).put(files::put_chunk),
+        )
+        .route("/runner/skill/{sha256}", get(files::skill_file))
         .route(
             "/healthz",
             get(|| async {
                 (
                     [
                         ("access-control-allow-origin", "*".to_string()),
-                        ("x-corra-version", update::VERSION.to_string()),
-                        ("x-corra-schema", db::SCHEMA_VERSION.to_string()),
+                        (
+                            corra_proto::launcher::VERSION_HEADER,
+                            update::VERSION.to_string(),
+                        ),
+                        (
+                            corra_proto::launcher::SCHEMA_HEADER,
+                            db::SCHEMA_VERSION.to_string(),
+                        ),
                     ],
                     "ok",
                 )
@@ -121,14 +173,9 @@ pub fn build(opts: Options) -> Result<Built> {
         .route("/dist/runner", get(files::runner_binary))
         .route("/dist/runner/sums", get(files::runner_sums))
         .route("/dist/runner/sig", get(files::runner_sig))
-        .route("/runner/kit", get(kit::serve))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
         .merge(large)
-        .merge(streams);
-    Ok(Built {
-        router: router.with_state(state.clone()),
-        state,
-    })
+        .merge(streams)
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +203,12 @@ impl tower_http::compression::Predicate for Compressible {
             || ct.starts_with("application/gzip")
             || ct.starts_with("application/zip")
             || ct.starts_with("application/x-git-")
+            || ct.starts_with("font/woff2")
+            || ct.starts_with("image/png")
+            || ct.starts_with("image/jpeg")
+            || ct.starts_with("image/webp")
+            || ct.starts_with("image/avif")
+            || ct.starts_with("image/gif")
         {
             return false;
         }
@@ -182,17 +235,5 @@ pub fn finish(router: Router) -> Router {
             HeaderValue::from_static("same-origin"),
         ))
         .layer(tower_http::compression::CompressionLayer::new().compress_when(Compressible))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn tls_prefers_hybrid_post_quantum_key_exchange() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-        assert_eq!(
-            provider.kx_groups.first().map(|g| g.name()),
-            Some(rustls::NamedGroup::X25519MLKEM768)
-        );
-    }
+        .layer(axum::middleware::from_fn(web::vary_etag))
 }

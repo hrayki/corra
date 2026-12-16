@@ -1,0 +1,470 @@
+use corra_proto::*;
+use serde_json::{Value, json};
+
+use super::children::{adopt, child_state, close_child_text};
+use super::tools::{Tool, output_text, tool_input, tool_view};
+use super::turn::{close_slot, close_text, current, rearm_wake, show_todos};
+use super::{AcpAgent, State, announce};
+use crate::agents::SessionCtx;
+
+fn add_session_cost(st: &mut State, u: &Value) {
+    let Some(spent) = u["cost"]["amount"]
+        .as_f64()
+        .filter(|a| a.is_finite() && *a >= 0.0 && u["cost"]["currency"] == "USD")
+    else {
+        return;
+    };
+    if let Some(before) = st.session_cost.replace(spent) {
+        let turn = st.turn_usage.get_or_insert_default();
+        turn.cost_usd = Some(turn.cost_usd.unwrap_or(0.0) + (spent - before).max(0.0));
+    }
+}
+
+pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
+    match u["sessionUpdate"].as_str().unwrap_or("") {
+        "agent_message_chunk" => on_chunk(ctx, st, u, false),
+        "agent_thought_chunk" => on_chunk(ctx, st, u, true),
+        "tool_call" | "tool_call_update" if is_step_call(st, u) => on_steps(ctx, st, u),
+        "tool_call" => on_tool_call(ctx, st, u),
+        "tool_call_update" => on_tool_update(ctx, st, u),
+        "plan" => show_todos(ctx, st, plan_todos(u)),
+        "usage_update" => {
+            st.saw_usage = true;
+            st.reply_open = false;
+            rearm_wake(st);
+            if let Some(used) = u["used"].as_u64() {
+                ctx.out.context(used, u["size"].as_u64());
+            }
+            add_session_cost(st, u);
+        }
+        "available_commands_update" => {
+            st.slash = u["availableCommands"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["name"].as_str().map(String::from))
+                .collect();
+            announce(ctx, st);
+        }
+        "current_mode_update" => {
+            if st
+                .choices
+                .mode_is(u["currentModeId"].as_str().map(String::from))
+            {
+                announce(ctx, st);
+            }
+        }
+        "config_option_update" | "config_options_update" => {
+            st.choices.read(u);
+            announce(ctx, st);
+        }
+        "subagent_update" => on_subagent_update(ctx, st, u),
+        "session_info_update" => {
+            if let Some(title) = u["title"].as_str().filter(|t| !st.agent.untitled(t)) {
+                ctx.out.title(title.trim());
+            }
+        }
+        "state_update" => {
+            if let Some(list) = u["background"].as_array() {
+                let work = list.iter().filter_map(|w| background_item(st, w)).collect();
+                st.work.set(&ctx.out, work);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
+    let Some(text) = u["content"]["text"].as_str() else {
+        return;
+    };
+    close_slot(ctx, st, !thought);
+    let turn = current(ctx, st);
+    let mark = if thought { "r" } else { "m" };
+    let slot = if thought {
+        &mut st.thought
+    } else {
+        &mut st.text
+    };
+    let (id, acc) = slot.get_or_insert_with(|| {
+        st.n += 1;
+        (format!("{turn}:{mark}{}", st.n), String::new())
+    });
+    acc.push_str(text);
+    let text = text.to_string();
+    let delta = if thought {
+        Delta::Reasoning { text }
+    } else {
+        Delta::Text { text }
+    };
+    ctx.out.delta(turn, id.clone(), None, delta);
+}
+
+fn is_step_call(st: &State, u: &Value) -> bool {
+    st.agent.is_steps(u)
+        || u["toolCallId"]
+            .as_str()
+            .is_some_and(|id| st.step_calls.contains(id))
+}
+
+fn on_steps(ctx: &SessionCtx, st: &mut State, u: &Value) {
+    let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
+    if let Some(steps) = u["rawInput"]["steps"].as_array() {
+        close_text(ctx, st);
+        let todos = steps
+            .iter()
+            .map(|e| Todo {
+                content: e["title"].as_str().unwrap_or_default().to_string(),
+                status: match e["status"].as_str() {
+                    Some("done" | "completed") => "completed",
+                    Some("in_progress") => "in_progress",
+                    _ => "pending",
+                }
+                .to_string(),
+                active_form: None,
+            })
+            .collect();
+        show_todos(ctx, st, todos);
+    }
+    if matches!(u["status"].as_str(), Some("completed" | "failed")) {
+        st.step_calls.remove(&id);
+    } else {
+        st.step_calls.insert(id);
+    }
+}
+
+fn plan_todos(u: &Value) -> Vec<Todo> {
+    u["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| Todo {
+            content: e["content"].as_str().unwrap_or_default().to_string(),
+            status: e["status"].as_str().unwrap_or("pending").to_string(),
+            active_form: None,
+        })
+        .collect()
+}
+
+fn on_subagent_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
+    let Some(child) = u["sessionId"].as_str() else {
+        return;
+    };
+    let title = u["title"].as_str().map(String::from);
+    let description = u["description"].as_str().map(String::from);
+    adopt(ctx, st, child, title, description);
+    if let Some(state) = u.get("state").filter(|s| s.is_object()) {
+        child_state(ctx, st, child, state);
+    }
+}
+
+fn on_tool_call(ctx: &SessionCtx, st: &mut State, u: &Value) {
+    let Some(id) = u["toolCallId"].as_str() else {
+        return;
+    };
+    close_text(ctx, st);
+    st.last_reply = None;
+    let turn = current(ctx, st);
+    let kind = u["kind"].as_str().unwrap_or("").to_string();
+    let (name, input, subagent) = tool_view(st, &kind, u);
+    st.homes.insert(id.to_string(), turn.clone());
+    if let Some(after) = st.agent.background_after(&input) {
+        st.timers
+            .push((tokio::time::Instant::now() + after, id.to_string()));
+    }
+    st.tools.insert(
+        id.to_string(),
+        Tool {
+            kind,
+            raw: u["name"].as_str().unwrap_or_default().to_string(),
+            name: name.clone(),
+            input: input.clone(),
+            output: output_text(u),
+            subagent: subagent.clone(),
+        },
+    );
+    ctx.out.started(
+        turn.clone(),
+        Item {
+            id: id.to_string(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name,
+                input,
+                output: None,
+                status: ToolStatus::Running,
+                subagent: subagent.clone().map(Box::new),
+            },
+        },
+    );
+    if let Some(sub) = subagent {
+        start_subagent(ctx, st, id, sub);
+    }
+    start_wait(ctx, st, id, u);
+    let status = u["status"].as_str().unwrap_or("pending");
+    if matches!(status, "completed" | "failed") {
+        complete_tool(ctx, st, &turn, id, status == "failed");
+    }
+}
+
+fn start_subagent(ctx: &SessionCtx, st: &mut State, id: &str, sub: Subagent) {
+    st.subagents.insert(id.to_string(), sub.clone());
+    if sub.background {
+        st.work.add(
+            &ctx.out,
+            BackgroundWork {
+                id: id.to_string(),
+                kind: WorkKind::Agent,
+                label: Some(sub.description.clone()),
+                since: Some(now_ms()),
+                until: None,
+            },
+        );
+    }
+    if let Some(w) = &st.watch {
+        w.call(id, sub);
+    }
+}
+
+fn start_wait(ctx: &SessionCtx, st: &mut State, id: &str, u: &Value) {
+    let raw = u["name"].as_str().unwrap_or_default();
+    let Some(wait) = st.agent.wait_of(raw, &u["rawInput"]) else {
+        return;
+    };
+    let until = now_ms() + wait.as_millis() as i64;
+    st.timers
+        .push((tokio::time::Instant::now() + wait, id.to_string()));
+    st.work.add(
+        &ctx.out,
+        BackgroundWork {
+            id: id.to_string(),
+            kind: WorkKind::Wait,
+            label: u["rawInput"]["Prompt"].as_str().map(String::from),
+            since: Some(now_ms()),
+            until: Some(until),
+        },
+    );
+}
+
+fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
+    let Some(id) = u["toolCallId"].as_str() else {
+        return;
+    };
+    let turn = current(ctx, st);
+    let agent = st.agent;
+    let Some(t) = st.tools.get_mut(id) else {
+        return;
+    };
+    let grew = merge_input(t, u);
+    let out = output_text(u);
+    if !out.is_empty() {
+        t.output = out;
+    }
+    let child = matches!(u["status"].as_str(), Some("completed"))
+        .then(|| agent.backgrounded(u))
+        .flatten()
+        .filter(|_| t.subagent.is_some());
+    if grew && let Some(sub) = refresh_subagent(agent, t) {
+        let item = Item {
+            id: id.to_string(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: t.name.clone(),
+                input: t.input.clone(),
+                output: None,
+                status: ToolStatus::Running,
+                subagent: Some(Box::new(sub.clone())),
+            },
+        };
+        st.subagents.insert(id.to_string(), sub);
+        let home = st.homes.get(id).cloned().unwrap_or_else(|| turn.clone());
+        ctx.out.started(home, item);
+    }
+    if let Some(child) = child {
+        send_to_background(ctx, st, id, &child);
+    }
+    match u["status"].as_str() {
+        Some("completed") => complete_tool(ctx, st, &turn, id, false),
+        Some("failed") => complete_tool(ctx, st, &turn, id, true),
+        _ => {}
+    }
+    rearm_wake(st);
+}
+
+fn merge_input(t: &mut Tool, u: &Value) -> bool {
+    let kind = u["kind"].as_str().unwrap_or(&t.kind);
+    let more = if t.name.contains('.') {
+        u.get("rawInput")
+            .filter(|r| r.is_object())
+            .map(|r| r.get("arguments").cloned().unwrap_or_else(|| r.clone()))
+            .unwrap_or_else(|| json!({}))
+    } else if t.subagent.is_some() {
+        u.get("rawInput")
+            .filter(|r| r.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    } else {
+        tool_input(kind, u)
+    };
+    let mut grew = false;
+    if let Value::Object(more) = more
+        && let Value::Object(have) = &mut t.input
+    {
+        for (k, v) in more {
+            grew |= have.get(&k) != Some(&v);
+            have.insert(k, v);
+        }
+    }
+    grew
+}
+
+fn refresh_subagent(agent: &'static dyn AcpAgent, t: &mut Tool) -> Option<Subagent> {
+    let old = t.subagent.as_ref()?;
+    let sub = agent
+        .subagent(&t.raw, &t.input)
+        .map(|s| Subagent {
+            session: old.session.clone(),
+            background: old.background,
+            ..s
+        })
+        .filter(|s| s != old)?;
+    t.input["description"] = json!(sub.description);
+    t.input["prompt"] = json!(sub.prompt);
+    t.subagent = Some(sub.clone());
+    Some(sub)
+}
+
+pub(super) fn send_to_background(ctx: &SessionCtx, st: &mut State, tool: &str, child: &str) {
+    let Some(sub) = st.tools.get_mut(tool).and_then(|t| t.subagent.as_mut()) else {
+        return;
+    };
+    sub.background = true;
+    sub.session = Some(child.to_string());
+    let sub = sub.clone();
+    let label = Some(sub.description.clone());
+    st.subagents.insert(tool.to_string(), sub);
+    match st.children.get_mut(child) {
+        Some(c) if c.anchor == tool => c.background = true,
+        Some(_) => return,
+        None => {
+            st.waiting.insert(child.to_string(), tool.to_string());
+        }
+    }
+    st.work.add(
+        &ctx.out,
+        BackgroundWork {
+            id: tool.to_string(),
+            kind: WorkKind::Agent,
+            label,
+            since: Some(now_ms()),
+            until: None,
+        },
+    );
+}
+
+pub(super) fn background_item(st: &State, w: &Value) -> Option<BackgroundWork> {
+    let (id, kind) = match w["type"].as_str()? {
+        "subagent" => {
+            let child = w["sessionId"].as_str()?;
+            let anchor = st
+                .children
+                .get(child)
+                .map(|c| c.anchor.clone())
+                .unwrap_or_else(|| format!("subagent:{child}"));
+            (anchor, WorkKind::Agent)
+        }
+        "tool_call" => (w["toolCallId"].as_str()?.to_string(), WorkKind::Command),
+        "terminal" => (w["terminalId"].as_str()?.to_string(), WorkKind::Command),
+        _ => return None,
+    };
+    let label = st
+        .tools
+        .get(&id)
+        .map(|t| {
+            t.input["command"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| t.name.clone())
+        })
+        .or_else(|| st.subagents.get(&id).map(|s| s.description.clone()));
+    Some(BackgroundWork {
+        id,
+        kind,
+        label,
+        since: Some(now_ms()),
+        until: None,
+    })
+}
+
+pub(super) fn on_timers(ctx: &SessionCtx, st: &mut State) {
+    let now = tokio::time::Instant::now();
+    let due: Vec<String> = st
+        .timers
+        .iter()
+        .filter(|(at, _)| *at <= now)
+        .map(|(_, id)| id.clone())
+        .collect();
+    st.timers.retain(|(at, _)| *at > now);
+    for id in due {
+        if let Some(t) = st.tools.get(&id) {
+            let label = t.input["command"]
+                .as_str()
+                .or_else(|| t.input["description"].as_str())
+                .map(String::from);
+            st.work.add(
+                &ctx.out,
+                BackgroundWork {
+                    id,
+                    kind: WorkKind::Command,
+                    label,
+                    since: Some(now_ms()),
+                    until: None,
+                },
+            );
+        } else if st.work.has(&id, WorkKind::Wait) {
+            st.work.end(&ctx.out, &id);
+        }
+    }
+}
+
+pub(super) fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &str, failed: bool) {
+    let Some(t) = st.tools.remove(id) else {
+        return;
+    };
+    for c in st.children.values_mut().filter(|c| c.anchor == id) {
+        close_child_text(ctx, c);
+    }
+    st.timers.retain(|(_, t)| t != id);
+    let turn = st
+        .homes
+        .get(id)
+        .cloned()
+        .unwrap_or_else(|| turn.to_string());
+    let images = ctx.out.take_tool_image(&t.name, &t.input);
+    ctx.out.event(Event::ItemCompleted {
+        turn,
+        item: Item {
+            id: id.to_string(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: t.name,
+                input: t.input,
+                output: Some(ToolOutput {
+                    text: t.output,
+                    is_error: failed,
+                    images,
+                    deferred: None,
+                }),
+                status: if failed {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Completed
+                },
+                subagent: t.subagent.map(Box::new),
+            },
+        },
+    });
+    if st.work.has(id, WorkKind::Command) {
+        st.work.end(&ctx.out, id);
+    }
+}

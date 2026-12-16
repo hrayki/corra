@@ -1,9 +1,11 @@
 import { For, Show, createSignal, onMount } from 'solid-js'
 import Laptop from 'lucide-solid/icons/laptop'
 import Trash2 from 'lucide-solid/icons/trash'
-import { desktop, localConnected, type HubProfile } from '../lib/desktop'
-import { enterOfflineMode } from '../lib/store'
-import { Btn, inputClass } from './bits'
+import { desktop, type HubProfile } from '../lib/bridge'
+import { enterOfflineMode } from '../lib/connect'
+import { localConnected } from '../lib/state'
+import { Btn, inputClass } from './controls'
+import { errorText } from '../lib/action'
 
 function labelForUrl(raw: string): string {
   try {
@@ -45,7 +47,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     try {
       await d.hubs.add({ name: labelForUrl(raw), url: raw })
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
       setBusy(false)
     }
   }
@@ -58,7 +60,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     try {
       await d.hubs.switch(id)
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
       setBusy(false)
     }
   }
@@ -71,7 +73,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
       await d.hubs.remove(id)
       await refreshHubs()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     }
   }
 
@@ -82,18 +84,18 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     setError('')
     try {
       if (!localConnected()) {
-        await d.runner.startLocal()
+        await d.runner.start()
         const deadline = Date.now() + 6000
         while (!localConnected() && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 150))
         }
         if (!localConnected()) {
-          throw new Error('Local runner started, waiting for ~/.corra/local.sock. Try again in a moment.')
+          throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
         }
       }
       enterOfflineMode()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     } finally {
       setOfflineBusy(false)
     }
@@ -105,7 +107,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
         <div class="mb-6 flex items-center justify-between">
           <div class="flex items-center gap-2.5">
             <img src="/favicon.svg" alt="" class="size-7" />
-            <span class="text-[16px] font-semibold tracking-tight">corra</span>
+            <span class="text-[16px] font-semibold tracking-tight">Corra</span>
           </div>
           <Show when={props.canBack && props.onBack}>
             <button
@@ -149,7 +151,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
 
         <Show when={hubs().length > 0}>
           <div class="mt-6">
-            <div class="mb-2 text-[11.5px] font-medium tracking-wide text-faint uppercase">Saved hubs</div>
+            <div class="mb-2 text-[11.5px] font-medium text-faint">Saved hubs</div>
             <div class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
               <For each={hubs()}>
                 {(h) => (

@@ -1,48 +1,27 @@
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
+pub const STALL: Duration = Duration::from_secs(120);
 pub const UP_WITHIN: Duration = Duration::from_secs(180);
+pub const CEILING: Duration = Duration::from_secs(30 * 60);
 pub const STAY_UP: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct State {
-    #[serde(default)]
-    pub current: Option<String>,
-    #[serde(default)]
-    pub previous: Option<String>,
-    #[serde(default)]
-    pub trial: bool,
-    #[serde(default)]
-    pub failed: Option<Failure>,
-    #[serde(default)]
-    pub schemas: BTreeMap<String, i64>,
-    #[serde(default)]
-    pub signed_only: bool,
+pub use corra_proto::HubFailure as Failure;
+pub use corra_proto::launcher::State;
+
+pub trait Transitions {
+    fn start_with(&mut self, newest: &str);
+    fn switch(&mut self, to: &str);
+    fn confirm(&mut self, version: &str) -> bool;
+    fn fail(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool;
+    fn refused(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool;
+    fn saw_schema(&mut self, version: &str, schema: i64);
+    fn crosses_schema(&self, from: &str, to: &str) -> Option<(i64, i64)>;
+    fn mark_signed(&mut self) -> bool;
+    fn keep(&self) -> Vec<String>;
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Failure {
-    pub version: String,
-    pub reason: String,
-    pub at: i64,
-    #[serde(default)]
-    pub log: Vec<String>,
-    #[serde(default)]
-    pub newer_database: bool,
-}
-
-pub fn valid_version(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 64
-        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-}
-
-impl State {
-    pub fn start_with(&mut self, newest: &str) {
+impl Transitions for State {
+    fn start_with(&mut self, newest: &str) {
         if self.current.is_none() {
             self.current = Some(newest.to_string());
             self.previous = None;
@@ -50,7 +29,7 @@ impl State {
         }
     }
 
-    pub fn switch(&mut self, to: &str) {
+    fn switch(&mut self, to: &str) {
         let from = self.current.take();
         if !self.trial || self.previous.is_none() {
             self.previous = from;
@@ -62,7 +41,7 @@ impl State {
         }
     }
 
-    pub fn confirm(&mut self, version: &str) -> bool {
+    fn confirm(&mut self, version: &str) -> bool {
         if self.current.as_deref() != Some(version) || !self.trial {
             return false;
         }
@@ -71,7 +50,7 @@ impl State {
         true
     }
 
-    pub fn fail(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
+    fn fail(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
         if self.current.as_deref() != Some(version) || !self.trial {
             return false;
         }
@@ -89,7 +68,7 @@ impl State {
         true
     }
 
-    pub fn refused(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
+    fn refused(&mut self, version: &str, reason: String, log: Vec<String>, at: i64) -> bool {
         if self.current.as_deref() != Some(version) {
             return false;
         }
@@ -121,20 +100,20 @@ impl State {
         }
     }
 
-    pub fn saw_schema(&mut self, version: &str, schema: i64) {
+    fn saw_schema(&mut self, version: &str, schema: i64) {
         self.schemas.insert(version.to_string(), schema);
         let keep = self.keep();
         self.schemas.retain(|v, _| keep.contains(v));
     }
 
-    pub fn crosses_schema(&self, from: &str, to: &str) -> Option<(i64, i64)> {
+    fn crosses_schema(&self, from: &str, to: &str) -> Option<(i64, i64)> {
         match (self.schemas.get(to), self.schemas.get(from)) {
             (Some(&a), Some(&b)) if a < b => Some((a, b)),
             _ => None,
         }
     }
 
-    pub fn mark_signed(&mut self) -> bool {
+    fn mark_signed(&mut self) -> bool {
         if self.signed_only {
             return false;
         }
@@ -142,7 +121,7 @@ impl State {
         true
     }
 
-    pub fn keep(&self) -> Vec<String> {
+    fn keep(&self) -> Vec<String> {
         self.current
             .iter()
             .chain(self.previous.iter())
@@ -158,10 +137,21 @@ pub enum Verdict {
     Bad(String),
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct Health {
+    pub version: Option<String>,
+    pub schema: Option<i64>,
+    pub step: Option<String>,
+    pub progress: Option<u64>,
+}
+
 pub struct Run {
-    pub started: Instant,
-    pub up: Option<Instant>,
-    pub answered_as: Option<String>,
+    started: Instant,
+    up: Option<Instant>,
+    answered_as: Option<String>,
+    step: Option<String>,
+    progress: Option<u64>,
+    moved: Instant,
 }
 
 impl Run {
@@ -170,27 +160,66 @@ impl Run {
             started: now,
             up: None,
             answered_as: None,
+            step: None,
+            progress: None,
+            moved: now,
         }
+    }
+
+    pub fn is_up(&self) -> bool {
+        self.up.is_some()
+    }
+
+    pub fn up_for(&self, now: Instant) -> Duration {
+        self.up.map(|u| now.duration_since(u)).unwrap_or_default()
+    }
+
+    pub fn saw(&mut self, now: Instant, me: &str, h: &Health) -> bool {
+        if h.version.as_deref() == Some(me) {
+            self.up = Some(now);
+            return true;
+        }
+        self.answered_as = Some(h.version.clone().unwrap_or_default());
+        self.step = h.step.clone();
+        if h.progress.is_some() && h.progress != self.progress {
+            self.progress = h.progress;
+            self.moved = now;
+        }
+        false
     }
 
     pub fn judge(&self, now: Instant) -> Verdict {
         match self.up {
-            Some(u) if now.duration_since(u) >= STAY_UP => Verdict::Good,
-            Some(_) => Verdict::Wait,
-            None if now.duration_since(self.started) >= UP_WITHIN => {
-                let secs = UP_WITHIN.as_secs();
-                Verdict::Bad(match self.answered_as.as_deref() {
-                    Some("") => format!(
-                        "it was still starting, or waiting for the storage lease, after {secs} seconds"
-                    ),
-                    Some(v) => format!(
-                        "it answered /healthz as version {v}, not as itself, for {secs} seconds"
-                    ),
-                    None => format!("it didn't answer /healthz within {secs} seconds"),
-                })
-            }
-            None => Verdict::Wait,
+            Some(u) if now.duration_since(u) >= STAY_UP => return Verdict::Good,
+            Some(_) => return Verdict::Wait,
+            None => {}
         }
+        if now.duration_since(self.started) >= CEILING {
+            return Verdict::Bad(format!(
+                "it was still starting after {} minutes",
+                CEILING.as_secs() / 60
+            ));
+        }
+        let (since, window) = match self.progress {
+            Some(_) => (self.moved, STALL),
+            None => (self.started, UP_WITHIN),
+        };
+        if now.duration_since(since) < window {
+            return Verdict::Wait;
+        }
+        let secs = window.as_secs();
+        Verdict::Bad(match (self.answered_as.as_deref(), self.step.as_deref()) {
+            (None, _) => format!("it didn't answer /healthz for {secs} seconds"),
+            (Some(""), Some(step)) => {
+                format!("it made no progress for {secs} seconds while {step}")
+            }
+            (Some(""), None) => format!(
+                "it was still starting, or waiting for the storage lease, after {secs} seconds"
+            ),
+            (Some(v), _) => {
+                format!("it answered /healthz as version {v}, not as itself, for {secs} seconds")
+            }
+        })
     }
 
     pub fn exited(&self, now: Instant, how: &str) -> String {
@@ -366,37 +395,124 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_plain_names() {
-        assert!(valid_version("2026.11.26-1432-6793d3e"));
-        for bad in ["", "../x", ".hidden", "a/b", "a b", &"x".repeat(65)] {
-            assert!(!valid_version(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn the_rollback_rule() {
         let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
         let mut r = Run::new(t0);
-        assert_eq!(r.judge(t0 + Duration::from_secs(10)), Verdict::Wait);
+        assert_eq!(r.judge(at(10)), Verdict::Wait);
         assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("didn't answer")));
-        r.answered_as = Some(String::new());
+        r.saw(at(1), "me", &Health::default());
         assert!(matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("still starting")));
-        r.answered_as = Some("other".into());
+        r.saw(
+            at(2),
+            "me",
+            &Health {
+                version: Some("other".into()),
+                ..Health::default()
+            },
+        );
         assert!(
             matches!(r.judge(t0 + UP_WITHIN), Verdict::Bad(m) if m.contains("as version other"))
         );
-        r.up = Some(t0 + Duration::from_secs(20));
-        assert_eq!(r.judge(t0 + Duration::from_secs(70)), Verdict::Wait);
-        assert_eq!(
-            r.judge(t0 + Duration::from_secs(20) + STAY_UP),
-            Verdict::Good
-        );
-        let why = r.exited(t0 + Duration::from_secs(50), "exited with status 1");
+        assert!(r.saw(
+            at(20),
+            "me",
+            &Health {
+                version: Some("me".into()),
+                ..Health::default()
+            }
+        ));
+        assert_eq!(r.judge(at(70)), Verdict::Wait);
+        assert_eq!(r.judge(at(20) + STAY_UP), Verdict::Good);
+        let why = r.exited(at(50), "exited with status 1");
         assert_eq!(
             why,
             "it exited with status 1 30 seconds after it started answering"
         );
-        let early = Run::new(t0).exited(t0 + Duration::from_secs(2), "was killed by signal 9");
+        let early = Run::new(t0).exited(at(2), "was killed by signal 9");
         assert!(early.contains("before it answered"));
+    }
+
+    fn starting(step: &str, progress: u64) -> Health {
+        Health {
+            step: Some(step.into()),
+            progress: Some(progress),
+            ..Health::default()
+        }
+    }
+
+    #[test]
+    fn a_hub_that_keeps_reporting_progress_is_kept_past_the_old_three_minutes() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        for s in (0..=600).step_by(10) {
+            let now = t0 + Duration::from_secs(s);
+            r.saw(now, "me", &starting("opening the database", s));
+            assert_eq!(r.judge(now + STALL - Duration::from_secs(1)), Verdict::Wait);
+        }
+        let ready = t0 + Duration::from_secs(605);
+        assert!(r.saw(
+            ready,
+            "me",
+            &Health {
+                version: Some("me".into()),
+                ..Health::default()
+            }
+        ));
+        assert_eq!(r.judge(ready + STAY_UP), Verdict::Good);
+    }
+
+    #[test]
+    fn a_hub_that_stops_reporting_progress_is_rolled_back() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        for s in 0..=40 {
+            r.saw(
+                t0 + Duration::from_secs(s),
+                "me",
+                &starting("opening the database", s / 10),
+            );
+        }
+        let last_move = t0 + Duration::from_secs(40);
+        assert_eq!(
+            r.judge(last_move + STALL - Duration::from_secs(1)),
+            Verdict::Wait
+        );
+        assert!(matches!(
+            r.judge(last_move + STALL),
+            Verdict::Bad(m) if m == "it made no progress for 120 seconds while opening the database"
+        ));
+    }
+
+    #[test]
+    fn a_hub_that_reports_no_progress_still_gets_three_minutes() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        r.saw(t0, "me", &Health::default());
+        assert_eq!(r.judge(t0 + Duration::from_secs(170)), Verdict::Wait);
+        assert!(matches!(
+            r.judge(t0 + UP_WITHIN),
+            Verdict::Bad(m) if m.contains("180 seconds")
+        ));
+    }
+
+    #[test]
+    fn a_hub_that_never_finishes_starting_is_rolled_back_however_it_moves() {
+        let t0 = Instant::now();
+        let mut r = Run::new(t0);
+        let mut s = 0;
+        while Duration::from_secs(s) < CEILING {
+            r.saw(
+                t0 + Duration::from_secs(s),
+                "me",
+                &starting("opening the database", s),
+            );
+            assert_eq!(r.judge(t0 + Duration::from_secs(s)), Verdict::Wait);
+            s += 10;
+        }
+        assert!(matches!(
+            r.judge(t0 + CEILING),
+            Verdict::Bad(m) if m == "it was still starting after 30 minutes"
+        ));
     }
 }

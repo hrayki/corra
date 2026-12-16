@@ -3,59 +3,62 @@ use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_hub::usage;
-use corra_proto::app::HubToApp;
+use corra_proto::app::{HubToApp, LimitCause};
 use corra_proto::{
     AgentKind, AgentUsage, Event, Thread, ThreadStatus, TurnOutcome, UsageWindow, new_id, now_ms,
 };
 use serde_json::json;
 
-fn test_hub() -> (tempfile::TempDir, HubRef) {
+async fn test_hub() -> (tempfile::TempDir, HubRef) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(
         &dir.path().join("corra.db"),
         corra_hub::db::Checkpoints::Sqlite,
+        || {},
     )
     .unwrap();
-    let secrets = Secrets::open(db.clone(), dir.path()).unwrap();
+    let secrets = Secrets::open(db.clone(), dir.path()).await.unwrap();
     let hub = Hub::new(
         db,
         Providers::new("http://127.0.0.1".into()),
         secrets,
         dir.path().to_path_buf(),
+        corra_hub::blobs::Store::new(dir.path(), None),
     );
     (dir, hub)
 }
 
 #[tokio::test]
 async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_error() {
-    let (_dir, hub) = test_hub();
+    let (dir, hub) = test_hub().await;
     let now = now_ms();
     let reset_5h = now + 3_600_000;
     let reset_7d = now + 5 * 86_400_000;
 
-    hub.db
-        .kv_set(
-            "usage:claude",
-            &serde_json::to_string(&AgentUsage {
-                agent: AgentKind::Claude,
-                updated_at: now - 60_000,
-                windows: vec![],
-                error: Some("Claude token wasn't accepted by the usage endpoint".into()),
-                refreshable: true,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    assert!(usage::load(&hub, AgentKind::Claude, now).is_none());
+    store(
+        &dir,
+        &AgentUsage {
+            source: None,
+            agent: AgentKind::Claude,
+            updated_at: now - 60_000,
+            windows: vec![],
+            error: Some("Claude token wasn't accepted by the usage endpoint".into()),
+            refreshable: true,
+            complete: false,
+        },
+    );
+    assert!(usage::load(&hub, AgentKind::Claude, now).await.is_none());
 
-    let mut rx = hub.apps.subscribe();
+    let mut rx = hub.subscribe();
     let ingested = usage::ingest_usage(
         &hub,
         AgentUsage {
+            source: None,
             agent: AgentKind::Claude,
             updated_at: now,
             windows: vec![
                 UsageWindow {
+                    source: None,
                     key: "five_hour".into(),
                     label: "5-hour".into(),
                     used_pct: Some(34.0),
@@ -64,6 +67,7 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
                     detail: None,
                 },
                 UsageWindow {
+                    source: None,
                     key: "seven_day".into(),
                     label: "Weekly".into(),
                     used_pct: Some(77.0),
@@ -74,8 +78,10 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
             ],
             error: None,
             refreshable: false,
+            complete: false,
         },
-    );
+    )
+    .await;
     assert!(!ingested.refreshable);
     assert_eq!(ingested.error, None);
     assert_eq!(ingested.windows.len(), 2);
@@ -88,67 +94,60 @@ async fn runner_reported_usage_is_persisted_broadcast_and_clears_stale_claude_er
         Outbound::All(HubToApp::Usage { usage }) if usage.agent == AgentKind::Claude && usage.windows.len() == 2
     ));
 
-    let loaded = usage::load(&hub, AgentKind::Claude, now).unwrap();
+    let loaded = usage::load(&hub, AgentKind::Claude, now).await.unwrap();
     assert_eq!(loaded.windows[0].used_pct, Some(34.0));
     assert_eq!(loaded.windows[1].used_pct, Some(77.0));
 
-    hub.db
-        .kv_set(
-            "usage:antigravity",
-            &serde_json::to_string(&AgentUsage {
-                agent: AgentKind::Antigravity,
-                updated_at: now - 30_000,
-                windows: vec![UsageWindow {
-                    key: "gemini-5h".into(),
-                    label: "Gemini · 5-hour".into(),
-                    used_pct: Some(63.0),
-                    resets_at: Some(reset_5h),
-                    blocked: false,
-                    detail: None,
-                }],
-                error: Some("machine did not answer in time".into()),
-                refreshable: true,
-            })
-            .unwrap(),
-        )
+    store(
+        &dir,
+        &AgentUsage {
+            source: None,
+            agent: AgentKind::Antigravity,
+            updated_at: now - 30_000,
+            windows: vec![UsageWindow {
+                source: None,
+                key: "gemini-5h".into(),
+                label: "Gemini · 5-hour".into(),
+                used_pct: Some(63.0),
+                resets_at: Some(reset_5h),
+                blocked: false,
+                detail: None,
+            }],
+            error: Some("machine did not answer in time".into()),
+            refreshable: true,
+            complete: false,
+        },
+    );
+    let agy_loaded = usage::load(&hub, AgentKind::Antigravity, now)
+        .await
         .unwrap();
-    let agy_loaded = usage::load(&hub, AgentKind::Antigravity, now).unwrap();
     assert!(!agy_loaded.refreshable);
     assert_eq!(agy_loaded.error, None);
     assert_eq!(agy_loaded.windows[0].used_pct, Some(63.0));
 }
 
 #[tokio::test]
-async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
-    let (_dir, hub) = test_hub();
-    let future_sec = (now_ms() / 1000) + 3600;
-    hub.db
-        .kv_set(
-            "usage",
-            &json!({
-                "at": now_ms(),
-                "limits": {
-                    "rate_limit_info": {
-                        "rateLimitType": "five_hour",
-                        "resetsAt": future_sec,
-                        "status": "rejected",
-                        "unifiedWindows": {
-                            "five_hour": { "resetsAt": future_sec, "status": "rejected", "utilization": 0 },
-                            "seven_day": { "resetsAt": future_sec + 86400, "status": "allowed", "utilization": 0.3 }
-                        }
-                    }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
+async fn one_agents_limit_leaves_the_others_alone() {
+    let (_dir, hub) = test_hub().await;
+    let reset = now_ms() + 3_600_000;
+    let mut blocked = window("five_hour", "5-hour", 100.0, reset);
+    blocked.blocked = true;
+    usage::ingest_usage(
+        &hub,
+        reading(vec![blocked, window("seven_day", "Weekly", 30.0, reset)]),
+    )
+    .await;
 
-    let claude = usage::load(&hub, AgentKind::Claude, now_ms()).unwrap();
+    let claude = usage::load(&hub, AgentKind::Claude, now_ms())
+        .await
+        .unwrap();
     assert_eq!(claude.windows.len(), 2);
     assert!(claude.windows[0].blocked);
-    assert_eq!(claude.windows[0].used_pct, Some(100.0));
-    assert_eq!(claude.windows[1].used_pct, Some(30.0));
-    assert!(usage::load(&hub, AgentKind::Antigravity, now_ms()).is_none());
+    assert!(
+        usage::load(&hub, AgentKind::Antigravity, now_ms())
+            .await
+            .is_none()
+    );
 
     let p = hub
         .create_project(NewProject {
@@ -156,6 +155,7 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -176,9 +176,10 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
 
     hub.append(
         t.id,
@@ -188,14 +189,18 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
             turn: "t1".into(),
             outcome: TurnOutcome::Failed,
             usage: None,
-            error: Some("Antigravity refused or ran out of quota for this request.".into()),
+            error: Some("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2s.".into()),
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
+    .await
     .unwrap();
 
-    let agy = usage::load(&hub, AgentKind::Antigravity, now_ms()).unwrap();
+    let agy = usage::load(&hub, AgentKind::Antigravity, now_ms())
+        .await
+        .unwrap();
     assert_eq!(agy.windows.len(), 1);
     assert!(agy.windows[0].blocked);
 
@@ -210,17 +215,35 @@ async fn legacy_usage_kv_loads_as_claude_and_agents_stay_isolated() {
             error: None,
             anchor: None,
             resets_at: None,
+            summary: None,
         },
     )
+    .await
     .unwrap();
 
-    assert!(usage::load(&hub, AgentKind::Antigravity, now_ms()).is_none());
-    let claude_after = usage::load(&hub, AgentKind::Claude, now_ms()).unwrap();
+    assert!(
+        usage::load(&hub, AgentKind::Antigravity, now_ms())
+            .await
+            .is_none()
+    );
+    let claude_after = usage::load(&hub, AgentKind::Claude, now_ms())
+        .await
+        .unwrap();
     assert!(claude_after.windows[0].blocked);
+}
+
+fn store(dir: &tempfile::TempDir, u: &AgentUsage) {
+    crate::db_file(dir.path())
+        .execute(
+            "INSERT INTO usage_readings (agent, reading) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET reading = excluded.reading",
+            [u.agent.as_str(), &serde_json::to_string(u).unwrap()],
+        )
+        .unwrap();
 }
 
 fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
     UsageWindow {
+        source: None,
         key: key.into(),
         label: label.into(),
         used_pct: Some(used),
@@ -232,16 +255,19 @@ fn window(key: &str, label: &str, used: f64, resets_at: i64) -> UsageWindow {
 
 fn reading(windows: Vec<UsageWindow>) -> AgentUsage {
     AgentUsage {
+        source: None,
         agent: AgentKind::Claude,
         updated_at: now_ms(),
         windows,
         error: None,
         refreshable: false,
+        complete: false,
     }
 }
 
-fn shown(hub: &HubRef, at: i64) -> Vec<(String, String, Option<f64>)> {
+async fn shown(hub: &HubRef, at: i64) -> Vec<(String, String, Option<f64>)> {
     usage::load(hub, AgentKind::Claude, at)
+        .await
         .map(|u| u.windows)
         .unwrap_or_default()
         .into_iter()
@@ -251,7 +277,7 @@ fn shown(hub: &HubRef, at: i64) -> Vec<(String, String, Option<f64>)> {
 
 #[tokio::test]
 async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() {
-    let (_dir, hub) = test_hub();
+    let (_dir, hub) = test_hub().await;
     let now = now_ms();
     let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
 
@@ -260,25 +286,28 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
         reading(vec![
             window("five_hour", "5-hour", 60.0, h5),
             window("seven_day", "Weekly", 30.0, d7),
-            window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
+            window("seven_day_overage_included", "Weekly (Fable)", 1.0, d7),
         ]),
-    );
+    )
+    .await;
     usage::ingest_rate_limit(
         &hub,
         AgentKind::Claude,
         &json!({ "type": "rate_limit_event", "rate_limit_info": {
             "status": "allowed", "rateLimitType": "seven_day_overage_included",
             "utilization": 0.02, "resetsAt": d7 / 1000 } }),
-    );
+    )
+    .await;
     usage::ingest_usage(
         &hub,
         reading(vec![
             window("five_hour", "5-hour", 65.0, h5),
             window("seven_day", "Weekly", 31.0, d7),
         ]),
-    );
+    )
+    .await;
     assert_eq!(
-        shown(&hub, now),
+        shown(&hub, now).await,
         [
             ("five_hour".into(), "5-hour".into(), Some(65.0)),
             ("seven_day".into(), "Weekly".into(), Some(31.0)),
@@ -292,46 +321,656 @@ async fn fable_stays_after_a_reading_without_it_and_shows_once_under_its_name() 
 }
 
 #[tokio::test]
-async fn old_fable_windows_merge_and_per_model_windows_leave_after_their_reset() {
-    let (_dir, hub) = test_hub();
+async fn per_model_windows_leave_after_their_reset() {
+    let (dir, hub) = test_hub().await;
     let now = now_ms();
     let (h5, d7) = (now + 3_600_000, now + 5 * 86_400_000);
-    hub.db
-        .kv_set(
-            "usage:claude",
-            &serde_json::to_string(&reading(vec![
-                window("five_hour", "5-hour", 60.0, h5),
-                window("seven_day", "Weekly", 30.0, d7),
-                window("seven_day_oi", "Weekly (Oi)", 1.0, d7),
-                window(
-                    "seven_day_overage_included",
-                    "Weekly (Overage Included)",
-                    1.0,
-                    d7,
-                ),
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
-    let fable: Vec<_> = shown(&hub, now)
-        .into_iter()
-        .filter(|w| w.0 != "five_hour" && w.0 != "seven_day")
-        .collect();
-    assert_eq!(
-        fable,
-        [(
-            "seven_day_overage_included".into(),
-            "Weekly (Fable)".into(),
-            Some(1.0)
-        )]
+    store(
+        &dir,
+        &reading(vec![
+            window("five_hour", "5-hour", 60.0, h5),
+            window("seven_day", "Weekly", 30.0, d7),
+            window("seven_day_overage_included", "Weekly (Fable)", 1.0, d7),
+        ]),
     );
-
+    assert_eq!(shown(&hub, now).await.len(), 3);
     assert_eq!(
-        shown(&hub, d7 + 1000),
+        shown(&hub, d7 + 1000).await,
         [
             ("five_hour".into(), "5-hour".into(), Some(0.0)),
             ("seven_day".into(), "Weekly".into(), Some(0.0)),
         ],
         "a per-model window outlived its reset"
     );
+}
+
+async fn everything(
+    hub: &HubRef,
+    thread: Option<corra_proto::ThreadId>,
+) -> corra_proto::app::UsageReport {
+    hub.db()
+        .usage_report(
+            corra_proto::app::UsageRange::All,
+            Default::default(),
+            thread,
+            None,
+            now_ms(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_filter_keeps_only_that_agents_limits() {
+    let (_dir, hub) = test_hub().await;
+    let resets = now_ms() + 3_600_000;
+    usage::ingest_usage(
+        &hub,
+        reading(vec![window("five_hour", "5-hour", 30.0, resets)]),
+    )
+    .await;
+    let thread = opencode_thread(&hub).await;
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Codex,
+        thread,
+        None,
+        Some("usage limit reached"),
+    )
+    .await;
+    let only = |agent| {
+        let hub = hub.clone();
+        async move {
+            hub.db()
+                .usage_report(
+                    corra_proto::app::UsageRange::All,
+                    corra_proto::app::UsageFilter {
+                        agent: Some(agent),
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    now_ms(),
+                )
+                .await
+                .unwrap()
+                .limits
+                .into_iter()
+                .map(|r| (r.agent, r.cause))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        only(AgentKind::Codex).await,
+        [(AgentKind::Codex, LimitCause::Hit)]
+    );
+    assert_eq!(
+        only(AgentKind::Claude).await,
+        [(AgentKind::Claude, LimitCause::Reading)]
+    );
+    assert!(only(AgentKind::Antigravity).await.is_empty());
+}
+
+#[tokio::test]
+async fn every_change_to_a_limit_is_kept_and_a_repeat_reading_is_not() {
+    let (_dir, hub) = test_hub().await;
+    let resets = now_ms() + 3_600_000;
+    let week = now_ms() + 5 * 86_400_000;
+    let first = reading(vec![
+        window("five_hour", "5-hour", 30.0, resets),
+        window("seven_day", "Weekly", 50.0, week),
+    ]);
+    usage::ingest_usage(&hub, first.clone()).await;
+    usage::ingest_usage(&hub, first).await;
+    usage::ingest_usage(
+        &hub,
+        reading(vec![window("five_hour", "5-hour", 40.0, resets)]),
+    )
+    .await;
+    let thread = opencode_thread(&hub).await;
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Codex,
+        thread,
+        None,
+        Some("usage limit reached"),
+    )
+    .await;
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Codex,
+        thread,
+        None,
+        Some("usage limit reached"),
+    )
+    .await;
+    usage::note_turn_completed(&hub, AgentKind::Codex).await;
+    let report = everything(&hub, None).await;
+    let kept: Vec<(AgentKind, &str, Option<f64>, bool)> = report
+        .limits
+        .iter()
+        .map(|r| (r.agent, r.window.as_str(), r.used_pct, r.blocked))
+        .collect();
+    let hits: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = report
+        .limits
+        .iter()
+        .filter(|r| r.agent == AgentKind::Codex)
+        .map(|r| (r.cause, r.thread))
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            (LimitCause::Hit, Some(thread)),
+            (LimitCause::Hit, Some(thread)),
+            (LimitCause::Reading, None)
+        ],
+        "each hit is kept with its thread, even when the limit was already hit"
+    );
+    let of = |agent: AgentKind, window: &str| {
+        kept.iter()
+            .filter(|k| k.0 == agent && k.1 == window)
+            .map(|k| (k.2, k.3))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(AgentKind::Claude, "five_hour"),
+        [(Some(30.0), false), (Some(40.0), false)]
+    );
+    assert_eq!(of(AgentKind::Claude, "seven_day"), [(Some(50.0), false)]);
+    assert_eq!(
+        of(AgentKind::Codex, "limit"),
+        [(Some(100.0), true), (Some(100.0), true), (None, false)]
+    );
+    let one_thread = everything(&hub, Some(new_id())).await;
+    assert!(one_thread.limits.is_empty());
+
+    hub.db().delete_thread(thread).await.unwrap();
+    let after = everything(&hub, None).await;
+    let left: Vec<(LimitCause, Option<corra_proto::ThreadId>)> = after
+        .limits
+        .iter()
+        .filter(|r| r.agent == AgentKind::Codex)
+        .map(|r| (r.cause, r.thread))
+        .collect();
+    assert_eq!(
+        left,
+        [(LimitCause::Reading, None)],
+        "a deleted thread takes its hits with it"
+    );
+    assert!(!after.limits_thinned);
+}
+
+async fn turn(hub: &HubRef, thread: corra_proto::ThreadId, id: &str, model: &str) {
+    hub.append(
+        thread,
+        None,
+        now_ms(),
+        Event::TurnCompleted {
+            turn: id.into(),
+            outcome: TurnOutcome::Completed,
+            usage: Some(corra_proto::Usage {
+                input_tokens: 1_000_000,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                duration_ms: None,
+                reasoning_tokens: None,
+                models: vec![corra_proto::ModelUsage {
+                    model: model.into(),
+                    input_tokens: 1_000_000,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cost_usd: None,
+                    reasoning_tokens: None,
+                }],
+            }),
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn priced(hub: &HubRef) -> Vec<(String, f64, u64)> {
+    let mut models: Vec<(String, f64, u64)> = everything(hub, None)
+        .await
+        .models
+        .into_iter()
+        .map(|g| (g.key, g.totals.estimated_usd, g.totals.unpriced_tokens))
+        .collect();
+    models.sort_by(|a, b| a.0.cmp(&b.0));
+    models
+}
+
+#[tokio::test]
+async fn a_turn_keeps_the_price_it_was_given_and_unknown_models_are_priced_once_listed() {
+    let doc = r#"{"opencode":{"models":{"big-pickle":{"cost":{"input":0,"output":0}}}},
+        "google":{"models":{"gemini-4-neon":{"name":"Gemini 4 Neon","cost":{"input":4,"output":16,"cache_read":0.2}}}},
+        "elsewhere":{"models":{"gemini-4-neon":{"cost":{"input":99,"output":99}}}}}"#;
+    let app =
+        axum::Router::new().route("/api.json", axum::routing::get(move || async move { doc }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api.json", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (dir, hub) = test_hub().await;
+    let thread = opencode_thread(&hub).await;
+
+    turn(&hub, thread, "t1", "claude-mythos-5-20261001").await;
+    turn(&hub, thread, "t2", "mystery-1").await;
+    assert_eq!(
+        priced(&hub).await,
+        [
+            ("claude-mythos-5-20261001".into(), 10.0, 0),
+            ("mystery-1".into(), 0.0, 1_000_000)
+        ],
+        "before any fetch, the seeded prices price a model models.dev doesn't list"
+    );
+
+    let listed = corra_hub::model_prices::fetch(hub.http(), &url)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    let now = now_ms();
+    assert!(hub.db().prices_due(now).await.unwrap());
+    hub.db().save_prices(listed, now).await.unwrap();
+    assert!(
+        !hub.db().prices_due(now + 3_600_000).await.unwrap(),
+        "fetched again within a day"
+    );
+    assert!(hub.db().prices_due(now + 86_400_000).await.unwrap());
+    let prices = corra_hub::model_prices::Prices::load(&crate::db_file(dir.path())).unwrap();
+    assert_eq!(prices.of("gemini-4-neon-high").unwrap().input, 4.0);
+    assert_eq!(prices.of("opencode/big-pickle").unwrap().output, 0.0);
+    assert_eq!(prices.of("claude-mythos-5").unwrap().input, 10.0);
+    turn(&hub, thread, "t3", "gemini-4-neon-high").await;
+    let mut names: Vec<(String, Option<String>)> = everything(&hub, None)
+        .await
+        .models
+        .into_iter()
+        .map(|g| (g.key, g.name))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("claude-mythos-5-20261001".into(), None),
+            (
+                "gemini-4-neon-high".into(),
+                Some("Gemini 4 Neon (high)".into())
+            ),
+            ("mystery-1".into(), None),
+        ],
+        "a model takes models.dev's name and keeps its variant; one models.dev doesn't name keeps its id"
+    );
+
+    let gone = vec![corra_hub::model_prices::Listed {
+        provider: "opencode".into(),
+        model: "mystery-1".into(),
+        name: None,
+        price: corra_hub::model_prices::Price {
+            input: 2.0,
+            output: 2.0,
+            cache_read: 2.0,
+            cache_write: 2.0,
+        },
+    }];
+    hub.db().save_prices(gone, now + 86_400_000).await.unwrap();
+    turn(&hub, thread, "t4", "gemini-4-neon").await;
+    assert_eq!(
+        priced(&hub).await,
+        [
+            ("claude-mythos-5-20261001".into(), 10.0, 0),
+            ("gemini-4-neon".into(), 3.0, 0),
+            ("gemini-4-neon-high".into(), 4.0, 0),
+            ("mystery-1".into(), 2.0, 0),
+        ],
+        "a turn keeps its price when models.dev drops the model, and a newly listed model prices its old turns"
+    );
+}
+
+#[tokio::test]
+async fn opencode_go_usage_is_read_with_the_key_and_replaces_the_last_reading() {
+    let app = axum::Router::new().route(
+        "/usage",
+        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer go-key") => (
+                    axum::http::StatusCode::OK,
+                    r#"{"usage":{"rolling":{"status":"ok","percent":12,"resetsAt":"2099-01-01T00:00:00Z"},"weekly":{"status":"ok","percent":40,"resetsAt":"2099-01-05T00:00:00Z"}}}"#,
+                ),
+                Some("Bearer zen-only") => (
+                    axum::http::StatusCode::FORBIDDEN,
+                    r#"{"type":"error","error":{"type":"EntitlementError","message":"No subscription"}}"#,
+                ),
+                _ => (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    r#"{"type":"error","error":{"type":"AuthError","message":"Unauthorized"}}"#,
+                ),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/usage", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (_dir, hub) = test_hub().await;
+    let fetch = |key: &'static str| corra_hub::usage::opencode::fetch(hub.http(), &url, key);
+    assert_eq!(fetch("zen-only").await.unwrap(), None);
+    let refused = fetch("wrong").await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("Unauthorized"),
+        "{refused:#}"
+    );
+    let windows = fetch("go-key").await.unwrap().unwrap();
+
+    let mut old = reading(vec![window(
+        "monthly",
+        "Go · Monthly",
+        90.0,
+        now_ms() + 86_400_000,
+    )]);
+    old.agent = AgentKind::Opencode;
+    usage::ingest_usage(&hub, old).await;
+    let mut now = reading(windows);
+    now.agent = AgentKind::Opencode;
+    now.complete = true;
+    usage::ingest_usage(&hub, now).await;
+    let shown: Vec<(String, Option<f64>)> = usage::load(&hub, AgentKind::Opencode, now_ms())
+        .await
+        .unwrap()
+        .windows
+        .into_iter()
+        .map(|w| (w.key, w.used_pct))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("five_hour".into(), Some(12.0)),
+            ("seven_day".into(), Some(40.0))
+        ]
+    );
+}
+
+async fn opencode_thread(hub: &HubRef) -> corra_proto::ThreadId {
+    let p = hub
+        .create_project(NewProject {
+            name: "oc".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "oc thread".into(),
+        agent: AgentKind::Opencode,
+        machine: None,
+        session_id: None,
+        cwd: "/tmp".into(),
+        settings: Default::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    t.id
+}
+
+fn complete(source: &str, windows: Vec<UsageWindow>) -> AgentUsage {
+    AgentUsage {
+        source: Some(source.into()),
+        agent: AgentKind::Opencode,
+        complete: true,
+        ..reading(windows)
+    }
+}
+
+async fn opencode_limits(hub: &HubRef) -> Vec<(String, Option<f64>, bool)> {
+    usage::load(hub, AgentKind::Opencode, now_ms())
+        .await
+        .map(|u| u.windows)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| (w.key, w.used_pct, w.blocked))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_block_with_no_reset_stays_until_a_turn_of_that_agent_finishes() {
+    let (_dir, hub) = test_hub().await;
+    let meter = |used: f64, blocked: bool| UsageWindow {
+        resets_at: None,
+        blocked,
+        ..window("plan.meter", "Plan · Meter", used, 0)
+    };
+    usage::ingest_usage(&hub, complete("acp-quota", vec![meter(60.0, false)])).await;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            source: Some("hit".into()),
+            agent: AgentKind::Opencode,
+            ..reading(vec![meter(100.0, true)])
+        },
+    )
+    .await;
+    usage::ingest_usage(&hub, complete("acp-quota", vec![])).await;
+    let meter_now = |limits: Vec<(String, Option<f64>, bool)>| {
+        limits
+            .into_iter()
+            .find(|w| w.0 == "plan.meter")
+            .map(|w| w.2)
+    };
+    assert_eq!(
+        meter_now(opencode_limits(&hub).await),
+        Some(true),
+        "a blocked window with no reset stays through its source's reading that leaves it out"
+    );
+    usage::note_turn_completed(&hub, AgentKind::Opencode).await;
+    assert_eq!(
+        meter_now(opencode_limits(&hub).await),
+        Some(false),
+        "a finished turn clears a block that had no reset"
+    );
+}
+
+#[tokio::test]
+async fn each_limit_source_replaces_only_its_own_windows_and_a_hit_stays_until_it_clears() {
+    let (_dir, hub) = test_hub().await;
+    let thread = opencode_thread(&hub).await;
+    let five = now_ms() + 3_600_000;
+    let week = now_ms() + 5 * 86_400_000;
+    let go = |used: f64| {
+        complete(
+            "opencode-go",
+            vec![
+                window("five_hour", "Go · 5-hour", used, five),
+                window("seven_day", "Go · Weekly", 40.0, week),
+            ],
+        )
+    };
+    usage::ingest_usage(&hub, go(70.0)).await;
+    usage::ingest_usage(
+        &hub,
+        complete(
+            "acp-quota",
+            vec![window("plan.credits", "Plan · Credits", 10.0, week)],
+        ),
+    )
+    .await;
+    usage::ingest_usage(&hub, go(75.0)).await;
+    assert_eq!(
+        opencode_limits(&hub).await,
+        [
+            ("five_hour".into(), Some(75.0), false),
+            ("seven_day".into(), Some(40.0), false),
+            ("plan.credits".into(), Some(10.0), false),
+        ]
+    );
+
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Opencode,
+        thread,
+        Some(five),
+        Some("rate limited"),
+    )
+    .await;
+    usage::ingest_usage(&hub, go(100.0)).await;
+    usage::ingest_usage(&hub, complete("acp-quota", vec![])).await;
+    assert_eq!(
+        opencode_limits(&hub).await,
+        [
+            ("five_hour".into(), Some(100.0), true),
+            ("seven_day".into(), Some(40.0), false),
+        ],
+        "a reading at 100% doesn't clear the hit, and the quota's empty set leaves Go's windows"
+    );
+    assert!(usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
+    usage::ingest_usage(&hub, go(20.0)).await;
+    assert!(!usage::blocked(&hub, AgentKind::Opencode, now_ms()).await);
+
+    usage::record_limit_hit(
+        &hub,
+        AgentKind::Opencode,
+        thread,
+        None,
+        Some("429 Too Many Requests"),
+    )
+    .await;
+    usage::ingest_usage(
+        &hub,
+        complete(
+            "opencode-go",
+            vec![window("seven_day", "Go · Weekly", 41.0, week)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        opencode_limits(&hub).await,
+        [
+            ("five_hour".into(), Some(100.0), true),
+            ("seven_day".into(), Some(41.0), false),
+        ],
+        "a hit stays when its source's next reading leaves its window out"
+    );
+
+    usage::record_limit_hit(&hub, AgentKind::Antigravity, thread, None, Some("quota")).await;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            agent: AgentKind::Antigravity,
+            ..complete(
+                "antigravity",
+                vec![window("gemini-5h", "Gemini · 5-hour", 30.0, five)],
+            )
+        },
+    )
+    .await;
+    let agy: Vec<(String, bool)> = usage::load(&hub, AgentKind::Antigravity, now_ms())
+        .await
+        .unwrap()
+        .windows
+        .into_iter()
+        .map(|w| (w.key, w.blocked))
+        .collect();
+    assert_eq!(
+        agy,
+        [("gemini-5h".into(), false), ("limit".into(), true)],
+        "a hit with no window of its own stays through a full reading"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_reads_its_own_agents_limits_or_every_agents_before_heavy_work() {
+    let (_dir, hub) = test_hub().await;
+    let reset = now_ms() + 3_600_000;
+    let week = window("seven_day", "Weekly", 97.64, reset);
+    let mut hit = window("five_hour", "5-hour", 100.0, reset);
+    hit.blocked = true;
+    usage::ingest_usage(
+        &hub,
+        AgentUsage {
+            agent: AgentKind::Antigravity,
+            ..reading(vec![week, hit])
+        },
+    )
+    .await;
+    let p = hub
+        .create_project(NewProject {
+            name: "demo".into(),
+            provider: Some("modal".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "agy thread".into(),
+        agent: AgentKind::Antigravity,
+        machine: None,
+        session_id: None,
+        cwd: "/tmp".into(),
+        settings: Default::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let read = |input: serde_json::Value| {
+        let hub = hub.clone();
+        async move {
+            corra_hub::tools::call(&hub, new_id(), t.id, "t1", "usage.limits", input)
+                .await
+                .unwrap()
+        }
+    };
+
+    let own = read(json!({})).await;
+    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(own[0]["agent"], "antigravity");
+    let windows = own[0]["windows"].as_array().unwrap();
+    let named = |n: &str| windows.iter().find(|w| w["window"] == n).unwrap();
+    assert_eq!(named("Weekly")["used_pct"].as_f64(), Some(97.6));
+    assert!(named("Weekly").get("hit").is_none() && named("Weekly")["resets"].is_string());
+    assert_eq!(named("5-hour")["hit"], true);
+
+    let all = read(json!({ "agent": "all" })).await;
+    let agents: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["agent"].as_str().unwrap())
+        .collect();
+    assert_eq!(agents.len(), AgentKind::ALL.len());
+    let claude = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    assert!(claude["windows"].as_array().unwrap().is_empty() && claude["note"].is_string());
 }

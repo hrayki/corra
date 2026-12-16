@@ -1,170 +1,256 @@
+use corra_hub::calls::exec_call;
 use corra_hub::hub::{HubRef, NewProject};
-use corra_hub::ws::exec_call;
 use corra_proto::app::AppCall;
 use corra_proto::*;
 
-fn test_hub(dir: &std::path::Path) -> HubRef {
+async fn test_hub(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
 }
 
-fn project(hub: &HubRef, name: &str, env: &[&str]) -> Project {
+async fn project(hub: &HubRef, name: &str, env: &[&str]) -> Project {
     hub.create_project(NewProject {
         name: name.into(),
         provider: Some("existing".into()),
         env: env.iter().map(|s| s.to_string()).collect(),
         ..Default::default()
     })
+    .await
     .unwrap()
 }
 
-fn env_of(hub: &HubRef, p: &Project) -> Vec<(String, String)> {
-    let p = hub.db.project(p.id).unwrap().unwrap();
-    hub.project_env(&p)
-}
-
-#[tokio::test]
-async fn an_env_var_saved_by_name_before_labels_still_reaches_its_projects() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    hub.secrets.set("env.FOO", "1").unwrap();
-    let p = project(&hub, "alpha", &["FOO", "LATER"]);
-    assert_eq!(env_of(&hub, &p), vec![("FOO".into(), "1".into())]);
-    let listed = hub.env_secrets().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(
-        (listed[0].label.as_str(), listed[0].var.as_str()),
-        ("FOO", "FOO")
-    );
-    hub.save_env(Some("FOO"), "Foo — alpha", "FOO", None)
-        .unwrap();
-    assert_eq!(env_of(&hub, &p), vec![("FOO".into(), "1".into())]);
+async fn env_of(hub: &HubRef, p: &Project) -> Vec<(String, String)> {
+    let p = hub.db().project(p.id).await.unwrap().unwrap();
+    hub.project_env(&p).await
 }
 
 #[tokio::test]
 async fn two_projects_get_the_same_variable_from_different_secrets() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
+    let hub = test_hub(dir.path()).await;
     let a = hub
         .save_env(None, "Railway — corra", "RAILWAY_TOKEN", Some("one"))
+        .await
         .unwrap();
     let b = hub
-        .save_env(None, "Railway — arza", "RAILWAY_TOKEN", Some("two"))
+        .save_env(None, "Railway — atlas", "RAILWAY_TOKEN", Some("two"))
+        .await
         .unwrap();
-    let corra = project(&hub, "corra", &[a.key.as_str()]);
-    let arza = project(&hub, "arza", &[b.key.as_str()]);
-    let shared = project(&hub, "docs", &[a.key.as_str()]);
+    let corra = project(&hub, "corra", &[a.key.as_str()]).await;
+    let atlas = project(&hub, "atlas", &[b.key.as_str()]).await;
+    let shared = project(&hub, "docs", &[a.key.as_str()]).await;
     assert_eq!(
-        env_of(&hub, &corra),
+        env_of(&hub, &corra).await,
         vec![("RAILWAY_TOKEN".into(), "one".into())]
     );
     assert_eq!(
-        env_of(&hub, &arza),
+        env_of(&hub, &atlas).await,
         vec![("RAILWAY_TOKEN".into(), "two".into())]
     );
     assert_eq!(
-        env_of(&hub, &shared),
+        env_of(&hub, &shared).await,
         vec![("RAILWAY_TOKEN".into(), "one".into())]
     );
 
     let err = hub
         .resolve_env(&[a.key.clone(), b.key.clone()], false)
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("RAILWAY_TOKEN"), "{err}");
     let err = hub
         .resolve_env(&["RAILWAY_TOKEN".into()], true)
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("more than one"), "{err}");
     assert_eq!(
-        hub.resolve_env(&["Railway — arza".into()], true).unwrap(),
+        hub.resolve_env(&["Railway — atlas".into()], true)
+            .await
+            .unwrap(),
         vec![b.key.clone()]
     );
     assert_eq!(
-        hub.resolve_env(&["Railway — arza".into()], false).unwrap(),
-        vec!["Railway — arza".to_string()]
+        hub.resolve_env(&["Railway — atlas".into()], false)
+            .await
+            .unwrap(),
+        vec!["Railway — atlas".to_string()]
     );
 }
 
 #[tokio::test]
 async fn deleting_a_secret_takes_it_off_every_project() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
+    let hub = test_hub(dir.path()).await;
     let s = hub
         .save_env(None, "Stripe test", "STRIPE_KEY", Some("sk_test"))
+        .await
         .unwrap();
-    let p = project(&hub, "shop", &[s.key.as_str()]);
+    let p = project(&hub, "shop", &[s.key.as_str()]).await;
     exec_call(&hub, AppCall::DeleteEnv { key: s.key.clone() })
         .await
         .unwrap();
-    assert!(hub.db.project(p.id).unwrap().unwrap().env.is_empty());
-    assert!(hub.env_secrets().unwrap().is_empty());
-    assert!(env_of(&hub, &p).is_empty());
+    assert!(
+        hub.db()
+            .project(p.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .env
+            .is_empty()
+    );
+    assert!(hub.env_secrets().await.unwrap().is_empty());
+    assert!(env_of(&hub, &p).await.is_empty());
 }
 
 #[tokio::test]
 async fn a_secret_needs_a_label_a_value_and_a_usable_name() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    assert!(hub.save_env(None, "", "X", Some("v")).is_err());
-    assert!(hub.save_env(None, "X", "1X", Some("v")).is_err());
-    assert!(hub.save_env(None, "X", "A-B", Some("v")).is_err());
-    assert!(hub.save_env(None, "X", "X", None).is_err());
-    hub.save_env(None, "Same", "A", Some("v")).unwrap();
-    assert!(hub.save_env(None, "same", "B", Some("v")).is_err());
+    let hub = test_hub(dir.path()).await;
+    assert!(hub.save_env(None, "", "X", Some("v")).await.is_err());
+    assert!(hub.save_env(None, "X", "1X", Some("v")).await.is_err());
+    assert!(hub.save_env(None, "X", "A-B", Some("v")).await.is_err());
+    assert!(hub.save_env(None, "X", "X", None).await.is_err());
+    hub.save_env(None, "Same", "A", Some("v")).await.unwrap();
+    assert!(hub.save_env(None, "same", "B", Some("v")).await.is_err());
+}
+
+async fn thread_in(hub: &HubRef, p: &Project) -> (MachineId, ThreadId) {
+    let m = hub
+        .db()
+        .insert_machine(corra_hub::db::NewMachine {
+            name: format!("{}-m", p.name),
+            provider: "modal".into(),
+            kind: Some("vm".into()),
+            status: MachineStatus::Connected,
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: format!("{}-hash", p.name),
+            provider_ref: None,
+        })
+        .await
+        .unwrap();
+    let now = now_ms();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m.id),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now,
+        updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    (m.id, t.id)
 }
 
 #[tokio::test]
-async fn manager_keys_move_into_saved_env_vars_their_managers_keep() {
+async fn a_manager_saves_attaches_and_removes_env_vars_without_reading_a_value() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    let mut manager = project(&hub, "ops", &[]);
-    manager.trusted = true;
-    hub.db.update_project(&manager).unwrap();
-    let plain = project(&hub, "app", &["CLOUDFLARE_API_TOKEN"]);
-    hub.secrets.set("railway.token", "rw").unwrap();
-    hub.secrets.set("cloudflare.token", "cf").unwrap();
-    hub.secrets.set("cloudflare.account_id", "acct").unwrap();
-    hub.secrets.set("github.token", "ghp").unwrap();
+    let hub = test_hub(dir.path()).await;
+    let ops = hub
+        .create_project(NewProject {
+            name: "ops".into(),
+            provider: Some("modal".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let web = project(&hub, "web", &[]).await;
+    let (m, t) = thread_in(&hub, &ops).await;
+    let tool = |action: &'static str, input: serde_json::Value| {
+        let hub = hub.clone();
+        async move { corra_hub::tools::call(&hub, m, t, "turn", action, input).await }
+    };
 
-    hub.move_manager_keys().unwrap();
-    hub.move_manager_keys().unwrap();
-
-    let mut got = env_of(&hub, &manager);
-    got.sort();
-    assert_eq!(
-        got,
-        vec![
-            ("CLOUDFLARE_ACCOUNT_ID".into(), "acct".into()),
-            ("CLOUDFLARE_API_TOKEN".into(), "cf".into()),
-            ("RAILWAY_API_TOKEN".into(), "rw".into()),
-        ]
-    );
-    assert!(env_of(&hub, &plain).is_empty());
-    for old in ["railway.token", "cloudflare.token", "cloudflare.account_id"] {
-        assert!(
-            hub.secrets.get(old).unwrap().is_none(),
-            "{old} is still there"
-        );
+    for (label, value) in [("Railway — corra", "one"), ("Railway — atlas", "two")] {
+        tool(
+            "env.set",
+            serde_json::json!({ "label": label, "var": "RAILWAY_TOKEN", "value": value }),
+        )
+        .await
+        .unwrap();
     }
+    tool(
+        "env.attach",
+        serde_json::json!({ "env": "Railway — corra", "project": "web" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        hub.trusted_env()
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect::<Vec<_>>(),
-        vec!["GH_TOKEN".to_string()]
+        env_of(&hub, &web).await,
+        [("RAILWAY_TOKEN".to_string(), "one".to_string())]
     );
-    let labels: Vec<String> = hub
-        .env_secrets()
-        .unwrap()
-        .into_iter()
-        .map(|e| e.label)
-        .collect();
-    assert_eq!(labels, ["Cloudflare", "Cloudflare account ID", "Railway"]);
+    tool(
+        "env.attach",
+        serde_json::json!({ "env": "Railway — atlas", "project": "web" }),
+    )
+    .await
+    .unwrap();
+    tool(
+        "env.set",
+        serde_json::json!({ "env": "Railway — atlas", "label": "Railway — atlas", "var": "RAILWAY_TOKEN" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        env_of(&hub, &web).await,
+        [("RAILWAY_TOKEN".to_string(), "two".to_string())]
+    );
+
+    let listed = tool("env.list", serde_json::json!({})).await.unwrap();
+    assert_eq!(
+        listed,
+        serde_json::json!([
+            { "label": "Railway — atlas", "var": "RAILWAY_TOKEN", "projects": ["web"] },
+            { "label": "Railway — corra", "var": "RAILWAY_TOKEN", "projects": [] },
+        ])
+    );
+
+    tool(
+        "env.attach",
+        serde_json::json!({ "env": "Railway — atlas", "project": "web", "attached": false }),
+    )
+    .await
+    .unwrap();
+    assert!(env_of(&hub, &web).await.is_empty());
+    tool(
+        "env.remove",
+        serde_json::json!({ "env": "Railway — corra" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hub.env_secrets().await.unwrap().len(), 1);
+    assert!(
+        tool("credentials.list", serde_json::json!({}))
+            .await
+            .is_err()
+    );
+
+    let (wm, wt) = thread_in(&hub, &web).await;
+    assert!(
+        corra_hub::tools::call(&hub, wm, wt, "turn", "env.list", serde_json::json!({}))
+            .await
+            .is_err()
+    );
 }

@@ -9,14 +9,15 @@ use axum::response::Response;
 use axum::routing::any;
 use tokio::sync::oneshot;
 
+pub type Token = Arc<RwLock<String>>;
+
 pub struct GitProxy {
     url: String,
-    token: Arc<RwLock<String>>,
     stop: Option<oneshot::Sender<()>>,
 }
 
 impl GitProxy {
-    pub async fn start(hub_url: String, initial_token: String) -> Result<Self> {
+    pub async fn start(hub_url: String, token: Token) -> Result<Self> {
         let client = crate::tls::hub_http_builder()
             .no_gzip()
             .no_brotli()
@@ -27,11 +28,10 @@ impl GitProxy {
             uuid::Uuid::now_v7().simple(),
             uuid::Uuid::now_v7().simple()
         );
-        let token = Arc::new(RwLock::new(initial_token));
         let state = Arc::new(ProxyState {
             hub: hub_url.trim_end_matches('/').to_string(),
             secret: secret.clone(),
-            token: token.clone(),
+            token,
             client,
         });
         let app = Router::new()
@@ -48,17 +48,12 @@ impl GitProxy {
         });
         Ok(Self {
             url: format!("http://127.0.0.1:{}/{}", addr.port(), secret),
-            token,
             stop: Some(tx),
         })
     }
 
     pub fn url(&self) -> &str {
         &self.url
-    }
-
-    pub fn set_token(&self, token: String) {
-        *self.token.write().unwrap() = token;
     }
 }
 
@@ -157,7 +152,7 @@ async fn forward(
             tracing::warn!("git proxy request failed: {e}");
             return Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
-                .body(Body::from(format!("corra git proxy: {e}\n")))
+                .body(Body::from(format!("Corra git proxy: {e}\n")))
                 .unwrap();
         }
     };
@@ -240,7 +235,8 @@ mod tests {
             let _ = axum::serve(listener, hub).await;
         });
 
-        let proxy = GitProxy::start(format!("http://{hub_addr}"), "tok-1".into())
+        let token = Token::new(RwLock::new("tok-1".into()));
+        let proxy = GitProxy::start(format!("http://{hub_addr}"), token.clone())
             .await
             .unwrap();
 
@@ -260,7 +256,7 @@ mod tests {
             "001e# service=git-upload-pack\n0000"
         );
 
-        proxy.set_token("tok-2".into());
+        *token.write().unwrap() = "tok-2".into();
         let resp = crate::tls::hub_http_client(None)
             .post(format!("{}/git/acme/app.git/git-receive-pack", proxy.url()))
             .header("content-type", "application/x-git-receive-pack-request")

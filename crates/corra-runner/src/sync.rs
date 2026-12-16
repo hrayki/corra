@@ -1,27 +1,95 @@
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use corra_host::{Load, Priority, Transfers, Tried};
 use corra_proto::ThreadId;
+use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SentState {
-    Append(u64),
-    Full([u8; 32]),
-}
-
 pub struct Syncer {
-    http: reqwest::Client,
-    base: String,
-    token: String,
-    sent: std::sync::Mutex<HashMap<(ThreadId, String), SentState>>,
+    net: Arc<Net>,
+    transfers: Transfers,
+    sent: std::sync::Mutex<HashMap<(ThreadId, String), Hashed>>,
     locks: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
 }
 
 pub type SyncRef = Arc<Syncer>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Hashed {
+    size: u64,
+    chunks: Vec<String>,
+}
+
+impl Hashed {
+    fn of(f: &SessionFile) -> Self {
+        Hashed {
+            size: f.size,
+            chunks: f.chunks.clone(),
+        }
+    }
+
+    fn file(&self, path: &str) -> SessionFile {
+        SessionFile {
+            path: path.to_string(),
+            size: self.size,
+            chunks: self.chunks.clone(),
+        }
+    }
+}
+
+struct Net {
+    http: reqwest::Client,
+    bucket: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+pub(crate) async fn timed_out(r: reqwest::Response) -> bool {
+    let status = r.status().as_u16();
+    corra_host::bucket_timed_out(status, &r.text().await.unwrap_or_default())
+}
+
+pub(crate) fn unsent<T>(e: reqwest::Error) -> Tried<T, anyhow::Error> {
+    if e.is_timeout() {
+        Tried::Throttled(e.into())
+    } else {
+        Tried::Failed(e.into())
+    }
+}
+
+#[derive(Clone)]
+enum Source {
+    File(PathBuf),
+    Bytes(Arc<Vec<u8>>),
+}
+
+impl Source {
+    async fn chunk(&self, idx: usize) -> Result<Vec<u8>> {
+        match self {
+            Source::File(path) => {
+                let path = path.clone();
+                Ok(tokio::task::spawn_blocking(move || read_chunk(&path, idx)).await??)
+            }
+            Source::Bytes(data) => {
+                let start = (idx as u64 * CHUNK) as usize;
+                let end = (start + CHUNK as usize).min(data.len());
+                Ok(data.get(start..end).unwrap_or_default().to_vec())
+            }
+        }
+    }
+}
+
+struct Changed {
+    rel: String,
+    source: Source,
+    hashed: Hashed,
+}
 
 fn is_append_only(rel: &str) -> bool {
     rel.ends_with(".jsonl")
@@ -37,16 +105,174 @@ fn sqlite_sidecar_parent(rel: &str) -> Option<&str> {
         .filter(|base| base.ends_with(".db"))
 }
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn hash_file(path: &Path, keep: &[String]) -> std::io::Result<Hashed> {
+    let mut f = std::fs::File::open(path)?;
+    let mut size = keep.len() as u64 * CHUNK;
+    f.seek(SeekFrom::Start(size))?;
+    let mut chunks = keep.to_vec();
+    let mut buf = vec![0u8; CHUNK as usize];
+    loop {
+        let n = read_full(&mut f, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        chunks.push(sha256_hex(&buf[..n]));
+        size += n as u64;
+        if n < buf.len() {
+            break;
+        }
+    }
+    Ok(Hashed { size, chunks })
+}
+
+fn hash_bytes(data: &[u8]) -> Hashed {
+    Hashed {
+        size: data.len() as u64,
+        chunks: data.chunks(CHUNK as usize).map(sha256_hex).collect(),
+    }
+}
+
+fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+fn read_chunk(path: &Path, idx: usize) -> std::io::Result<Vec<u8>> {
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::Start(idx as u64 * CHUNK))?;
+    let mut buf = vec![0u8; CHUNK as usize];
+    let n = read_full(&mut f, &mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+enum Origin {
+    Hub(Option<String>),
+    Old(usize),
+    New(usize),
+}
+
+struct Step {
+    sha: String,
+    origin: Origin,
+}
+
+enum Piece {
+    Fetched(Vec<u8>),
+    At(PathBuf, usize),
+}
+
+fn plan(chunks: &[String], mine: &HashMap<String, usize>, links: &Links) -> Vec<Step> {
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    let mut steps = Vec::with_capacity(chunks.len());
+    for (i, sha) in chunks.iter().enumerate() {
+        let origin = if let Some(&old) = mine.get(sha) {
+            Origin::Old(old)
+        } else if let Some(&new) = first.get(sha.as_str()) {
+            Origin::New(new)
+        } else {
+            first.insert(sha, i);
+            Origin::Hub(links.links.get(sha).cloned())
+        };
+        steps.push(Step {
+            sha: sha.clone(),
+            origin,
+        });
+    }
+    steps
+}
+
+async fn write_in_order<G, Fut>(
+    steps: Vec<Step>,
+    old: &Path,
+    into: &Path,
+    transfers: &Transfers,
+    get: G,
+) -> Result<std::fs::File>
+where
+    G: Fn(String, Option<String>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Tried<Vec<u8>, anyhow::Error>> + Send + 'static,
+{
+    let mut out = std::fs::File::create(into)?;
+    let fetches: Vec<(String, Option<String>)> = steps
+        .iter()
+        .filter_map(|step| match &step.origin {
+            Origin::Hub(link) => Some((step.sha.clone(), link.clone())),
+            Origin::Old(_) | Origin::New(_) => None,
+        })
+        .collect();
+    let jobs = futures_util::stream::iter(fetches).map(move |(sha, link)| {
+        let get = get.clone();
+        (Load::in_memory(CHUNK), move || {
+            get(sha.clone(), link.clone())
+        })
+    });
+    let mut fetched = std::pin::pin!(transfers.flow(Priority::Waited, jobs, true));
+    for step in steps {
+        let piece = match step.origin {
+            Origin::Hub(_) => Piece::Fetched(
+                fetched
+                    .next()
+                    .await
+                    .ok_or_else(|| anyhow!("a chunk to fetch went missing"))??,
+            ),
+            Origin::Old(i) => Piece::At(old.to_path_buf(), i),
+            Origin::New(i) => Piece::At(into.to_path_buf(), i),
+        };
+        let (file, sha) = (old.to_path_buf(), step.sha);
+        out = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+            use std::io::Write;
+            let bytes = match piece {
+                Piece::Fetched(bytes) => bytes,
+                Piece::At(path, idx) => read_chunk(&path, idx)?,
+            };
+            if sha256_hex(&bytes) != sha {
+                bail!("a chunk of {} changed while it was read", file.display());
+            }
+            out.write_all(&bytes)?;
+            Ok(out)
+        })
+        .await??;
+    }
+    Ok(out)
+}
+
+async fn remove_dirs(dirs: &[PathBuf]) {
+    for dir in dirs {
+        if let Err(e) = tokio::fs::remove_dir_all(dir).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("couldn't remove the old {}: {e}", dir.display());
+        }
+    }
 }
 
 impl Syncer {
-    pub fn new(hub: &str, token: &str) -> SyncRef {
+    pub fn new(hub: &str, token: &str, transfers: Transfers) -> SyncRef {
         Arc::new(Syncer {
-            http: crate::tls::hub_http_client(Some(std::time::Duration::from_secs(120))),
-            base: hub.trim_end_matches('/').to_string(),
-            token: token.to_string(),
+            net: Arc::new(Net {
+                http: crate::tls::hub_http_client(Some(std::time::Duration::from_secs(120))),
+                bucket: crate::tls::third_party_http_builder()
+                    .timeout(std::time::Duration::from_secs(120))
+                    .build()
+                    .expect("bucket http client"),
+                base: hub.trim_end_matches('/').to_string(),
+                token: token.to_string(),
+            }),
+            transfers,
             sent: std::sync::Mutex::new(HashMap::new()),
             locks: std::sync::Mutex::new(HashMap::new()),
         })
@@ -61,34 +287,55 @@ impl Syncer {
             .clone()
     }
 
-    fn get_sent(&self, key: &(ThreadId, String)) -> Option<SentState> {
-        self.sent.lock().unwrap().get(key).copied()
+    fn get_sent(&self, thread: ThreadId, rel: &str) -> Option<Hashed> {
+        self.sent
+            .lock()
+            .unwrap()
+            .get(&(thread, rel.to_string()))
+            .cloned()
     }
 
-    fn set_sent(&self, key: (ThreadId, String), state: SentState) {
-        self.sent.lock().unwrap().insert(key, state);
+    fn set_sent(&self, thread: ThreadId, rel: &str, hashed: Hashed) {
+        self.sent
+            .lock()
+            .unwrap()
+            .insert((thread, rel.to_string()), hashed);
     }
 
-    async fn remote_sizes(&self, thread: ThreadId) -> Result<HashMap<String, u64>> {
-        let r = self
+    async fn remote(&self, thread: ThreadId) -> Result<HashMap<String, SessionFile>> {
+        let net = &self.net;
+        let r = net
             .http
-            .get(format!("{}/runner/files/{thread}", self.base))
-            .bearer_auth(&self.token)
+            .get(format!("{}/runner/files/{thread}", net.base))
+            .bearer_auth(&net.token)
             .send()
             .await?;
         if !r.status().is_success() {
             bail!("hub answered {}", r.status());
         }
-        let v: Vec<serde_json::Value> = r.json().await?;
-        Ok(v.into_iter()
-            .filter_map(|f| Some((f["path"].as_str()?.to_string(), f["size"].as_u64()?)))
-            .collect())
+        let files: Vec<SessionFile> = r.json().await?;
+        if let Some(bad) = files.iter().find(|f| f.chunk_sizes().is_none()) {
+            bail!(
+                "the hub listed {} with chunks that don't fit its size",
+                bad.path
+            );
+        }
+        Ok(files.into_iter().map(|f| (f.path.clone(), f)).collect())
     }
 
     pub async fn upload(&self, thread: ThreadId, base: &Path, files: Vec<PathBuf>) -> Result<()> {
+        self.upload_after(thread, base, async { Ok(files) }).await
+    }
+
+    pub async fn upload_after(
+        &self,
+        thread: ThreadId,
+        base: &Path,
+        files: impl Future<Output = Result<Vec<PathBuf>>>,
+    ) -> Result<()> {
         let lock = self.lock(thread);
         let _g = lock.lock().await;
-        let mut remote: Option<HashMap<String, u64>> = None;
+        let files = files.await?;
         let mut items: Vec<(String, PathBuf)> = files
             .into_iter()
             .filter_map(|file| {
@@ -96,263 +343,412 @@ impl Syncer {
                 (!is_sqlite_shm(&rel)).then_some((rel, file))
             })
             .collect();
-        items.sort_by_key(|(rel, _)| {
-            if sqlite_sidecar_parent(rel).is_some() {
-                0
-            } else {
-                1
-            }
-        });
+        items.sort_by_key(|(rel, _)| sqlite_sidecar_parent(rel).is_none());
         let present: HashSet<String> = items.iter().map(|(rel, _)| rel.clone()).collect();
-        let mut dbs: Vec<String> = vec![];
+        let mut remote: Option<HashMap<String, SessionFile>> = None;
+        let mut changed = vec![];
+        let mut dbs = vec![];
         for (rel, file) in items {
-            let Ok(meta) = tokio::fs::metadata(&file).await else {
-                continue;
-            };
             if rel.ends_with(".db") {
                 dbs.push(rel.clone());
             }
-            let key = (thread, rel.clone());
-            if is_append_only(&rel) {
-                let size = meta.len();
-                let known = match self.get_sent(&key) {
-                    Some(SentState::Append(n)) => n,
-                    _ => {
-                        if remote.is_none() {
-                            remote = Some(self.remote_sizes(thread).await?);
-                        }
-                        remote.as_ref().unwrap().get(&rel).copied().unwrap_or(0)
+            let sent = match self.get_sent(thread, &rel) {
+                Some(s) => Some(s),
+                None => {
+                    if remote.is_none() {
+                        remote = Some(self.remote(thread).await?);
                     }
-                };
-                if known == size {
-                    self.set_sent(key, SentState::Append(size));
-                    continue;
+                    remote.as_ref().unwrap().get(&rel).map(Hashed::of)
                 }
-                let data = tokio::fs::read(&file).await?;
-                let (offset, body, replace) = if (known as usize) < data.len() {
-                    (known, data[known as usize..].to_vec(), false)
-                } else {
-                    (0, data.clone(), true)
-                };
-                let r = self
-                    .http
-                    .put(format!("{}/runner/file/{thread}", self.base))
-                    .query(&[
-                        ("path", rel.as_str()),
-                        ("offset", &offset.to_string()),
-                        ("replace", if replace { "true" } else { "false" }),
-                    ])
-                    .bearer_auth(&self.token)
-                    .body(body)
-                    .send()
-                    .await?;
-                if r.status() == reqwest::StatusCode::CONFLICT {
-                    let r = self
-                        .http
-                        .put(format!("{}/runner/file/{thread}", self.base))
-                        .query(&[("path", rel.as_str()), ("offset", "0"), ("replace", "true")])
-                        .bearer_auth(&self.token)
-                        .body(data.clone())
-                        .send()
-                        .await?;
-                    if !r.status().is_success() {
-                        bail!("hub answered {} for {rel}", r.status());
-                    }
-                } else if !r.status().is_success() {
-                    bail!("hub answered {} for {rel}", r.status());
-                }
-                self.set_sent(key, SentState::Append(data.len() as u64));
-            } else {
-                let data = tokio::fs::read(&file).await?;
-                let hash = sha256(&data);
-                if self.get_sent(&key) == Some(SentState::Full(hash)) {
-                    continue;
-                }
-                let r = self
-                    .http
-                    .put(format!("{}/runner/file/{thread}", self.base))
-                    .query(&[("path", rel.as_str()), ("offset", "0"), ("replace", "true")])
-                    .bearer_auth(&self.token)
-                    .body(data)
-                    .send()
-                    .await?;
-                if !r.status().is_success() {
-                    bail!("hub answered {} for {rel}", r.status());
-                }
-                self.set_sent(key, SentState::Full(hash));
+            };
+            let keep = match &sent {
+                Some(s) if is_append_only(&rel) => s
+                    .chunks
+                    .get(..(s.size / CHUNK) as usize)
+                    .map(<[String]>::to_vec)
+                    .unwrap_or_default(),
+                _ => vec![],
+            };
+            let Ok((source, hashed)) = snapshot(file, keep).await else {
+                continue;
+            };
+            if sent.as_ref() != Some(&hashed) {
+                changed.push(Changed {
+                    rel,
+                    source,
+                    hashed,
+                });
             }
         }
-        let empty_hash = sha256(b"");
         for db in dbs {
             for suffix in ["-wal", "-journal"] {
                 let side = format!("{db}{suffix}");
                 if present.contains(&side) {
                     continue;
                 }
-                let key = (thread, side.clone());
-                let needs_clear = match self.get_sent(&key) {
-                    Some(SentState::Full(h)) => h != empty_hash,
-                    Some(SentState::Append(n)) => n > 0,
+                let sent = match self.get_sent(thread, &side) {
+                    Some(s) => Some(s),
                     None => {
                         if remote.is_none() {
-                            remote = Some(self.remote_sizes(thread).await?);
+                            remote = Some(self.remote(thread).await?);
                         }
-                        remote.as_ref().unwrap().get(&side).copied().unwrap_or(0) > 0
+                        remote.as_ref().unwrap().get(&side).map(Hashed::of)
                     }
                 };
-                if needs_clear {
-                    let r = self
-                        .http
-                        .put(format!("{}/runner/file/{thread}", self.base))
-                        .query(&[
-                            ("path", side.as_str()),
-                            ("offset", "0"),
-                            ("replace", "true"),
-                        ])
-                        .bearer_auth(&self.token)
-                        .body(Vec::<u8>::new())
-                        .send()
-                        .await?;
-                    if !r.status().is_success() {
-                        bail!("hub answered {} for {side}", r.status());
-                    }
-                    self.set_sent(key, SentState::Full(empty_hash));
+                if sent.is_some_and(|s| s.size > 0) {
+                    changed.push(Changed {
+                        rel: side,
+                        source: Source::Bytes(Arc::default()),
+                        hashed: Hashed::default(),
+                    });
                 }
             }
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.push(thread, &changed).await
+    }
+
+    async fn push(&self, thread: ThreadId, changed: &[Changed]) -> Result<()> {
+        let mut at: HashMap<&str, (&Source, usize)> = HashMap::new();
+        for c in changed {
+            for (i, sha) in c.hashed.chunks.iter().enumerate() {
+                at.entry(sha.as_str()).or_insert((&c.source, i));
+            }
+        }
+        let net = &self.net;
+        let r = net
+            .http
+            .post(format!("{}/runner/chunks/{thread}", net.base))
+            .bearer_auth(&net.token)
+            .json(&Needed {
+                chunks: at.keys().map(|s| s.to_string()).collect(),
+            })
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            bail!("hub answered {} for the chunks it lacks", r.status());
+        }
+        let missing: Missing = r.json().await?;
+        self.send_chunks(thread, &missing, &at).await?;
+        let files: Vec<SessionFile> = changed.iter().map(|c| c.hashed.file(&c.rel)).collect();
+        for attempt in 0..2 {
+            let r = net
+                .http
+                .put(format!("{}/runner/files/{thread}", net.base))
+                .bearer_auth(&net.token)
+                .json(&files)
+                .send()
+                .await?;
+            if r.status().is_success() {
+                for c in changed {
+                    self.set_sent(thread, &c.rel, c.hashed.clone());
+                }
+                return Ok(());
+            }
+            if r.status() != reqwest::StatusCode::CONFLICT || attempt == 1 {
+                bail!("hub answered {} saving the files", r.status());
+            }
+            let still: Missing = r.json().await?;
+            self.send_chunks(thread, &still, &at).await?;
         }
         Ok(())
     }
 
-    pub async fn restore(
+    async fn send_chunks(
+        &self,
+        thread: ThreadId,
+        missing: &Missing,
+        at: &HashMap<&str, (&Source, usize)>,
+    ) -> Result<()> {
+        let mut sends = Vec::with_capacity(missing.missing.len());
+        for sha in &missing.missing {
+            let Some((source, idx)) = at.get(sha.as_str()).copied() else {
+                bail!("the hub asked for chunk {sha}, which isn't here");
+            };
+            let send = (
+                sha.clone(),
+                source.clone(),
+                missing.uploads.get(sha).cloned(),
+            );
+            let net = self.net.clone();
+            sends.push((Load::in_memory(CHUNK), move || {
+                let (net, (sha, source, link)) = (net.clone(), send.clone());
+                async move { net.send_chunk(thread, sha, source, idx, link).await }
+            }));
+        }
+        let sent = self.transfers.flow(
+            Priority::Background,
+            futures_util::stream::iter(sends),
+            false,
+        );
+        let mut sent = std::pin::pin!(sent);
+        while let Some(done) = sent.next().await {
+            done?;
+        }
+        Ok(())
+    }
+
+    pub async fn restore(&self, thread: ThreadId, base: &Path) -> Result<usize> {
+        self.restore_replacing(thread, base, &[]).await
+    }
+
+    pub async fn restore_replacing(
         &self,
         thread: ThreadId,
         base: &Path,
-        force_mutable: bool,
+        stale: &[PathBuf],
     ) -> Result<usize> {
         let lock = self.lock(thread);
         let _g = lock.lock().await;
-        let remote = self.remote_sizes(thread).await?;
+        remove_dirs(stale).await;
+        let remote = self.remote(thread).await?;
         let mut restored_dbs = HashSet::new();
         for rel in remote.keys() {
-            if rel.starts_with("work/") || !rel.ends_with(".db") {
+            if !rel.ends_with(".db") {
                 continue;
             }
-            let path = base.join(rel);
-            if force_mutable || !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            if !tokio::fs::try_exists(base.join(rel)).await.unwrap_or(false) {
                 restored_dbs.insert(rel.clone());
             }
         }
-        let mut ordered: Vec<(String, u64)> = remote.into_iter().collect();
-        ordered.sort_by_key(|(rel, _)| {
-            if sqlite_sidecar_parent(rel).is_some() {
-                1
-            } else {
-                0
-            }
-        });
+        let mut ordered: Vec<SessionFile> = remote.into_values().collect();
+        ordered.sort_by_key(|f| (sqlite_sidecar_parent(&f.path).is_some(), f.path.clone()));
         let mut n = 0;
-        for (rel, size) in ordered {
-            if rel.starts_with("work/") || is_sqlite_shm(&rel) {
+        for f in ordered {
+            let rel = f.path.clone();
+            if is_sqlite_shm(&rel) {
                 continue;
             }
             let path = base.join(&rel);
-            let append_only = is_append_only(&rel);
             if let Some(parent_db) = sqlite_sidecar_parent(&rel) {
                 if !restored_dbs.contains(parent_db) {
                     continue;
                 }
-                if size == 0 {
-                    let _ = tokio::fs::remove_file(&path).await;
-                    self.set_sent((thread, rel), SentState::Full(sha256(b"")));
+                if f.size == 0 {
+                    remove_stale(&path).await?;
+                    self.set_sent(thread, &rel, Hashed::of(&f));
                     continue;
                 }
-            } else if append_only {
+            } else if is_append_only(&rel) {
                 let local = tokio::fs::metadata(&path)
                     .await
                     .map(|m| m.len())
                     .unwrap_or(0);
-                if local >= size {
+                if local >= f.size {
                     continue;
                 }
             } else if rel.ends_with(".db") {
                 if !restored_dbs.contains(&rel) {
                     continue;
                 }
-            } else if !force_mutable && tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            } else if tokio::fs::try_exists(&path).await.unwrap_or(false) {
                 continue;
-            }
-            let r = self
-                .http
-                .get(format!("{}/runner/file/{thread}", self.base))
-                .query(&[("path", rel.as_str())])
-                .bearer_auth(&self.token)
-                .send()
-                .await?;
-            if !r.status().is_success() {
-                bail!("hub answered {} for {rel}", r.status());
-            }
-            let bytes = r.bytes().await?;
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
             }
             if rel.ends_with(".db") {
                 for suffix in ["-shm", "-wal", "-journal"] {
-                    let _ = tokio::fs::remove_file(base.join(format!("{rel}{suffix}"))).await;
+                    remove_stale(&base.join(format!("{rel}{suffix}"))).await?;
                 }
             }
-            tokio::fs::write(&path, &bytes).await?;
-            let state = if append_only {
-                SentState::Append(bytes.len() as u64)
-            } else {
-                SentState::Full(sha256(&bytes))
-            };
-            self.set_sent((thread, rel), state);
+            self.fetch(thread, &f, &path).await?;
+            self.set_sent(thread, &rel, Hashed::of(&f));
             n += 1;
         }
         Ok(n)
     }
+
+    async fn fetch(&self, thread: ThreadId, f: &SessionFile, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let local = {
+            let p = path.to_path_buf();
+            tokio::task::spawn_blocking(move || hash_file(&p, &[]).unwrap_or_default()).await?
+        };
+        let mine: HashMap<String, usize> = local
+            .chunks
+            .iter()
+            .enumerate()
+            .map(|(i, sha)| (sha.clone(), i))
+            .collect();
+        let wanted: Vec<String> = f
+            .chunks
+            .iter()
+            .filter(|sha| !mine.contains_key(*sha))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let links = self.links(thread, &wanted).await?;
+        let net = self.net.clone();
+        let tmp = path.with_file_name(format!(
+            ".{}.corra-restore",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let steps = plan(&f.chunks, &mine, &links);
+        let get = move |sha: String, link: Option<String>| {
+            let net = net.clone();
+            async move { net.get_chunk(thread, sha, link).await }
+        };
+        let (from, size) = (path.to_path_buf(), f.size);
+        async {
+            let out = write_in_order(steps, &from, &tmp, &self.transfers, get).await?;
+            let into = tmp.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                out.sync_all()?;
+                if out.metadata()?.len() != size {
+                    bail!("{} came back the wrong size", from.display());
+                }
+                std::fs::rename(&into, &from)?;
+                Ok(())
+            })
+            .await?
+        }
+        .await
+        .inspect_err(|_| {
+            if let Err(e) = std::fs::remove_file(&tmp)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("couldn't remove {}: {e}", tmp.display());
+            }
+        })
+    }
+
+    async fn links(&self, thread: ThreadId, wanted: &[String]) -> Result<Links> {
+        if wanted.is_empty() {
+            return Ok(Links::default());
+        }
+        let net = &self.net;
+        let r = net
+            .http
+            .post(format!("{}/runner/chunks/{thread}/links", net.base))
+            .bearer_auth(&net.token)
+            .json(&Needed {
+                chunks: wanted.to_vec(),
+            })
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            bail!("hub answered {} for chunk links", r.status());
+        }
+        Ok(r.json().await?)
+    }
 }
 
-impl Syncer {
-    pub async fn put_file(&self, thread: ThreadId, rel: &str, data: Vec<u8>) -> Result<()> {
-        let r = self
-            .http
-            .put(format!("{}/runner/file/{thread}", self.base))
-            .query(&[("path", rel), ("offset", "0"), ("replace", "true")])
-            .bearer_auth(&self.token)
-            .body(data)
-            .send()
-            .await?;
-        if !r.status().is_success() {
-            bail!("hub answered {} for {rel}", r.status());
+impl Net {
+    async fn send_chunk(
+        &self,
+        thread: ThreadId,
+        sha: String,
+        source: Source,
+        idx: usize,
+        link: Option<Upload>,
+    ) -> Tried<(), anyhow::Error> {
+        let bytes = match source.chunk(idx).await {
+            Ok(bytes) if sha256_hex(&bytes) == sha => bytes,
+            Ok(_) => return Tried::Refused(anyhow!("a file changed while it was being sent")),
+            Err(e) => return Tried::Refused(e),
+        };
+        let sent = match link {
+            Some(up) => {
+                let mut req = self.bucket.put(&up.url).body(bytes);
+                for (k, v) in &up.headers {
+                    req = req.header(k, v);
+                }
+                req.send().await
+            }
+            None => {
+                self.http
+                    .put(format!("{}/runner/chunk/{thread}/{sha}", self.base))
+                    .bearer_auth(&self.token)
+                    .body(bytes)
+                    .send()
+                    .await
+            }
+        };
+        let r = match sent {
+            Ok(r) => r,
+            Err(e) => return unsent(e),
+        };
+        let status = r.status();
+        if status.is_success() || status == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Tried::Done(());
         }
-        Ok(())
+        if status == reqwest::StatusCode::CONFLICT {
+            return Tried::Failed(anyhow!(
+                "chunk {sha} was being written by another upload at the same time"
+            ));
+        }
+        if timed_out(r).await {
+            return Tried::Throttled(anyhow!(
+                "the bucket stopped waiting for chunk {sha}'s bytes"
+            ));
+        }
+        Tried::answered(
+            status.as_u16(),
+            anyhow!("uploading chunk {sha} got {status}"),
+        )
     }
 
-    pub async fn get_file(&self, thread: ThreadId, rel: &str) -> Result<Option<Vec<u8>>> {
-        let r = self
-            .http
-            .get(format!("{}/runner/file/{thread}", self.base))
-            .query(&[("path", rel)])
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
-        if r.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+    async fn get_chunk(
+        &self,
+        thread: ThreadId,
+        sha: String,
+        link: Option<String>,
+    ) -> Tried<Vec<u8>, anyhow::Error> {
+        let sent = match link {
+            Some(url) => self.bucket.get(url).send().await,
+            None => {
+                self.http
+                    .get(format!("{}/runner/chunk/{thread}/{sha}", self.base))
+                    .bearer_auth(&self.token)
+                    .send()
+                    .await
+            }
+        };
+        let r = match sent {
+            Ok(r) => r,
+            Err(e) => return unsent(e),
+        };
+        let status = r.status();
+        if !status.is_success() {
+            return Tried::answered(
+                status.as_u16(),
+                anyhow!("fetching chunk {sha} got {status}"),
+            );
         }
-        if !r.status().is_success() {
-            bail!("hub answered {} for {rel}", r.status());
+        let bytes = match r.bytes().await {
+            Ok(bytes) => bytes.to_vec(),
+            Err(e) => return unsent(e),
+        };
+        if sha256_hex(&bytes) != sha {
+            return Tried::Failed(anyhow!("chunk {sha} came back damaged"));
         }
-        Ok(Some(r.bytes().await?.to_vec()))
+        Tried::Done(bytes)
     }
+}
 
-    pub async fn list_prefix(&self, thread: ThreadId, prefix: &str) -> Result<Vec<String>> {
-        Ok(self
-            .remote_sizes(thread)
-            .await?
-            .into_keys()
-            .filter(|k| k.starts_with(prefix))
-            .collect())
+async fn snapshot(file: PathBuf, keep: Vec<String>) -> Result<(Source, Hashed)> {
+    tokio::task::spawn_blocking(move || {
+        if is_append_only(&file.to_string_lossy()) {
+            let grown = std::fs::metadata(&file)?.len() >= keep.len() as u64 * CHUNK;
+            let hashed = hash_file(&file, if grown { &keep } else { &[] })?;
+            return Ok((Source::File(file), hashed));
+        }
+        let data = std::fs::read(&file)?;
+        let hashed = hash_bytes(&data);
+        Ok((Source::Bytes(Arc::new(data)), hashed))
+    })
+    .await?
+}
+
+async fn remove_stale(path: &Path) -> Result<()> {
+    match tokio::fs::remove_file(path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(anyhow::Error::new(e).context(format!("removing {}", path.display())))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -366,6 +762,171 @@ pub fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             walk(&p, out);
         } else {
             out.push(p);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const TIMED_OUT: &str =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>RequestTimeout</Code></Error>";
+
+    pub(crate) async fn bucket_answering(answers: Vec<(u16, &'static str)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/blob", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut asked = Vec::new();
+                let mut buf = [0u8; 65536];
+                let body_at = loop {
+                    let n = conn.read(&mut buf).await.unwrap();
+                    asked.extend_from_slice(&buf[..n]);
+                    if let Some(at) = asked.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&asked[..body_at]).to_ascii_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map_or(0, |v| v.trim().parse().unwrap());
+                while asked.len() < body_at + length {
+                    let n = conn.read(&mut buf).await.unwrap();
+                    asked.extend_from_slice(&buf[..n]);
+                }
+                conn.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_chunk_another_upload_is_writing_at_once_or_too_slowly_is_tried_again() {
+        let url = bucket_answering(vec![
+            (409, ""),
+            (400, TIMED_OUT),
+            (400, "<Error><Code>InvalidArgument</Code></Error>"),
+            (412, ""),
+        ])
+        .await;
+        let net = Net {
+            http: crate::tls::hub_http_client(None),
+            bucket: crate::tls::third_party_http_builder().build().unwrap(),
+            base: "http://127.0.0.1:9".into(),
+            token: String::new(),
+        };
+        let data = Arc::new(noise(1000, 3));
+        let sha = sha256_hex(&data);
+        let link = Upload {
+            url,
+            headers: vec![("if-none-match".into(), "*".into())],
+        };
+        let thread = corra_proto::new_id();
+        let send = || {
+            net.send_chunk(
+                thread,
+                sha.clone(),
+                Source::Bytes(data.clone()),
+                0,
+                Some(link.clone()),
+            )
+        };
+        assert!(matches!(send().await, Tried::Failed(_)));
+        assert!(matches!(send().await, Tried::Throttled(_)));
+        assert!(matches!(send().await, Tried::Refused(_)));
+        assert!(matches!(send().await, Tried::Done(())));
+    }
+
+    fn noise(n: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed.wrapping_add(1);
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_restore_writes_chunks_as_they_arrive_and_fetches_each_once() {
+        let chunk = CHUNK as usize;
+        let seeds: Vec<u32> = [0, 1]
+            .into_iter()
+            .chain(10..30)
+            .chain([10, 11, 0])
+            .collect();
+        let mut data: Vec<u8> = seeds.iter().flat_map(|s| noise(chunk, *s)).collect();
+        data.extend(noise(1000, 99));
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("conv.db");
+        let into = dir.path().join(".conv.db.corra-restore");
+        std::fs::write(&old, &data[..2 * chunk]).unwrap();
+
+        let chunks = hash_bytes(&data).chunks;
+        let first: HashMap<String, usize> = chunks
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, sha)| (sha.clone(), i))
+            .collect();
+        let mine: HashMap<String, usize> = hash_file(&old, &[])
+            .unwrap()
+            .chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, sha)| (sha, i))
+            .collect();
+        let data = Arc::new(data);
+        let gets = Arc::new(std::sync::Mutex::new(vec![]));
+        let get = {
+            let (data, gets, into, first) =
+                (data.clone(), gets.clone(), into.clone(), first.clone());
+            move |sha: String, _: Option<String>| {
+                let written = std::fs::metadata(&into).unwrap().len() / CHUNK;
+                let at = first[&sha];
+                gets.lock().unwrap().push((sha, at, written as usize));
+                let bytes = data[at * chunk..((at + 1) * chunk).min(data.len())].to_vec();
+                async move { Tried::<_, anyhow::Error>::Done(bytes) }
+            }
+        };
+        let steps = plan(&chunks, &mine, &Links::default());
+        let from_hub: Vec<usize> = (0..steps.len())
+            .filter(|&i| matches!(steps[i].origin, Origin::Hub(_)))
+            .collect();
+        let ahead = 4;
+        let transfers = Transfers::new(ahead, ahead as u64 * CHUNK, corra_host::Strain::default());
+        drop(
+            write_in_order(steps, &old, &into, &transfers, get)
+                .await
+                .unwrap(),
+        );
+
+        assert_eq!(std::fs::read(&into).unwrap(), *data);
+        let gets = gets.lock().unwrap().clone();
+        let fetched: HashSet<&String> = gets.iter().map(|(sha, _, _)| sha).collect();
+        assert_eq!(
+            (gets.len(), fetched.len()),
+            (21, 21),
+            "the 20 distinct middle chunks and the short last one, each once"
+        );
+        for (n, (_, at, written)) in gets.iter().enumerate() {
+            let fetched_and_written = from_hub.iter().filter(|&&i| i < *written).count();
+            assert!(
+                n - fetched_and_written < ahead,
+                "chunk {at} was fetched with only {written} written"
+            );
         }
     }
 }

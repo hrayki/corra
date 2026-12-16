@@ -1,20 +1,47 @@
 import { createSignal, type Accessor } from 'solid-js'
 import type { AppCall } from '../proto/AppCall'
 import type { HubToApp } from '../proto/HubToApp'
+import type { Reply } from './reply'
 
 export const SIGNED_OUT = 4401
 export const HEARTBEAT_MS = 15_000
 export const PROBE_TIMEOUT_MS = 5_000
+export const WAKE_PROBE_TIMEOUT_MS = 1_200
+export const WAKE_PROBE_MAX_MS = 10_000
 export const CALL_PROBE_MS = 3_000
 export const CONNECT_TIMEOUT_MS = 10_000
 const STALE_CONNECT_MS = 3_000
+const QUICK_REOPEN_GRACE_MS = 2_000
 
 type Nav = { userAgent: string; maxTouchPoints: number; userAgentData?: { mobile: boolean } }
+
+export function newUuidV7(now = Date.now()): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  let ms = Math.floor(now)
+  for (let i = 5; i >= 0; i--) {
+    bytes[i] = ms & 0xff
+    ms = Math.floor(ms / 256)
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x70
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+export function supportsDeflate(): boolean {
+  return typeof DecompressionStream === 'function' && typeof Response === 'function'
+}
 
 export function deviceQuery(isDesktop: boolean, nav: Nav): string {
   const ua = nav.userAgent
   const mobile = nav.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/.test(ua) || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1)
   return `client=${isDesktop ? 'desktop' : 'web'}&mobile=${mobile ? 1 : 0}`
+}
+
+async function inflate(buf: ArrayBuffer): Promise<string> {
+  const stream = new Response(buf).body!.pipeThrough(new DecompressionStream('deflate'))
+  return new Response(stream).text()
 }
 
 type Pending = {
@@ -35,14 +62,25 @@ export class Conn {
   private queue: number[] = []
   private stopped = false
   private fails = 0
+  private hadOpen = false
+  private quickUsed = false
+  private quickTimer?: ReturnType<typeof setTimeout>
   private connectingSince = 0
+  private rttMs = 0
+  private lastRttMs = 0
+  private rxSeq = 0
+  private wasHidden = false
   private retry?: ReturnType<typeof setTimeout>
   private heartbeat?: ReturnType<typeof setTimeout>
   private connectTimer?: ReturnType<typeof setTimeout>
   private probing?: ReturnType<typeof setTimeout>
+  private rxQueue: Array<string | ArrayBuffer> = []
+  private rxDraining = false
   private unlisten?: () => void
   readonly state: Accessor<ConnState>
   private setState: (s: ConnState) => void
+  private unsent: Accessor<number>
+  private setUnsent: (v: number | ((n: number) => number)) => void
   private url: () => string
   private onMessage: (m: HubToApp) => void
   private onOpen: () => void
@@ -59,7 +97,10 @@ export class Conn {
     onSignedOut?: () => void,
   ) {
     const [s, set] = createSignal<ConnState>('connecting')
+    const [unsent, setUnsent] = createSignal(0)
     this.state = s
+    this.unsent = unsent
+    this.setUnsent = setUnsent
     this.setState = (next) => {
       if (s() === next) return
       set(next)
@@ -79,7 +120,13 @@ export class Conn {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
     const wake = () => this.wake()
     const visible = () => {
-      if (document.visibilityState === 'visible') this.wake()
+      if (document.visibilityState === 'hidden') {
+        this.wasHidden = true
+      } else if (document.visibilityState === 'visible') {
+        const fast = this.wasHidden
+        this.wasHidden = false
+        this.wake(fast)
+      }
     }
     window.addEventListener('online', wake)
     window.addEventListener('focus', wake)
@@ -100,13 +147,23 @@ export class Conn {
     const u = new URL(this.url(), location.href)
     const token = u.searchParams.get('token')
     u.searchParams.delete('token')
+    if (supportsDeflate() && !u.searchParams.has('enc')) u.searchParams.set('enc', 'deflate')
     const ws = token ? new WebSocket(u.toString(), ['corra.v1', token]) : new WebSocket(u.toString())
+    ws.binaryType = 'arraybuffer'
     this.ws = ws
+    this.rxQueue = []
+    this.rxDraining = false
     let opened = false
     this.connectTimer = setTimeout(() => this.drop(ws), CONNECT_TIMEOUT_MS)
     ws.onopen = () => {
       opened = true
+      this.hadOpen = true
+      this.recordRtt(Math.round((Date.now() - this.connectingSince) / 2))
       clearTimeout(this.connectTimer)
+      clearTimeout(this.quickTimer)
+      this.quickTimer = setTimeout(() => {
+        this.quickUsed = false
+      }, QUICK_REOPEN_GRACE_MS)
       this.backoff = 400
       this.fails = 0
       this.setState('open')
@@ -118,19 +175,67 @@ export class Conn {
       this.onOpen()
     }
     ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data as string) as HubToApp
-      if (msg.t === 'reply') {
-        const p = this.pending.get(msg.id)
-        if (!p) return
-        this.pending.delete(msg.id)
-        clearTimeout(p.timer)
-        if (msg.err) p.reject(new Error(msg.err))
-        else p.resolve(msg.ok)
-        return
+      if (this.ws !== ws) return
+      this.noteAlive()
+      if (typeof ev.data === 'string' || ev.data instanceof ArrayBuffer) {
+        this.enqueueRx(ws, ev.data)
       }
-      this.onMessage(msg)
     }
     ws.onclose = (ev) => this.lost(ws, opened, ev?.code)
+  }
+
+  private enqueueRx(ws: WebSocket, item: string | ArrayBuffer) {
+    if (!this.rxDraining && typeof item === 'string') {
+      this.deliver(item)
+      return
+    }
+    this.rxQueue.push(item)
+    if (!this.rxDraining) void this.drainRx(ws)
+  }
+
+  private async drainRx(ws: WebSocket) {
+    this.rxDraining = true
+    try {
+      while (this.rxQueue.length && this.ws === ws) {
+        const item = this.rxQueue.shift()!
+        if (typeof item === 'string') {
+          this.deliver(item)
+          continue
+        }
+        try {
+          const text = await inflate(item)
+          if (this.ws === ws) this.deliver(text)
+        } catch (e) {
+          console.warn("couldn't decompress a hub message", e)
+        }
+      }
+    } finally {
+      this.rxDraining = false
+    }
+  }
+
+  private noteAlive() {
+    this.rxSeq++
+    if (this.probing) {
+      clearTimeout(this.probing)
+      this.probing = undefined
+    }
+    this.beat()
+  }
+
+  private deliver(text: string) {
+    const msg = JSON.parse(text) as HubToApp
+    if (msg.t === 'reply') {
+      const p = this.pending.get(msg.id)
+      if (!p) return
+      this.pending.delete(msg.id)
+      if (p.again) this.setUnsent((n) => Math.max(0, n - 1))
+      clearTimeout(p.timer)
+      if (msg.err) p.reject(new Error(msg.err))
+      else p.resolve(msg.ok)
+      return
+    }
+    this.onMessage(msg)
   }
 
   private lost(ws: WebSocket, opened: boolean, code?: number, now = false) {
@@ -139,11 +244,12 @@ export class Conn {
     clearTimeout(this.connectTimer)
     clearTimeout(this.heartbeat)
     clearTimeout(this.probing)
+    clearTimeout(this.quickTimer)
     this.probing = undefined
     const signedOut = code === SIGNED_OUT
     if (signedOut) this.stopped = true
     this.setState('closed')
-    for (const [id, p] of [...this.pending]) {
+    for (const [id, p] of Array.from(this.pending)) {
       if (!p.sent && !this.stopped) continue
       clearTimeout(p.timer)
       if (p.again && !this.stopped) {
@@ -151,6 +257,7 @@ export class Conn {
         this.queue.push(id)
       } else {
         this.pending.delete(id)
+        if (p.again) this.setUnsent((n) => Math.max(0, n - 1))
         p.reject(new Error('Lost the connection'))
       }
     }
@@ -159,9 +266,13 @@ export class Conn {
       this.onSignedOut?.()
       return
     }
-    if (!opened && ++this.fails === 3) this.onRefused?.()
+    if (!opened) {
+      this.fails++
+      if (!this.hadOpen || this.fails === 3) this.onRefused?.()
+    }
     if (this.stopped) return
-    if (now) {
+    if (now || (opened && !this.quickUsed)) {
+      if (!now) this.quickUsed = true
       this.backoff = 400
       this.open()
       return
@@ -178,7 +289,9 @@ export class Conn {
     ws.onclose = null
     try {
       ws.close()
-    } catch {}
+    } catch (e) {
+      console.warn("couldn't close the dropped socket", e)
+    }
     this.lost(ws, opened, undefined, true)
   }
 
@@ -190,34 +303,62 @@ export class Conn {
     }, HEARTBEAT_MS)
   }
 
-  probe() {
+  private recordRtt(sample: number) {
+    if (sample <= 0) return
+    this.lastRttMs = sample
+    this.rttMs = this.rttMs ? Math.round(this.rttMs * 0.7 + sample * 0.3) : sample
+  }
+
+  private probeTimeout(floor: number): number {
+    const rtt = Math.max(this.rttMs, this.lastRttMs)
+    return Math.min(WAKE_PROBE_MAX_MS, Math.max(floor, Math.ceil(rtt * 3)))
+  }
+
+  hasUnsent(): boolean {
+    return this.unsent() > 0
+  }
+
+  probe(timeoutMs = this.probeTimeout(PROBE_TIMEOUT_MS)) {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN || this.probing) return
-    this.probing = setTimeout(() => this.drop(ws), PROBE_TIMEOUT_MS)
+    const sentAt = Date.now()
+    this.probing = setTimeout(() => this.drop(ws), timeoutMs)
     const id = this.nextId++
-    const done = () => {
+    const clear = () => {
       if (this.ws !== ws) return
       clearTimeout(this.probing)
       this.probing = undefined
     }
-    this.pending.set(id, { resolve: done, reject: done, text: JSON.stringify({ op: 'ping', id }), sent: false, again: false })
+    const ok = () => {
+      this.recordRtt(Date.now() - sentAt)
+      clear()
+    }
+    this.pending.set(id, { resolve: ok, reject: clear, text: JSON.stringify({ op: 'ping', id }), sent: false, again: false })
     this.transmit(id, this.pending.get(id)!, false)
   }
 
-  wake() {
+  wake(fast = false) {
     if (this.stopped) return
     if (!this.ws) this.open()
-    else if (this.ws.readyState === WebSocket.OPEN) this.probe()
-    else if (Date.now() - this.connectingSince > STALE_CONNECT_MS) this.drop(this.ws)
+    else if (this.ws.readyState === WebSocket.OPEN) this.probe(this.probeTimeout(fast ? WAKE_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS))
+    else if (Date.now() - this.connectingSince > this.probeTimeout(STALE_CONNECT_MS)) this.drop(this.ws)
+  }
+
+  private watchCall(id: number, p: Pending, seen: number) {
+    p.timer = setTimeout(() => {
+      if (!this.pending.has(id)) return
+      if (this.rxSeq !== seen) {
+        this.watchCall(id, p, this.rxSeq)
+        return
+      }
+      this.probe()
+    }, this.probeTimeout(CALL_PROBE_MS))
   }
 
   private transmit(id: number, p: Pending, watch = true) {
     this.ws!.send(p.text)
     p.sent = true
-    if (watch)
-      p.timer = setTimeout(() => {
-        if (this.pending.has(id)) this.probe()
-      }, CALL_PROBE_MS)
+    if (watch) this.watchCall(id, p, this.rxSeq)
   }
 
   close() {
@@ -226,22 +367,26 @@ export class Conn {
     clearTimeout(this.heartbeat)
     clearTimeout(this.connectTimer)
     clearTimeout(this.probing)
+    clearTimeout(this.quickTimer)
     for (const p of this.pending.values()) clearTimeout(p.timer)
+    this.setUnsent(0)
     this.unlisten?.()
     this.ws?.close()
   }
 
-  call<T = unknown>(body: AppCall): Promise<T> {
+  call<C extends AppCall>(body: C): Promise<Reply<C>> {
     const id = this.nextId++
     const text = JSON.stringify({ ...body, id })
-    const again = body.op === 'send' && !!body.client_id
-    return new Promise<T>((resolve, reject) => {
+    const again = (body.op === 'send' || body.op === 'create_thread') && !!body.client_id
+    return new Promise<Reply<C>>((resolve, reject) => {
       const p: Pending = { resolve: resolve as (v: unknown) => void, reject, text, sent: false, again }
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.pending.set(id, p)
+        if (again) this.setUnsent((n) => n + 1)
         this.transmit(id, p)
       } else if (this.queue.length < 200) {
         this.pending.set(id, p)
+        if (again) this.setUnsent((n) => n + 1)
         this.queue.push(id)
       } else reject(new Error('Not connected'))
     })

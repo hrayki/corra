@@ -1,14 +1,17 @@
-import { For, Match, Show, Switch, createEffect, createSignal, onCleanup } from 'solid-js'
+import { For, Match, Show, Switch, createSignal, onCleanup } from 'solid-js'
 import GitMerge from 'lucide-solid/icons/git-merge'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import ShieldAlert from 'lucide-solid/icons/shield-exclamation-point'
-import { call } from '../lib/store'
+import { call } from '../lib/transport'
 import type { RequestView } from '../lib/timeline'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
-import { Btn, inputClass } from './bits'
-import { ToolDetail, canonicalToolName, toolSummary } from './tools'
+import { Btn, inputClass } from './controls'
+import { ToolDetail, toolSummary } from './tools'
 import { Markdown } from './Markdown'
+import { SignInForm } from './SignInForm'
+import { useKeys } from '../lib/keymap'
+import { errorText } from '../lib/action'
 
 const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
@@ -85,6 +88,14 @@ function resolvedDetail(req: RequestView['request'], cwd?: string): string {
   return ''
 }
 
+export function askedFor(r: RequestView) {
+  const req = r.request
+  if (req.type === 'question') return 'your answer'
+  if (req.type === 'hub_action' && req.action === 'agent.sign_in') return 'you to sign in'
+  if (req.type === 'hub_action' && req.action === 'secret.request') return 'a secret'
+  return 'your approval'
+}
+
 export function RequestCard(props: { thread: string; r: RequestView; cwd?: string }) {
   const req = () => props.r.request
   const pending = () => !props.r.response
@@ -102,29 +113,30 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     void call({ op: 'respond', thread: props.thread, request: props.r.id, response }).catch((e) => {
       clearTimeout(stuck)
       setSending(false)
-      setError((e as Error).message)
+      setError(errorText(e))
     })
   }
   let card: HTMLDivElement | undefined
   const allowEnter = () => pending() && req().type === 'tool_approval'
   const allowEscape = () => pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn()))
-  createEffect(() => {
-    if (!allowEscape()) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return
-      if (card !== document.querySelector('[data-approval]')) return
+  useKeys(
+    'approval',
+    (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return false
+      if (card !== document.querySelector('[data-approval]')) return false
       const target = e.target instanceof Element ? e.target : null
       if (e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)) {
-        e.preventDefault()
         respond({ type: 'allow', always: false })
-      } else if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
-        e.preventDefault()
-        respond({ type: 'deny' })
+        return true
       }
-    }
-    window.addEventListener('keydown', onKey)
-    onCleanup(() => window.removeEventListener('keydown', onKey))
-  })
+      if (e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)) {
+        respond({ type: 'deny' })
+        return true
+      }
+      return false
+    },
+    { when: allowEscape },
+  )
   return (
     <Show
       when={pending()}
@@ -143,12 +155,17 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
         </div>
       }
     >
-      <div ref={card} data-approval={allowEscape() ? '' : undefined} class="rounded-2xl border border-warn/50 bg-warn/[0.06] p-4">
+      <div
+        ref={card}
+        data-request={props.r.id}
+        data-approval={allowEscape() ? '' : undefined}
+        class="rounded-2xl border border-warn/50 bg-warn/[0.06] p-4"
+      >
         <Switch>
           <Match when={req().type === 'tool_approval' && req()}>
             {(r) => {
               const x = r() as Extract<RequestView['request'], { type: 'tool_approval' }>
-              const tool = canonicalToolName(x.tool)
+              const tool = x.tool
               const s = toolSummary(x.tool, x.input, undefined, props.cwd)
               const heading = approvalHeading(x.tool, x.input)
               const body = approvalBody(x.input, s, heading)
@@ -221,12 +238,15 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               const x = r() as { input: { agent?: string; url?: string } }
               return (
                 <SignInForm
-                  agent={String(x.input?.agent ?? 'the agent')}
+                  title={`Sign in to ${String(x.input?.agent ?? 'the agent')} on this machine`}
+                  detail="Sign in with Google, then paste the code the page shows you, or the address it lands on."
+                  link="Open Google sign-in"
+                  note="The code goes straight to this machine and isn't kept in the conversation."
                   url={String(x.input?.url ?? '')}
                   disabled={sending()}
                   onSend={(code) =>
                     call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value: code }).catch((e) =>
-                      setError((e as Error).message),
+                      setError(errorText(e)),
                     )
                   }
                   onCancel={() => respond({ type: 'deny' })}
@@ -242,9 +262,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                   name={String(x.input?.name ?? '')}
                   why={String(x.input?.why ?? '')}
                   onSend={(value) =>
-                    call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value }).catch((e) =>
-                      setError((e as Error).message),
-                    )
+                    call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value }).catch((e) => setError(errorText(e)))
                   }
                   disabled={sending()}
                   onDecline={() => respond({ type: 'deny' })}
@@ -392,61 +410,6 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
         <span class="text-[12px] text-faint">Click to confirm · Enter disabled</span>
       </div>
     </>
-  )
-}
-
-function SignInForm(props: {
-  agent: string
-  url: string
-  disabled?: boolean
-  onSend: (code: string) => Promise<unknown>
-  onCancel: () => void
-}) {
-  const [code, setCode] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
-  const send = async () => {
-    if (!code().trim() || busy()) return
-    setBusy(true)
-    await props.onSend(code().trim())
-    setBusy(false)
-  }
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        void send()
-      }}
-    >
-      <div class="text-[14px] font-medium">Sign in to {props.agent} on this machine</div>
-      <p class="mt-1 text-[13px] text-mute">Sign in with Google, then paste the code the page shows you, or the address it lands on.</p>
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <a
-          href={props.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex h-8 items-center rounded-lg border border-line bg-raised px-3 text-[13px] font-medium hover:border-faint"
-        >
-          Open Google sign-in
-        </a>
-      </div>
-      <input
-        class={`${inputClass} mt-3 w-full font-mono`}
-        autocomplete="off"
-        spellcheck={false}
-        placeholder="Paste the code here"
-        value={code()}
-        onInput={(e) => setCode(e.currentTarget.value)}
-      />
-      <p class="mt-2 text-[12.5px] text-faint">The code goes straight to this machine and isn't kept in the conversation.</p>
-      <div class="mt-3 flex gap-2">
-        <Btn kind="primary" type="submit" disabled={!code().trim() || busy() || props.disabled}>
-          {busy() ? 'Signing in…' : 'Sign in'}
-        </Btn>
-        <Btn kind="ghost" disabled={busy() || props.disabled} onClick={props.onCancel}>
-          Cancel
-        </Btn>
-      </div>
-    </form>
   )
 }
 

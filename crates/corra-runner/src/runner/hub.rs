@@ -1,0 +1,555 @@
+use std::collections::HashSet;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use corra_proto::runner::{GhSignIn, HubMsg, MAX_MESSAGE, RunnerMsg, RunnerRequest, RunningThread};
+use corra_proto::*;
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+use super::commands::Send;
+use super::machine::machine_info_with_cache;
+use super::{Inbox, OutTx, Runner, tell};
+use crate::agents::SessionCmd;
+use crate::{agents, files};
+use corra_proto::reply::{RunnerUpdate, RunnerUpdateReply, TermOpened, TermScreen};
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+const UNREACHABLE: &str = "Corra's hub is unreachable right now";
+
+enum Frame {
+    Welcomed,
+    Ended(Result<()>),
+    Handled,
+}
+
+fn runner_url(hub: &str) -> String {
+    let base = hub.trim_end_matches('/');
+    let base = if let Some(r) = base.strip_prefix("https://") {
+        format!("wss://{r}")
+    } else if let Some(r) = base.strip_prefix("http://") {
+        format!("ws://{r}")
+    } else {
+        base.to_string()
+    };
+    format!("{base}/runner")
+}
+
+async fn connect(url: &str, token: &str) -> Result<Ws> {
+    let mut req = url.into_client_request()?;
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse()?);
+    let (ws, _) = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            Some(
+                WebSocketConfig::default()
+                    .max_message_size(Some(MAX_MESSAGE))
+                    .max_frame_size(Some(MAX_MESSAGE)),
+            ),
+            false,
+            Some(crate::tls::hub_ws_connector()),
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("timed out"))??;
+    Ok(ws)
+}
+
+fn reply<T: serde::Serialize>(out: &OutTx, id: u64, result: Result<T, String>) {
+    let (ok, err) = match result.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())) {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(e)),
+    };
+    out.send(RunnerMsg::Reply { id, ok, err });
+}
+
+impl Runner {
+    pub(super) async fn keep_connected(&mut self, inbox: &mut Inbox) -> Result<()> {
+        let url = runner_url(&self.hub_url);
+        let token = self.hub_token.clone();
+        let mut backoff = Duration::from_millis(500);
+        loop {
+            let connected = self
+                .offline(connect(&url, &token), inbox, UNREACHABLE)
+                .await;
+            if self.session_with(connected, &url, inbox).await {
+                backoff = Duration::from_millis(500);
+            }
+            self.offline(tokio::time::sleep(backoff), inbox, UNREACHABLE)
+                .await;
+            backoff = (backoff * 2).min(Duration::from_secs(15));
+        }
+    }
+
+    async fn session_with(&mut self, connected: Result<Ws>, url: &str, inbox: &mut Inbox) -> bool {
+        let ws = match connected {
+            Ok(ws) => ws,
+            Err(e) => {
+                tracing::warn!("can't reach the hub: {e:#}");
+                return false;
+            }
+        };
+        tracing::info!("connected to {url}");
+        if let Err(e) = self.serve(ws, inbox).await {
+            tracing::warn!("connection lost: {e:#}");
+        }
+        self.set_connected(false);
+        true
+    }
+
+    async fn hello(&mut self) -> Result<RunnerMsg> {
+        let cached = self.agents.known();
+        let own_build = self.upgrade.own_build().or_else(crate::update::own_build);
+        let info = tokio::task::spawn_blocking(move || {
+            let fresh = cached.is_none();
+            let mut info = machine_info_with_cache(cached, own_build);
+            if fresh {
+                let places = agents::updates::Places::here(false);
+                let record = agents::updates::Record::load(&places);
+                info.agents = agents::updates::recall(info.agents, &record);
+            }
+            info
+        })
+        .await
+        .map_err(|e| anyhow!("machine info failed: {e}"))?;
+        self.agents.set_known(info.agents.clone());
+        Ok(RunnerMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            info,
+            threads: self.hello_threads(),
+            waiting: self.calls.waiting(),
+            unsaved: self.unsaved.lock().unwrap().iter().copied().collect(),
+            fresh: self.fresh,
+        })
+    }
+
+    async fn serve(&mut self, ws: Ws, inbox: &mut Inbox) -> Result<()> {
+        let (mut sink, mut stream) = ws.split();
+        let hello = self.hello().await?;
+        sink.send(Message::Text(serde_json::to_string(&hello)?.into()))
+            .await?;
+        let (raw_tx, mut out_rx) = mpsc::unbounded_channel::<crate::term::OutItem>();
+        let out = OutTx(raw_tx);
+        let writer = tokio::spawn(async move {
+            while let Some((msg, _permit)) = out_rx.recv().await {
+                let Some(text) = super::fit::fitting(msg) else {
+                    continue;
+                };
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut welcomed = false;
+        let result = loop {
+            let live = welcomed.then_some(&out);
+            let (switch_at, agents_due) = (self.upgrade.switch_at(), self.agents.due());
+            tokio::select! {
+                frame = stream.next() => match self.on_frame(frame, &out) {
+                    Frame::Welcomed => welcomed = true,
+                    Frame::Ended(r) => break r,
+                    Frame::Handled => {}
+                },
+                input = inbox.channels.next() => {
+                    if let Some(c) = self.take(input, live) {
+                        let id = self.calls.add(c.thread, c.reply);
+                        out.send(RunnerMsg::Call { id, thread: c.thread, turn: c.turn, action: c.action, input: c.input });
+                    }
+                }
+                _ = inbox.sync_tick.tick() => self.tick(live),
+                fetched = self.upgrade.fetched_next(), if self.upgrade.fetching() => {
+                    if self.upgrade.landed(fetched) {
+                        self.update();
+                    }
+                }
+                _ = Self::at(switch_at), if switch_at.is_some() => self.switch(),
+                _ = Self::at(agents_due), if agents_due.is_some() => {
+                    self.agents.ran();
+                    self.keep_agents_current();
+                }
+            }
+            if writer.is_finished() {
+                break Err(anyhow!("writer stopped"));
+            }
+        };
+        writer.abort();
+        self.calls.disconnected();
+        self.tokens.disconnected();
+        result
+    }
+
+    fn on_frame(
+        &mut self,
+        frame: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+        out: &OutTx,
+    ) -> Frame {
+        let text = match frame {
+            None | Some(Ok(Message::Close(_))) => return Frame::Ended(Ok(())),
+            Some(Err(e)) => return Frame::Ended(Err(e.into())),
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(
+                Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_),
+            )) => return Frame::Handled,
+        };
+        match serde_json::from_str::<HubMsg>(&text) {
+            Ok(msg @ HubMsg::Welcome { .. }) => {
+                if let HubMsg::Welcome { github, .. } = &msg {
+                    apply_gh(github.clone().unwrap_or(GhSignIn::Withheld {
+                        why: crate::gh::NOT_GIVEN.into(),
+                    }));
+                }
+                self.on_welcome(msg, out);
+                Frame::Welcomed
+            }
+            Ok(msg) => {
+                self.on_hub(msg, out);
+                Frame::Handled
+            }
+            Err(e) => {
+                tracing::warn!("bad hub message: {e}");
+                Frame::Handled
+            }
+        }
+    }
+
+    async fn at(when: Option<tokio::time::Instant>) {
+        if let Some(when) = when {
+            tokio::time::sleep_until(when).await;
+        }
+    }
+
+    fn tick(&mut self, out: Option<&OutTx>) {
+        let busy: Vec<ThreadId> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| matches!(s.status, ThreadStatus::Running | ThreadStatus::Waiting))
+            .map(|(id, _)| *id)
+            .collect();
+        for t in busy {
+            self.sync_thread(t);
+        }
+        if let Some(out) = out {
+            for (id, s) in &self.sessions {
+                out.send(RunnerMsg::ThreadStatus {
+                    thread: *id,
+                    status: s.status,
+                });
+            }
+        }
+        self.park_idle();
+        self.update();
+        if out.is_some() {
+            self.keep_agents_current();
+        }
+    }
+
+    pub(super) fn on_welcome(&mut self, msg: HubMsg, out: &OutTx) {
+        let HubMsg::Welcome {
+            machine,
+            acks,
+            runner: build,
+            git_token,
+            managed,
+            api,
+            ..
+        } = msg
+        else {
+            return;
+        };
+        self.hub_counts_saves
+            .store(api.is_some(), std::sync::atomic::Ordering::Relaxed);
+        self.git_token = git_token;
+        *self.git_cred.write().unwrap() = self.git_token();
+        self.agents.welcomed(managed);
+        tokio::task::spawn_blocking(move || crate::cleanup::once(managed));
+        self.log.store().set_machine_id(machine);
+        self.upgrade.offered(build);
+        for (t, s) in acks {
+            self.log.acked(t, s);
+        }
+        self.replay(out);
+        let ended: Vec<(ThreadId, Option<String>)> = self
+            .ended_while_offline
+            .drain()
+            .filter(|(id, _)| !self.sessions.contains_key(id))
+            .collect();
+        for (thread, error) in ended {
+            out.send(RunnerMsg::ThreadEnded { thread, error });
+        }
+        self.calls.welcomed();
+        self.set_connected(true);
+    }
+
+    fn replay(&mut self, out: &OutTx) {
+        for t in self.log.unsent_threads() {
+            out.send(RunnerMsg::SyncLocalThread {
+                thread: t.id,
+                title: t.title,
+                agent: t.agent,
+                cwd: t.cwd,
+                settings: t.settings,
+                session_id: t.session_id,
+                created_at: t.created_at,
+                updated_at: t.updated_at,
+            });
+        }
+        self.outgoing.reconnected();
+        for (thread, seq, ts, event) in self.log.unsent() {
+            self.send_event(thread, seq, ts, event, out);
+        }
+        for (id, s) in &self.sessions {
+            out.send(RunnerMsg::ThreadStatus {
+                thread: *id,
+                status: s.status,
+            });
+        }
+    }
+
+    pub(super) fn hello_threads(&self) -> Vec<RunningThread> {
+        let mut seen: HashSet<ThreadId> = HashSet::new();
+        let mut threads: Vec<RunningThread> = self
+            .sessions
+            .iter()
+            .map(|(id, s)| {
+                seen.insert(*id);
+                RunningThread {
+                    thread: *id,
+                    last_seq: s.next_seq - 1,
+                    status: s.status,
+                    agents: Some(s.background.0),
+                    commands: Some(s.background.1),
+                }
+            })
+            .collect();
+        let pending = self.log.pending();
+        let ended = self.ended_while_offline.keys().map(|t| (*t, 0));
+        for (thread, last_seq) in pending.into_iter().chain(ended) {
+            if seen.insert(thread) {
+                threads.push(RunningThread {
+                    thread,
+                    last_seq,
+                    status: ThreadStatus::Idle,
+                    agents: None,
+                    commands: None,
+                });
+            }
+        }
+        threads
+    }
+
+    fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
+        match msg {
+            HubMsg::Welcome { .. } => {}
+            HubMsg::Ack { thread, seq } => self.log.acked(thread, seq),
+            HubMsg::SaveSessions { sessions } => {
+                self.fresh = false;
+                for s in sessions {
+                    self.save_session(
+                        s.thread,
+                        s.agent,
+                        &files::expand(&s.cwd),
+                        &s.session_id,
+                        true,
+                    );
+                }
+            }
+            HubMsg::Prompt {
+                spec,
+                input,
+                settings,
+                delivery,
+            } => {
+                self.send(
+                    Send {
+                        thread: spec.thread,
+                        spec: Some(*spec),
+                        input,
+                        settings,
+                        delivery,
+                    },
+                    Some(out),
+                );
+            }
+            HubMsg::Interrupt { thread } => self.cmd(thread, SessionCmd::Interrupt),
+            HubMsg::StopTask { thread, tool } => self.cmd(thread, SessionCmd::StopTask { tool }),
+            HubMsg::SignIn {
+                thread,
+                request,
+                code,
+            } => self.cmd(thread, SessionCmd::SignIn { request, code }),
+            HubMsg::Respond {
+                thread,
+                request,
+                response,
+            } => self.cmd(thread, SessionCmd::Respond { request, response }),
+            HubMsg::Settings { thread, settings } => {
+                self.cmd(thread, SessionCmd::Settings(settings))
+            }
+            HubMsg::Stop { thread } => self.stop(thread),
+            HubMsg::CleanupUploads { thread } => {
+                tokio::spawn(files::cleanup_uploads(thread));
+            }
+            HubMsg::TermInput { term, data } => self.terms.input(&term, &data),
+            HubMsg::TermResize { term, cols, rows } => self.terms.resize(&term, cols, rows),
+            HubMsg::TermClose { term } => self.terms.close(&term),
+            HubMsg::Request { id, body } => self.on_request(id, body, out),
+            HubMsg::CallResult { id, ok, err } => {
+                self.calls.finish(
+                    id,
+                    match err {
+                        Some(e) => Err(e),
+                        None => Ok(ok.unwrap_or(serde_json::Value::Null)),
+                    },
+                );
+            }
+            HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
+            HubMsg::AgentToken { id, token, error } => self.tokens.finish(
+                id,
+                token.ok_or_else(|| error.unwrap_or_else(|| "the hub gave no token".into())),
+            ),
+            HubMsg::Github { sign_in } => apply_gh(sign_in),
+        }
+    }
+
+    fn on_request(&mut self, id: u64, body: RunnerRequest, out: &OutTx) {
+        match body {
+            RunnerRequest::TermOpen {
+                term,
+                cwd,
+                cols,
+                rows,
+                project,
+                github_sign_in,
+            } => {
+                let extra_env = agents::session_vars(
+                    &self.hub_url,
+                    self.git_proxy_url(),
+                    None,
+                    project,
+                    github_sign_in,
+                );
+                let r = self.terms.open(
+                    term.clone(),
+                    &files::expand(&cwd),
+                    cols,
+                    rows,
+                    &extra_env,
+                    self.bg_tx.clone(),
+                );
+                let r = r.map(|()| TermOpened { term });
+                reply(out, id, r.map_err(|e| format!("{e:#}")));
+            }
+            RunnerRequest::TermAttach { term } => {
+                let r = self.terms.scrollback(&term);
+                let r = r.map(|data| TermScreen { data });
+                reply(out, id, r.map_err(|e| format!("{e:#}")));
+            }
+            RunnerRequest::Stop { thread } => self.stop_and_answer(id, thread, out),
+            RunnerRequest::UpdateRunner => self.update_on_request(id, out),
+            other @ (RunnerRequest::ListDir { .. }
+            | RunnerRequest::ReadFile { .. }
+            | RunnerRequest::StatFile { .. }
+            | RunnerRequest::StreamFile { .. }
+            | RunnerRequest::ReceiveUpload { .. }
+            | RunnerRequest::Git { .. }
+            | RunnerRequest::Prepare { .. }
+            | RunnerRequest::Rewind { .. }
+            | RunnerRequest::Secret { .. }
+            | RunnerRequest::Changes { .. }
+            | RunnerRequest::WorktreeAdd { .. }
+            | RunnerRequest::WorktreeRemove { .. }
+            | RunnerRequest::WorkSummary { .. }
+            | RunnerRequest::Folders { .. }
+            | RunnerRequest::AgentSessions { .. }
+            | RunnerRequest::ImportSession { .. }
+            | RunnerRequest::AgentUsage { .. }
+            | RunnerRequest::Title { .. }
+            | RunnerRequest::ClaudeSetupToken { .. }
+            | RunnerRequest::ClaudeSetupTokenCode { .. }
+            | RunnerRequest::ClaudeSetupTokenStop { .. }) => {
+                self.handle_in_background(id, other, out)
+            }
+        }
+    }
+
+    fn stop_and_answer(&mut self, id: u64, thread: ThreadId, out: &OutTx) {
+        self.parked.remove(&thread);
+        let Some(s) = self.sessions.get_mut(&thread) else {
+            reply(out, id, Ok(serde_json::json!({})));
+            return;
+        };
+        s.stopping = true;
+        s.parking = false;
+        tell(&s.cmds, SessionCmd::Stop);
+        let (tx, rx) = oneshot::channel();
+        self.stop_waiters.entry(thread).or_default().push(tx);
+        let out = out.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(Duration::from_secs(10), rx)
+                .await
+                .is_err()
+            {
+                tracing::debug!(%thread, "the session took over 10 seconds to stop");
+            }
+            reply(&out, id, Ok(serde_json::json!({})));
+        });
+    }
+
+    fn update_on_request(&mut self, id: u64, out: &OutTx) {
+        let busy = self.sessions.values().any(|s| {
+            matches!(
+                s.status,
+                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
+            )
+        });
+        let r = if !self.upgrade.has_newer() {
+            Ok(RunnerUpdateReply {
+                status: RunnerUpdate::UpToDate,
+                failed: self.upgrade.failed(),
+            })
+        } else if busy {
+            Err("A thread is active on this machine; wait for it to finish before updating the runner.".into())
+        } else {
+            self.upgrade.soon();
+            self.update();
+            Ok(RunnerUpdateReply {
+                status: RunnerUpdate::Updating,
+                failed: None,
+            })
+        };
+        reply(out, id, r);
+    }
+
+    fn handle_in_background(&self, id: u64, body: RunnerRequest, out: &OutTx) {
+        let out = out.clone();
+        let (hub_url, token, git_token, git_proxy) = (
+            self.hub_url.clone(),
+            self.hub_token.clone(),
+            self.git_token(),
+            self.git_proxy_url().map(str::to_string),
+        );
+        tokio::spawn(async move {
+            let r = files::handle_with_git_proxy(
+                body,
+                &hub_url,
+                &token,
+                &git_token,
+                git_proxy.as_deref(),
+            )
+            .await;
+            reply(&out, id, r.map_err(|e| format!("{e:#}")));
+        });
+    }
+}
+
+fn apply_gh(sign_in: GhSignIn) {
+    if let Err(e) = crate::gh::apply(&sign_in) {
+        tracing::warn!("couldn't write the hub's GitHub sign-in for gh: {e:#}");
+    }
+}

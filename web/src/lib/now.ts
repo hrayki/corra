@@ -1,6 +1,6 @@
 import { createRoot, createSignal } from 'solid-js'
 import type { Thread } from '../proto/Thread'
-import { waitingSince } from './store'
+import { waitingSince } from './state'
 import { waited } from './format'
 
 export const now = createRoot(() => {

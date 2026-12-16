@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
@@ -56,27 +58,132 @@ pub fn code_of(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<ApiError>().and_then(|a| a.code.as_deref())
 }
 
-pub async fn send(provider: &'static str, rb: reqwest::RequestBuilder) -> Result<Value> {
-    let r = rb.send().await?;
-    let status = r.status();
-    let text = r.text().await?;
-    if !status.is_success() {
-        return Err(api_error(provider, status.as_u16(), &text).into());
-    }
-    if text.trim().is_empty() {
-        return Ok(Value::Null);
-    }
-    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+pub struct Reply {
+    pub body: Value,
+    pub headers: reqwest::header::HeaderMap,
 }
 
-pub fn secret(hub: &Hub, name: &str) -> Result<String> {
-    optional_secret(hub, name)?.ok_or_else(|| anyhow!("add {name} in Settings → Keys"))
+pub struct Api {
+    provider: &'static str,
+    retry_every: Duration,
+    client: Option<reqwest::Client>,
 }
 
-pub fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {
+const TRIES: u32 = 6;
+
+impl Api {
+    pub fn new(provider: &'static str, retry_every: Duration) -> Api {
+        Api {
+            provider,
+            retry_every,
+            client: None,
+        }
+    }
+
+    pub fn through(mut self, client: reqwest::Client) -> Api {
+        self.client = Some(client);
+        self
+    }
+
+    pub fn client<'a>(&'a self, shared: &'a reqwest::Client) -> &'a reqwest::Client {
+        self.client.as_ref().unwrap_or(shared)
+    }
+
+    pub async fn send(
+        &self,
+        shared: &reqwest::Client,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<Reply> {
+        let mut tries = 1;
+        loop {
+            let (client, req) = build(self.client(shared)).build_split();
+            let req = req?;
+            let again = req.method().is_idempotent() && tries < TRIES;
+            match self.once(&client, req).await {
+                Err(e) if again && matches!(status_of(&e), Some(502 | 503)) => {
+                    tries += 1;
+                    tokio::time::sleep(self.retry_every).await;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    pub async fn call(
+        &self,
+        shared: &reqwest::Client,
+        build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> Result<Value> {
+        Ok(self.send(shared, build).await?.body)
+    }
+
+    async fn once(&self, client: &reqwest::Client, req: reqwest::Request) -> Result<Reply> {
+        let r = client.execute(req).await?;
+        let status = r.status();
+        let headers = r.headers().clone();
+        let text = r.text().await?;
+        if !status.is_success() {
+            return Err(api_error(self.provider, status.as_u16(), &text).into());
+        }
+        let body = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::String(text))
+        };
+        Ok(Reply { body, headers })
+    }
+}
+
+pub fn with_body(rb: reqwest::RequestBuilder, body: Option<&Value>) -> reqwest::RequestBuilder {
+    match body {
+        Some(b) => rb.json(b),
+        None => rb,
+    }
+}
+
+pub fn unless_gone(r: Result<Value>) -> Result<Option<Value>> {
+    match r {
+        Err(e) if status_of(&e) == Some(404) => Ok(None),
+        r => r.map(Some),
+    }
+}
+
+pub fn unless_busy(r: Result<Value>) -> Result<()> {
+    match r {
+        Err(e) if status_of(&e) == Some(409) => Ok(()),
+        r => r.map(|_| ()),
+    }
+}
+
+pub type Page = (Vec<String>, Option<String>);
+
+pub async fn every_page<'a, F>(mut page: F) -> Result<Vec<String>>
+where
+    F: FnMut(Option<String>) -> futures_util::future::BoxFuture<'a, Result<Page>>,
+{
+    let mut out = vec![];
+    let mut next = None;
+    loop {
+        let (ids, after) = page(next).await?;
+        out.extend(ids);
+        match after.filter(|t| !t.is_empty()) {
+            Some(t) => next = Some(t),
+            None => return Ok(out),
+        }
+    }
+}
+
+pub async fn secret(hub: &Hub, name: &str) -> Result<String> {
+    optional_secret(hub, name)
+        .await?
+        .ok_or_else(|| anyhow!("add {name} in Settings → Keys"))
+}
+
+pub async fn optional_secret(hub: &Hub, name: &str) -> Result<Option<String>> {
     Ok(hub
-        .secrets
-        .get(name)?
+        .secrets()
+        .get(name)
+        .await?
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty()))
 }

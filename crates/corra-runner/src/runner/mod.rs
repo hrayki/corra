@@ -1,0 +1,355 @@
+mod commands;
+mod desktop;
+mod fit;
+mod hub;
+mod log;
+mod machine;
+mod outgoing;
+mod sessions;
+mod upgrade;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use corra_proto::app::HubToApp;
+use corra_proto::runner::RunnerMsg;
+use corra_proto::*;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::agents::{AgentOut, HubCall, SessionCmd};
+use crate::local::socket::LocalCommand;
+use crate::{agent_token, calls, git_proxy, local, sync, term};
+use log::EventLog;
+use upgrade::{AgentWatch, Upgrade};
+
+pub struct Options {
+    pub hub: String,
+    pub token: String,
+    pub sync: bool,
+    pub update: bool,
+    pub local_socket: Option<PathBuf>,
+    pub local_db: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct OutTx(mpsc::UnboundedSender<term::OutItem>);
+
+impl OutTx {
+    fn send(&self, msg: RunnerMsg) {
+        self.send_item((msg, None));
+    }
+
+    fn send_item(&self, item: term::OutItem) {
+        if self.0.send(item).is_err() {
+            tracing::debug!("the hub connection closed before a message went out");
+        }
+    }
+}
+
+struct Session {
+    cmds: mpsc::UnboundedSender<SessionCmd>,
+    status: ThreadStatus,
+    next_seq: i64,
+    agent: AgentKind,
+    cwd: PathBuf,
+    session_id: Option<String>,
+    baseline: std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
+    spec: StartSpec,
+    idle_since: Option<std::time::Instant>,
+    background: (u32, u32),
+    parking: bool,
+    stopping: bool,
+    held: Vec<(Vec<InputPart>, Option<AgentSettings>, Option<String>)>,
+    restart: Option<StartSpec>,
+}
+
+fn settled(
+    background: (u32, u32),
+    idle_since: Option<std::time::Instant>,
+    after: Duration,
+) -> bool {
+    background == (0, 0) && idle_since.is_some_and(|t| t.elapsed() >= after)
+}
+
+fn tell(cmds: &mpsc::UnboundedSender<SessionCmd>, cmd: SessionCmd) {
+    if cmds.send(cmd).is_err() {
+        tracing::debug!("a session ended before it got a command");
+    }
+}
+
+struct Channels {
+    agent: mpsc::UnboundedReceiver<(ThreadId, AgentOut)>,
+    hub: mpsc::UnboundedReceiver<HubCall>,
+    tokens: mpsc::UnboundedReceiver<agent_token::Ask>,
+    bg: mpsc::UnboundedReceiver<term::OutItem>,
+    local: mpsc::UnboundedReceiver<LocalCommand>,
+    sent: mpsc::UnboundedReceiver<outgoing::Done>,
+}
+
+enum Input {
+    Agent(ThreadId, AgentOut),
+    Local(LocalCommand),
+    Call(HubCall),
+    Token(agent_token::Ask),
+    Term(term::OutItem),
+    Sent(outgoing::Done),
+}
+
+impl Channels {
+    async fn next(&mut self) -> Input {
+        tokio::select! {
+            Some((thread, out)) = self.agent.recv() => Input::Agent(thread, out),
+            Some(cmd) = self.local.recv() => Input::Local(cmd),
+            Some(call) = self.hub.recv() => Input::Call(call),
+            Some(ask) = self.tokens.recv() => Input::Token(ask),
+            Some(item) = self.bg.recv() => Input::Term(item),
+            Some(done) = self.sent.recv() => Input::Sent(done),
+            else => std::future::pending().await,
+        }
+    }
+}
+
+struct Inbox {
+    channels: Channels,
+    sync_tick: tokio::time::Interval,
+}
+
+struct Runner {
+    sessions: HashMap<ThreadId, Session>,
+    ended_while_offline: HashMap<ThreadId, Option<String>>,
+    stop_waiters: HashMap<ThreadId, Vec<oneshot::Sender<()>>>,
+    agent_tx: mpsc::UnboundedSender<(ThreadId, AgentOut)>,
+    hub_tx: mpsc::UnboundedSender<HubCall>,
+    calls: calls::Calls,
+    tokens: agent_token::Pending,
+    sync: Option<sync::SyncRef>,
+    hub_url: String,
+    hub_token: String,
+    git_token: Option<String>,
+    git_proxy: Option<git_proxy::GitProxy>,
+    git_cred: git_proxy::Token,
+    agents: AgentWatch,
+    terms: term::Terms,
+    bg_tx: mpsc::UnboundedSender<term::OutItem>,
+    parked: HashMap<ThreadId, StartSpec>,
+    upgrade: Upgrade,
+    took: VecDeque<String>,
+    hub_up: bool,
+    log: EventLog,
+    local_push: broadcast::Sender<HubToApp>,
+    local_terms: HashMap<String, ThreadId>,
+    unsaved: Arc<Mutex<HashSet<ThreadId>>>,
+    hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
+    fresh: bool,
+    outgoing: outgoing::Outgoing,
+}
+
+pub async fn run(cli: Options) -> Result<()> {
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        tracing::debug!("a TLS provider was already installed");
+    }
+    let has_hub = !cli.hub.trim().is_empty();
+    let (agent_tx, agent_rx) = mpsc::unbounded_channel();
+    let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();
+    let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
+    let (local_cmd_tx, local_rx) = mpsc::unbounded_channel::<LocalCommand>();
+    let (token_tx, token_rx) = mpsc::unbounded_channel::<agent_token::Ask>();
+    let _token_server = if has_hub {
+        agent_token::serve(&crate::paths::agent_token_socket(), token_tx)
+            .inspect_err(|e| tracing::warn!("couldn't hand agents their hub sign-ins: {e:#}"))
+            .ok()
+    } else {
+        None
+    };
+    let (local_push, _) = broadcast::channel::<HubToApp>(4096);
+    let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
+    let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
+    let blob_sender = has_hub.then(|| {
+        crate::images::upload::Sender::new(
+            &cli.hub,
+            &cli.token,
+            crate::images::Shelf::here(),
+            transfers.clone(),
+        )
+    });
+    let git_cred = git_proxy::Token::new(cli.token.clone().into());
+    let git_proxy = if has_hub {
+        start_git_proxy(&cli.hub, &git_cred).await
+    } else {
+        None
+    };
+    let log = EventLog::open(cli.local_db.as_deref(), cli.local_socket.is_some())?;
+    #[cfg(unix)]
+    if has_hub {
+        crate::sprite::keep_awake();
+    }
+    #[cfg(unix)]
+    let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx, &local_push)?;
+    let mut runner = Runner {
+        sessions: HashMap::new(),
+        ended_while_offline: ended_before_start(&log),
+        stop_waiters: HashMap::new(),
+        agent_tx,
+        hub_tx,
+        calls: calls::Calls::default(),
+        tokens: agent_token::Pending::default(),
+        sync: (cli.sync && has_hub).then(|| sync::Syncer::new(&cli.hub, &cli.token, transfers)),
+        hub_url: cli.hub.clone(),
+        hub_token: cli.token.clone(),
+        git_token: None,
+        git_proxy,
+        git_cred,
+        agents: AgentWatch::new(cli.update),
+        terms: term::Terms::default(),
+        parked: HashMap::new(),
+        upgrade: Upgrade::new(cli.update),
+        took: Default::default(),
+        hub_up: false,
+        log,
+        local_push,
+        local_terms: HashMap::new(),
+        bg_tx,
+        unsaved: Arc::default(),
+        hub_counts_saves: Arc::default(),
+        fresh: true,
+        outgoing: outgoing::Outgoing::new(blob_sender, sent_tx),
+    };
+    let mut inbox = Inbox {
+        channels: Channels {
+            agent: agent_rx,
+            hub: hub_rx,
+            tokens: token_rx,
+            bg: bg_rx,
+            local: local_rx,
+            sent: sent_rx,
+        },
+        sync_tick: tokio::time::interval(Duration::from_secs(120)),
+    };
+    if has_hub {
+        runner.keep_connected(&mut inbox).await
+    } else {
+        runner
+            .offline(
+                std::future::pending::<()>(),
+                &mut inbox,
+                "running in local-only mode",
+            )
+            .await;
+        Ok(())
+    }
+}
+
+fn ended_before_start(log: &EventLog) -> HashMap<ThreadId, Option<String>> {
+    log.pending()
+        .into_iter()
+        .map(|(thread, _)| (thread, None))
+        .collect()
+}
+
+async fn start_git_proxy(hub: &str, cred: &git_proxy::Token) -> Option<git_proxy::GitProxy> {
+    git_proxy::GitProxy::start(hub.to_string(), cred.clone())
+        .await
+        .inspect_err(|e| tracing::warn!("couldn't start local git proxy: {e:#}"))
+        .ok()
+}
+
+#[cfg(unix)]
+fn serve_app(
+    path: Option<&std::path::Path>,
+    cmds: mpsc::UnboundedSender<LocalCommand>,
+    push: &broadcast::Sender<HubToApp>,
+) -> Result<Option<tokio::task::JoinHandle<()>>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let handle = local::socket::spawn(path.to_path_buf(), cmds, push.clone())?;
+    tracing::info!("local daemon socket listening on {}", path.display());
+    Ok(Some(handle))
+}
+
+impl Runner {
+    async fn offline<T>(
+        &mut self,
+        until: impl Future<Output = T>,
+        inbox: &mut Inbox,
+        why: &str,
+    ) -> T {
+        tokio::pin!(until);
+        loop {
+            tokio::select! {
+                r = &mut until => return r,
+                input = inbox.channels.next() => {
+                    if let Some(c) = self.take(input, None)
+                        && c.reply.send(Err(why.into())).is_err()
+                    {
+                        tracing::debug!("a tool call's session ended before its answer");
+                    }
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, input: Input, live: Option<&OutTx>) -> Option<HubCall> {
+        match input {
+            Input::Agent(thread, out) => self.on_agent(thread, out, live),
+            Input::Local(cmd) => self.on_local(cmd, live),
+            Input::Term(item) => {
+                self.forward_local_term(&item.0);
+                if let Some(out) = live {
+                    out.send_item(item);
+                }
+            }
+            Input::Call(call) => return Some(call),
+            Input::Sent((thread, sent)) => self.on_sent(thread, sent, live),
+            Input::Token(ask) => match live {
+                Some(out) => {
+                    let id = self.tokens.add(ask.reply);
+                    out.send(RunnerMsg::AgentToken {
+                        id,
+                        agent: ask.agent,
+                    });
+                }
+                None => {
+                    if ask.reply.send(Err(calls::LOST.into())).is_err() {
+                        tracing::debug!("an agent stopped waiting for its token");
+                    }
+                }
+            },
+        }
+        None
+    }
+
+    fn push(&self, msg: HubToApp) {
+        if self.local_push.send(msg).is_err() {
+            tracing::trace!("no app is listening on the local socket");
+        }
+    }
+
+    fn publish_local_thread(&self, thread: ThreadId) {
+        let store = self.log.store();
+        if let Ok(Some(lt)) = store.get_thread(thread) {
+            let t = lt.to_thread(store.project_id(), store.machine_id());
+            self.push(HubToApp::Thread { thread: t });
+        }
+    }
+
+    fn git_token(&self) -> String {
+        self.git_token
+            .clone()
+            .unwrap_or_else(|| self.hub_token.clone())
+    }
+
+    fn git_proxy_url(&self) -> Option<&str> {
+        self.git_proxy.as_ref().map(|p| p.url())
+    }
+}
+
+#[cfg(test)]
+mod tests;

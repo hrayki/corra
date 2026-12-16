@@ -7,39 +7,46 @@ repository.workspace = true
 description = "Runs Claude Code for corra on a machine and connects it to the hub"
 
 [dependencies]
-anyhow = "1.0.104"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
-base64 = "0.23.1"
-clap = { version = "4.6.8", features = ["derive", "env"] }
-corra-proto = { version = "0.1.0", path = "../corra-proto" }
-corra-sign = { path = "../corra-sign" }
-crc32fast = "1.5.5"
-flate2 = "1.1.11"
-futures-util = "0.3.34"
-libc = "0.2.191"
-mime_guess = "2.0.5"
-pty-process = { version = "0.5.4", features = ["async"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "query"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
-rustls-pki-types = "1.16.0"
-rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = "0.11.1"
-tar = "0.4.46"
-time = { version = "0.3.55", features = ["parsing"] }
-tokio = { version = "1.54.1", features = ["full"] }
-tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
-tokio-util = { version = "0.7.20", features = ["io", "io-util"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-uuid = { version = "1.29.3", features = ["v7", "serde"] }
-webpki-roots = "1.0.12"
+anyhow = { workspace = true }
+axum = { workspace = true, features = ["http1", "tokio"] }
+base64 = { workspace = true }
+clap = { workspace = true }
+corra-host = { workspace = true }
+corra-proto = { workspace = true }
+corra-sign = { workspace = true }
+crc32fast = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
+heifer = { workspace = true }
+image = { workspace = true }
+jpeg-decoder = { workspace = true }
+libc = { workspace = true }
+mime_guess = { workspace = true }
+png = { workspace = true }
+pty-process = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+rustls-webpki = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+time = { workspace = true, features = ["parsing"] }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+tokio-util = { workspace = true, features = ["io-util"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
-tempfile = "3"
+aws-lc-rs = { workspace = true }
+corra-hub = { path = "../corra-hub" }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints.clippy]
 disallowed_methods = "deny"

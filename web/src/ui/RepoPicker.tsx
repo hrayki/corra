@@ -2,20 +2,18 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-j
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Lock from 'lucide-solid/icons/lock'
 import Search from 'lucide-solid/icons/search'
-import { call } from '../lib/store'
+import { call } from '../lib/transport'
 import { ago } from '../lib/format'
+import { errorText } from '../lib/action'
+import type { GithubRepo } from '../proto/GithubRepo'
 
-export type RepoRow = { full_name: string; private: boolean; description: string | null; pushed_at: string }
+let cached: Promise<GithubRepo[]> | null = null
 
-let cached: Promise<RepoRow[]> | null = null
-
-export function listRepos(): Promise<RepoRow[]> {
-  cached ??= call<RepoRow[]>({ op: 'list_repos' })
-    .then((l) => (Array.isArray(l) ? l : []))
-    .catch((e) => {
-      cached = null
-      throw e
-    })
+export function listRepos(): Promise<GithubRepo[]> {
+  cached ??= call({ op: 'list_repos' }).catch((e) => {
+    cached = null
+    throw e
+  })
   return cached
 }
 
@@ -28,12 +26,12 @@ export function RepoPicker(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [q, setQ] = createSignal('')
-  const [repos, setRepos] = createSignal<RepoRow[] | null>(null)
+  const [repos, setRepos] = createSignal<GithubRepo[] | null>(null)
   const [error, setError] = createSignal('')
   let box!: HTMLDivElement
   const load = () => {
     setError('')
-    listRepos().then(setRepos, (e) => setError(e instanceof Error ? e.message : String(e)))
+    listRepos().then(setRepos, (e) => setError(errorText(e)))
   }
   const typed = () => {
     const t = q()
@@ -120,7 +118,7 @@ export function RepoPicker(props: {
                         <span class="block truncate text-[12px] text-mute">{r.description}</span>
                       </Show>
                     </span>
-                    <span class="num shrink-0 text-[11.5px] text-faint">{ago(Date.parse(r.pushed_at))}</span>
+                    <span class="num shrink-0 text-[11.5px] text-faint">{r.pushed_at ? ago(Date.parse(r.pushed_at)) : ''}</span>
                   </button>
                 )}
               </For>

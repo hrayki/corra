@@ -1,0 +1,503 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use corra_proto::{AgentKind, NoticeLevel, Subagent};
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+use super::Harness;
+use super::SessionCtx;
+use super::acp::{AcpAgent, ChildNotice, ChildUpdate};
+use super::updates::{
+    Download, Found, MAX_DOWNLOAD, PART, Places, Release, avx2, expose, fetch_checked, hex, musl,
+    npm_latest, try_binary, unpack_one,
+};
+use super::{Brought, Env, Titled, Wanted};
+use corra_proto::reply::FoundSession;
+
+mod saved;
+
+pub struct Opencode;
+
+impl Harness for Opencode {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Opencode
+    }
+
+    fn installed(&self) -> Option<PathBuf> {
+        installed()
+    }
+
+    fn skills_folder(&self) -> Option<PathBuf> {
+        Some(crate::paths::home().join(".agents/skills"))
+    }
+
+    fn session_base(&self, _cwd: &Path) -> PathBuf {
+        store_dir()
+    }
+
+    fn session_files(&self, _cwd: &Path, session: &str) -> Vec<PathBuf> {
+        saved::export_dir(&store_dir(), session)
+            .map(|dir| saved::export_file(&dir, session))
+            .into_iter()
+            .collect()
+    }
+
+    fn export_dir(&self, session: &str) -> Option<PathBuf> {
+        saved::export_dir(&store_dir(), session)
+    }
+
+    fn export_session(
+        &'static self,
+        cwd: PathBuf,
+        session: String,
+        _files: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Result<Vec<PathBuf>>> {
+        Box::pin(async move {
+            let (Some(bin), Some(dir)) = (installed(), saved::export_dir(&store_dir(), &session))
+            else {
+                return Ok(vec![]);
+            };
+            saved::export(&bin, &cwd, &session, &dir, saved::WAIT).await
+        })
+    }
+
+    fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
+        Box::pin(super::acp::run(ctx, self))
+    }
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(super::acp::found::list(self, env))
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(super::acp::found::load(self, wanted))
+    }
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+        Box::pin(super::acp::titled::title(self, prompt, env))
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        owns(places, found)
+    }
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>> {
+        Box::pin(latest(client, places))
+    }
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(update(client, places, release))
+    }
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
+        vec![places.opencode_dir()]
+    }
+}
+
+impl AcpAgent for Opencode {
+    fn program(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
+        Box::pin(install(ctx))
+    }
+
+    fn reopen<'a>(&'a self, ctx: &'a SessionCtx, bin: &'a Path) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let sessions = [
+                ctx.spec.resume_session.as_deref(),
+                ctx.spec.fork_of.as_ref().map(|f| f.session.as_str()),
+            ];
+            for session in sessions.into_iter().flatten() {
+                let Some(dir) = saved::export_dir(&store_dir(), session) else {
+                    continue;
+                };
+                if let Err(e) = saved::import(bin, &ctx.cwd, &dir, session).await {
+                    tracing::warn!("{e:#}");
+                }
+            }
+        })
+    }
+
+    fn args(&self, cmd: &mut Command, _ctx: &SessionCtx, _bypass: bool) {
+        cmd.arg("acp").env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    }
+
+    fn env(&self, cmd: &mut Command, ctx: &SessionCtx) {
+        context(cmd, ctx);
+    }
+
+    fn signed_out(&self) -> String {
+        SIGN_IN.into()
+    }
+
+    fn sign_in_refused(&self) -> String {
+        REFUSED.into()
+    }
+
+    fn subagent(&self, name: &str, input: &Value) -> Option<Subagent> {
+        subagent(name, input)
+    }
+
+    fn child_of(&self, u: &Value) -> Option<(String, Option<String>)> {
+        let c = &u["_meta"][CHILD];
+        Some((
+            c["id"].as_str()?.to_string(),
+            c["title"].as_str().map(String::from),
+        ))
+    }
+
+    fn backgrounded(&self, u: &Value) -> Option<String> {
+        backgrounded(u)
+    }
+
+    fn child_update(&self, method: &str, params: &Value) -> Option<ChildNotice> {
+        (method == CHILD_UPDATE)
+            .then(|| child_update(params))
+            .flatten()
+    }
+
+    fn client_meta(&self) -> Option<Value> {
+        Some(json!({ "opencode/child-session-updates": true }))
+    }
+
+    fn untitled(&self, title: &str) -> bool {
+        let t = title.trim();
+        t.is_empty() || t.starts_with("New session - ")
+    }
+}
+
+const SIGN_IN: &str = "OpenCode has no key for this model's provider: add an OpenCode, Anthropic, OpenAI or Gemini API key in Settings → Agents, or pick a free model.";
+
+const REFUSED: &str = "OpenCode couldn't sign in to this model's provider: check its key in Settings → Agents, or pick a free model.";
+
+const CHILD: &str = "opencode/child-session";
+
+const CHILD_UPDATE: &str = "opencode/session/child_update";
+
+const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+
+pub fn installed() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CORRA_OPENCODE_BIN") {
+        return Some(PathBuf::from(p));
+    }
+    let own = super::updates::Places::here(false).opencode_bin();
+    if own.is_file() {
+        return Some(own);
+    }
+    super::on_path("opencode")
+}
+
+async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+    if let Some(p) = installed() {
+        return Ok(p);
+    }
+    let places = super::updates::Places::here(false);
+    let client = super::updates::client();
+    let release = latest(&client, &places).await?;
+    ctx.out.notice(
+        NoticeLevel::Info,
+        format!("Installing OpenCode {} on this machine.", release.version),
+    );
+    install_missing(&client, &places, &release).await
+}
+
+fn with_instructions(existing: Option<&str>, file: &str, compact_off: bool) -> Option<String> {
+    let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        None => json!({}),
+        Some(s) => serde_json::from_str::<Value>(s)
+            .ok()
+            .filter(Value::is_object)?,
+    };
+    match config.get_mut("instructions") {
+        Some(Value::Array(list)) => list.push(json!(file)),
+        None | Some(Value::Null) => config["instructions"] = json!([file]),
+        Some(_) => return None,
+    }
+    if compact_off {
+        if !config["compaction"].is_object() {
+            config["compaction"] = json!({});
+        }
+        config["compaction"]["auto"] = false.into();
+    }
+    Some(config.to_string())
+}
+
+fn context(cmd: &mut Command, ctx: &SessionCtx) {
+    let path = super::updates::Places::here(false).opencode_context(&ctx.spec.thread.to_string());
+    let written = path
+        .parent()
+        .map(std::fs::create_dir_all)
+        .unwrap_or(Ok(()))
+        .and_then(|_| std::fs::write(&path, super::runtime_context(ctx)));
+    if let Err(e) = written {
+        tracing::warn!("couldn't write OpenCode's Corra context: {e}");
+        return;
+    }
+    let existing = ctx
+        .spec
+        .agent_env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == CONFIG)
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(CONFIG).ok());
+    let compact_off = ctx
+        .spec
+        .agent_env
+        .iter()
+        .any(|(k, v)| k == corra_proto::AUTO_COMPACT_VAR && v == "off");
+    match with_instructions(existing.as_deref(), &path.to_string_lossy(), compact_off) {
+        Some(config) => {
+            cmd.env(CONFIG, config);
+        }
+        None => {
+            tracing::warn!("{CONFIG} isn't a JSON object, so OpenCode runs without Corra's context")
+        }
+    }
+}
+
+fn store_dir() -> PathBuf {
+    crate::paths::home().join(".local/share/opencode")
+}
+
+fn subagent(name: &str, input: &Value) -> Option<Subagent> {
+    if !matches!(name, "subagent" | "task") {
+        return None;
+    }
+    let s = |k: &str| {
+        input[k]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    };
+    Some(Subagent {
+        description: s("description").unwrap_or_else(|| "Subagent".into()),
+        prompt: s("prompt").unwrap_or_default(),
+        kind: s("subagent_type").or_else(|| s("agent")),
+        model: s("model"),
+        effort: None,
+        background: false,
+        session: None,
+    })
+}
+
+fn backgrounded(u: &Value) -> Option<String> {
+    let meta = &u["rawOutput"]["metadata"];
+    if meta["status"] != "running" {
+        return None;
+    }
+    meta["sessionID"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn child_update(params: &Value) -> Option<ChildNotice> {
+    let child = params["childSessionId"].as_str()?.to_string();
+    let title = params["title"].as_str().map(String::from);
+    let what = match params["type"].as_str()? {
+        "update" => ChildUpdate::Update(params["update"].clone()),
+        "status" => match params["status"].as_str()? {
+            "created" | "running" => ChildUpdate::Running,
+            "completed" => ChildUpdate::Ended { failed: false },
+            _ => ChildUpdate::Ended { failed: true },
+        },
+        _ => return None,
+    };
+    Some(ChildNotice { child, title, what })
+}
+
+const PACKAGE: &str = "@opencode/cli";
+
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn owns(places: &Places, found: &Found) -> bool {
+    found
+        .bin(AgentKind::Opencode)
+        .is_some_and(|p| *p == places.opencode_bin())
+}
+
+fn target() -> Result<String> {
+    let os = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "darwin",
+        o => bail!("OpenCode has no build for {o}"),
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        a => bail!("OpenCode has no build for {a}"),
+    };
+    let mut target = format!("{os}-{arch}");
+    if os == "linux" && arch == "x64" && !avx2() {
+        target.push_str("-baseline");
+    }
+    if os == "linux" && musl() {
+        target.push_str("-musl");
+    }
+    Ok(target)
+}
+
+fn sha512_of_integrity(integrity: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = integrity
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("sha512-"))?;
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    (raw.len() == 64).then(|| hex(&raw))
+}
+
+async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
+    let version = npm_latest(client, places, PACKAGE).await?;
+    let package = format!("{PACKAGE}-{}", target()?);
+    let meta: Value = client
+        .get(format!("{}/{version}", places.registry(&package)))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .with_context(|| format!("reading {package}'s npm release"))?;
+    let (Some(url), Some(sha512)) = (
+        meta["dist"]["tarball"].as_str(),
+        meta["dist"]["integrity"]
+            .as_str()
+            .and_then(sha512_of_integrity),
+    ) else {
+        bail!("{package} {version} has no download with a checksum");
+    };
+    Ok(Release {
+        version,
+        download: Some(Download {
+            url: url.to_string(),
+            sha512,
+        }),
+    })
+}
+
+async fn update(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let _one = INSTALL.lock().await;
+    put(client, places, rel).await
+}
+
+async fn install_missing(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &Release,
+) -> Result<PathBuf> {
+    let _one = INSTALL.lock().await;
+    if !places.opencode_bin().is_file() {
+        put(client, places, rel).await?;
+    }
+    Ok(places.opencode_bin())
+}
+
+async fn put(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let Some(d) = &rel.download else {
+        bail!("the OpenCode release has no download");
+    };
+    let dir = places.opencode_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    let archive = dir.join(format!("opencode.tgz.{PART}"));
+    fetch_checked::<sha2::Sha512>(client, &d.url, &archive, MAX_DOWNLOAD, &d.sha512).await?;
+    let part = dir.join(format!("opencode.{PART}"));
+    unpack_one(&archive, &part, "OpenCode", |p| {
+        p == Path::new("package/bin/opencode")
+    })
+    .await?;
+    let reported = try_binary(&part).await?;
+    tokio::fs::rename(&part, places.opencode_bin()).await?;
+    expose(places, "opencode", &places.opencode_bin());
+    Ok(reported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    use crate::agents::updates::hex;
+
+    #[test]
+    fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
+        let file = "/home/me/context/t1.md";
+        assert_eq!(
+            with_instructions(None, file, false).as_deref(),
+            Some(r#"{"instructions":["/home/me/context/t1.md"]}"#)
+        );
+        let theirs =
+            r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"]}"#;
+        let merged: Value =
+            serde_json::from_str(&with_instructions(Some(theirs), file, true).unwrap()).unwrap();
+        assert_eq!(merged["model"], "anthropic/claude-sonnet-5-5");
+        assert_eq!(merged["instructions"], json!(["AGENTS.local.md", file]));
+        assert_eq!(merged["compaction"], json!({ "auto": false }));
+        assert!(merged.get("skills").is_none());
+        assert_eq!(with_instructions(Some("not json"), file, false), None);
+        assert_eq!(
+            with_instructions(Some(r#"{"instructions":"x"}"#), file, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_child_update_from_opencode_names_the_child_and_what_happened() {
+        let p = |status: &str| json!({"rootSessionId":"ses_root","childSessionId":"ses_kid","parentSessionId":"ses_root","depth":1,"title":"Run sleep 20 then cat a.txt","type":"status","status":status});
+        assert_eq!(
+            Opencode.child_update(CHILD_UPDATE, &p("created")),
+            Some(ChildNotice {
+                child: "ses_kid".into(),
+                title: Some("Run sleep 20 then cat a.txt".into()),
+                what: ChildUpdate::Running
+            })
+        );
+        assert_eq!(
+            child_update(&p("completed")).unwrap().what,
+            ChildUpdate::Ended { failed: false }
+        );
+        for s in ["failed", "interrupted"] {
+            assert_eq!(
+                child_update(&p(s)).unwrap().what,
+                ChildUpdate::Ended { failed: true }
+            );
+        }
+        assert_eq!(Opencode.child_update("session/update", &p("created")), None);
+        let up = json!({"childSessionId":"ses_kid","type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}});
+        assert!(
+            matches!(child_update(&up), Some(ChildNotice { title: None, what: ChildUpdate::Update(u), .. }) if u["content"]["text"] == "hello")
+        );
+        let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","rawOutput":{"metadata":{"sessionID":"ses_kid","status":"running","truncated":false}}});
+        assert_eq!(backgrounded(&done).as_deref(), Some("ses_kid"));
+        let shell = json!({"rawOutput":{"metadata":{"status":"completed","exit":0}}});
+        assert_eq!(backgrounded(&shell), None);
+    }
+
+    #[test]
+    fn an_npm_integrity_becomes_the_sha512_it_names() {
+        let sum = sha2::Sha512::digest(b"opencode");
+        let b64 = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(sum)
+        };
+        assert_eq!(
+            sha512_of_integrity(&format!("sha1-abc sha512-{b64}")).as_deref(),
+            Some(hex(&sum).as_str())
+        );
+        assert_eq!(sha512_of_integrity("sha1-abc"), None);
+        assert_eq!(sha512_of_integrity("sha512-bm90IDY0IGJ5dGVz"), None);
+    }
+}

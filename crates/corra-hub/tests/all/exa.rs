@@ -68,8 +68,12 @@ async fn mock_exa(
                             "name": "web_search_advanced_exa",
                             "description": "Advanced Exa web search",
                             "inputSchema": {
+                                "$schema": "http://json-schema.org/draft-07/schema#",
                                 "type": "object",
-                                "properties": { "query": { "type": "string" } },
+                                "properties": {
+                                    "query": { "type": "string" },
+                                    "highlightsPerUrl": { "type": "number", "description": "Deprecated and ignored. Use highlightsMaxCharacters instead." }
+                                },
                                 "required": ["query"]
                             }
                         },
@@ -187,14 +191,15 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
-    *hub.exa_url.lock().unwrap() = format!("http://{addr}/mcp");
+    hub.set_exa_url(format!("http://{addr}/mcp"));
 
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -205,6 +210,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let project = hub
         .create_project(NewProject {
@@ -213,6 +219,7 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -233,24 +240,18 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
-    let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let defs_without_key = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
         !defs_without_key
             .iter()
             .any(|d| d.action.starts_with("exa."))
     );
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 0);
-    assert!(
-        !corra_hub::tools::info(&hub)
-            .into_iter()
-            .find(|t| t.name == "exa")
-            .unwrap()
-            .ready
-    );
 
     let err_no_key = corra_hub::tools::call(
         &hub,
@@ -264,18 +265,12 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     .unwrap_err();
     assert!(err_no_key.to_string().contains("exa.api_key"));
 
-    hub.secrets
-        .set(corra_hub::exa::SECRET_NAME, "exa-secret-1")
+    hub.secrets()
+        .set(corra_hub::keys::EXA, "exa-secret-1")
+        .await
         .unwrap();
-    assert!(
-        corra_hub::tools::info(&hub)
-            .into_iter()
-            .find(|t| t.name == "exa")
-            .unwrap()
-            .ready
-    );
 
-    let defs = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let defs = corra_hub::tools::defs_for_async(&hub, &project).await;
     let exa_actions: Vec<String> = defs
         .iter()
         .filter(|d| d.action.starts_with("exa."))
@@ -297,9 +292,17 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     assert_eq!(search_def.mcp_name(), "exa_web_search_exa");
     assert_eq!(search_def.description, "Search the web via Exa");
     assert_eq!(search_def.input_schema["required"], json!(["query"]));
+    let advanced = defs
+        .iter()
+        .find(|d| d.action == "exa.web_search_advanced_exa")
+        .unwrap();
+    assert_eq!(
+        advanced.input_schema,
+        json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] })
+    );
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
 
-    let _cached = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let _cached = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 1);
 
     let search_out = corra_hub::tools::call(
@@ -356,15 +359,15 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     .unwrap_err();
     assert!(bad_name.to_string().contains("unknown Exa tool"));
 
-    hub.secrets
-        .set(corra_hub::exa::SECRET_NAME, "exa-secret-2")
+    hub.secrets()
+        .set(corra_hub::keys::EXA, "exa-secret-2")
+        .await
         .unwrap();
-    let _refetched = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    let _refetched = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert_eq!(mock_state.list_calls.load(Ordering::SeqCst), 2);
 
-    hub.secrets.delete(corra_hub::exa::SECRET_NAME).unwrap();
-    hub.exa.invalidate();
-    let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project, machine.id).await;
+    hub.delete_credential(corra_hub::keys::EXA).await.unwrap();
+    let defs_after_delete = corra_hub::tools::defs_for_async(&hub, &project).await;
     assert!(
         !defs_after_delete
             .iter()

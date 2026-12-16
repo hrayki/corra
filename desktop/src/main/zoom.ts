@@ -16,13 +16,8 @@ export function clampZoom(level: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, level));
 }
 
-export function zoomAfter(
-  input: ZoomInput,
-  current: number,
-  platform: NodeJS.Platform = process.platform,
-): number | null {
-  if (input.type !== "keyDown" || input.alt) return null;
-  if (!(platform === "darwin" ? input.meta : input.control)) return null;
+export function zoomAfter(input: ZoomInput, current: number): number | null {
+  if (input.type !== "keyDown" || input.alt || !input.control) return null;
   if (input.key === "0" || input.code === "Digit0" || input.code === "Numpad0")
     return 0;
   if (

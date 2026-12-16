@@ -11,14 +11,22 @@ import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import { renderSVG } from 'uqr'
-import { call, state, updateSettings } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { state } from '../../lib/state'
+import { updateSettings } from '../../lib/hub'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
-import { agoText } from '../../lib/format'
+import { agoText, bytes } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
-import type { HubVersion } from '../../proto/HubVersion'
-import { Btn } from '../bits'
+import type { DeviceForm } from '../../proto/DeviceForm'
+import type { SignInMethod } from '../../proto/SignInMethod'
+import type { SignedIn } from '../../proto/SignedIn'
+import { Btn } from '../controls'
 import { SwitchConfirm, going } from '../HubSwitch'
-import { AddRow, Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section } from './shared'
+import { AddRow, InlineConfirm } from '../controls'
+import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
+import { DaysField } from './shared'
+import { Dot } from '../status'
+import { errorText, useAction } from '../../lib/action'
 
 export function HubPage() {
   return (
@@ -47,7 +55,7 @@ function VersionTitle(props: { version: string }) {
 }
 
 function Version() {
-  const [info, { mutate, refetch }] = createResource(() => call<HubVersion>({ op: 'hub_version', check: false }))
+  const [info, { mutate, refetch }] = createResource(() => call({ op: 'hub_version', check: false }))
   const [checking, setChecking] = createSignal(false)
   const [pendingSwitch, setPendingSwitch] = createSignal<{ to: string; back: boolean } | null>(null)
   createEffect(
@@ -67,9 +75,9 @@ function Version() {
     setChecking(true)
     setError('')
     try {
-      mutate(await call<HubVersion>({ op: 'hub_version', check: true }))
+      mutate(await call({ op: 'hub_version', check: true }))
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     }
     setChecking(false)
   }
@@ -103,7 +111,7 @@ function Version() {
   return (
     <Section
       title="Version"
-      note={managed() ? "From corra's releases on GitHub. A version that doesn't start is rolled back automatically." : undefined}
+      note={managed() ? "From Corra's releases on GitHub. A version that doesn't start is rolled back automatically." : undefined}
     >
       <Card>
         <Row
@@ -239,25 +247,13 @@ function Version() {
   )
 }
 
-type SessionRow = {
-  id: string
-  current: boolean
-  method: 'key' | 'pair' | 'cli'
-  title: string
-  form?: 'phone' | 'tablet' | 'desktop' | null
-  created: number
-  used?: number | null
-  expires: number
-  push?: boolean
-}
-
-const METHODS: Record<SessionRow['method'], string> = {
+const METHODS: Record<SignInMethod, string> = {
   key: 'Signed in with the key',
   pair: 'Paired with a code',
   cli: 'Added on the hub',
 }
 
-function DeviceIcon(props: { form?: SessionRow['form'] }) {
+function DeviceIcon(props: { form: DeviceForm | null }) {
   return (
     <Switch fallback={<MonitorSmartphone size={16} />}>
       <Match when={props.form === 'phone'}>
@@ -273,8 +269,8 @@ function DeviceIcon(props: { form?: SessionRow['form'] }) {
   )
 }
 
-function sessionDetail(s: SessionRow): string {
-  const parts = [METHODS[s.method] ?? 'Signed in', agoText(s.created)]
+function sessionDetail(s: SignedIn): string {
+  const parts = [METHODS[s.method], agoText(s.created)]
   if (s.used && !s.current) parts.push(`last used ${agoText(s.used)}`)
   if (s.push) parts.push('notifications on')
   return parts.join(' · ')
@@ -282,18 +278,15 @@ function sessionDetail(s: SessionRow): string {
 
 function Devices() {
   const [code, setCode] = createSignal('')
-  const [error, setError] = createSignal('')
+  const { run, error, fail: setError } = useAction()
   const [sessions, { refetch }] = createResource(
     () => state.conn === 'open',
-    (up) => (up ? call<SessionRow[]>({ op: 'sessions' }) : Promise.resolve([] as SessionRow[])),
+    (up) => (up ? call({ op: 'sessions' }) : Promise.resolve([] as SignedIn[])),
   )
   const addDevice = async () => {
-    setError('')
-    try {
+    return run(async () => {
       setCode(await newPairingCode())
-    } catch (e) {
-      setError((e as Error).message)
-    }
+    })
   }
   const signOutHere = () => signOut().then(() => location.reload())
   return (
@@ -330,7 +323,7 @@ function Devices() {
                 class="max-md:h-10"
                 onConfirm={() =>
                   (s.current ? signOutHere() : call({ op: 'revoke_session', session: s.id }).then(() => refetch())).catch((e) =>
-                    setError((e as Error).message),
+                    setError(errorText(e)),
                   )
                 }
               />
@@ -346,7 +339,7 @@ function Devices() {
             <div class="min-w-0 flex-1 basis-56">
               <div class="text-[13.5px] font-medium">Add a device</div>
               <p class="mt-1 text-[12.5px] text-mute">
-                Scan this with the phone's camera, or open corra on it, choose Use a pairing code and type the code. It works once, within
+                Scan this with the phone's camera, or open Corra on it, choose Use a pairing code and type the code. It works once, within
                 10 minutes.
               </p>
               <div class="num mt-2.5 font-mono text-[18px] tracking-[0.3em]">{code()}</div>
@@ -363,20 +356,19 @@ function Devices() {
 }
 
 function Data() {
-  const [status] = createResource(() => call<{ db_bytes: number | null }>({ op: 'db_stats' }))
+  const [status] = createResource(() => call({ op: 'db_stats' }))
   const [error, setError] = createSignal('')
-  const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`)
   return (
     <Section title="Data">
       <Card>
         <Row title="Database">
-          <span class="text-mute tabular-nums">{status()?.db_bytes != null ? size(status()!.db_bytes!) : '…'}</span>
+          <span class="text-mute tabular-nums">{status()?.db_bytes != null ? bytes(status()!.db_bytes!) : '…'}</span>
         </Row>
         <Row title="Empty the trash" detail="Leave blank to keep trashed threads.">
           <span class="text-mute">after</span>
           <DaysField
             label="Empty the trash after days"
-            saved={String(state.settings.retention_days ?? '30')}
+            saved={state.settings?.retention_days ?? null}
             invalid="A whole number of days, or blank to keep them."
             save={(v) => updateSettings({ retention_days: v })}
             onError={setError}
@@ -396,7 +388,7 @@ function Trash() {
       .sort((a, b) => (b.hidden_at ?? 0) - (a.hidden_at ?? 0)),
   )
   const [error, setError] = createSignal('')
-  const run = (p: Promise<unknown>) => p.catch((e) => setError((e as Error).message))
+  const run = (p: Promise<unknown>) => p.catch((e) => setError(errorText(e)))
   const count = () => threads().length
   return (
     <Section title="Trash" hint={count() ? `${count()} ${count() === 1 ? 'thread' : 'threads'}` : undefined}>

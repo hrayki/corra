@@ -1,41 +1,41 @@
-const KEY = 'corra:draft:'
+import { prefs, type SavedImage } from './prefs'
 
-type Image = { media_type: string; data: string }
-const IMAGES = 'corra:draft-images'
-const images = new Map<string, Image[]>(
-  (() => {
-    try {
-      const saved = sessionStorage.getItem(IMAGES)
-      sessionStorage.removeItem(IMAGES)
-      return saved ? (JSON.parse(saved) as [string, Image[]][]) : []
-    } catch {
-      return []
-    }
-  })(),
-)
+export type DraftImage = { file: File; media_type: string; url: string }
 
-export function persistDrafts() {
-  try {
-    if (images.size) sessionStorage.setItem(IMAGES, JSON.stringify([...images]))
-  } catch {}
+function fromSaved(saved: SavedImage): DraftImage {
+  const bytes = Uint8Array.from(atob(saved.data), (c) => c.charCodeAt(0))
+  const file = new File([bytes], saved.name ?? 'image', { type: saved.media_type })
+  return { file, media_type: saved.media_type, url: URL.createObjectURL(file) }
 }
 
-export function loadDraft(key: string): { text: string; images: Image[] } {
+async function toSaved(image: DraftImage): Promise<SavedImage> {
+  const bytes = new Uint8Array(await image.file.arrayBuffer())
   let text = ''
-  try {
-    text = localStorage.getItem(KEY + key) ?? ''
-  } catch {}
-  return { text, images: images.get(key) ?? [] }
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return { name: image.file.name, media_type: image.media_type, data: btoa(text) }
+}
+
+const images = new Map<string, DraftImage[]>(prefs.draftImages.get().map(([key, list]) => [key, list.map(fromSaved)]))
+prefs.draftImages.clear()
+
+export async function persistDrafts() {
+  if (!images.size) return
+  const saved = await Promise.all(
+    [...images].map(async ([key, list]): Promise<[string, SavedImage[]]> => [key, await Promise.all(list.map(toSaved))]),
+  )
+  prefs.draftImages.set(saved)
+}
+
+export function loadDraft(key: string): { text: string; images: DraftImage[] } {
+  return { text: prefs.draft(key).get(), images: images.get(key) ?? [] }
 }
 
 export function saveDraftText(key: string, text: string) {
-  try {
-    if (text) localStorage.setItem(KEY + key, text)
-    else localStorage.removeItem(KEY + key)
-  } catch {}
+  if (text) prefs.draft(key).set(text)
+  else prefs.draft(key).clear()
 }
 
-export function saveDraftImages(key: string, list: Image[]) {
+export function saveDraftImages(key: string, list: DraftImage[]) {
   if (list.length) images.set(key, list)
   else images.delete(key)
 }

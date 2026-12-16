@@ -1,0 +1,313 @@
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{hash_token, new_token};
+use corra_proto::app::HubToApp;
+use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::*;
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use super::uploads::{Offline, offline_computer};
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn text(s: &str) -> Vec<InputPart> {
+    vec![InputPart::Text { text: s.into() }]
+}
+
+fn said(input: &[InputPart]) -> String {
+    input
+        .iter()
+        .filter_map(|p| {
+            if let InputPart::Text { text } = p {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+async fn computer(status: ThreadStatus) -> Offline {
+    let o = offline_computer().await;
+    o.hub
+        .db()
+        .modify_thread(o.thread, move |t| {
+            t.status = status;
+            true
+        })
+        .await
+        .unwrap();
+    o
+}
+
+async fn say(ws: &mut Ws, m: &RunnerMsg) {
+    ws.send(Message::Text(serde_json::to_string(m).unwrap().into()))
+        .await
+        .unwrap();
+}
+
+async fn back(o: &Offline) -> Ws {
+    let mut req = format!("{}/runner", o.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", o.token).parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let hello = RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo {
+            runner_api: Some(RUNNER_API),
+            ..Default::default()
+        },
+        threads: vec![],
+        waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
+    };
+    say(&mut ws, &hello).await;
+    ws
+}
+
+async fn prompt(ws: &mut Ws) -> (String, Option<String>) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let msg = match ws.next().await {
+                Some(Ok(Message::Text(t))) => serde_json::from_str::<HubMsg>(&t).unwrap(),
+                Some(Ok(_)) => continue,
+                other => panic!("the hub hung up: {other:?}"),
+            };
+            if let HubMsg::Prompt {
+                input, delivery, ..
+            } = msg
+            {
+                return (said(&input), delivery);
+            }
+            if let HubMsg::Request { id, .. } = msg {
+                let done = RunnerMsg::Reply {
+                    id,
+                    ok: Some(serde_json::json!({ "ok": true, "log": "" })),
+                    err: None,
+                };
+                say(ws, &done).await;
+            }
+        }
+    })
+    .await
+    .expect("a prompt reached the computer")
+}
+
+async fn queued(o: &Offline) -> Vec<(String, Option<MachineId>)> {
+    o.hub
+        .queued(o.thread)
+        .await
+        .into_iter()
+        .map(|q| (said(&q.input), q.waits_for))
+        .collect()
+}
+
+async fn status(o: &Offline) -> ThreadStatus {
+    o.hub.db().thread(o.thread).await.unwrap().unwrap().status
+}
+
+async fn connected(o: &Offline, now: bool) {
+    let (hub, machine) = (o.hub.clone(), o.machine);
+    crate::until(&o.hub, "the computer coming or going", move || {
+        let hub = hub.clone();
+        async move { hub.runner_connected(machine) == now }
+    })
+    .await;
+}
+
+async fn ends_turn(o: &Offline, turn: &str) {
+    for event in [
+        Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Event::TurnCompleted {
+            turn: turn.into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    ] {
+        o.hub.append(o.thread, None, now_ms(), event).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_message_to_an_idle_thread_on_an_offline_computer_waits_and_goes_when_it_is_back() {
+    let o = computer(ThreadStatus::Idle).await;
+    o.hub
+        .send(o.thread, text("hello from the train"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        queued(&o).await,
+        [("hello from the train".to_string(), Some(o.machine))]
+    );
+    assert_eq!(status(&o).await, ThreadStatus::Idle);
+
+    let mut ws = back(&o).await;
+    assert_eq!(prompt(&mut ws).await.0, "hello from the train");
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_sent_while_away_waits_behind_the_one_the_computer_had_not_taken() {
+    let o = computer(ThreadStatus::Idle).await;
+    let mut ws = back(&o).await;
+    connected(&o, true).await;
+    o.hub.send(o.thread, text("A"), None, true).await.unwrap();
+    let (first, delivery) = prompt(&mut ws).await;
+    assert_eq!(first, "A");
+    drop(ws);
+    connected(&o, false).await;
+    o.hub.send(o.thread, text("B"), None, true).await.unwrap();
+    assert_eq!(queued(&o).await, [("B".to_string(), Some(o.machine))]);
+
+    let mut ws = back(&o).await;
+    let (again, redelivered) = prompt(&mut ws).await;
+    assert_eq!((again.as_str(), &redelivered), ("A", &delivery));
+    let a = redelivered.unwrap();
+    say(
+        &mut ws,
+        &RunnerMsg::Took {
+            delivery: a.clone(),
+        },
+    )
+    .await;
+    say(
+        &mut ws,
+        &RunnerMsg::ThreadStatus {
+            thread: o.thread,
+            status: ThreadStatus::Running,
+        },
+    )
+    .await;
+    let (hub, thread) = (o.hub.clone(), o.thread);
+    crate::until(&o.hub, "the runner's word reaching the hub", move || {
+        let (hub, a) = (hub.clone(), a.clone());
+        async move {
+            let running = matches!(
+                hub.db().thread(thread).await,
+                Ok(Some(t)) if t.status == ThreadStatus::Running
+            );
+            running && hub.deliveries().await.iter().all(|(id, _)| *id != a)
+        }
+    })
+    .await;
+    assert_eq!(queued(&o).await, [("B".to_string(), None)]);
+
+    ends_turn(&o, "a").await;
+    assert_eq!(prompt(&mut ws).await.0, "B");
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_sent_while_away_mid_turn_goes_once_the_left_turn_is_closed() {
+    let o = computer(ThreadStatus::Running).await;
+    o.hub.send(o.thread, text("B"), None, true).await.unwrap();
+    assert_eq!(queued(&o).await, [("B".to_string(), Some(o.machine))]);
+
+    let mut ws = back(&o).await;
+    assert_eq!(prompt(&mut ws).await.0, "B");
+    assert!(queued(&o).await.is_empty());
+}
+
+#[tokio::test]
+async fn messages_waiting_for_a_removed_computer_are_given_back_in_the_thread() {
+    let o = computer(ThreadStatus::Idle).await;
+    o.hub
+        .send(o.thread, text("the train plan"), None, true)
+        .await
+        .unwrap();
+    corra_hub::lifecycle::remove_paired(&o.hub, o.machine)
+        .await
+        .unwrap();
+    assert!(queued(&o).await.is_empty());
+    let notices: Vec<String> = o
+        .hub
+        .db()
+        .events_after(o.thread, 0, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| {
+            if let Event::Notice { text, .. } = e.event {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            "laptop was removed from Corra, so this message waiting for it wasn't sent:\n\nthe train plan"
+        ]
+    );
+
+    let refused = o
+        .hub
+        .send(o.thread, text("still there?"), None, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "laptop was removed from Corra, so this thread has nowhere to run"
+    );
+    o.hub.settle_strays(now_ms() + 5 * 60 * 1000).await.unwrap();
+    assert!(queued(&o).await.is_empty());
+    assert_eq!(status(&o).await, ThreadStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_removed_computer_still_shows_to_the_threads_that_ran_on_it() {
+    let o = computer(ThreadStatus::Idle).await;
+    let gone = |name: &str, provider: &str| NewMachine {
+        name: name.into(),
+        provider: provider.into(),
+        project: None,
+        size: provider.into(),
+        token_hash: hash_token(&new_token("cm")),
+        provider_ref: None,
+        status: MachineStatus::Destroyed,
+        kind: None,
+    };
+    o.hub
+        .db()
+        .insert_machine(gone("old desktop", EXISTING_PROVIDER))
+        .await
+        .unwrap();
+    let cloud = o
+        .hub
+        .db()
+        .insert_machine(gone("corra-old-1a2b", "modal"))
+        .await
+        .unwrap()
+        .id;
+    let mut moved = o.hub.db().thread(o.thread).await.unwrap().unwrap();
+    moved.id = new_id();
+    moved.machine = Some(cloud);
+    o.hub.db().insert_thread(&moved).await.unwrap();
+    corra_hub::lifecycle::remove_paired(&o.hub, o.machine)
+        .await
+        .unwrap();
+
+    let HubToApp::Snapshot { machines, .. } = o.hub.snapshot().await.unwrap() else {
+        panic!("the hub's snapshot isn't a snapshot");
+    };
+    let shown: Vec<(String, MachineStatus)> =
+        machines.into_iter().map(|m| (m.name, m.status)).collect();
+    assert_eq!(shown, [("laptop".to_string(), MachineStatus::Destroyed)]);
+}

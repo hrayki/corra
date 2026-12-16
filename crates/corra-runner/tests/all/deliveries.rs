@@ -25,10 +25,11 @@ async fn send(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>
 }
 
 #[tokio::test]
-async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_dropped() {
+async fn a_stop_for_a_thread_the_runner_doesnt_have_is_answered() {
     let home = tempfile::tempdir().unwrap();
     let mut env = crate::EnvGuard::lock().await;
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
@@ -36,17 +37,14 @@ async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_droppe
         token: "t".into(),
         sync: false,
         update: false,
-        connected: None,
         local_socket: None,
         local_db: None,
     }));
     let (sock, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
-    let RunnerMsg::Hello { takes, prompt, .. } = next(&mut ws).await else {
+    let RunnerMsg::Hello { .. } = next(&mut ws).await else {
         panic!("no hello");
     };
-    assert!(takes);
-    assert!(prompt);
     send(
         &mut ws,
         &HubMsg::Welcome {
@@ -55,27 +53,11 @@ async fn a_message_for_a_thread_the_runner_doesnt_have_is_handed_back_not_droppe
             runner: None,
             git_token: None,
             managed: false,
+            api: None,
+            github: None,
         },
     )
     .await;
-    for _ in 0..2 {
-        send(
-            &mut ws,
-            &HubMsg::Send {
-                thread: new_id(),
-                input: vec![InputPart::Text { text: "hi".into() }],
-                settings: None,
-                delivery: Some("d1".into()),
-            },
-        )
-        .await;
-        let took = loop {
-            if let RunnerMsg::Took { delivery, taken } = next(&mut ws).await {
-                break (delivery, taken);
-            }
-        };
-        assert_eq!(took, ("d1".to_string(), false));
-    }
     send(
         &mut ws,
         &HubMsg::Request {
@@ -99,6 +81,7 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
     let home = tempfile::tempdir().unwrap();
     let mut env = crate::EnvGuard::lock().await;
     env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
     let (gone, kept) = (new_id(), new_id());
     let uploads = home.path().join(".corra/uploads");
     for t in [gone, kept] {
@@ -112,7 +95,6 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
         token: "t".into(),
         sync: false,
         update: false,
-        connected: None,
         local_socket: None,
         local_db: None,
     }));
@@ -129,6 +111,8 @@ async fn deleting_a_thread_removes_its_uploads_and_no_one_elses() {
             runner: None,
             git_token: None,
             managed: false,
+            api: None,
+            github: None,
         },
     )
     .await;

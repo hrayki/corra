@@ -6,6 +6,35 @@ use crate::{
     RequestResponse, StartSpec, ThreadId, ThreadStatus,
 };
 
+pub const MAX_MESSAGE: usize = 64 << 20;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineSetup {
+    pub project: crate::ProjectId,
+    pub name: String,
+    pub cwd: String,
+    pub repos: Vec<crate::Repo>,
+    pub tools: Vec<String>,
+    pub packages: Vec<String>,
+    pub script: String,
+    pub env: Vec<(String, String)>,
+    pub skills: Option<Vec<Skill>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    pub files: Vec<SkillFileRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillFileRef {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub executable: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum RunnerMsg {
@@ -13,12 +42,12 @@ pub enum RunnerMsg {
         protocol: u32,
         info: MachineInfo,
         threads: Vec<RunningThread>,
-        #[serde(default)]
-        takes: bool,
-        #[serde(default)]
-        prompt: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waiting: Vec<WaitingCall>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsaved: Vec<ThreadId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     Event {
         thread: ThreadId,
@@ -62,7 +91,16 @@ pub enum RunnerMsg {
     },
     Took {
         delivery: String,
-        taken: bool,
+    },
+    Titled {
+        thread: ThreadId,
+        title: String,
+    },
+    Saved {
+        thread: ThreadId,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Reply {
         id: u64,
@@ -78,6 +116,10 @@ pub enum RunnerMsg {
         turn: String,
         action: String,
         input: Value,
+    },
+    AgentToken {
+        id: u64,
+        agent: AgentKind,
     },
     SyncLocalThread {
         thread: ThreadId,
@@ -110,6 +152,14 @@ pub struct RunningThread {
     pub commands: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalSession {
+    pub thread: ThreadId,
+    pub agent: AgentKind,
+    pub cwd: String,
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HubMsg {
@@ -122,28 +172,20 @@ pub enum HubMsg {
         git_token: Option<String>,
         #[serde(default)]
         managed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github: Option<GhSignIn>,
     },
     Ack {
         thread: ThreadId,
         seq: i64,
     },
+    SaveSessions {
+        sessions: Vec<LocalSession>,
+    },
     Prompt {
         spec: Box<StartSpec>,
-        input: Vec<InputPart>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        settings: Option<AgentSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delivery: Option<String>,
-    },
-    Start {
-        spec: Box<StartSpec>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        input: Option<Vec<InputPart>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delivery: Option<String>,
-    },
-    Send {
-        thread: ThreadId,
         input: Vec<InputPart>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<AgentSettings>,
@@ -204,6 +246,36 @@ pub enum HubMsg {
         id: u64,
         request: String,
     },
+    Github {
+        sign_in: GhSignIn,
+    },
+    AgentToken {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum GhSignIn {
+    Given(GithubAccount),
+    Withheld { why: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubAccount {
+    pub login: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentEnv {
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,15 +305,7 @@ pub enum RunnerRequest {
         args: Vec<String>,
     },
     Prepare {
-        cwd: String,
-        repos: Vec<crate::Repo>,
-        #[serde(default)]
-        setup: Option<String>,
-        #[serde(default)]
-        kit: Option<String>,
-        #[serde(default)]
-        env: Vec<(String, String)>,
-        #[serde(default)]
+        setup: Box<MachineSetup>,
         force: bool,
     },
     Rewind {
@@ -251,15 +315,15 @@ pub enum RunnerRequest {
         #[serde(default)]
         turns: Vec<String>,
     },
-    SaveWork {
-        cwd: String,
-        thread: ThreadId,
-    },
     TermOpen {
         term: String,
         cwd: String,
         cols: u16,
         rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<crate::ProjectId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        github_sign_in: bool,
     },
     TermAttach {
         term: String,
@@ -273,7 +337,7 @@ pub enum RunnerRequest {
     },
     WorktreeAdd {
         cwd: String,
-        dest: String,
+        name: String,
         branch: String,
     },
     WorktreeRemove {
@@ -289,11 +353,16 @@ pub enum RunnerRequest {
     Folders {
         path: String,
     },
-    ClaudeSessions,
+    AgentSessions {
+        agents: Vec<AgentEnv>,
+    },
     ImportSession {
+        agent: AgentKind,
         session: String,
         #[serde(default)]
         cwd: Option<String>,
+        #[serde(default)]
+        env: Vec<(String, String)>,
     },
     Stop {
         thread: ThreadId,
@@ -303,9 +372,20 @@ pub enum RunnerRequest {
     },
     UpdateRunner,
     Title {
+        agent: AgentKind,
         prompt: String,
         #[serde(default)]
         env: Vec<(String, String)>,
+    },
+    ClaudeSetupToken {
+        id: String,
+    },
+    ClaudeSetupTokenCode {
+        id: String,
+        code: String,
+    },
+    ClaudeSetupTokenStop {
+        id: String,
     },
 }
 

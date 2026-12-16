@@ -12,30 +12,33 @@ import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import ChartColumn from 'lucide-solid/icons/chart-column'
-import { harnessOf, hubDown, liveStatus, loaded, state } from '../lib/store'
-import { hubConfigured, localConnected } from '../lib/desktop'
-import { pushToast, setPaletteOpen } from '../lib/toast'
+import { harnessOf, hubConfigured, hubDown, liveStatus, loaded, localConnected, state } from '../lib/state'
+import { pushToast } from '../lib/toast'
+import { setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentIcon, ProviderIcon, StatusMark, openContextMenu, statusTone, statusWord } from './bits'
+import { AgentIcon, ProviderIcon } from './icons'
+import { StatusMark } from './status'
+import { openContextMenu } from './menus'
 import { UsageMeter } from './UsagePopover'
 import { UpdateButton } from './UpdateButton'
 import { threadActions } from './actions'
 import { ago } from '../lib/format'
-import { route } from '../lib/route'
+import { go, route } from '../lib/nav'
 import { isLooking, markSeen, unread } from '../lib/seen'
 import { limitedNow } from '../lib/usage'
 import { toggleSidebar } from '../lib/layout'
-import { mostUrgent, needsYou, shownStatus, type Shown } from '../lib/status'
+import { mostUrgent, needsYou, shownStatus, statusTone, statusWord, toneText, type Shown } from '../lib/status'
 import { paired, providerLabel } from '../lib/catalog'
 import { hints, jumpKeys, jumpNeedsShift } from '../lib/jump'
 import { lastSentBy, newestSentFirst } from '../lib/order'
 import { waitingWord } from '../lib/now'
-import { machineLook, personalMachineOf, projectMachine, threadFolderLabel } from '../lib/machines'
-import { nestWorkers, swarmMark, swarmTally } from '../lib/swarm'
+import { prefs } from '../lib/prefs'
+import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
+import { nestUnder, nestedMark, nestedTally } from '../lib/nested'
+import { href } from '../lib/route'
+import { keyLabel } from '../lib/keymap'
 
-const FOLDED = 'corra:sidebar-folded'
-const SWARMS = 'corra:sidebar-swarms'
 const SHOWN = 6
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/[0.06] hover:text-ink'
@@ -44,18 +47,18 @@ export function Sidebar() {
   const [q, setQ] = createSignal('')
   const [settledOpen, setSettledOpen] = createSignal(false)
   const [more, setMore] = createSignal<Record<string, boolean>>({})
-  const [folded, setFoldedRaw] = createSignal<Record<string, boolean>>(JSON.parse(localStorage.getItem(FOLDED) ?? '{}'))
+  const [folded, setFoldedRaw] = createSignal(prefs.sidebarFolded.get())
   const setFolded = (f: (old: Record<string, boolean>) => Record<string, boolean>) => {
     const next = f(folded())
     setFoldedRaw(next)
-    localStorage.setItem(FOLDED, JSON.stringify(next))
+    prefs.sidebarFolded.set(next)
   }
-  const [swarmsOpen, setSwarmsOpenRaw] = createSignal<Record<string, boolean>>(JSON.parse(localStorage.getItem(SWARMS) ?? '{}'))
-  const toggleSwarm = (id: string) => {
-    const next = { ...swarmsOpen(), [id]: !swarmsOpen()[id] }
+  const [nestOpen, setNestOpenRaw] = createSignal(prefs.sidebarNested.get())
+  const toggleNest = (id: string) => {
+    const next = { ...nestOpen(), [id]: !nestOpen()[id] }
     if (!next[id]) delete next[id]
-    setSwarmsOpenRaw(next)
-    localStorage.setItem(SWARMS, JSON.stringify(next))
+    setNestOpenRaw(next)
+    prefs.sidebarNested.set(next)
   }
   const current = () => {
     const r = route()
@@ -66,16 +69,7 @@ export function Sidebar() {
     return Object.values(state.threads).filter((t) => !t.hidden_at && (!needle || t.title.toLowerCase().includes(needle)))
   })
   const projectName = (t: Thread) => state.projects[t.project]?.name ?? 'Other'
-  const rowBadge = (t: Thread) => {
-    const pm = personalMachineOf(t)
-    if (!pm) return projectName(t)
-    const folder = threadFolderLabel(t, projectName(t))
-    return folder && folder !== pm.name ? `${pm.name} · ${folder}` : pm.name
-  }
-  const groupKeyOf = (t: Thread) => {
-    const pm = personalMachineOf(t)
-    return pm ? `machine:${pm.id}` : `project:${projectName(t)}`
-  }
+  const groupKeyOf = (t: Thread) => `project:${projectName(t)}`
   createEffect(() => {
     const id = current()
     const t = id ? state.threads[id] : undefined
@@ -83,47 +77,45 @@ export function Sidebar() {
     untrack(() => markSeen(t))
   })
   const shown = (t: Thread) => shownStatus(liveStatus(t), unread(t), t.id === current())
+  const nest = createMemo(() => nestUnder(threads()))
+  const childrenOf = (t: Thread) => nest().children.get(t.id) ?? []
+  const nestShown = (t: Thread) => !!nestOpen()[t.id] || childrenOf(t).some((w) => w.id === current())
+  const topLevel = (t: Thread) => !nest().nested.has(t.id)
   const pinned = createMemo(() =>
     threads()
-      .filter((t) => t.pinned_at)
+      .filter((t) => t.pinned_at && topLevel(t))
       .sort((a, b) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || b.created_at - a.created_at),
   )
   const lastSent = createMemo(() => lastSentBy(Object.values(state.threads), state.sent, groupKeyOf))
-  const nest = createMemo(() => nestWorkers(threads().filter((t) => !t.pinned_at && !t.settled_at)))
-  const workersOf = (t: Thread) => nest().workers.get(t.id) ?? []
-  const swarmShown = (t: Thread) => !!swarmsOpen()[t.id] || workersOf(t).some((w) => w.id === current())
   const groups = createMemo(() => {
     const byKey = new Map<string, Thread[]>()
     for (const t of threads()) {
-      if (t.pinned_at || t.settled_at || nest().nested.has(t.id)) continue
+      if (t.pinned_at || t.settled_at || !topLevel(t)) continue
       const key = groupKeyOf(t)
       const list = byKey.get(key)
       if (list) list.push(t)
       else byKey.set(key, [t])
     }
     const own = (t: Thread) => needsYou(shown(t)) || t.id === current()
-    const keep = (t: Thread) => own(t) || workersOf(t).some(own)
+    const keep = (t: Thread) => own(t) || childrenOf(t).some(own)
     return [...byKey.entries()]
       .map(([key, open]) => {
         open.sort(newestSentFirst(state.sent))
-        const pm = personalMachineOf(open[0])
         return {
           key,
-          foldKey: pm ? key : projectName(open[0]),
-          kind: pm ? ('machine' as const) : ('project' as const),
-          name: pm ? pm.name : projectName(open[0]),
-          machineId: pm?.id,
+          foldKey: projectName(open[0]),
+          name: projectName(open[0]),
           keep,
-          flag: mostUrgent(open.flatMap((t) => [t, ...workersOf(t)]).map(shown)),
+          flag: mostUrgent(open.flatMap((t) => [t, ...childrenOf(t)]).map(shown)),
           open,
-          hasCurrent: open.some((t) => t.id === current() || workersOf(t).some((w) => w.id === current())),
+          hasCurrent: open.some((t) => t.id === current() || childrenOf(t).some((w) => w.id === current())),
         }
       })
       .sort((a, b) => (lastSent().get(b.key) ?? 0) - (lastSent().get(a.key) ?? 0) || a.name.localeCompare(b.name))
   })
   const settled = createMemo(() =>
     threads()
-      .filter((t) => t.settled_at && !t.pinned_at)
+      .filter((t) => t.settled_at && !t.pinned_at && topLevel(t))
       .sort((a, b) => (b.settled_at ?? b.updated_at) - (a.settled_at ?? a.updated_at) || b.created_at - a.created_at),
   )
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
@@ -132,18 +124,29 @@ export function Sidebar() {
     [...pinned(), ...groups().flatMap((g) => (folded()[g.foldKey] ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
   )
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
-  onCleanup(jumpKeys(order, (id) => (location.hash = `#/t/${id}`)))
+  onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
+  const family = (t: Thread, place?: string, n?: number) => (
+    <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={n} />}>
+      <div class="relative border-t border-line/60 first:border-t-0">
+        <Row t={t} active={current() === t.id} project={place} num={n} aside />
+        <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
+      </div>
+      <Show when={nestShown(t)}>
+        <For each={childrenOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worktree?.branch} nested />}</For>
+      </Show>
+    </Show>
+  )
   return (
     <aside class="flex h-full w-full flex-col bg-panel">
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
-        <a href="#/" aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
+        <a href={href({ kind: 'home' })} aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
           <img src="/favicon.svg" alt="" class="size-6" />
         </a>
         <UsageMeter />
         <a
-          href="#/usage"
+          href={href({ kind: 'usage' })}
           aria-label="Usage stats"
           title="Usage stats"
           class={headBtn}
@@ -153,10 +156,10 @@ export function Sidebar() {
           <ChartColumn size={17} />
         </a>
         <div class="flex-1" />
-        <a href="#/new-project" aria-label="New project" title="New project" class={headBtn}>
+        <a href={href({ kind: 'new-project' })} aria-label="New project" title="New project" class={headBtn}>
           <FolderPlus size={17} />
         </a>
-        <a href="#/new" aria-label="New thread" title="New thread" class={headBtn}>
+        <a href={href({ kind: 'new' })} aria-label="New thread" title="New thread" class={headBtn}>
           <SquarePen size={17} />
         </a>
       </div>
@@ -173,11 +176,11 @@ export function Sidebar() {
           <button
             type="button"
             aria-label="Open quick switcher"
-            title="Quick switcher (Ctrl+K)"
+            title={`Quick switcher (${keyLabel('mod+k')})`}
             onClick={() => setPaletteOpen(true)}
             class="shrink-0 rounded border border-line/80 bg-raised/70 px-1.5 py-px font-mono text-[11px] text-faint hover:border-faint hover:text-ink max-md:hidden"
           >
-            ⌘K
+            {keyLabel('mod+k')}
           </button>
         </div>
       </div>
@@ -187,7 +190,7 @@ export function Sidebar() {
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => <Row t={t} active={current() === t.id} project={rowBadge(t)} num={num(t)} />}</For>
+            <For each={pinned()}>{(t) => family(t, threadPlace(t), num(t))}</For>
           </Block>
         </Show>
         <For each={groups()}>
@@ -195,11 +198,9 @@ export function Sidebar() {
             const open = () => !folded()[g.foldKey]
             const listed = () => listedOf(g)
             const hidden = () => g.open.length - listed().length
-            const p = () => (g.kind === 'project' ? hubProject(g.name) : undefined)
-            const machine = () =>
-              g.kind === 'machine' && g.machineId ? state.machines[g.machineId] : p() ? projectMachine(p()!) : undefined
-            const newHref = () =>
-              g.kind === 'machine' && g.machineId ? `#/new-machine/${g.machineId}` : `#/new/${encodeURIComponent(g.name)}`
+            const p = () => hubProject(g.name)
+            const machine = () => (p() ? projectMachine(p()!) : undefined)
+            const newHref = () => href({ kind: 'new', project: g.name })
             const onProjectPage = () => {
               const r = route()
               return r.kind === 'project' && r.id === p()?.id
@@ -213,40 +214,12 @@ export function Sidebar() {
                 flag={open() ? undefined : g.flag}
                 onFold={() => setFolded((f) => ({ ...f, [g.foldKey]: !f[g.foldKey] }))}
                 newHref={newHref()}
-                settingsHref={p() ? `#/project/${p()!.id}` : undefined}
+                settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
                 trusted={!!p()?.trusted}
-                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={g.kind === 'machine'} />}</Show>}
+                side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g.name} />}</Show>}
               >
                 <Show when={open()}>
-                  <For each={listed()}>
-                    {(t) => (
-                      <Show
-                        when={workersOf(t).length > 0}
-                        fallback={
-                          <Row
-                            t={t}
-                            active={current() === t.id}
-                            project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
-                            num={num(t)}
-                          />
-                        }
-                      >
-                        <div class="relative border-t border-line/60 first:border-t-0">
-                          <Row
-                            t={t}
-                            active={current() === t.id}
-                            project={g.kind === 'machine' ? threadFolderLabel(t, projectName(t)) : undefined}
-                            num={num(t)}
-                            aside
-                          />
-                          <SwarmToggle workers={workersOf(t)} shown={shown} open={swarmShown(t)} onToggle={() => toggleSwarm(t.id)} />
-                        </div>
-                        <Show when={swarmShown(t)}>
-                          <For each={workersOf(t)}>{(w) => <Row t={w} active={current() === w.id} project={w.worker!.role} nested />}</For>
-                        </Show>
-                      </Show>
-                    )}
-                  </For>
+                  <For each={listed()}>{(t) => family(t, ownFolder(t), num(t))}</For>
                   <Show when={hidden() > 0 || more()[g.foldKey]}>
                     <button
                       class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
@@ -271,7 +244,7 @@ export function Sidebar() {
           <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
             <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
               <div class={block}>
-                <For each={settled()}>{(t) => <Row t={t} active={current() === t.id} project={rowBadge(t)} />}</For>
+                <For each={settled()}>{(t) => family(t, threadPlace(t))}</For>
               </div>
             </Show>
           </div>
@@ -282,7 +255,7 @@ export function Sidebar() {
           <button
             class={`${headBtn} max-md:hidden`}
             aria-label="Hide the sidebar"
-            title="Hide the sidebar (Ctrl+B)"
+            title={`Hide the sidebar (${keyLabel('mod+b')})`}
             onClick={() => toggleSidebar(true)}
           >
             <PanelLeftClose size={17} />
@@ -305,7 +278,7 @@ export function Sidebar() {
           <UpdateButton />
           <HubBadge />
           <a
-            href="#/settings"
+            href={href({ kind: 'settings' })}
             aria-label="Settings"
             title="Settings"
             class={headBtn}
@@ -326,7 +299,10 @@ function HubBadge() {
         when={localConnected()}
         fallback={
           <Show when={hubConfigured()}>
-            <a href="#/settings" class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute">
+            <a
+              href={href({ kind: 'settings' })}
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute"
+            >
               <span class="size-1.5 rounded-full bg-warn" />
               Reconnecting
             </a>
@@ -334,7 +310,7 @@ function HubBadge() {
         }
       >
         <a
-          href="#/settings"
+          href={href({ kind: 'settings' })}
           title={hubConfigured() ? 'Hub offline · local computer active' : 'Local computer active'}
           class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:text-ink"
         >
@@ -356,7 +332,7 @@ function MachineTag(props: { m: Machine; showStatus?: boolean }) {
   const look = () => machineLook(props.m)
   const tip = () => `${laptop() ? props.m.name : `${providerLabel(props.m.provider)} machine`}: ${look().word}`
   return (
-    <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${look().tone}`} title={tip()}>
+    <span class={`flex min-w-[13px] items-center gap-1 overflow-hidden text-[11.5px] font-medium ${toneText[look().tone]}`} title={tip()}>
       <ProviderIcon provider={props.m.provider} mono size={13} class="shrink-0" />
       <span class="truncate">{laptop() && !props.showStatus ? props.m.name : look().word}</span>
     </span>
@@ -395,7 +371,7 @@ function Block(props: {
     <>
       <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
       <Show when={props.trusted}>
-        <span class="flex shrink-0 text-warn" title="Manager: the hub's own keys, every repo, and the tools that manage corra">
+        <span class="flex shrink-0 text-warn" title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra">
           <KeyRound size={12} aria-hidden="true" />
           <span class="sr-only">Manager</span>
         </span>
@@ -460,20 +436,20 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function SwarmToggle(props: { workers: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
-  const states = () => props.workers.map(props.shown)
-  const n = () => props.workers.length
-  const what = () => `${n()} ${n() === 1 ? 'worker' : 'workers'}`
+function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open: boolean; onToggle: () => void }) {
+  const states = () => props.nested.map(props.shown)
+  const n = () => props.nested.length
+  const what = () => `${n()} ${n() === 1 ? 'thread' : 'threads'} under this one`
   return (
     <button
       type="button"
       class="absolute top-1.5 right-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink max-md:top-0.5 max-md:h-10 max-md:px-2.5"
       aria-expanded={props.open}
       aria-label={`${props.open ? 'Hide' : 'Show'} ${what()}`}
-      title={`${what()}: ${swarmTally(states())}`}
+      title={`${what()}: ${nestedTally(states()).join(' · ')}`}
       onClick={props.onToggle}
     >
-      <StatusMark status={swarmMark(states())} class="-mx-[2px]" />
+      <StatusMark status={nestedMark(states())} class="-mx-[2px]" />
       <span class="num">{n()}</span>
       <ChevronDown size={13} class="transition-transform duration-100" classList={{ '-rotate-90': !props.open }} />
     </button>
@@ -483,15 +459,14 @@ function SwarmToggle(props: { workers: Thread[]; shown: (t: Thread) => Shown; op
 function Row(props: { t: Thread; active: boolean; project?: string; num?: number; aside?: boolean; nested?: boolean }) {
   const shown = () => shownStatus(liveStatus(props.t), unread(props.t), props.active)
   const word = () =>
-    shown() === 'error' && limitedNow(state.usage[props.t.agent])
-      ? 'Limited'
-      : shown() === 'background'
-        ? waitingWord(props.t)
-        : statusWord[shown()]
+    statusWord(shown(), {
+      limited: shown() === 'error' && limitedNow(state.usage[props.t.agent]),
+      waited: shown() === 'background' ? waitingWord(props.t) : undefined,
+    })
   const strong = () => shown() === 'waiting' || shown() === 'done'
   return (
     <a
-      href={`#/t/${props.t.id}`}
+      href={href({ kind: 'thread', id: props.t.id })}
       onContextMenu={(e) =>
         openContextMenu(
           e,
@@ -536,7 +511,7 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         >
           <kbd
             class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
-            title={jumpNeedsShift() ? `Ctrl+Shift+${props.num}` : `Ctrl+${props.num}`}
+            title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}
           >
             <Show when={hints() === 'ctrl' && jumpNeedsShift()}>
               <ArrowBigUp size={11} class="mr-px text-mute" aria-label="Shift" />

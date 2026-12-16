@@ -9,7 +9,7 @@ export type UsagePace = {
   elapsedPct: number
   deltaPts: number
   status: 'under' | 'on_track' | 'over'
-  text: string
+  text?: string
 }
 
 export function windowDurationMs(key: string): number | undefined {
@@ -18,23 +18,36 @@ export function windowDurationMs(key: string): number | undefined {
   return undefined
 }
 
+export function within(ms: number): string {
+  const mins = Math.ceil(ms / 60_000)
+  if (mins < 60) return `${mins}m`
+  if (ms < DAY_MS) {
+    const h = Math.floor(ms / HOUR_MS)
+    const m = Math.floor((ms % HOUR_MS) / 60_000)
+    return m > 0 ? `${h}h ${m}m` : `${h}h`
+  }
+  const d = Math.floor(ms / DAY_MS)
+  const h = Math.floor((ms % DAY_MS) / HOUR_MS)
+  return h > 0 ? `${d}d ${h}h` : `${d}d`
+}
+
 export function windowPace(w: UsageWindow, now = Date.now()): UsagePace | undefined {
   if (w.resets_at === undefined || w.resets_at <= now || w.used_pct === undefined) return undefined
   const duration = windowDurationMs(w.key)
   if (!duration) return undefined
   const remaining = w.resets_at - now
   if (remaining > duration * 1.05) return undefined
-  const elapsedPct = Math.min(100, Math.max(0, Math.round(((duration - remaining) / duration) * 100)))
-  const used = w.blocked ? 100 : Math.min(100, Math.max(0, Math.round(w.used_pct)))
-  const deltaPts = used - elapsedPct
+  const elapsed = Math.min(duration, Math.max(0, duration - remaining))
+  const elapsedPct = Math.round((elapsed / duration) * 100)
+  const used = w.blocked ? 100 : Math.min(100, Math.max(0, w.used_pct))
+  const deltaPts = Math.round(used) - elapsedPct
   const status: UsagePace['status'] = Math.abs(deltaPts) <= 2 ? 'on_track' : deltaPts < 0 ? 'under' : 'over'
-  const suffix = status === 'on_track' ? 'on track' : status === 'under' ? `${Math.abs(deltaPts)}pts under` : `${deltaPts}pts over`
-  return {
-    elapsedPct,
-    deltaPts,
-    status,
-    text: `${elapsedPct}% elapsed · ${suffix}`,
-  }
+  const pace = { elapsedPct, deltaPts, status }
+  if (w.blocked || used < 1 || elapsedPct < 10) return pace
+  const projected = (used / elapsed) * duration
+  if (projected < 100) return { ...pace, text: `On pace for ${Math.min(99, Math.round(projected))}% by the reset` }
+  const left = ((100 - used) / used) * elapsed
+  return { ...pace, text: `On pace to reach the limit in ${within(left)}` }
 }
 
 export function activeWindows(usage: AgentUsage | undefined, now = Date.now()): UsageWindow[] {
@@ -56,35 +69,31 @@ export function activeWindows(usage: AgentUsage | undefined, now = Date.now()): 
   return out
 }
 
-export function limitedNow(usage: AgentUsage | undefined, now = Date.now()): boolean {
-  return activeWindows(usage, now).some((w) => w.blocked)
+export type WindowTone = 'bad' | 'warn' | 'plain'
+
+export const windowPct = (w: { used_pct?: number; blocked: boolean }) =>
+  w.blocked ? 100 : Math.min(100, Math.max(0, Math.round(w.used_pct ?? 0)))
+
+export function windowTone(w: { used_pct?: number; blocked: boolean }): WindowTone {
+  const pct = windowPct(w)
+  return w.blocked || pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : 'plain'
 }
 
-export function topUsagePct(usage: AgentUsage | undefined, now = Date.now()): number {
-  let top = 0
-  for (const w of activeWindows(usage, now)) {
-    const v = w.blocked ? 100 : Math.round(w.used_pct ?? 0)
-    if (v > top) top = v
-  }
-  return Math.min(100, Math.max(0, top))
+export const windowValue = (w: { used_pct?: number; blocked: boolean }) =>
+  w.blocked ? 'Limited' : w.used_pct !== undefined ? `${windowPct(w)}%` : '—'
+
+export function limitedNow(usage: AgentUsage | undefined, now = Date.now()): boolean {
+  return activeWindows(usage, now).some((w) => w.blocked)
 }
 
 export function formatReset(resetsAt: number, now = Date.now()): string {
   const diff = resetsAt - now
   if (diff <= 0) return 'Resetting'
-  const mins = Math.ceil(diff / 60_000)
-  if (mins <= 1) return 'Resets in <1m'
-  if (mins < 60) return `Resets in ${mins}m`
-  if (diff < DAY_MS) {
-    const h = Math.floor(diff / HOUR_MS)
-    const m = Math.floor((diff % HOUR_MS) / 60_000)
-    const clock = new Date(resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    return m > 0 ? `Resets in ${h}h ${m}m · ${clock}` : `Resets in ${h}h · ${clock}`
-  }
-  const d = Math.floor(diff / DAY_MS)
-  const h = Math.floor((diff % DAY_MS) / HOUR_MS)
-  const day = new Date(resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
-  return h > 0 ? `Resets in ${d}d ${h}h · ${day}` : `Resets in ${d}d · ${day}`
+  const clock =
+    diff < DAY_MS
+      ? new Date(resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : new Date(resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+  return `Resets in ${diff < 60_000 ? 'under a minute' : within(diff)} · ${clock}`
 }
 
 export function formatUpdatedAgo(updatedAt: number, now = Date.now()): string {

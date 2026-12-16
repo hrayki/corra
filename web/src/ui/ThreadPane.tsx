@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
@@ -7,18 +7,25 @@ import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
-import { closeThread, liveStatus, loadEarlier, loaded, openThread, state, threadHarness } from '../lib/store'
-import { desktop } from '../lib/desktop'
+import { closeThread, loadEarlier, openThread } from '../lib/feed'
+import { liveStatus, state, synced, threadHarness } from '../lib/state'
+import { isLocalThread } from '../lib/model'
+import { lazyPart } from '../lib/version'
+import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
 import { lastTab, panel, setPanel } from '../lib/panel'
-import { machineLook, projectMachine, threadFolderLabel } from '../lib/machines'
+import { isAwake, machineLook, machineState, threadMachine, threadPlace } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { InputPart } from '../proto/InputPart'
-import { isCompactCommand, type TurnView } from '../lib/timeline'
-import { IconBtn, Menu, ProviderIcon, StatusMark, Thumbs, statusWord, type MenuItem } from './bits'
-import { SidePanel } from './Panel'
+import { isCompactCommand, openRequest, type TurnView } from '../lib/timeline'
+import { askedFor } from './Requests'
+import { IconBtn, LazyPane } from './controls'
+import { Menu, type MenuItem } from './menus'
+import { ProviderIcon } from './icons'
+import { StatusMark } from './status'
+import { Thumbs } from './pictures'
 import { RunningTasks } from './Agents'
 import { threadActions } from './actions'
 import { prOf, primaryBranch, refreshChanges, totals as changeTotals } from '../lib/changes'
@@ -26,6 +33,11 @@ import { limitedNow } from '../lib/usage'
 import { paired } from '../lib/catalog'
 import { FindBar, createFind } from './Find'
 import { ThreadUsage } from './ThreadUsage'
+import { statusTone, statusWord, toneText } from '../lib/status'
+import { href } from '../lib/route'
+import { keyLabel } from '../lib/keymap'
+
+const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -60,8 +72,26 @@ export function ThreadPane(props: { id: string }) {
     return last?.type === 'item' && last.item.body.type === 'compaction' ? !last.item.done : isCompactCommand(t.input) && !t.entries.length
   }
   const project = () => (thread() ? state.projects[thread()!.project] : undefined)
-  const machine = () =>
-    (thread()?.machine ? state.machines[thread()!.machine!] : undefined) ?? (project() ? projectMachine(project()!) : undefined)
+  const machine = () => threadMachine(props.id)
+  const removed = () => {
+    const m = machine()
+    return !!m && paired(m.provider) && (machineState(m) === 'removing' || machineState(m) === 'removed')
+  }
+  const awake = () => {
+    const m = machine()
+    return !!m && machineLook(m).tone === 'ok'
+  }
+  const word = () => {
+    const t = thread()
+    if (!t) return ''
+    const w = statusWord(liveStatus(t), {
+      limited: limitedNow(state.usage[t.agent]),
+      compacting: compacting(),
+      waited: liveStatus(t) === 'background' ? waitingWord(t) : undefined,
+    })
+    const m = machine()
+    return m && !paired(m.provider) && machineLook(m).word === w ? '' : w
+  }
   const cwd = () => {
     const c = thread()?.cwd ?? ''
     const home = machine()?.info?.home
@@ -78,9 +108,50 @@ export function ThreadPane(props: { id: string }) {
     scroller.scrollTop = scroller.scrollHeight
     requestAnimationFrame(() => scroller && stick() && (scroller.scrollTop = scroller.scrollHeight))
   }
+  const asking = createMemo(() => openRequest(view()))
+  const [askSeen, setAskSeen] = createSignal(true)
+  const askCard = () => {
+    const id = asking()?.id
+    return id && scroller ? scroller.querySelector<HTMLElement>(`[data-request="${CSS.escape(id)}"]`) : null
+  }
+  const checkAsk = () => {
+    const card = askCard()
+    if (!card) return setAskSeen(true)
+    const r = card.getBoundingClientRect()
+    const s = scroller.getBoundingClientRect()
+    setAskSeen(r.bottom > s.top + 32 && r.top < s.bottom - 32)
+  }
+  const showAsk = () => {
+    const card = askCard()
+    if (!card) return
+    setStick(false)
+    const r = card.getBoundingClientRect()
+    const top = scroller.getBoundingClientRect().top
+    const room = scroller.clientHeight - 64
+    scroller.scrollTop += r.height + 16 <= room ? r.bottom - top - room : r.top - top - 16
+    checkAsk()
+  }
+  let landed = ''
+  createEffect(
+    on(
+      () => [props.id, !!view(), asking()?.id] as const,
+      ([id, has, ask]) => {
+        if (!has || landed === id) return
+        landed = id
+        if (ask) requestAnimationFrame(() => requestAnimationFrame(showAsk))
+      },
+    ),
+  )
+  createEffect(on(asking, () => requestAnimationFrame(checkAsk)))
+  const waiting = () => {
+    const ask = asking()
+    if (!ask) return undefined
+    return { text: `Waiting for ${askedFor(ask)}.`, onShow: askSeen() ? undefined : showAsk }
+  }
   const pin = (content: HTMLDivElement) => {
     const ro = new ResizeObserver(() => {
       if (scroller && stick()) scroller.scrollTop = scroller.scrollHeight
+      checkAsk()
     })
     queueMicrotask(() => {
       ro.observe(content)
@@ -90,7 +161,7 @@ export function ThreadPane(props: { id: string }) {
   }
   const [fetching, setFetching] = createSignal(false)
   const earlier = () => (state.earlier[props.id] ?? null) !== null
-  const nearTop = () => !!scroller && scroller.scrollTop < 800 && (!stick() || scroller.scrollHeight <= scroller.clientHeight + 1)
+  const nearTop = () => !!scroller && !stick() && scroller.scrollTop < 800
   const more = async () => {
     if (!earlier() || fetching()) return
     setFetching(true)
@@ -110,6 +181,7 @@ export function ThreadPane(props: { id: string }) {
     if (fromBottom() < 8) setStick(true)
     else if (Date.now() - byHand < 400) setStick(false)
     if (nearTop()) void more()
+    checkAsk()
   }
   createEffect(
     on(
@@ -137,6 +209,7 @@ export function ThreadPane(props: { id: string }) {
   createEffect(
     on(contentKey, () => {
       if (stick()) requestAnimationFrame(toBottom)
+      requestAnimationFrame(checkAsk)
     }),
   )
 
@@ -181,15 +254,24 @@ export function ThreadPane(props: { id: string }) {
 
   createEffect(
     on(
-      () => [props.id, view()?.turns.filter((t) => t.outcome).length ?? 0] as const,
-      ([id]) => void refreshChanges(id),
+      () => {
+        const v = view()
+        const connected = state.conn === 'open' || (state.local.connected && isLocalThread(state, props.id))
+        if (!connected || !awake() || !v) return null
+        return [props.id, v.turns.filter((t) => t.outcome).length] as const
+      },
+      (req) => {
+        if (req) void refreshChanges(req[0])
+      },
     ),
   )
 
   const [error, setError] = createSignal('')
   const find = createFind({ thread: props.id, scroller: () => scroller, unstick: () => setStick(false) })
   const menu = createMemo<MenuItem[]>(() =>
-    thread() ? [{ label: 'Find in thread', hint: 'Ctrl+F', onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)] : [],
+    thread()
+      ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
+      : [],
   )
 
   const [background, setBackground] = createSignal(false)
@@ -211,7 +293,7 @@ export function ThreadPane(props: { id: string }) {
         <div class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': !!panel() }}>
           <header class="flex h-[52px] shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
             <a
-              href="#/"
+              href={href({ kind: 'home' })}
               aria-label="Back to threads"
               class="-ml-1 flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 md:hidden"
             >
@@ -222,13 +304,15 @@ export function ThreadPane(props: { id: string }) {
                 <StatusMark status={liveStatus(thread()!)} />
                 <h1 class="truncate text-[14px] font-semibold">{thread()!.title}</h1>
               </div>
-              <div class="flex items-center gap-1.5 truncate pl-[22px] text-[12px] text-mute">
-                <span title={project()?.personal ? thread()!.cwd : undefined}>
-                  {project()?.personal ? threadFolderLabel(thread()!, project()?.name) : project()?.name}
+              <div class="flex items-center gap-1.5 overflow-hidden pl-[22px] text-[12px] whitespace-nowrap text-mute [&>*]:shrink-0">
+                <span class="min-w-0 shrink! truncate" title={thread()!.cwd}>
+                  {threadPlace(thread()!)}
                 </span>
-                <span class="text-faint">·</span>
-                <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
                 <span class="text-faint max-sm:hidden">·</span>
+                <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
+                <span class="text-faint" classList={{ 'max-sm:hidden': awake() }}>
+                  ·
+                </span>
                 <Show
                   when={machine()}
                   fallback={
@@ -240,13 +324,25 @@ export function ThreadPane(props: { id: string }) {
                 >
                   {(m) => (
                     <span
-                      class={`inline-flex items-center gap-1 ${machineLook(m()).tone}`}
-                      title={m().ephemeral && m().expires_at ? `${m().name} · temporary machine until ${clock(m().expires_at!)}` : m().name}
+                      class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
+                      classList={{ 'max-sm:hidden': awake() }}
+                      title={
+                        removed()
+                          ? `${m().name} was removed from Corra`
+                          : m().ephemeral && m().expires_at
+                            ? `${m().name} · temporary machine until ${clock(m().expires_at!)}`
+                            : m().name
+                      }
                     >
                       <ProviderIcon provider={m().provider} mono size={12} />
                       {paired(m().provider) ? m().name : machineLook(m()).word}
                       <Show when={m().ephemeral}>
                         <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
+                      </Show>
+                      <Show when={removed()}>
+                        <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
+                          {machineLook(m()).word.toLowerCase()}
+                        </span>
                       </Show>
                     </span>
                   )}
@@ -288,17 +384,9 @@ export function ThreadPane(props: { id: string }) {
                     </a>
                   )}
                 </Show>
-                <Show when={statusWord[liveStatus(thread()!)]}>
+                <Show when={word()}>
                   <span class="text-faint">·</span>
-                  <span classList={{ 'text-warn': thread()!.status === 'waiting', 'text-bad': thread()!.status === 'error' }}>
-                    {thread()!.status === 'error' && limitedNow(state.usage[thread()!.agent])
-                      ? 'Limited'
-                      : thread()!.status === 'running' && compacting()
-                        ? 'Compacting'
-                        : liveStatus(thread()!) === 'background'
-                          ? waitingWord(thread()!)
-                          : statusWord[liveStatus(thread()!)]}
-                  </span>
+                  <span class={statusTone[liveStatus(thread()!)]}>{word()}</span>
                 </Show>
                 <Show when={context()}>
                   <span class="text-faint max-sm:hidden">·</span>
@@ -309,7 +397,7 @@ export function ThreadPane(props: { id: string }) {
                 <ThreadUsage thread={props.id} />
               </div>
             </div>
-            <IconBtn label="Find in thread (Ctrl+F)" class="max-md:hidden" active={find.open()} onClick={find.toggle}>
+            <IconBtn label={`Find in thread (${keyLabel('mod+f')})`} class="max-md:hidden" active={find.open()} onClick={find.toggle}>
               <Search size={16} />
             </IconBtn>
             <Show when={desktop()}>
@@ -357,7 +445,7 @@ export function ThreadPane(props: { id: string }) {
           </Show>
           <Show when={state.projectStatus[thread()!.project]?.setup?.ok === false}>
             <a
-              href={`#/project/${thread()!.project}`}
+              href={href({ kind: 'project', id: thread()!.project })}
               class="flex items-center justify-between border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px] text-warn hover:bg-warn/15"
             >
               <span>Project setup failed — some tools or repos may be missing.</span>
@@ -441,11 +529,7 @@ export function ThreadPane(props: { id: string }) {
                 <div class="flex items-center gap-2 pb-4 text-[13px] text-mute">
                   <span class="size-2 rounded-full bg-accent pulse" />
                   {state.projectStatus[thread()!.project]?.stage ??
-                    (machine()?.status === 'connected' && !machine()?.sleeping
-                      ? 'Starting the agent'
-                      : machine()
-                        ? 'Waking the machine'
-                        : 'Starting a machine')}
+                    (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')}
                 </div>
               </Show>
               <Show
@@ -462,7 +546,7 @@ export function ThreadPane(props: { id: string }) {
               </Show>
             </div>
           </div>
-          <Show when={!stick()}>
+          <Show when={!stick() && !(asking() && askSeen())}>
             <div class="pointer-events-none relative h-0">
               <button
                 class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] text-mute shadow-[var(--shadow)] hover:text-ink"
@@ -476,10 +560,16 @@ export function ThreadPane(props: { id: string }) {
               </button>
             </div>
           </Show>
-          <Composer thread={thread()!} />
+          <Composer thread={thread()!} waiting={waiting()} />
         </div>
         <Show when={panel()}>
-          <SidePanel thread={props.id} />
+          <LazyPane
+            what="the side panel"
+            onClose={() => setPanel(null)}
+            class="w-80 shrink-0 border-l border-line bg-bg max-md:fixed max-md:inset-0 max-md:z-30 max-md:w-full"
+          >
+            <SidePanel thread={props.id} />
+          </LazyPane>
         </Show>
       </div>
     </Show>
@@ -489,10 +579,10 @@ export function ThreadPane(props: { id: string }) {
 function Missing(props: { id: string }) {
   return (
     <div class="flex flex-1 items-center justify-center p-8 text-[13px] text-mute">
-      <Show when={loaded()} fallback="Loading">
+      <Show when={synced()} fallback={state.hubFailed ? '' : 'Loading'}>
         <div class="text-center">
           <div>This thread isn't here.</div>
-          <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href="#/">
+          <a class="mt-2 inline-block text-ink underline decoration-line underline-offset-4" href={href({ kind: 'home' })}>
             Start a new one
           </a>
           <span class="hidden">{props.id}</span>

@@ -2,10 +2,11 @@
 
 ## Running the hub
 
-The hub is one container, built from the `Dockerfile`. The image holds a small launcher and Litestream. The launcher is
-bare bones: its job is to fetch the hub and update it when you press Update in Settings › Hub or the sidebar. A
-version that doesn't come up is rolled back on its own, and Settings says why. The launcher itself, if changed (rare),
-still needs a redeploy.
+The hub is one container: pull `ghcr.io/hrayki/corra:latest`, which every release publishes, or build it from the
+`Dockerfile` on a machine larger than the hub needs, since that compiles the launcher. The image holds only a small
+launcher. The launcher is bare bones: its job is to fetch the hub, with the Litestream that comes with it, and update it
+when you press Update in Settings › Hub or the sidebar. A version that doesn't come up is rolled back on its own, and
+Settings says why. The launcher itself, if changed (rare), still needs a redeploy that pulls the image again.
 
 It needs:
 
@@ -21,41 +22,44 @@ Set:
 - `CORRA_MASTER_KEY`: from `openssl rand -base64 32`. It encrypts the keys the hub keeps and isn't in its backups. Never
   change it.
 - `CORRA_STORAGE_ENDPOINT`, `CORRA_STORAGE_BUCKET`, `CORRA_STORAGE_ACCESS_KEY` and `CORRA_STORAGE_SECRET_KEY`: the
-  bucket that holds the hub's data, so it needs no volume. `CORRA_STORAGE_REGION` (default `auto`) and
-  `CORRA_STORAGE_PREFIX` (default `corra`) are optional.
+  bucket that holds the hub's data (its database, event images and session files), so it needs no volume. Runners read
+  and write session files in it directly through short-lived links, so your machines must be able to reach its endpoint.
+  The bucket must refuse an upload whose bytes don't match the `x-amz-checksum-sha256` it's sent with, answering
+  `BadDigest`, and return that checksum when asked, as Cloudflare R2 and Amazon S3 do; the hub checks this and keeps no
+  images or session files in a bucket that doesn't.
+  `CORRA_STORAGE_REGION` (default `auto`) and `CORRA_STORAGE_PREFIX` (default `corra`) are optional.
 
 And if you need them:
 
 - `CORRA_LISTEN`: the address to listen on. Default `0.0.0.0:$PORT` when `PORT` is set, otherwise `127.0.0.1:7810`.
 - `CORRA_DATA`: the data folder. Default `./data`; the image uses `/data`.
-- `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15.
+- `CORRA_IDLE_MINUTES`: how long an idle machine stays awake. Default 15. A machine whose threads someone has open, or
+  that waits on an answer, stays an hour; one awake only to compact, 2 minutes.
 - `CORRA_TRUST_IP_HEADER`: the header your proxy puts each visitor's address in, like `x-real-ip` on Railway, so wrong
   keys and pairing codes are rate limited per visitor rather than per proxy.
-- `CORRA_RELEASES`: where to look for releases. Default is corra's GitHub releases; a folder made by `scripts/release`
-  works too.
+- `CORRA_RELEASES`: the address to fetch releases from, laid out like GitHub's (`<address>/latest/download/VERSION` and
+  `<address>/download/<version>/<file>`). Default is Corra's GitHub releases.
 - `CORRA_RELEASE_PUBKEY`: optional JSON public key overriding the built-in release signing key.
 - `CORRA_REQUIRE_SIGNED`: set to `1` to reject unsigned releases even during migration.
-- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of corra's
-  own. The app needs Device Flow on; corra sends no client secret. Set it empty to hide Sign in with GitHub and use only
-  a token.
+- `CORRA_GITHUB_CLIENT_ID`: the client ID of the GitHub OAuth App that Sign in with GitHub uses, instead of Corra's
+  own. The app needs Device Flow on; Corra sends no client secret.
 
 Open the address, sign in with the key, and in Settings add:
 
-- `claude.token` (from `claude setup-token`), or `anthropic.api_key`.
+- Claude Code: press Sign in with Claude in Settings → Agents, which runs `claude setup-token` on a machine; sign in and
+  paste the code back. Or paste a `claude.token` you have, or add `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google. OpenCode uses it too.
-- `openai.api_key` or `codex.access_token` for Codex, optional: without either each machine signs in with
-  `codex login --device-auth`. OpenCode uses `openai.api_key` too.
-- `opencode.api_key` (OpenCode Zen) and `openrouter.api_key`, optional, for OpenCode. Without any key it runs free
-  models.
+- Codex: press Continue with ChatGPT in Settings → Agents, sign in and allow Corra to use your ChatGPT plan. The browser
+  then ends on a `127.0.0.1` page that doesn't load; paste its address back into Corra. Or add `openai.api_key`, which
+  OpenCode uses too.
+- `opencode.api_key` (OpenCode Go and Zen), optional, for OpenCode. Without any key it runs free models.
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
-- GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo` and
-  `workflow` scopes, and the hub refreshes the sign-in on its own. Or add `github.token` instead: fine-grained, for your
-  repos, with Contents, Pull requests and Issues read and write, Actions and Checks read. While you're signed in, the
-  sign-in is used instead of the token.
+- GitHub: press Sign in with GitHub and enter the code it shows at github.com/login/device. It asks for the `repo`,
+  `workflow`, `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes, and the hub refreshes the
+  sign-in on its own. It is the hub's only way to GitHub.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, and `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
-- Your setup repo (see below).
 
 ## A machine of your own
 
@@ -64,32 +68,18 @@ Any Linux computer can be paired from Settings › Machines with a one-time pair
 with `corra-hub machine add NAME --token-file FILE` and start `corra-runner` with `CORRA_HUB` and `CORRA_TOKEN_FILE`
 (or `CORRA_TOKEN`).
 
-Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent keys" per machine in
-Settings › Machines to send them the hub's keys instead. Pass `--local-socket` (default `~/.corra/local.sock`) so Corra
-Desktop can talk to the runner directly when offline. `CORRA_PARK_MINUTES` sets how long an idle Claude Code process
-with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it. Runner TLS rejects
-P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes a paired machine
-and revokes its token.
+Paired machines use their own agent installs and logins by default; turn on "Use the hub's agent logins" per machine in
+Settings › Machines to send them the hub's agent logins instead, and "Apply Corra's setup on this computer" to let Corra
+install projects' tools, packages and setup scripts and the shared skills there. `corra-runner pair --service` runs the
+runner as a user service with a local socket, so Corra Desktop can talk to it directly when offline; started by hand,
+pass `--local-socket PATH`, or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle Claude
+Code process with nothing running in the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find it.
+Runner TLS rejects P-256 CA chains, so custom certificates need an RSA, P-384 or Ed25519 CA. Settings › Machines removes
+a paired machine and revokes its token.
 
-## The setup repo
+## Projects
 
-Any repo on your GitHub with a `corra/` folder. Machines get only that folder, and of its setups only their own
-projects':
-
-```
-corra/
-  shared/                  every machine
-    AGENTS.md              Claude Code's rules
-    skills/<name>/         its skills
-    claude-settings.json   merged into its settings
-    mcp.json               more MCP servers (optional)
-    setup                  a script that runs first (optional)
-  setups/<name>/           one kind of project
-    setup                  what you'd otherwise do by hand on its machine
-    repos                  its repos, one owner/name a line
-    env                    the env vars it needs, one name a line
-    AGENTS.md              rules its repos can't hold, like private ones for a public repo (optional)
-```
-
-A setup runs on a project's first machine and again after it changes, so it has to be safe to run twice. It gets
-`CORRA_PROJECT` and `CORRA_PROJECT_DIR`. A new project runs no setup unless you pick one.
+A project is a name, where it runs, and what its machine needs: its repos, its rules, tools Corra installs with mise
+(like `node@22`), system packages it installs with apt, and a setup script for the rest, which has to be safe to run
+twice. A repo's own `mise.toml` is installed too. Make one from New project; its page changes it, and an awake machine
+applies a change at once.

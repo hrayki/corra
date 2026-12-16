@@ -7,15 +7,16 @@ repository.workspace = true
 description = "Corra's container entry point: it fetches the hub release it's told to run, starts it, and rolls back a version that doesn't come up"
 
 [dependencies]
-anyhow = "1.0.104"
-corra-sign = { path = "../corra-sign" }
-libc = "0.2"
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
-rusty-s3 = "0.12.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = "0.11.1"
-ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+anyhow = { workspace = true }
+corra-proto = { workspace = true }
+corra-sign = { workspace = true }
+libc = { workspace = true }
+rustls = { workspace = true }
+rusty-s3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+ureq = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

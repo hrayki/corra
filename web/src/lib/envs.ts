@@ -1,16 +1,23 @@
-import { createResource, createRoot } from 'solid-js'
-import { call, state } from './store'
+import { createResource, createRoot, createSignal, untrack } from 'solid-js'
+import { call } from './transport'
+import { state } from './state'
 import type { EnvSecret } from '../proto/EnvSecret'
 import type { Project } from '../proto/Project'
 
-const [envSecrets, res] = createRoot(() =>
+const [wanted, setWanted] = createSignal(false)
+const [envSecretsRaw, res] = createRoot(() =>
   createResource(
-    () => state.conn === 'open',
-    (up) => (up ? call<EnvSecret[]>({ op: 'list_env' }) : Promise.resolve([] as EnvSecret[])),
+    () => wanted() && state.conn === 'open',
+    (up) => (up ? call({ op: 'list_env' }) : Promise.resolve([] as EnvSecret[])),
   ),
 )
 
-export { envSecrets }
+export function envSecrets(): EnvSecret[] | undefined {
+  untrack(() => {
+    if (!wanted()) setWanted(true)
+  })
+  return envSecretsRaw()
+}
 
 export const savedEnv = (key: string) => envSecrets()?.find((e) => e.key === key)
 
@@ -30,7 +37,7 @@ export function freeLabel(base: string) {
 }
 
 export async function saveEnv(fields: { key?: string; label: string; var: string; value?: string }) {
-  const saved = await call<EnvSecret>({ op: 'set_env', ...fields })
+  const saved = await call({ op: 'set_env', ...fields })
   await res.refetch()
   return saved
 }

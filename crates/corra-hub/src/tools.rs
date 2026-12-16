@@ -2,9 +2,9 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Approval, CallRef, Hub, HubRef, Waiter};
+use crate::hub::{Approval, CallRef, HubRef, Waiter};
 
-const ASK_UNLESS_MAIN_ALLOWED: &[&str] = &["github.pr.merge"];
+const ASK_UNLESS_MAIN_ALLOWED: &str = "github.pr.merge";
 
 const TOOL_ACTIONS: &[&str] = &[
     "threads.list",
@@ -14,30 +14,24 @@ const TOOL_ACTIONS: &[&str] = &[
     "threads.stop",
     "threads.follow",
     "threads.settle",
-    "swarm.spawn",
-    "swarm.status",
-    "swarm.send",
-    "swarm.read",
-    "swarm.stop",
-    "swarm.finish",
     "reminders.set",
     "reminders.list",
     "reminders.cancel",
     "secret.request",
     "files.download",
-    "github.pr.list",
-    "github.pr.view",
+    "files.list",
+    "files.fetch",
+    "usage.limits",
+    "github.list",
+    "github.view",
+    "github.comment",
     "github.pr.create",
     "github.pr.update",
-    "github.pr.comment",
     "github.pr.merge",
     "github.checks",
     "github.run.logs",
     "github.run.rerun",
-    "github.issue.list",
-    "github.issue.view",
     "github.issue.create",
-    "github.issue.comment",
     "github.repo.create",
 ];
 
@@ -49,177 +43,140 @@ fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> Too
     }
 }
 
-const REPO: &str = "Repository as owner/name or just name. Optional when the project has one repo.";
+const REPO: &str = "owner/name, or name. Optional when the project has one repo.";
 
-fn all_defs() -> Vec<ToolDef> {
+fn all_defs(trusted: bool) -> Vec<ToolDef> {
     let repo = json!({ "type": "string", "description": REPO });
     let number = json!({ "type": "integer", "description": "The pull request or issue number." });
-    let thread = json!({ "type": "string", "description": "A thread's id from threads.list, or the last characters of it." });
-    let worker = json!({ "type": "string", "description": "The worker's role, or its thread id." });
+    let thread = json!({ "type": "string", "description": "A thread's id, or its last 6 or more characters." });
+    let mut agent_or_all = crate::manage::agent_names();
+    agent_or_all.push("all");
     vec![
         tool(
             "threads.list",
-            "List this project's threads: id, title, agent, status, and model settings.",
+            "List threads in every project, latest activity first, with their agent, machine, status and settings.",
             json!({
-                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] }
+                "project": { "type": "string", "description": "Only this project's threads." },
+                "status": { "type": "string", "enum": ["idle", "starting", "running", "waiting", "error"] },
+                "settled": { "type": "boolean", "description": "True for settled threads instead of open ones." },
+                "limit": { "type": "integer", "description": "Threads a page, 1 to 200. Defaults to 30." },
+                "page": { "type": "integer", "description": "Which page, from 1." }
             }),
             &[],
         ),
         tool(
             "threads.read",
-            "Read the end of a thread in this project: its settings, what was asked, what the agent answered, and which tools it ran.",
+            "Read one turn of a thread: what was asked, its steps (messages and tool calls, no tool output) a page at a time, how it ended and its final message in full. /compact turns don't count.",
             json!({
                 "thread": thread,
-                "last": { "type": "integer", "description": "How many turns to read. Defaults to 3." }
+                "turn": { "type": "integer", "description": "Which turn, counting back: 1, the default, is the latest." },
+                "final": { "type": "boolean", "description": "True for only the turn's final message, in full. Without turn, the latest finished turn's." },
+                "page": { "type": "integer", "description": "Which page of 40 steps, counting back: 1, the default, is the last." }
             }),
             &["thread"],
         ),
         tool(
             "threads.start",
-            "Start a new thread in this project with its own agent working on a prompt. Returns the new thread's id. You follow the new thread unless follow is false.",
+            &format!(
+                "Start a thread, or several in parallel, each with an agent working on a prompt, {}. It shows in the user's sidebar, or nested under this thread with under_me. Returns their ids.",
+                if trusted {
+                    "in any project"
+                } else {
+                    "in any project but a manager one"
+                }
+            ),
             json!({
-                "prompt": { "type": "string", "description": "The task for the new agent." },
+                "prompt": { "type": "string", "description": "The task. The new agent doesn't see this conversation, so say everything it needs, including whether to commit." },
+                "threads": {
+                    "type": "array",
+                    "description": "Instead of prompt: 1 to 12 threads, each with its own prompt and optional agent, model and effort; the other fields apply to all.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "prompt": { "type": "string" },
+                            "agent": { "type": "string" },
+                            "model": { "type": "string" },
+                            "effort": { "type": "string" }
+                        },
+                        "required": ["prompt"]
+                    }
+                },
+                "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
-                "model": { "type": "string", "description": "Optional model id." },
-                "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                "follow": { "type": "boolean", "description": "False to start it without following it." },
-                "fresh": { "type": "boolean", "description": "True to run this thread on a fresh temporary cloud machine with this project's repos and setup. Deleted automatically when the thread is settled, trashed, or its time limit expires." },
-                "max_hours": { "type": "integer", "description": "Time limit in hours for a fresh machine (1 to 24, default 4). Ignored unless fresh is true." }
+                "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine." },
+                "model": { "type": "string" },
+                "effort": { "type": "string", "enum": crate::manage::start::args::EFFORTS },
+                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
+                "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4." },
+                "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
+                "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each (default for one): hear from each whenever it ends a turn, fails or waits on the user. all (default for several): hear once when all have ended, or early on an error. never." }
             }),
-            &["prompt"],
+            &[],
         ),
         tool(
             "threads.send",
-            "Send a message to a thread in this project. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends.",
+            "Send a message to a thread. Mid-turn, its agent reads it at its next step.",
             json!({
                 "thread": thread,
                 "message": { "type": "string" },
-                "queue": { "type": "boolean", "description": "True to hold the message until the agent's turn ends." }
+                "queue": { "type": "boolean", "description": "True to hold it until the turn ends." }
             }),
             &["thread", "message"],
         ),
         tool(
             "threads.stop",
-            "Stop a thread's agent mid-turn in this project.",
+            "Stop a thread's turn.",
             json!({ "thread": thread }),
             &["thread"],
         ),
         tool(
             "threads.follow",
-            "Follow a thread in this project, or stop following it. While you follow a thread you get a message when it finishes a turn, stops with an error or waits on the user.",
+            "Follow a thread, or stop: you get a message when it ends a turn, fails or waits on the user. A thread has one follower; following it takes it over.",
             json!({
                 "thread": thread,
-                "follow": { "type": "boolean", "description": "False to stop following. Defaults to true." }
+                "follow": { "type": "boolean", "description": "False to stop, which also ends a wake asked for when starting it." }
             }),
             &["thread"],
         ),
         tool(
             "threads.settle",
-            "Settle a thread in this project, or reopen it. Settling moves it under Settled, stops following it, and deletes its fresh machine if it has one.",
+            "Settle a thread, or reopen it. Settling stops following it and deletes its fresh machine.",
             json!({
                 "thread": thread,
-                "settled": { "type": "boolean", "description": "False to reopen a settled thread. Defaults to true." }
+                "settled": { "type": "boolean", "description": "False to reopen it." }
             }),
             &["thread"],
         ),
         tool(
-            "swarm.spawn",
-            "Start worker threads in this project that work on parts of your task in parallel while you coordinate them. Each worker gets a role and a prompt and, by default, its own git worktree on the branch swarm/<swarm>/<role>, made from the last commit of each repo in your folder, so your uncommitted changes aren't in it. With wake batch, the default for several workers, you get one message when every worker in this call has ended, or earlier if one stops with an error; with each, a message from every worker as it ends. Returns the swarm id and each worker's thread.",
-            json!({
-                "workers": {
-                    "type": "array",
-                    "description": "The workers to start, 1 to 12.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "role": { "type": "string", "description": "A short name for the worker, unique in the swarm: lowercase letters, digits and '-', like api or review-1." },
-                            "prompt": { "type": "string", "description": "The worker's task. It doesn't see this conversation, so say everything it needs, including whether to commit." },
-                            "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs it. Defaults to this thread's agent." },
-                            "model": { "type": "string", "description": "Optional model id." },
-                            "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort." },
-                            "workspace": { "type": "string", "enum": ["worktree", "inherit"], "description": "worktree, the default, for its own git worktree and branch; inherit to share your folder, for read-only work like reviews and research." },
-                            "fresh": { "type": "boolean", "description": "True to run it on a fresh temporary cloud machine with this project's repos and setup instead. The machine is deleted when the swarm finishes or after 4 hours." }
-                        },
-                        "required": ["role", "prompt"]
-                    }
-                },
-                "wake": { "type": "string", "enum": ["batch", "each"], "description": "batch to hear once when every worker in this call has ended, or early if one stops with an error; each to hear from every worker as it ends or waits for the user. Defaults to batch for several workers." }
-            }),
-            &["workers"],
-        ),
-        tool(
-            "swarm.status",
-            "Show this thread's swarm: each worker's thread, role, agent and model, branch and worktree, live status, and how its last turn ended, with the start of its last message or its error.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "swarm.send",
-            "Send a follow-up message to one of your swarm's workers. If it's mid-turn, it reads the message at its next step; set queue to hold the message until that turn ends. You hear from it when its turn ends.",
-            json!({
-                "worker": worker,
-                "message": { "type": "string" },
-                "queue": { "type": "boolean", "description": "True to hold the message until the worker's turn ends." }
-            }),
-            &["worker", "message"],
-        ),
-        tool(
-            "swarm.read",
-            "Read one of your swarm's workers: its recent turns, how its last turn ended, and its changes, meaning the commits on its branch and the files changed since it started.",
-            json!({
-                "worker": worker,
-                "last": { "type": "integer", "description": "How many turns to read. Defaults to 2." }
-            }),
-            &["worker"],
-        ),
-        tool(
-            "swarm.stop",
-            "Stop one of your swarm's workers mid-turn, or all of them. Stopping a worker doesn't send you a message.",
-            json!({
-                "worker": { "type": "string", "description": "The worker's role or thread id. Leave it out to stop every worker." }
-            }),
-            &[],
-        ),
-        tool(
-            "swarm.finish",
-            "Close this thread's swarm: stop its workers, settle their threads, delete their fresh machines and remove their worktrees. Committed work stays on each worker's branch. A worktree with uncommitted changes is kept and the swarm stays open, unless force is true.",
-            json!({
-                "remove_worktrees": { "type": "boolean", "description": "False to leave the worktrees on disk. Defaults to true." },
-                "delete_branches": { "type": "boolean", "description": "True to delete the workers' branches too, losing commits that weren't pushed or merged." },
-                "force": { "type": "boolean", "description": "True to remove worktrees even when they have uncommitted changes, throwing those changes away." }
-            }),
-            &[],
-        ),
-        tool(
             "reminders.set",
-            "Schedule a one-shot reminder that wakes this thread after a delay or at a given time, so the machine can sleep in between.",
+            "Wake this thread once, after a delay or at a time, so the machine can sleep meanwhile.",
             json!({
-                "in_minutes": { "type": "number", "description": "Minutes from now to fire (mutually exclusive with at)." },
-                "at": { "type": "string", "description": "RFC 3339 timestamp when the reminder should fire, like 2026-12-06T15:30:00Z (mutually exclusive with in_minutes)." },
-                "message": { "type": "string", "description": "What to remind yourself when the thread wakes." }
+                "in_minutes": { "type": "number", "description": "Minutes from now; or give at." },
+                "at": { "type": "string", "description": "An RFC 3339 time, like 2026-12-06T15:30:00Z." },
+                "message": { "type": "string", "description": "What to tell yourself then." }
             }),
             &["message"],
         ),
         tool(
             "reminders.list",
-            "List pending reminders for this thread.",
+            "List this thread's pending reminders.",
             json!({}),
             &[],
         ),
         tool(
             "reminders.cancel",
-            "Cancel a pending reminder by its id.",
+            "Cancel a pending reminder.",
             json!({
-                "id": { "type": "string", "description": "The reminder id from reminders.set or reminders.list." }
+                "id": { "type": "string" }
             }),
             &["id"],
         ),
         tool(
             "secret.request",
-            "Ask the user for a secret only they have, like an API key or a password, instead of asking in the chat. They type it into a card in this thread, and it's written to a file on this machine that only you can read; the value never appears in the conversation. Returns the file's path: use it from a command without printing it, like --token \"$(cat PATH)\". The file is deleted after a day.",
+            "Ask the user for a secret, like an API key or password, instead of asking in the chat. They type it into a card; it lands in a file on this machine, deleted after a day, and never in the conversation. Returns the file's path: use it without printing it, like --token \"$(cat PATH)\".",
             json!({
-                "name": { "type": "string", "description": "A short name for it, like STRIPE_TEST_KEY: letters, digits, '_', '-' and '.'." },
-                "why": { "type": "string", "description": "One line the user sees on the card: what the secret is and what you'll do with it." }
+                "name": { "type": "string", "description": "Like STRIPE_TEST_KEY: letters, digits, '_', '-' and '.'." },
+                "why": { "type": "string", "description": "One line the user sees: what it is and what you'll do with it." }
             }),
             &["name", "why"],
         ),
@@ -227,32 +184,68 @@ fn all_defs() -> Vec<ToolDef> {
             "files.download",
             "Share a file or folder from this machine as a download button in the thread.",
             json!({
-                "path": { "type": "string", "description": "Path to the file or folder on this machine." },
-                "label": { "type": "string", "description": "Optional short label shown on the download card." }
+                "path": { "type": "string", "description": "A file or folder on this machine." },
+                "label": { "type": "string", "description": "A short label for the card." }
             }),
             &["path"],
         ),
         tool(
-            "github.pr.list",
-            "List pull requests in one of the project's GitHub repos.",
-            json!({ "repo": repo, "state": { "type": "string", "enum": ["open", "closed", "all"] } }),
+            "files.list",
+            "List a folder on a thread's machine, its first 500 entries and a count of the rest.",
+            json!({
+                "thread": thread,
+                "path": { "type": "string", "description": "Absolute, or inside the thread's folder, the default." }
+            }),
+            &["thread"],
+        ),
+        tool(
+            "files.fetch",
+            "Copy a file, or a folder as a zip, from a thread's machine to this one. Returns its path here; an image also comes back for you to see.",
+            json!({
+                "thread": thread,
+                "path": { "type": "string", "description": "Absolute, or inside the thread's folder." }
+            }),
+            &["thread", "path"],
+        ),
+        tool(
+            "usage.limits",
+            "Read the usage limits of this thread's agent, or every agent's: each window's use, reset time and whether it's hit. Check before heavy work.",
+            json!({
+                "agent": { "type": "string", "enum": agent_or_all, "description": "Defaults to this thread's agent." }
+            }),
             &[],
         ),
         tool(
-            "github.pr.view",
-            "Show a pull request: description, state, mergeability, checks, reviews and comments.",
+            "github.list",
+            "List pull requests or issues in one of the project's GitHub repos.",
+            json!({
+                "repo": repo,
+                "what": { "type": "string", "enum": ["pulls", "issues"], "description": "Defaults to pulls." },
+                "state": { "type": "string", "enum": ["open", "closed", "all"] }
+            }),
+            &[],
+        ),
+        tool(
+            "github.view",
+            "Show a pull request (description, state, mergeability, checks, reviews and comments) or an issue and its comments.",
             json!({ "repo": repo, "number": number }),
             &["number"],
         ),
         tool(
+            "github.comment",
+            "Comment on a pull request or an issue.",
+            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
+            &["number", "body"],
+        ),
+        tool(
             "github.pr.create",
-            "Open a pull request from a branch you pushed. Push the branch with git first.",
+            "Open a pull request from a branch you pushed.",
             json!({
                 "repo": repo,
                 "head": { "type": "string", "description": "The branch with your changes." },
-                "base": { "type": "string", "description": "The branch to merge into. Defaults to the repo's default branch." },
+                "base": { "type": "string", "description": "Defaults to the default branch." },
                 "title": { "type": "string" },
-                "body": { "type": "string", "description": "Markdown description." },
+                "body": { "type": "string", "description": "Markdown." },
                 "draft": { "type": "boolean" }
             }),
             &["head", "title"],
@@ -268,30 +261,24 @@ fn all_defs() -> Vec<ToolDef> {
             &["number"],
         ),
         tool(
-            "github.pr.comment",
-            "Comment on a pull request.",
-            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
-            &["number", "body"],
-        ),
-        tool(
             "github.pr.merge",
             "Merge a pull request. This is the only way to change the default branch.",
             json!({
                 "repo": repo, "number": number,
                 "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "Defaults to squash." },
-                "title": { "type": "string", "description": "Optional commit title." }
+                "title": { "type": "string", "description": "The commit's title." }
             }),
             &["number"],
         ),
         tool(
             "github.checks",
-            "Show the CI check runs for a branch, tag or commit, with how many are failing or pending.",
+            "Show the CI check runs of a branch, tag or commit, with how many fail or are pending.",
             json!({ "repo": repo, "ref": { "type": "string" } }),
             &["ref"],
         ),
         tool(
             "github.run.logs",
-            "Read the end of the logs of a GitHub Actions run's failed jobs. Get run_id from github.checks.",
+            "Read the log tails of a GitHub Actions run's failed jobs. run_id comes from github.checks.",
             json!({
                 "repo": repo,
                 "run_id": { "type": "integer" },
@@ -301,25 +288,13 @@ fn all_defs() -> Vec<ToolDef> {
         ),
         tool(
             "github.run.rerun",
-            "Re-run a GitHub Actions workflow run. Get run_id from github.checks.",
+            "Re-run a GitHub Actions run's failed jobs, or all of them.",
             json!({
                 "repo": repo,
                 "run_id": { "type": "integer" },
-                "failed_only": { "type": "boolean", "description": "False to re-run all jobs in the run. Defaults to true (failed jobs only)." }
+                "failed_only": { "type": "boolean", "description": "False to re-run every job." }
             }),
             &["run_id"],
-        ),
-        tool(
-            "github.issue.list",
-            "List issues in one of the project's GitHub repos.",
-            json!({ "repo": repo, "state": { "type": "string", "enum": ["open", "closed", "all"] } }),
-            &[],
-        ),
-        tool(
-            "github.issue.view",
-            "Show an issue and its comments.",
-            json!({ "repo": repo, "number": number }),
-            &["number"],
         ),
         tool(
             "github.issue.create",
@@ -328,47 +303,56 @@ fn all_defs() -> Vec<ToolDef> {
             &["title"],
         ),
         tool(
-            "github.issue.comment",
-            "Comment on an issue.",
-            json!({ "repo": repo, "number": number, "body": { "type": "string" } }),
-            &["number", "body"],
-        ),
-        tool(
             "github.repo.create",
-            "Create a GitHub repo and add it to this project, so you can push to it right away. While the machine is awake, the empty repo is cloned into the project folder; the answer says where.",
+            "Create a GitHub repo and add it to this project, ready to push to. An awake machine clones it into the project folder; the answer says where.",
             json!({
-                "name": { "type": "string", "description": "The repo's name: letters, digits, '-', '_' and '.'." },
-                "org": { "type": "string", "description": "An organization to create it in. Defaults to the account the hub's GitHub key belongs to." },
-                "description": { "type": "string", "description": "One line shown on GitHub." },
-                "private": { "type": "boolean", "description": "False for a public repo. Defaults to true." }
+                "name": { "type": "string", "description": "Letters, digits, '-', '_' and '.'." },
+                "org": { "type": "string", "description": "Defaults to the hub's GitHub account." },
+                "description": { "type": "string" },
+                "private": { "type": "boolean", "description": "False for a public repo." }
             }),
             &["name"],
         ),
     ]
 }
 
-fn is_manager(hub: &HubRef, machine: MachineId) -> bool {
-    hub.machine_trusted(machine)
-}
-
-pub fn defs_for(hub: &HubRef, _project: &Project, machine: MachineId) -> Vec<ToolDef> {
-    let mut defs: Vec<ToolDef> = all_defs();
-    if is_manager(hub, machine) {
-        let manage = crate::manage::defs(hub);
-        defs.retain(|d| !manage.iter().any(|m| m.action == d.action));
-        defs.extend(manage);
+pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
+    let mut defs: Vec<ToolDef> = all_defs(project.trusted);
+    if project.trusted {
+        defs.extend(crate::manage::defs(hub).await);
     }
     defs
 }
 
-pub async fn defs_for_async(hub: &HubRef, project: &Project, machine: MachineId) -> Vec<ToolDef> {
-    let mut defs = defs_for(hub, project, machine);
-    defs.extend(crate::exa::defs(hub).await);
+pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
+    let mut defs = defs_for(hub, project).await;
+    defs.extend(hub.exa_tools().await);
     defs
 }
 
+pub fn groups(defs: &[ToolDef]) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for d in defs {
+        let prefix = d
+            .action
+            .split_once('.')
+            .map_or(d.action.as_str(), |(p, _)| p);
+        match groups.iter_mut().find(|(p, _)| *p == prefix) {
+            Some((_, actions)) => actions.push(&d.action),
+            None => groups.push((prefix, vec![&d.action])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(prefix, actions)| match actions.as_slice() {
+            [one] => (*one).to_string(),
+            _ => format!("{prefix}.*"),
+        })
+        .collect()
+}
+
 pub fn asks(action: &str) -> bool {
-    ASK_UNLESS_MAIN_ALLOWED.contains(&action)
+    action == ASK_UNLESS_MAIN_ALLOWED
 }
 
 pub async fn call(
@@ -392,21 +376,44 @@ pub async fn call_routed(
     input: Value,
 ) -> Result<Value> {
     let t = hub
-        .db
-        .thread(thread)?
+        .db()
+        .thread(thread)
+        .await?
         .ok_or_else(|| anyhow!("no such thread"))?;
-    if crate::manage::is_manage(action) && is_manager(hub, machine) {
-        return crate::manage::run(hub, &t, action, input).await;
-    }
     let p = hub
-        .db
-        .project(t.project)?
+        .db()
+        .project(t.project)
+        .await?
         .ok_or_else(|| anyhow!("no such project"))?;
-    if let Some(exa_tool) = action.strip_prefix("exa.") {
-        return crate::exa::call(hub, exa_tool, input).await;
+    if !(TOOL_ACTIONS.contains(&action)
+        || action.starts_with("exa.")
+        || p.trusted && crate::manage::is_manage(action))
+    {
+        let now: Vec<String> = defs_for_async(hub, &p)
+            .await
+            .iter()
+            .map(ToolDef::mcp_name)
+            .collect();
+        bail!(
+            "This thread has no tool {}. If it had when this turn began, Corra's tools changed since: its next turn gets the current ones, and reminders.set can start that turn. Its tools now: {}.",
+            action.replace('.', "_"),
+            now.join(", ")
+        );
     }
-    if !TOOL_ACTIONS.contains(&action) {
-        bail!("unknown tool {action}");
+    if crate::manage::is_manage(action) && p.trusted {
+        return crate::manage::run(hub, action, input).await;
+    }
+    if action.starts_with("threads.") {
+        return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;
+    }
+    if matches!(action, "files.list" | "files.fetch") {
+        return crate::manage::files::run(hub, &t, &p, machine, action, &input).await;
+    }
+    if action == "usage.limits" {
+        return usage_limits(hub, &t, &input).await;
+    }
+    if let Some(exa_tool) = action.strip_prefix("exa.") {
+        return hub.exa_call(exa_tool, input).await;
     }
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;
@@ -456,14 +463,16 @@ pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> 
             }
             allowed(rx.await.map_err(|_| dropped())?)?;
             let t = hub
-                .db
-                .thread(a.thread)?
+                .db()
+                .thread(a.thread)
+                .await?
                 .ok_or_else(|| anyhow!("no such thread"))?;
             let p = hub
-                .db
-                .project(t.project)?
+                .db()
+                .project(t.project)
+                .await?
                 .ok_or_else(|| anyhow!("no such project"))?;
-            run(hub, &t, &p, &a.action, a.input).await
+            crate::github::run(hub, &p, &a.action, &a.input).await
         }
     }
 }
@@ -497,16 +506,6 @@ async fn secret_request(
     store_secret(hub, machine, name, value).await
 }
 
-fn resolve_path(cwd: &str, path: &str) -> String {
-    if path.starts_with('/') || path.starts_with('~') {
-        path.to_string()
-    } else if path.is_empty() || path == "." {
-        cwd.to_string()
-    } else {
-        format!("{}/{}", cwd.trim_end_matches('/'), path)
-    }
-}
-
 async fn share_download(
     hub: &HubRef,
     machine: MachineId,
@@ -523,7 +522,7 @@ async fn share_download(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let full = resolve_path(&t.cwd, raw);
+    let full = crate::hub::browse::resolve(&t.cwd, raw);
     let info = hub
         .runner_request_timeout(
             machine,
@@ -539,7 +538,7 @@ async fn share_download(
     let dir = info["dir"].as_bool().unwrap_or(false);
     let size = info["size"].as_u64();
     let turn_id = if turn.is_empty() {
-        hub.db.open_turn(t.id)?.unwrap_or_default()
+        hub.db().open_turn(t.id).await?.unwrap_or_default()
     } else {
         turn.to_string()
     };
@@ -561,7 +560,8 @@ async fn share_download(
                 },
             },
         },
-    )?;
+    )
+    .await?;
     Ok(json!({
         "shared": true,
         "path": path,
@@ -580,7 +580,7 @@ async fn store_secret(
     let Some(value) = value else {
         bail!("The user declined to give {name}.");
     };
-    let sent = hub
+    let v = hub
         .runner_request_timeout(
             machine,
             corra_proto::runner::RunnerRequest::Secret {
@@ -589,14 +589,8 @@ async fn store_secret(
             },
             std::time::Duration::from_secs(15),
         )
-        .await;
-    match sent {
-        Ok(v) => Ok(json!({ "file": v["path"] })),
-        Err(e) if e.to_string().contains("did not answer in time") => bail!(
-            "This machine's runner is older than secret requests, so the secret wasn't stored. The runner updates when the machine next wakes from sleep; ask the user again after that."
-        ),
-        Err(e) => Err(e),
-    }
+        .await?;
+    Ok(json!({ "file": v["path"] }))
 }
 
 async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) -> Result<Value> {
@@ -607,115 +601,59 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             .ok_or_else(|| anyhow!("{key} is required"))
     };
     match action {
-        "threads.list" => {
-            let want_status = input["status"].as_str();
-            let list: Vec<Value> = hub
-                .db
-                .threads()?
-                .into_iter()
-                .filter(|x| x.project == p.id && x.hidden_at.is_none())
-                .filter(|x| want_status.is_none_or(|s| x.status.as_str() == s))
-                .map(|x| {
-                    json!({
-                        "id": x.id,
-                        "title": x.title,
-                        "agent": x.agent,
-                        "status": x.status,
-                        "model": x.settings.model,
-                        "effort": x.settings.effort,
-                        "permission_mode": x.settings.permission_mode,
-                        "updated_at": x.updated_at,
-                        "this_thread": x.id == t.id,
-                        "following": hub.follower(x.id) == Some(t.id),
-                    })
-                })
-                .collect();
-            Ok(json!(list))
-        }
-        "threads.read" => {
-            let last = input["last"].as_u64().unwrap_or(3) as usize;
-            crate::manage::read_thread(hub, &req_str("thread")?, last, Some(p.id))
-        }
-        "threads.start" => {
-            let target_agent = crate::manage::agent_named(input["agent"].as_str(), t.agent)?;
-            let prompt = req_str("prompt")?;
-            let follow = input["follow"].as_bool().unwrap_or(true);
-            let fresh = input["fresh"].as_bool().unwrap_or(false);
-            let max_hours = input["max_hours"].as_u64().map(|n| n as u32);
-            let mut settings = child_settings(t, target_agent);
-            if let Some(m) = input["model"].as_str() {
-                settings.model = Some(m.to_string());
-            }
-            if let Some(e) = input["effort"].as_str() {
-                settings.effort = Some(e.to_string());
-            }
-            let n = hub
-                .create_thread_with_options(
-                    p.id,
-                    target_agent,
-                    if fresh { None } else { t.machine },
-                    settings,
-                    vec![InputPart::Text { text: prompt }],
-                    fresh,
-                    max_hours,
-                )
-                .await?;
-            hub.mark_started_by(n.id, t.id);
-            if follow {
-                hub.set_follower(n.id, Some(t.id));
-            }
-            Ok(json!({
-                "thread": n.id,
-                "title": n.title,
-                "agent": target_agent,
-                "following": follow,
-                "fresh": fresh,
-            }))
-        }
-        "threads.send" => {
-            crate::manage::send_thread(
-                hub,
-                t,
-                &req_str("thread")?,
-                req_str("message")?,
-                input["queue"].as_bool().unwrap_or(false),
-                Some(p.id),
-            )
-            .await
-        }
-        "threads.stop" => crate::manage::stop_thread(hub, t, &req_str("thread")?, Some(p.id)).await,
-        "threads.follow" => crate::manage::follow_thread(
-            hub,
-            t,
-            &req_str("thread")?,
-            input["follow"].as_bool().unwrap_or(true),
-            Some(p.id),
-        ),
-        "threads.settle" => {
-            crate::manage::settle_thread(
-                hub,
-                t,
-                &req_str("thread")?,
-                input["settled"].as_bool().unwrap_or(true),
-                Some(p.id),
-            )
-            .await
-        }
-        "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input),
-        "reminders.list" => Ok(serde_json::to_value(crate::reminders::list(hub, t.id)?)?),
+        "reminders.set" => crate::reminders::set_from_input(hub, t.id, &input).await,
+        "reminders.list" => Ok(serde_json::to_value(
+            crate::reminders::list(hub, t.id).await?,
+        )?),
         "reminders.cancel" => {
             let id = req_str("id")?;
-            let cancelled = crate::reminders::cancel(hub, t.id, &id)?;
+            let cancelled = crate::reminders::cancel(hub, t.id, &id).await?;
             if !cancelled {
                 bail!("no pending reminder {id}");
             }
             Ok(json!({ "cancelled": true, "id": id }))
         }
         "github.repo.create" => crate::github::create_repo(hub, p, &input).await,
-        a if a.starts_with("swarm.") => crate::swarm::run(hub, t, p, a, &input).await,
         a if a.starts_with("github.") => crate::github::run(hub, p, a, &input).await,
         _ => bail!("unknown tool {action}"),
     }
+}
+
+async fn usage_limits(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value> {
+    let agents = match input["agent"].as_str() {
+        Some("all") => AgentKind::ALL.to_vec(),
+        name => vec![crate::manage::agent_named(name, t.agent)?],
+    };
+    let now = now_ms();
+    let mut out = vec![];
+    for agent in agents {
+        let Some(u) = crate::usage::load(hub, agent, now).await else {
+            out.push(json!({ "agent": agent, "windows": [], "note": "Corra has no reading of its limits" }));
+            continue;
+        };
+        let windows: Vec<Value> = u
+            .windows
+            .iter()
+            .map(|w| {
+                let mut v = json!({ "window": w.label });
+                if let Some(pct) = w.used_pct {
+                    v["used_pct"] = json!((pct * 10.0).round() / 10.0);
+                }
+                if let Some(at) = w.resets_at {
+                    v["resets"] = json!(crate::manage::when(at));
+                }
+                if w.blocked {
+                    v["hit"] = json!(true);
+                }
+                if let Some(d) = &w.detail {
+                    v["detail"] = json!(d);
+                }
+                v
+            })
+            .collect();
+        out.push(json!({ "agent": agent, "read": crate::manage::when(u.updated_at), "windows": windows }));
+    }
+    Ok(json!(out))
 }
 
 pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {
@@ -728,70 +666,4 @@ pub fn child_settings(parent: &Thread, agent: AgentKind) -> AgentSettings {
             permission_mode: parent.settings.permission_mode.clone(),
         }
     }
-}
-
-pub fn info(hub: &Hub) -> Vec<ToolInfo> {
-    let has = |k: &str| {
-        if k == crate::github_auth::PAT {
-            crate::github_auth::current(hub).is_some()
-        } else {
-            hub.secrets.get(k).ok().flatten().is_some()
-        }
-    };
-    let tool = |name: &str, label: &str, about: &str, needs: &[&str], host: Option<&str>| {
-        let missing: Vec<&str> = needs.iter().copied().filter(|k| !has(k)).collect();
-        ToolInfo {
-            name: name.into(),
-            label: label.into(),
-            about: about.into(),
-            needs: needs.iter().map(|s| s.to_string()).collect(),
-            host: host.map(String::from),
-            ready: missing.is_empty(),
-            missing: (!missing.is_empty()).then(|| format!("Needs a {label} key")),
-        }
-    };
-    vec![
-        tool(
-            "github",
-            "GitHub",
-            "Clone, push, create repos, and work with pull requests, issues and checks. The hub holds the key.",
-            &["github.token"],
-            None,
-        ),
-        tool(
-            "exa",
-            "Exa",
-            "Web search, page fetching and research via Exa MCP. The hub holds the key.",
-            &[crate::exa::SECRET_NAME],
-            None,
-        ),
-        tool(
-            "threads",
-            "Other threads",
-            "List, read, start, message, stop, follow and settle threads in this project.",
-            &[],
-            None,
-        ),
-        tool(
-            "swarm",
-            "Swarms",
-            "Start worker threads in their own git worktrees or on fresh machines, follow them, and hear back once a batch ends.",
-            &[],
-            None,
-        ),
-        tool(
-            "reminders",
-            "Reminders",
-            "Schedule one-shot wakeups for a thread so cloud machines can sleep in between.",
-            &[],
-            None,
-        ),
-        tool(
-            "manage",
-            "Managing corra",
-            "Create and change projects, read and message any thread, and manage machines and keys. Only full-access projects get it.",
-            &[],
-            None,
-        ),
-    ]
 }

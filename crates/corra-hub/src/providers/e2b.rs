@@ -7,7 +7,8 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::http::{
-    ApiError, api_error, code_of, env_map, optional_secret, secret, send, status_of,
+    Api, ApiError, api_error, code_of, env_map, every_page, optional_secret, secret, status_of,
+    unless_gone, with_body,
 };
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
@@ -26,7 +27,7 @@ pub struct E2b {
     api: Option<String>,
     envd: Option<String>,
     scheme: &'static str,
-    client: Option<reqwest::Client>,
+    http: Api,
 }
 
 impl Default for E2b {
@@ -41,7 +42,15 @@ impl E2b {
             api: None,
             envd: None,
             scheme: "https",
-            client: None,
+            http: Api::new(NAME, Duration::from_secs(2)),
+        }
+    }
+
+    pub fn with_client(client: reqwest::Client, scheme: &'static str) -> Self {
+        E2b {
+            scheme,
+            http: Api::new(NAME, Duration::from_secs(2)).through(client),
+            ..Self::new()
         }
     }
 
@@ -53,34 +62,37 @@ impl E2b {
         }
     }
 
-    pub fn with_client(client: reqwest::Client, scheme: &'static str) -> Self {
-        E2b {
-            scheme,
-            client: Some(client),
-            ..Self::new()
-        }
-    }
-
-    fn http<'a>(&'a self, hub: &'a Hub) -> &'a reqwest::Client {
-        self.client.as_ref().unwrap_or(&hub.http)
-    }
-
-    fn domain(&self, hub: &Hub) -> Result<String> {
-        match optional_secret(hub, "e2b.domain")? {
+    async fn domain(&self, hub: &Hub) -> Result<String> {
+        match optional_secret(hub, "e2b.domain").await? {
             Some(d) => domain_of(&d).map_err(|e| anyhow!("e2b.domain: {e}")),
             None => Ok(DOMAIN.into()),
         }
     }
 
-    fn request(&self, hub: &Hub, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
+    async fn send(
+        &self,
+        hub: &Hub,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> Result<super::http::Reply> {
         let api = match &self.api {
             Some(a) => a.clone(),
-            None => format!("{}://api.{}", self.scheme, self.domain(hub)?),
+            None => format!("{}://api.{}", self.scheme, self.domain(hub).await?),
         };
-        Ok(self
-            .http(hub)
-            .request(method, format!("{api}{path}"))
-            .header("X-API-Key", secret(hub, "e2b.api_key")?))
+        let url = format!("{api}{path}");
+        let key = secret(hub, "e2b.api_key").await?;
+        self.http
+            .send(hub.http(), |c| {
+                with_body(
+                    c.request(method.clone(), &url)
+                        .header("X-API-Key", &key)
+                        .query(query),
+                    body.as_ref(),
+                )
+            })
+            .await
     }
 
     async fn call(
@@ -90,11 +102,7 @@ impl E2b {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        let mut rb = self.request(hub, method, path)?;
-        if let Some(b) = body {
-            rb = rb.json(&b);
-        }
-        send(NAME, rb).await
+        Ok(self.send(hub, method, path, &[], body).await?.body)
     }
 
     async fn post_for_longest(
@@ -118,13 +126,13 @@ impl E2b {
         }
     }
 
-    fn envd_url(&self, hub: &Hub, sandbox: &Value, id: &str) -> Result<String> {
+    async fn envd_url(&self, hub: &Hub, sandbox: &Value, id: &str) -> Result<String> {
         if let Some(u) = &self.envd {
             return Ok(u.clone());
         }
         let domain = match sandbox["domain"].as_str().filter(|d| !d.is_empty()) {
             Some(d) => d.to_string(),
-            None => self.domain(hub)?,
+            None => self.domain(hub).await?,
         };
         Ok(format!("{}://{}", self.scheme, envd_host(&domain, id)))
     }
@@ -134,10 +142,11 @@ impl E2b {
             .as_str()
             .ok_or_else(|| anyhow!("E2B sent a sandbox with no id"))?;
         let mut rb = self
-            .http(hub)
+            .http
+            .client(hub.http())
             .post(format!(
                 "{}/process.Process/Start",
-                self.envd_url(hub, sandbox, id)?
+                self.envd_url(hub, sandbox, id).await?
             ))
             .header("Content-Type", "application/connect+json")
             .header("Connect-Protocol-Version", "1")
@@ -301,11 +310,11 @@ pub fn frame_outcome(flags: u8, msg: &Value) -> Frame {
     }
 }
 
-pub fn status_from(state: &str) -> ProviderStatus {
+fn status_from(state: &str) -> Option<ProviderStatus> {
     match state {
-        "running" => ProviderStatus::Running,
-        "paused" => ProviderStatus::Stopped,
-        _ => ProviderStatus::Gone,
+        "running" => Some(ProviderStatus::Running),
+        "paused" => Some(ProviderStatus::Stopped),
+        _ => None,
     }
 }
 
@@ -364,11 +373,9 @@ impl Provider for E2b {
                     name: "sandbox",
                     label: "Sandbox",
                     about: "A Linux microVM sized by its template: base has 2 CPUs and 512 MB.",
-                    sizes: &[],
                     limits: None,
                     sleeps: "It's paused, keeping its memory and disk.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
             ],
@@ -385,22 +392,22 @@ impl Provider for E2b {
     }
 
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
-        let template = optional_secret(hub, "e2b.template")?.unwrap_or(DEFAULT_TEMPLATE.into());
-        let tag = hub_tag(hub);
+        let template = optional_secret(hub, "e2b.template")
+            .await?
+            .unwrap_or(DEFAULT_TEMPLATE.into());
+        let tag = hub_tag(hub).await;
         let sandbox = self
             .post_for_longest(hub, "/v2/sandboxes", |timeout| {
                 create_request(&template, &req, &tag, timeout)
             })
             .await?;
-        match self.boot(hub, &sandbox).await {
-            Ok(id) => Ok(id),
-            Err(e) => {
-                if let Some(id) = sandbox["sandboxID"].as_str() {
-                    let _ = self.destroy(hub, id).await;
-                }
-                Err(e)
-            }
+        let booted = self.boot(hub, &sandbox).await;
+        if booted.is_err()
+            && let Some(id) = sandbox["sandboxID"].as_str()
+        {
+            self.destroy_unstarted(hub, id).await;
         }
+        booted
     }
 
     fn sleeps(&self) -> bool {
@@ -459,65 +466,53 @@ impl Provider for E2b {
     }
 
     async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
-        let metadata = format!("corra-hub={}", hub_tag(hub));
-        let mut out = vec![];
-        let mut next: Option<String> = None;
-        loop {
-            let mut q = vec![("metadata", metadata.clone()), ("limit", "100".into())];
-            if let Some(t) = &next {
-                q.push(("nextToken", t.clone()));
-            }
-            let r = self
-                .request(hub, Method::GET, "/v2/sandboxes")?
-                .query(&q)
-                .send()
-                .await?;
-            let status = r.status();
-            next = r
-                .headers()
-                .get("X-Next-Token")
-                .and_then(|h| h.to_str().ok())
-                .filter(|t| !t.is_empty())
-                .map(String::from);
-            let text = r.text().await?;
-            if !status.is_success() {
-                return Err(api_error(NAME, status.as_u16(), &text).into());
-            }
-            out.extend(ids(&serde_json::from_str(&text)?));
-            if next.is_none() {
-                return Ok(out);
-            }
-        }
+        let metadata = format!("corra-hub={}", hub_tag(hub).await);
+        every_page(|next| {
+            let metadata = metadata.clone();
+            Box::pin(async move {
+                let mut q = vec![("metadata", metadata), ("limit", "100".into())];
+                q.extend(next.map(|t| ("nextToken", t)));
+                let r = self
+                    .send(hub, Method::GET, "/v2/sandboxes", &q, None)
+                    .await?;
+                let next = r
+                    .headers
+                    .get("X-Next-Token")
+                    .and_then(|h| h.to_str().ok())
+                    .map(String::from);
+                Ok((ids(&r.body), next))
+            })
+        })
+        .await
     }
 
     async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {
-        match self
-            .call(
+        unless_gone(
+            self.call(
                 hub,
                 Method::DELETE,
                 &format!("/sandboxes/{provider_ref}"),
                 None,
             )
-            .await
-        {
-            Err(e) if status_of(&e) == Some(404) => Ok(()),
-            r => r.map(|_| ()),
-        }
+            .await,
+        )?;
+        Ok(())
     }
 
     async fn status(&self, hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
-        match self
-            .call(
+        let found = unless_gone(
+            self.call(
                 hub,
                 Method::GET,
                 &format!("/sandboxes/{provider_ref}"),
                 None,
             )
-            .await
-        {
-            Err(e) if status_of(&e) == Some(404) => Ok(ProviderStatus::Gone),
-            Err(e) => Err(e),
-            Ok(v) => Ok(status_from(v["state"].as_str().unwrap_or_default())),
-        }
+            .await,
+        )?;
+        let Some(v) = found else {
+            return Ok(ProviderStatus::Gone);
+        };
+        let s = v["state"].as_str().unwrap_or_default();
+        status_from(s).ok_or_else(|| anyhow!("E2B sent a sandbox state Corra doesn't know: {s:?}"))
     }
 }

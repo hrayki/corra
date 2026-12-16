@@ -1,15 +1,19 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
+import { deflateSync } from 'node:zlib'
 
 class FakeSocket {
   static all: FakeSocket[] = []
   static OPEN = 1
   readyState = 0
+  url: string
+  binaryType = 'blob'
   sent: string[] = []
   onopen?: () => void
   onclose?: (ev?: { code: number }) => void
-  onmessage?: (ev: { data: string }) => void
-  constructor() {
+  onmessage?: (ev: { data: string | ArrayBuffer }) => void
+  constructor(url: string) {
+    this.url = url
     FakeSocket.all.push(this)
   }
   send(m: string) {
@@ -31,7 +35,8 @@ class FakeSocket {
 
 const fakeDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' })
 Object.assign(globalThis, { WebSocket: FakeSocket, location: { href: 'http://hub/' }, window: new EventTarget(), document: fakeDocument })
-const { Conn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS, deviceQuery } = await import('../src/lib/conn.ts')
+const { Conn, CALL_PROBE_MS, CONNECT_TIMEOUT_MS, HEARTBEAT_MS, PROBE_TIMEOUT_MS, WAKE_PROBE_TIMEOUT_MS, deviceQuery, newUuidV7 } =
+  await import('../src/lib/conn.ts')
 
 const latest = () => FakeSocket.all[FakeSocket.all.length - 1]
 const bodies = (s: FakeSocket) => s.sent.map((m) => JSON.parse(m) as { id: number; op: string; client_id?: string })
@@ -317,4 +322,179 @@ test('the app tells the hub whether it is the desktop app and whether this is a 
     ],
   ]
   for (const [name, isDesktop, nav, want] of cases) assert.equal(deviceQuery(isDesktop, nav), want, name)
+})
+
+test('first drop of an open socket reconnects immediately; a second immediate drop backs off', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  latest().open()
+  assert.equal(FakeSocket.all.length, 1)
+  latest().drop()
+  assert.equal(FakeSocket.all.length, 2)
+  assert.equal(conn.state(), 'connecting')
+  latest().open()
+  latest().drop()
+  assert.equal(FakeSocket.all.length, 2)
+  mock.timers.tick(400)
+  assert.equal(FakeSocket.all.length, 3)
+  conn.close()
+  mock.timers.reset()
+})
+
+test('incoming frames keep an in-flight call from triggering a false disconnect probe', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  latest().open()
+  const slow = conn.call({ op: 'find', thread: 't', query: 'abc' })
+  const reqId = bodies(latest())[0].id
+  mock.timers.tick(CALL_PROBE_MS - 100)
+  latest().onmessage?.({ data: JSON.stringify({ t: 'working', thread: 't', agents: 1, commands: 0 }) })
+  mock.timers.tick(200)
+  assert.equal(bodies(latest()).filter((b) => b.op === 'ping').length, 0)
+  mock.timers.tick(CALL_PROBE_MS)
+  assert.equal(bodies(latest()).filter((b) => b.op === 'ping').length, 1)
+  latest().reply(reqId, [])
+  assert.deepEqual(await slow, [])
+  conn.close()
+  mock.timers.reset()
+})
+
+test('returning from a hidden tab uses the shorter wake probe timeout', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  latest().open()
+  fakeDocument.visibilityState = 'hidden'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  fakeDocument.visibilityState = 'visible'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(bodies(latest()).filter((b) => b.op === 'ping').length, 1)
+  mock.timers.tick(WAKE_PROBE_TIMEOUT_MS - 1)
+  assert.equal(FakeSocket.all.length, 1)
+  mock.timers.tick(1)
+  assert.equal(FakeSocket.all.length, 2)
+  conn.close()
+  mock.timers.reset()
+})
+
+test('compressed binary frames inflate cleanly and preserve FIFO order with text frames', async () => {
+  FakeSocket.all = []
+  const received: string[] = []
+  let done!: () => void
+  const allReceived = new Promise<void>((r) => (done = r))
+  const conn = new Conn(
+    () => '/app',
+    (m) => {
+      if (m.t === 'sent') {
+        received.push(`${m.thread}:${m.at}`)
+        if (received.length === 3) done()
+      }
+    },
+    () => {},
+  )
+  assert.match(latest().url, /[?&]enc=deflate(?:&|$)/)
+  assert.equal(latest().binaryType, 'arraybuffer')
+  latest().open()
+  const buf = deflateSync(Buffer.from(JSON.stringify({ t: 'sent', thread: 'first', at: 1 })))
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+  latest().onmessage?.({ data: ab })
+  latest().onmessage?.({ data: JSON.stringify({ t: 'sent', thread: 'second', at: 2 }) })
+  latest().onmessage?.({ data: JSON.stringify({ t: 'sent', thread: 'third', at: 3 }) })
+  await allReceived
+  assert.deepEqual(received, ['first:1', 'second:2', 'third:3'])
+  conn.close()
+})
+
+test('adaptive wake probe keeps a healthy slow-RTT socket alive across tab switches', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  mock.timers.tick(2_800)
+  latest().open()
+  for (let i = 0; i < 3; i++) {
+    fakeDocument.visibilityState = 'hidden'
+    fakeDocument.dispatchEvent(new Event('visibilitychange'))
+    fakeDocument.visibilityState = 'visible'
+    fakeDocument.dispatchEvent(new Event('visibilitychange'))
+    const pings = bodies(latest()).filter((b) => b.op === 'ping')
+    const ping = pings[pings.length - 1]
+    mock.timers.tick(1_400)
+    assert.equal(FakeSocket.all.length, 1)
+    latest().reply(ping.id, null)
+  }
+  fakeDocument.visibilityState = 'hidden'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  fakeDocument.visibilityState = 'visible'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  mock.timers.tick(1_400)
+  assert.equal(FakeSocket.all.length, 1)
+  mock.timers.tick(2_800)
+  assert.equal(FakeSocket.all.length, 2)
+  conn.close()
+  mock.timers.reset()
+})
+
+test('newUuidV7 produces time-ordered RFC 9562 v7 UUIDs', () => {
+  const earlier = newUuidV7(1_700_000_000_000)
+  const later = newUuidV7(1_700_000_001_000)
+  const v7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  assert.match(earlier, v7)
+  assert.match(later, v7)
+  assert.ok(earlier < later)
+})
+
+test('create_thread with a v7 client_id resends on reconnect and reports unsent while in flight', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  FakeSocket.all = []
+  const conn = new Conn(
+    () => '/app',
+    () => {},
+    () => {},
+  )
+  latest().open()
+  assert.equal(conn.hasUnsent(), false)
+  const cid = newUuidV7()
+  const created = conn.call({
+    op: 'create_thread',
+    project: 'p1',
+    agent: 'claude',
+    settings: {},
+    input: [{ type: 'text', text: 'hello' }],
+    client_id: cid,
+  })
+  assert.equal(conn.hasUnsent(), true)
+  const firstSent = bodies(latest())[0]
+  assert.equal(firstSent.op, 'create_thread')
+  assert.equal(firstSent.client_id, cid)
+  latest().drop()
+  assert.equal(conn.hasUnsent(), true)
+  assert.equal(FakeSocket.all.length, 2)
+  latest().open()
+  const resent = bodies(latest())[0]
+  assert.equal(resent.op, 'create_thread')
+  assert.equal(resent.client_id, cid)
+  latest().reply(resent.id, { id: cid })
+  const result = await created
+  assert.equal((result as { id: string }).id, cid)
+  assert.equal(conn.hasUnsent(), false)
+  conn.close()
+  mock.timers.reset()
 })

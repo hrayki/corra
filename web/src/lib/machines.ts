@@ -1,30 +1,62 @@
-import { call, state } from './store'
+import { call } from './transport'
+import { state } from './state'
 import { paired } from './catalog'
 import { agoText } from './format'
+import type { AgentKind } from '../proto/AgentKind'
 import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
 import type { Project } from '../proto/Project'
 import type { Thread } from '../proto/Thread'
+import type { Tone } from './status'
 
-const WORD: Partial<Record<MachineStatus, string>> = {
-  connected: 'Awake',
-  asleep: 'Asleep',
-  creating: 'Starting',
-  offline: 'Not answering',
-  failed: 'Failed',
-  destroying: 'Being removed',
+export type MachineState = 'awake' | 'dozing' | 'asleep' | 'starting' | 'away' | 'failed' | 'removing' | 'removed'
+
+const STATE: Record<MachineStatus, MachineState> = {
+  connected: 'awake',
+  asleep: 'asleep',
+  creating: 'starting',
+  offline: 'away',
+  failed: 'failed',
+  destroying: 'removing',
+  destroyed: 'removed',
 }
 
-export const machineWord = (m: Machine) => (m.sleeping ? 'Going to sleep' : (WORD[m.status] ?? m.status))
+export const machineState = (m: Machine): MachineState => (m.sleeping ? 'dozing' : STATE[m.status])
 
-export function machineLook(m: Machine) {
-  return {
-    word: machineWord(m),
-    tone: m.status === 'connected' && !m.sleeping ? 'text-ok' : m.status === 'failed' ? 'text-bad' : 'text-mute',
-  }
+const LOOK: Record<MachineState, { word: string; tone: Tone }> = {
+  awake: { word: 'Awake', tone: 'ok' },
+  dozing: { word: 'Going to sleep', tone: 'off' },
+  asleep: { word: 'Asleep', tone: 'off' },
+  starting: { word: 'Starting', tone: 'off' },
+  away: { word: 'Not answering', tone: 'off' },
+  failed: { word: 'Failed', tone: 'bad' },
+  removing: { word: 'Being removed', tone: 'off' },
+  removed: { word: 'Removed', tone: 'off' },
 }
+
+export const machineLook = (m: Machine) => LOOK[machineState(m)]
+
+export const isAwake = (m: Machine) => machineState(m) === 'awake'
 
 export const seenAgo = (ts: number) => `seen ${agoText(ts)}`
+
+export function projectOf(thread: string): Project | undefined {
+  const t = state.threads[thread]
+  return t ? state.projects[t.project] : undefined
+}
+
+export function threadMachine(thread: string): Machine | undefined {
+  const t = state.threads[thread]
+  if (!t) return undefined
+  const own = t.machine ? state.machines[t.machine] : undefined
+  if (own) return own
+  const p = state.projects[t.project]
+  return p ? projectMachine(p) : undefined
+}
+
+export function machineAway(thread: string): boolean {
+  return threadMachine(thread)?.status !== 'connected'
+}
 
 export function projectMachine(p: Project): Machine | undefined {
   if (paired(p.provider)) {
@@ -36,43 +68,17 @@ export function projectMachine(p: Project): Machine | undefined {
     .sort((a, b) => b.created_at - a.created_at)[0]
 }
 
-export type DirList = {
-  path: string
-  exists: boolean
-  git: boolean
-  parent: string | null
-  home: string
-  entries: { name: string; path: string; git: boolean }[]
-}
+export const folders = (machine: string, path: string) => call({ op: 'list_folders', machine, path })
 
-export type ClaudeSession = { id: string; cwd: string; title: string; updated_at: number; size: number; project: string | null }
+export const agentSessions = (machine: string) => call({ op: 'agent_sessions', machine })
 
-export const folders = (machine: string, path: string) => call<DirList>({ op: 'list_folders', machine, path })
+export const importSession = (machine: string, agent: AgentKind, session: string, project?: string) =>
+  call({ op: 'import_session', machine, agent, session, ...(project ? { project } : {}) })
 
-export const claudeSessions = (machine: string) => call<ClaudeSession[]>({ op: 'claude_sessions', machine })
+export const createPairingCode = (name?: string) => call({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
 
-export const importSession = (machine: string, session: string, project?: string) =>
-  call<{ thread: string; project: string }>({ op: 'import_session', machine, session, ...(project ? { project } : {}) })
-
-export type PairingCode = { code: string; expires_in: number; hub_url: string; command: string }
-
-export const createPairingCode = (name?: string) =>
-  call<PairingCode>({ op: 'create_pairing_code', ...(name?.trim() ? { name: name.trim() } : {}) })
-
-export const isPersonalMachine = (m: Machine) => paired(m.provider) && m.status !== 'destroyed'
-
-export function personalMachineOf(t: Thread): Machine | undefined {
-  const p = state.projects[t.project]
-  if (p?.personal || (p && paired(p.provider))) {
-    const id = t.machine ?? p.default_machine
-    const m = id ? state.machines[id] : undefined
-    if (m && isPersonalMachine(m)) return m
-  }
-  if (t.machine) {
-    const m = state.machines[t.machine]
-    if (m && isPersonalMachine(m)) return m
-  }
-  return undefined
+export function projectFolder(p: Project): string {
+  return p.path ?? `~/projects/${p.name}`
 }
 
 export function folderBasename(cwd: string | undefined): string {
@@ -83,19 +89,26 @@ export function folderBasename(cwd: string | undefined): string {
   return parts[parts.length - 1] || trimmed
 }
 
-export function threadFolderLabel(t: Thread, fallbackProject?: string): string {
+export function ownFolder(t: Thread): string | undefined {
+  if (t.worktree) return 'worktree'
   const p = state.projects[t.project]
-  const base = folderBasename(t.cwd)
-  if (base && base !== '~') return base
-  if (p && !p.personal && p.name) return p.name
-  return base || fallbackProject || ''
+  const cwd = t.cwd.trim().replace(/\/+$/, '')
+  if (!cwd || (p && cwd === projectFolder(p).replace(/\/+$/, ''))) return undefined
+  return folderBasename(cwd)
 }
 
-export function recentMachineFolders(machineId: string): string[] {
-  const seen = new Set<string>()
+export function threadPlace(t: Thread): string {
+  const name = state.projects[t.project]?.name ?? 'Other'
+  const folder = ownFolder(t)
+  return folder ? `${name} · ${folder}` : name
+}
+
+export function recentFolders(project: Project): string[] {
+  const home = projectFolder(project)
+  const seen = new Set<string>([home])
   const out: string[] = []
   const list = Object.values(state.threads)
-    .filter((t) => !t.hidden_at && personalMachineOf(t)?.id === machineId && t.cwd.trim())
+    .filter((t) => !t.hidden_at && !t.worktree && t.project === project.id && t.cwd.trim())
     .sort((a, b) => b.updated_at - a.updated_at)
   for (const t of list) {
     const c = t.cwd.trim()

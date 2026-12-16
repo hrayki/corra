@@ -15,8 +15,8 @@ const machine = (id: string, name: string, provider: string, status: Machine['st
   update_pending: false,
   sleeping: false,
   ephemeral: false,
-  use_hub_claude: false,
-  apply_kit: false,
+  use_hub_logins: false,
+  apply_setup: false,
 })
 
 const project = (id: string, name: string, provider: string, default_machine?: string): Project => ({
@@ -24,13 +24,17 @@ const project = (id: string, name: string, provider: string, default_machine?: s
   name,
   repos: [],
   default_machine,
+  computer: provider === 'existing' ? default_machine : undefined,
   provider,
   size: '',
   settings: {},
+  rules: '',
+  tools: [],
+  packages: [],
+  script: '',
   env: [],
   allow_main: false,
   trusted: false,
-  personal: false,
   created_at: 1,
 })
 
@@ -44,6 +48,7 @@ const thread = (id: string, projectId: string, machineId: string | undefined, st
   settings: {},
   status,
   last_seq,
+  nested: false,
   last_reply_seq: last_seq,
   seen_seq: last_seq,
   created_at: 1,
@@ -63,6 +68,24 @@ test('offline startup with only local daemon produces a complete snapshot', () =
   assert.equal(merged.threads.length, 1)
   assert.equal(merged.localMachineId, 'm-local')
   assert.ok(merged.localThreadIds.has('t-1'))
+})
+
+test("a local thread joins its computer's own project, not another placed on that computer", () => {
+  const hub: SourceSnapshot = {
+    machines: [machine('m-local', 'laptop', 'existing', 'offline')],
+    projects: [
+      { ...project('p-app', 'app', 'existing', 'm-local'), computer: undefined, created_at: 0 },
+      project('p-own', 'laptop', 'existing', 'm-local'),
+    ],
+    threads: [],
+  }
+  const local: SourceSnapshot = {
+    machines: [machine('m-local', 'laptop', 'existing', 'connected')],
+    projects: [project('p-local', 'laptop', 'existing', 'm-local')],
+    threads: [thread('t-offline', 'p-local', 'm-local', 'idle')],
+  }
+  const merged = mergeSources(hub, local)
+  assert.equal(merged.threads.find((t) => t.id === 't-offline')?.project, 'p-own')
 })
 
 test('online merge combines cloud projects with local computer without duplicating synced threads', () => {

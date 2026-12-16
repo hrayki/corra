@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::HubToApp;
-use corra_proto::{HubFailure, HubVersion, now_ms};
-use serde_json::{Value, json};
+use corra_proto::launcher::{Answer, Ask, SOCKET_ENV};
+use corra_proto::{HubVersion, now_ms};
+use corra_sign::release::valid_version;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::hub::{Hub, HubRef, Outbound};
@@ -37,7 +38,7 @@ static LATEST: Mutex<Latest> = Mutex::new(Latest {
 static TOLD: Mutex<Option<HubToApp>> = Mutex::new(None);
 
 fn launcher() -> Option<PathBuf> {
-    std::env::var_os("CORRA_LAUNCHER")
+    std::env::var_os(SOCKET_ENV)
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
 }
@@ -50,16 +51,28 @@ fn releases() -> String {
         .unwrap_or_else(|| RELEASES.into())
 }
 
-pub fn valid_version(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 64
-        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+fn built_at(version: &str) -> Option<(u32, u32, u32, u32)> {
+    let mut parts = version.splitn(3, '-');
+    let (date, time, hash) = (parts.next()?, parts.next()?, parts.next()?);
+    let number = |s: &str, width: usize| {
+        (s.len() == width && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    };
+    let mut ymd = date.split('.');
+    let built = (
+        number(ymd.next()?, 4)?,
+        number(ymd.next()?, 2)?,
+        number(ymd.next()?, 2)?,
+        number(time, 6)?,
+    );
+    let named =
+        ymd.next().is_none() && hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    named.then_some(built)
 }
 
 pub fn newer(latest: &str, current: &str) -> bool {
-    current == "dev" || latest > current
+    built_at(latest).is_some_and(|latest| {
+        current == "dev" || built_at(current).is_some_and(|current| latest > current)
+    })
 }
 
 pub fn spawn(hub: HubRef) {
@@ -69,7 +82,7 @@ pub fn spawn(hub: HubRef) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
         loop {
-            check(&hub.http, &releases(), CHECK_WITHIN).await;
+            check(hub.http(), &releases(), CHECK_WITHIN).await;
             tell(&hub).await;
             tokio::time::sleep(EVERY).await;
         }
@@ -133,10 +146,10 @@ async fn tell(hub: &Hub) {
     }
     let latest = LATEST.lock().unwrap().version.clone();
     let failed = match latest.as_deref().filter(|v| newer(v, VERSION)) {
-        Some(_) => ask(json!({ "op": "status" }), Duration::from_secs(10))
-            .await
-            .ok()
-            .and_then(|v| v["state"]["failed"]["version"].as_str().map(str::to_string)),
+        Some(_) => match ask(Ask::Status, Duration::from_secs(10)).await {
+            Ok(Answer::Status { state, .. }) => state.failed.map(|f| f.version),
+            _ => None,
+        },
         None => None,
     };
     let version = offer(latest.as_deref(), failed.as_deref());
@@ -150,24 +163,27 @@ async fn tell(hub: &Hub) {
     hub.publish(Outbound::All(msg));
 }
 
-async fn ask(req: Value, wait: Duration) -> Result<Value> {
-    let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by corra's launcher"))?;
-    let talk = async {
-        let mut s = tokio::net::UnixStream::connect(&path).await?;
-        s.write_all(format!("{req}\n").as_bytes()).await?;
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line).await?;
-        anyhow::Ok(line)
-    };
-    let line = tokio::time::timeout(wait, talk)
+async fn ask(req: Ask, wait: Duration) -> Result<Answer> {
+    let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by Corra's launcher"))?;
+    tokio::time::timeout(wait, talk(&path, &req))
         .await
-        .map_err(|_| anyhow!("the launcher didn't answer"))??;
-    let v: Value = serde_json::from_str(line.trim())
-        .map_err(|_| anyhow!("the launcher's answer wasn't readable"))?;
-    if let Some(e) = v["error"].as_str() {
-        bail!("{e}");
+        .map_err(|_| anyhow!("the launcher didn't answer"))?
+}
+
+async fn talk(path: &std::path::Path, req: &Ask) -> Result<Answer> {
+    let req = serde_json::to_string(req)?;
+    let mut s = tokio::net::UnixStream::connect(path).await?;
+    s.write_all(format!("{req}\n").as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).await?;
+    if line.is_empty() {
+        bail!("the launcher stopped before it answered");
     }
-    Ok(v)
+    match serde_json::from_str(line.trim()) {
+        Ok(Answer::Refused { error }) => bail!("{error}"),
+        Ok(answer) => Ok(answer),
+        Err(_) => bail!("the launcher's answer wasn't readable"),
+    }
 }
 
 fn commit(version: &str) -> Option<&str> {
@@ -219,7 +235,7 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
     if stale() {
         let _one = CHECKING.lock().await;
         if stale() {
-            check(&hub.http, &releases(), CHECK_WITHIN).await;
+            check(hub.http(), &releases(), CHECK_WITHIN).await;
             tell(hub).await;
         }
     }
@@ -234,18 +250,19 @@ pub async fn status(hub: &Hub, check_now: bool) -> HubVersion {
             .as_deref()
             .and_then(|to| changes(&releases(), VERSION, to));
     }
-    match ask(json!({ "op": "status" }), Duration::from_secs(10)).await {
-        Ok(v) => {
-            let st = &v["state"];
-            out.previous = st["previous"].as_str().map(str::to_string);
-            out.previous_too_old = out
+    match ask(Ask::Status, Duration::from_secs(10)).await {
+        Ok(Answer::Status { state, .. }) => {
+            out.previous_too_old = state
                 .previous
-                .as_deref()
-                .and_then(|p| st["schemas"][p].as_i64())
-                .is_some_and(|s| s < crate::db::SCHEMA_VERSION);
-            out.trial =
-                st["trial"].as_bool().unwrap_or(false) && st["current"].as_str() == Some(VERSION);
-            out.failed = serde_json::from_value::<HubFailure>(st["failed"].clone()).ok();
+                .as_ref()
+                .and_then(|p| state.schemas.get(p))
+                .is_some_and(|s| *s < crate::db::SCHEMA_VERSION);
+            out.previous = state.previous;
+            out.trial = state.trial && state.current.as_deref() == Some(VERSION);
+            out.failed = state.failed;
+        }
+        Ok(other) => {
+            out.launcher_error = Some(format!("the launcher answered {other:?} to a status"))
         }
         Err(e) => out.launcher_error = Some(format!("{e:#}")),
     }
@@ -260,13 +277,24 @@ pub async fn switch(version: &str) -> Result<()> {
     if version == VERSION {
         bail!("the hub already runs {version}");
     }
-    tracing::info!("switching the hub to {version}");
-    ask(
-        json!({ "op": "switch", "version": version }),
-        Duration::from_secs(900),
-    )
-    .await?;
-    Ok(())
+    let path = launcher().ok_or_else(|| anyhow!("this hub isn't run by Corra's launcher"))?;
+    switch_via(&path, version).await
+}
+
+async fn switch_via(launcher: &std::path::Path, version: &str) -> Result<()> {
+    let asked = Ask::Switch {
+        version: version.to_string(),
+    };
+    match talk(launcher, &asked).await {
+        Ok(_) => {
+            tracing::info!("switching the hub to {version}");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!("the hub isn't switching to {version}: {e:#}");
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -275,10 +303,26 @@ mod tests {
 
     #[test]
     fn only_a_later_release_is_an_update() {
-        assert!(newer("2026.11.27-0900-bbbbbbb", "2026.11.26-1432-aaaaaaa"));
-        assert!(!newer("2026.11.26-1432-aaaaaaa", "2026.11.26-1432-aaaaaaa"));
-        assert!(!newer("2026.11.25-2359-ccccccc", "2026.11.26-0000-aaaaaaa"));
-        assert!(newer("2026.11.25-2359-ccccccc", "dev"));
+        assert!(newer(
+            "2026.11.27-090000-bbbbbbb",
+            "2026.11.26-143200-aaaaaaa"
+        ));
+        assert!(!newer(
+            "2026.11.26-143200-aaaaaaa",
+            "2026.11.26-143200-aaaaaaa"
+        ));
+        assert!(!newer(
+            "2026.11.25-235900-ccccccc",
+            "2026.11.26-000000-aaaaaaa"
+        ));
+        assert!(newer("2026.11.25-235900-ccccccc", "dev"));
+        assert!(!newer("nightly", "2026.11.30-235959-aaaaaaa"));
+        assert!(!newer(
+            "2026.12.1-000000-fffffff",
+            "2026.11.30-235959-aaaaaaa"
+        ));
+        assert!(!newer("2026.11.30-235959-aaaaaaa", "nightly"));
+        assert!(!newer("nightly", "dev"));
     }
 
     #[test]
@@ -323,6 +367,95 @@ mod tests {
         );
     }
 
+    type Launcher = (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        tokio::sync::oneshot::Receiver<String>,
+        tokio::sync::oneshot::Sender<Answer>,
+    );
+
+    fn launcher() -> Launcher {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let (asked_tx, asked) = tokio::sync::oneshot::channel();
+        let (answer, answered) = tokio::sync::oneshot::channel::<Answer>();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            asked_tx.send(line).unwrap();
+            let a = answered.await.unwrap();
+            w.write_all(format!("{}\n", serde_json::to_string(&a).unwrap()).as_bytes())
+                .await
+                .unwrap();
+        });
+        (dir, path, asked, answer)
+    }
+
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_waits_for_the_launcher_however_long_the_download_takes() {
+        let (_dir, path, asked, answer) = launcher();
+        let to = "2999.01.01-000000-abc1234";
+        let switching = tokio::spawn(async move { switch_via(&path, to).await });
+        assert!(asked.await.unwrap().contains(to));
+        tokio::time::advance(Duration::from_secs(3 * 3600)).await;
+        assert!(!switching.is_finished());
+        answer.send(Answer::Done { ok: true }).unwrap();
+        switching.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_switch_is_logged_as_refused_not_as_switching() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let (_dir, path, _asked, answer) = launcher();
+        answer
+            .send(Answer::refused("the hub can't roll back to that version"))
+            .unwrap();
+        let refused = switch_via(&path, "2000.01.01-000000-abc1234").await;
+        assert!(refused.unwrap_err().to_string().contains("can't roll back"));
+        let logged = logs.text();
+        assert!(!logged.contains("switching the hub"), "{logged}");
+        assert!(logged.contains("can't roll back"), "{logged}");
+
+        let (_dir, path, _asked, answer) = launcher();
+        answer.send(Answer::Done { ok: true }).unwrap();
+        switch_via(&path, "2999.01.01-000000-abc1234")
+            .await
+            .unwrap();
+        assert!(
+            logs.text()
+                .contains("switching the hub to 2999.01.01-000000-abc1234")
+        );
+    }
+
     #[test]
     fn a_release_that_failed_to_start_is_not_offered_again() {
         let next = "2999.01.01-000000-abc1234";
@@ -333,12 +466,5 @@ mod tests {
             Some(next)
         );
         assert_eq!(offer(None, None), None);
-    }
-
-    #[test]
-    fn versions_are_plain_names() {
-        assert!(valid_version("2026.11.26-1432-6793d3e"));
-        assert!(!valid_version("../x"));
-        assert!(!valid_version(""));
     }
 }

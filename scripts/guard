@@ -26,6 +26,10 @@ TS_OWNERS = {
     "keydown-listener": "web/src/lib/keymap.ts",
 }
 WEB_ONLY = {"local-storage", "hash-route", "keydown-listener", "lib-imports-ui"}
+AGENT_NAMES = ("claude", "codex", "antigravity", "opencode")
+AGENT_TYPES = ("AgentKind", "Adapter")
+AGENT_FILE = re.compile(rf"^({'|'.join(AGENT_NAMES)})([._-]|$)")
+TS_EQUALITY = ("===", "!==", "==", "!=")
 
 DEBT_LINTS = {
     "clippy::let_underscore_must_use": "handle the Result (log it or pass it up) instead of dropping it with `let _ =`",
@@ -38,8 +42,8 @@ DEBT_LINTS = {
 
 RULES = {
     "comment": "corra keeps no code comments: make the code say it, or put what's worth knowing in docs/ (architecture.md, development.md, providers.md)",
+    "agent-check": "don't branch on which agent a thread runs: read what the agent can do from its HarnessInfo, or move the agent's own behaviour into files named after it (like crates/corra-runner/src/agents/codex.rs)",
     "existing-literal": 'use corra_proto::EXISTING_PROVIDER instead of an "existing" literal, and put provider-kind checks in crates/corra-hub/src/providers/ (a Provider method) rather than comparing names here',
-    "raw-kv": "add a typed table or a named method to crates/corra-hub/src/db.rs instead of a raw kv_* call with a string key",
     "corra-dir-literal": "call the function that already builds this ~/.corra path, or add it to the crate's src/paths.rs, the one place .corra path literals belong",
     "test-sleep": "a fixed sleep in a test is slow or flaky: use tokio::time::pause() and let time advance, or wait on the event itself (a channel, Notify, or the state change)",
     "test-elapsed": "wall-clock bounds in a test flake on a loaded runner: assert on the order of events, or use tokio::time::pause() to control time",
@@ -248,6 +252,73 @@ def module_file(path, name):
     return None
 
 
+def agent_file(r):
+    return any(AGENT_FILE.match(part) for part in r.split("/"))
+
+
+def rust_agent_name(tokens, i):
+    t = tokens[i]
+    if t.kind == "str":
+        return i if t.value in AGENT_NAMES else None
+    path = [u.text for u in tokens[i + 1 : i + 4]]
+    if t.text in AGENT_TYPES and path[:2] == [":", ":"] and len(path) == 3 and path[2].lower() in AGENT_NAMES:
+        return i + 3
+    return None
+
+
+def in_matches_macro(tokens, start):
+    depth = 0
+    for k in range(start - 1, max(-1, start - 80), -1):
+        text = tokens[k].text
+        if text in (")", "]", "}"):
+            depth += 1
+        elif text in ("(", "[", "{"):
+            if depth == 0:
+                return text == "(" and [u.text for u in tokens[max(0, k - 2) : k]] == ["matches", "!"]
+            depth -= 1
+    return False
+
+
+def group_close(tokens, i):
+    depth = 0
+    for j in range(i, len(tokens)):
+        text = tokens[j].text
+        if text in ("(", "[", "{"):
+            depth += 1
+        elif text in (")", "]", "}"):
+            if depth == 0:
+                return j if text == ")" else None
+            depth -= 1
+        elif text == ";":
+            return None
+    return None
+
+
+def rust_agent_check(tokens, start, end):
+    before = [u.text for u in tokens[max(0, start - 2) : start]]
+    j = end + 1
+    while j < len(tokens):
+        if tokens[j].text == ")":
+            j += 1
+        elif tokens[j].text == "," and (close := group_close(tokens, j + 1)) is not None:
+            j = close + 1
+        else:
+            break
+    after = [u.text for u in tokens[j : j + 2]]
+    return (
+        before in (["=", "="], ["!", "="])
+        or after in (["=", ">"], ["=", "="], ["!", "="])
+        or after[:1] in (["|"], ["if"])
+        or in_matches_macro(tokens, start)
+    )
+
+
+def impl_ranges(tokens, name):
+    for i, t in enumerate(tokens[:-2]):
+        if t.text == "impl" and tokens[i + 1].text == name and tokens[i + 2].text == "{":
+            yield t.line, tokens[block_end(tokens, i + 2)].line
+
+
 def scan_rust(files):
     lexed = {p: lex_rust(p.read_text(), rel(p)) for p in files}
     test_files = {p for p in files if "/tests/" in rel(p)}
@@ -274,14 +345,6 @@ def scan_rust(files):
             else:
                 hooks[p].append(tokens[i].line)
 
-    kv_methods = set()
-    db = ROOT / "crates/corra-hub/src/db.rs"
-    if db in lexed:
-        toks = lexed[db]
-        for i, t in enumerate(toks[:-1]):
-            if t.text == "fn" and toks[i + 1].text.startswith("kv_"):
-                kv_methods.add(toks[i + 1].text)
-
     found = defaultdict(lambda: defaultdict(list))
     for p, tokens in lexed.items():
         r = rel(p)
@@ -294,9 +357,18 @@ def scan_rust(files):
         for line in hooks.get(p, []):
             if not in_test(line):
                 found["cfg-test-hook"][r].append(line)
+        own_agent = agent_file(r)
+        kind_impl = list(impl_ranges(tokens, "AgentKind"))
         prev = [None] * 5
         for idx, t in enumerate(tokens):
             nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
+            named = None if own_agent or in_test(t.line) else rust_agent_name(tokens, idx)
+            if (
+                named is not None
+                and not any(a <= t.line <= b for a, b in kind_impl)
+                and rust_agent_check(tokens, idx, named)
+            ):
+                found["agent-check"][r].append(t.line)
             if t.kind == "comment":
                 found["comment"][r].append(t.line)
             elif t.kind == "str":
@@ -310,15 +382,7 @@ def scan_rust(files):
                     found["corra-dir-literal"][r].append(t.line)
             elif t.kind == "ident":
                 last = prev[-1].text if prev[-1] else None
-                if (
-                    t.text in kv_methods
-                    and nxt is not None
-                    and nxt.text == "("
-                    and last != "fn"
-                    and r != "crates/corra-hub/src/db.rs"
-                ):
-                    found["raw-kv"][r].append(t.line)
-                elif t.text == "cfg" and nxt is not None and nxt.text == "!" and not in_test(t.line):
+                if t.text == "cfg" and nxt is not None and nxt.text == "!" and not in_test(t.line):
                     depth = 0
                     for u in tokens[idx + 2 :]:
                         if u.text == "(":
@@ -567,6 +631,12 @@ def ts_hits(tokens):
         member = i > 0 and tokens[i - 1].text in (".", "?.")
         if t.kind in ("str", "tmpl") and t.text[1:3] == "#/":
             yield "hash-route", t.line
+        elif (
+            t.kind == "str"
+            and string_body(t) in AGENT_NAMES
+            and ((i > 0 and tokens[i - 1].text in (*TS_EQUALITY, "case")) or nxt[:1] in [[op] for op in TS_EQUALITY])
+        ):
+            yield "agent-check", t.line
         elif t.kind != "ident":
             continue
         elif t.text == "localStorage":
@@ -689,7 +759,8 @@ def scan_ts(mode, found):
     for r, tokens in lexed.items():
         for rule, line in ts_hits(tokens):
             if (mode == "web" or rule not in WEB_ONLY) and TS_OWNERS.get(rule) != r:
-                found[rule][r].append(line)
+                if rule != "agent-check" or not agent_file(r):
+                    found[rule][r].append(line)
         edges.setdefault(r, set())
         for spec, line in ts_imports(tokens):
             target = resolve_ts(r, spec, known)
@@ -846,6 +917,30 @@ def collect_deslop(procs, found, failures, unsure, modes):
             found["deslop"][f"{run} {line}"].append(line)
 
 
+def circle_members(key):
+    lang, _, rest = key.partition(" ")
+    kind, _, members = rest.partition(" ")
+    if kind not in ("tangle", "module-cycle"):
+        return None
+    return lang, kind, frozenset(members.split(","))
+
+
+def shrunk_circles(found, ratchets):
+    allowed = ratchets.get("deslop", {})
+    hits = found.get("deslop", {})
+    out = {}
+    for key in hits:
+        now = circle_members(key)
+        if key in allowed or now is None:
+            continue
+        for old in allowed:
+            was = circle_members(old)
+            if was and was[:2] == now[:2] and now[2] < was[2] and old not in hits and old not in out.values():
+                out[key] = old
+                break
+    return out
+
+
 def explain_deslop(ratchets, tmp, modes):
     allowed = ratchets.get("deslop", {})
     out = []
@@ -982,13 +1077,24 @@ def main():
     if clippy is not None and not collect_clippy(clippy, found, failures):
         unsure.update((lint, "rust") for lint in DEBT_LINTS)
     ratchets = json.loads(RATCHETS.read_text())
-    if tighten:
-        ratchets = tightened(found, ratchets, unsure, modes)
-        RATCHETS.write_text(json.dumps(ratchets, indent=2) + "\n")
+    shrunk = shrunk_circles(found, ratchets)
     notes = []
+    if tighten:
+        for now, was in shrunk.items():
+            ratchets["deslop"][now] = ratchets["deslop"].pop(was)
+    else:
+        for now, was in shrunk.items():
+            found["deslop"][was] = found["deslop"].pop(now)
+            notes.append(f"deslop: a {circle_members(was)[1]} lost members ({', '.join(sorted(circle_members(was)[2] - circle_members(now)[2]))})")
     compare(found, ratchets, failures, notes, unsure, modes, messages)
     if any(f.startswith("deslop: ") for f in failures):
         failures.append(explain_deslop(ratchets, tmp.name, modes))
+    if tighten:
+        notes = []
+        if failures:
+            failures.append("scripts/ratchets.json is unchanged: tighten locks in only debt that went down, so fix the problems above first.")
+        else:
+            RATCHETS.write_text(json.dumps(tightened(found, ratchets, unsure, modes), indent=2) + "\n")
     if notes:
         failures.append(
             "\n".join(

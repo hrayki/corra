@@ -3,22 +3,26 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use anyhow::bail;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
+use corra_proto::files::{hub_copy_path, safe_upload_name};
 use corra_proto::runner::RunnerRequest;
-use corra_proto::{MachineId, ThreadId};
+use corra_proto::{InputPart, MachineId, ThreadId};
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::auth::{AppState, request_authorized};
 use crate::hub::new_token;
+use crate::hub::threads::UploadTarget;
 
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(1800);
+const UPLOAD_STALL: Duration = Duration::from_secs(120);
+const HUB_COPY_BYTES: u64 = 64 << 20;
 
 type ChunkItem = std::result::Result<Bytes, io::Error>;
 
@@ -57,6 +61,15 @@ impl Uploads {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Landed {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_copy: Option<String>,
+}
+
 #[derive(Deserialize)]
 pub struct UploadQuery {
     #[serde(default)]
@@ -71,57 +84,18 @@ pub async fn upload(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let machine = match s.hub.machine_for_upload(thread).await {
-        Ok(m) => m,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": format!("{e:#}") })),
-            )
-                .into_response();
+    let landed = match s.hub.upload_target(thread).await {
+        Ok(UploadTarget::Machine(machine)) => {
+            s.hub.pass_upload(machine, thread, q.name, body).await
         }
+        Ok(UploadTarget::Hub(machine)) => hold(&s.hub, q.name, &machine, body).await,
+        Err(e) => Err(e),
     };
-    let (transfer, chunk_tx) = s.hub.uploads.open(machine);
-    let pump = tokio::spawn(async move {
-        let mut stream = body.into_data_stream();
-        while let Some(next) = stream.next().await {
-            match next {
-                Ok(chunk) if !chunk.is_empty() => {
-                    if chunk_tx.send(Ok(chunk)).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    let _ = chunk_tx
-                        .send(Err(io::Error::other(format!("upload interrupted: {e}"))))
-                        .await;
-                    break;
-                }
-            }
-        }
-    });
-
-    let res = s
-        .hub
-        .runner_request_timeout(
-            machine,
-            RunnerRequest::ReceiveUpload {
-                transfer: transfer.clone(),
-                thread,
-                name: q.name,
-            },
-            UPLOAD_TIMEOUT,
-        )
-        .await;
-    s.hub.uploads.cancel(&transfer);
-    pump.abort();
-
-    match res {
-        Ok(val) => Json(val).into_response(),
+    match landed {
+        Ok(l) => Json(l).into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "error": format!("{e:#}") })),
@@ -130,15 +104,133 @@ pub async fn upload(
     }
 }
 
+async fn hold(
+    hub: &crate::hub::Hub,
+    name: String,
+    machine: &str,
+    body: Body,
+) -> anyhow::Result<Landed> {
+    let name = safe_upload_name(&name);
+    let Some(spooled) = hub.spool(body, HUB_COPY_BYTES).await? else {
+        bail!(
+            "{name} is over {} MiB, the most the hub keeps while {machine} is offline; send it when {machine} is back",
+            HUB_COPY_BYTES >> 20
+        );
+    };
+    let size = spooled.size;
+    let sha = hub.put_spooled(spooled).await?;
+    Ok(Landed {
+        path: hub_copy_path(&name, &sha),
+        name,
+        size,
+        hub_copy: Some(sha),
+    })
+}
+
+impl crate::hub::Hub {
+    pub(crate) async fn pass_upload(
+        &self,
+        machine: MachineId,
+        thread: ThreadId,
+        name: String,
+        body: Body,
+    ) -> anyhow::Result<Landed> {
+        let (transfer, chunk_tx) = self.uploads().open(machine);
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = moved.clone();
+        let pump = tokio::spawn(async move {
+            let mut stream = body.into_data_stream();
+            while let Some(next) = stream.next().await {
+                match next {
+                    Ok(chunk) if !chunk.is_empty() => {
+                        let n = chunk.len() as u64;
+                        if chunk_tx.send(Ok(chunk)).await.is_err() {
+                            break;
+                        }
+                        counted.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = chunk_tx
+                            .send(Err(io::Error::other(format!("upload interrupted: {e}"))))
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+        let res = self
+            .runner_request_until(
+                machine,
+                RunnerRequest::ReceiveUpload {
+                    transfer: transfer.clone(),
+                    thread,
+                    name,
+                },
+                stalled(
+                    move || moved.load(std::sync::atomic::Ordering::Relaxed),
+                    UPLOAD_STALL,
+                ),
+            )
+            .await;
+        self.uploads().cancel(&transfer);
+        pump.abort();
+        Ok(serde_json::from_value(res?)?)
+    }
+
+    pub(crate) async fn hand_over_copies(
+        &self,
+        machine: MachineId,
+        thread: ThreadId,
+        input: Vec<InputPart>,
+    ) -> anyhow::Result<Vec<InputPart>> {
+        let mut out = Vec::with_capacity(input.len());
+        for part in input {
+            let InputPart::File {
+                name,
+                size,
+                media_type,
+                hub_copy: Some(sha256),
+                ..
+            } = part
+            else {
+                out.push(part);
+                continue;
+            };
+            if !self.have_blob(&sha256, size).await? {
+                tracing::warn!(%thread, "the hub's copy of {name} is gone");
+                out.push(InputPart::Text {
+                    text: format!(
+                        "[{name} didn't reach the machine: the hub's copy of it is gone]"
+                    ),
+                });
+                continue;
+            }
+            let reading = self.open_blob(&sha256).await?;
+            let landed = self
+                .pass_upload(machine, thread, name, Body::from_stream(reading))
+                .await?;
+            out.push(InputPart::File {
+                name: landed.name,
+                path: landed.path,
+                size: landed.size,
+                media_type,
+                hub_copy: None,
+            });
+        }
+        Ok(out)
+    }
+}
+
 pub async fn serve_to_runner(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path(transfer): Path<String>,
 ) -> Response {
-    let Some(machine) = s.hub.auth_machine_bearer(&headers) else {
+    let Some(machine) = s.hub.auth_machine_bearer(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(slot) = s.hub.uploads.take(&transfer, machine) else {
+    let Some(slot) = s.hub.uploads().take(&transfer, machine) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let body = Body::from_stream(futures_util::stream::unfold(
@@ -150,4 +242,48 @@ pub async fn serve_to_runner(
         .header("content-type", "application/octet-stream")
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn stalled(moved: impl Fn() -> u64, limit: Duration) {
+    let mut seen = moved();
+    let mut since = tokio::time::Instant::now();
+    let mut tick = tokio::time::interval(limit / 8);
+    loop {
+        tick.tick().await;
+        let now = moved();
+        if now != seen {
+            seen = now;
+            since = tokio::time::Instant::now();
+        } else if since.elapsed() >= limit {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_gives_up_only_once_its_bytes_stop_moving() {
+        let moved = Arc::new(AtomicU64::new(0));
+        let reading = moved.clone();
+        let limit = Duration::from_secs(120);
+        let watching = tokio::spawn(stalled(move || reading.load(Ordering::Relaxed), limit));
+        let began = tokio::time::Instant::now();
+        for _ in 0..70 {
+            tokio::time::advance(Duration::from_secs(30)).await;
+            moved.fetch_add(1 << 20, Ordering::Relaxed);
+            assert!(!watching.is_finished());
+        }
+        let last = tokio::time::Instant::now();
+        assert!(last - began > Duration::from_secs(1800));
+        tokio::time::advance(limit - Duration::from_secs(16)).await;
+        tokio::task::yield_now().await;
+        assert!(!watching.is_finished());
+        tokio::time::advance(Duration::from_secs(32)).await;
+        watching.await.unwrap();
+    }
 }

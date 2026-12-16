@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { blankHarness, canFork, offers, pickHarness } from '../src/lib/harness.ts'
-import { canonicalToolName, mcpParts } from '../src/lib/toolnames.ts'
+import { mcpParts } from '../src/lib/toolnames.ts'
 import { approvalHeading } from '../src/lib/approval.ts'
 import { agentInfo, isAgentCall, runningWork, startedThread, subagentOf } from '../src/lib/agents.ts'
 import type { HarnessInfo } from '../src/proto/HarnessInfo.ts'
@@ -13,13 +13,9 @@ const agy: HarnessInfo = { ...blankHarness('antigravity'), name: 'Antigravity', 
 const codex: HarnessInfo = { ...blankHarness('codex'), name: 'Codex' }
 const machine = (agents: object[]) => ({ info: { agents } }) as unknown as Machine
 
-test('corra tools read the same whichever harness called them', () => {
-  for (const raw of ['mcp__corra__threads_start', 'mcp_corra_threads_start', 'Run mcp_corra_threads_start', 'corra.threads_start'])
-    assert.equal(canonicalToolName(raw), 'corra.threads_start', raw)
-  assert.deepEqual(mcpParts('mcp__github__create_issue'), { server: 'github', tool: 'create_issue' })
+test('an MCP tool reads as its tool from its server', () => {
+  assert.deepEqual(mcpParts('github.create_issue'), { server: 'github', tool: 'create_issue' })
   assert.equal(mcpParts('Bash'), undefined)
-  assert.equal(canonicalToolName('acp:execute'), 'Bash')
-  assert.equal(approvalHeading('mcp_corra_files_download', {}), approvalHeading('mcp__corra__files_download', {}))
   assert.equal(approvalHeading('corra.files_download', {}), 'Use files download from corra?')
 })
 
@@ -30,7 +26,6 @@ test('a thread started through any harness links to the new thread', () => {
       body: { type: 'tool_call', name, input: {}, status: 'completed', output: { text: '{"thread":"t2"}', is_error: false } },
     }) as unknown as ItemView
   assert.equal(startedThread(started('corra.threads_start')), 't2')
-  assert.equal(startedThread(started('mcp__corra__threads_start')), 't2')
   assert.equal(startedThread(started('corra.threads_list')), undefined)
 })
 
@@ -53,6 +48,7 @@ test('an Antigravity subagent reads like a Claude Code background agent', () => 
       type: 'tool_call',
       name: 'Agent',
       input: { description: 'File Counter', prompt: 'Count files.', subagent_type: 'self', run_in_background: true },
+      subagent: { description: 'File Counter', prompt: 'Count files.', kind: 'self', background: true },
       status: 'completed',
     },
     done: true,

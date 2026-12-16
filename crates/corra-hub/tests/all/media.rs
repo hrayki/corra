@@ -1,6 +1,6 @@
 use base64::Engine;
 use corra_hub::db::NewMachine;
-use corra_hub::hub::{NewProject, RunnerConn, hash_token, new_token};
+use corra_hub::hub::{NewProject, hash_token, new_token};
 use corra_proto::runner::{HubMsg, RunnerRequest};
 use corra_proto::*;
 use tokio::sync::mpsc;
@@ -12,8 +12,9 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     let app = corra_hub::finish(built.router);
@@ -27,7 +28,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
 
     let machine_token = new_token("cm");
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "box".into(),
             provider: "existing".into(),
@@ -38,6 +39,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap();
     let p = hub
         .create_project(NewProject {
@@ -46,6 +48,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
             machine: Some(machine.id),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -66,12 +69,15 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let client = reqwest::Client::new();
-    let session = corra_hub::auth::create_device_session(&hub.db, "test").unwrap();
+    let session = corra_hub::auth::create_device_session(hub.db(), "test")
+        .await
+        .unwrap();
     let cookie = format!("corra_session={session}");
 
     let unauth = client
@@ -98,17 +104,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
     assert_eq!(offline.status(), 503);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    hub.runners.lock().unwrap().insert(
-        machine.id,
-        RunnerConn {
-            tx,
-            live: Default::default(),
-            prepared: Default::default(),
-            conn_id: 1,
-            takes: true,
-            prompt: true,
-        },
-    );
+    hub.attach_runner(machine.id, tx, Default::default()).await;
 
     let png_bytes = vec![137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0];
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);

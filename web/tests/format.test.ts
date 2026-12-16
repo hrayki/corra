@@ -12,8 +12,8 @@ test('dayLabel names today, yesterday, and earlier dates cleanly', () => {
   assert.equal(dayLabel(todayMorning, now), 'Today')
   assert.equal(dayLabel(yesterdayEvening, now), 'Yesterday')
   assert.notEqual(dayKey(todayMorning), dayKey(yesterdayEvening))
-  assert.match(dayLabel(lastMonth, now), /Oct/)
-  assert.match(dayLabel(lastYear, now), /2025/)
+  assert.equal(dayLabel(lastMonth, now, 'en-US'), 'Oct 15')
+  assert.equal(dayLabel(lastYear, now, 'en-US'), 'May 3, 2025')
 })
 
 test('waited shows one whole unit, rounded down', () => {

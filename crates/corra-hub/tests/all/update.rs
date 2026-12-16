@@ -62,8 +62,9 @@ async fn apps_hear_about_a_new_release_when_its_found_and_when_they_connect() {
         data: dir.path().join("data"),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let addr = listen(corra_hub::finish(built.router)).await;
 

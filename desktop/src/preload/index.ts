@@ -1,68 +1,56 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type {
-  DesktopNotifyPayload,
-  DesktopUpdateState,
-  PairRequest,
-  TrayStats,
-} from "../shared/types.ts";
+import type { CorraDesktopApi, Events, Invokes } from "../shared/bridge.ts";
 
-function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
-  const handler = (_event: Electron.IpcRendererEvent, payload: T) =>
-    cb(payload);
-  ipcRenderer.on(channel, handler);
-  return () => ipcRenderer.removeListener(channel, handler);
+function invoke<C extends keyof Invokes>(channel: C) {
+  return (...args: Parameters<Invokes[C]>): Promise<ReturnType<Invokes[C]>> =>
+    ipcRenderer.invoke(channel, ...args);
 }
 
-contextBridge.exposeInMainWorld("corraDesktop", {
-  info: () => ipcRenderer.invoke("corra:info"),
+function listen<E extends keyof Events>(channel: E) {
+  return (cb: (payload: Events[E]) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: Events[E]) =>
+      cb(payload);
+    ipcRenderer.on(channel, handler);
+    return () => {
+      ipcRenderer.removeListener(channel, handler);
+    };
+  };
+}
+
+const api: CorraDesktopApi = {
+  info: invoke("corra:info"),
   hubs: {
-    list: () => ipcRenderer.invoke("corra:hubs:list"),
-    active: () => ipcRenderer.invoke("corra:hubs:active"),
-    add: (input: { name: string; url: string }) =>
-      ipcRenderer.invoke("corra:hubs:add", input),
-    switch: (id: string) => ipcRenderer.invoke("corra:hubs:switch", id),
-    remove: (id: string) => ipcRenderer.invoke("corra:hubs:remove", id),
+    list: invoke("corra:hubs:list"),
+    active: invoke("corra:hubs:active"),
+    add: invoke("corra:hubs:add"),
+    switch: invoke("corra:hubs:switch"),
+    remove: invoke("corra:hubs:remove"),
   },
   local: {
-    connected: () => ipcRenderer.invoke("corra:local:connected"),
-    call: <T = unknown>(body: Record<string, unknown>) =>
-      ipcRenderer.invoke("corra:local:call", body) as Promise<T>,
-    onMessage: (cb: (msg: Record<string, unknown>) => void) =>
-      subscribe<Record<string, unknown>>("corra:local:message", cb),
-    onConnected: (cb: (up: boolean) => void) =>
-      subscribe<boolean>("corra:local:connected", cb),
+    connected: invoke("corra:local:connected"),
+    call: (body) => ipcRenderer.invoke("corra:local:call", body),
+    onMessage: listen("corra:local:message"),
+    onConnected: listen("corra:local:connected"),
   },
   runner: {
-    status: () => ipcRenderer.invoke("corra:runner:status"),
-    pair: (req: PairRequest) => ipcRenderer.invoke("corra:runner:pair", req),
-    start: () => ipcRenderer.invoke("corra:runner:start"),
-    startLocal: () => ipcRenderer.invoke("corra:runner:start-local"),
-    stop: () => ipcRenderer.invoke("corra:runner:stop"),
-    restart: () => ipcRenderer.invoke("corra:runner:restart"),
-    logs: (lines?: number) => ipcRenderer.invoke("corra:runner:logs", lines),
+    status: invoke("corra:runner:status"),
+    pair: invoke("corra:runner:pair"),
+    start: invoke("corra:runner:start"),
+    restart: invoke("corra:runner:restart"),
   },
   updates: {
-    state: () =>
-      ipcRenderer.invoke("corra:updates:state") as Promise<DesktopUpdateState>,
-    check: () =>
-      ipcRenderer.invoke("corra:updates:check") as Promise<DesktopUpdateState>,
-    install: () =>
-      ipcRenderer.invoke(
-        "corra:updates:install",
-      ) as Promise<DesktopUpdateState>,
-    onState: (cb: (state: DesktopUpdateState) => void) =>
-      subscribe<DesktopUpdateState>("corra:updates:state", cb),
+    state: invoke("corra:updates:state"),
+    check: invoke("corra:updates:check"),
+    install: invoke("corra:updates:install"),
+    onState: listen("corra:updates:state"),
   },
   windows: {
-    popOutThread: (threadId: string) =>
-      ipcRenderer.invoke("corra:windows:popout", threadId),
-    setActiveThread: (threadId: string | null) =>
-      ipcRenderer.invoke("corra:windows:active-thread", threadId),
-    notify: (payload: DesktopNotifyPayload) =>
-      ipcRenderer.invoke("corra:windows:notify", payload),
-    setTrayStats: (stats: TrayStats) =>
-      ipcRenderer.invoke("corra:windows:tray-stats", stats),
+    popOutThread: invoke("corra:windows:popout"),
+    setActiveThread: invoke("corra:windows:active-thread"),
+    notify: invoke("corra:windows:notify"),
+    setTrayStats: invoke("corra:windows:tray-stats"),
   },
-  onNavigate: (cb: (hash: string) => void) =>
-    subscribe<string>("corra:navigate", cb),
-});
+  onNavigate: listen("corra:navigate"),
+};
+
+contextBridge.exposeInMainWorld("corraDesktop", api);

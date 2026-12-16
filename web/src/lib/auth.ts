@@ -1,4 +1,6 @@
-import { desktop } from './desktop'
+import { desktop } from './bridge'
+import { cacheScope, clearCache } from './cache'
+import { prefs } from './prefs'
 
 let activeHubOrigin = ''
 
@@ -10,29 +12,22 @@ export function hubOrigin(): string {
   return activeHubOrigin
 }
 
-export function hubBase(): string {
-  return ''
-}
+const token = () => prefs.token(activeHubOrigin)
 
-function tokenKey(): string {
-  return activeHubOrigin ? `corra_token:${activeHubOrigin}` : 'corra_token'
-}
-
-export function deviceToken(): string | null {
-  return localStorage.getItem(tokenKey()) ?? (activeHubOrigin ? localStorage.getItem('corra_token') : null)
+export function deviceToken(): string | undefined {
+  return token().get()
 }
 
 export function clearDeviceToken() {
-  localStorage.removeItem(tokenKey())
-  if (activeHubOrigin) localStorage.removeItem('corra_token')
+  token().clear()
 }
 
-function saveDeviceToken(token: string) {
-  localStorage.setItem(tokenKey(), token)
+function saveDeviceToken(value: string) {
+  token().set(value)
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
-  const r = await fetch(hubBase() + path, {
+  const r = await fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(deviceToken() ? { authorization: `Bearer ${deviceToken()}` } : {}) },
     credentials: 'include',
@@ -45,7 +40,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 export async function authState(): Promise<{ local?: boolean; signed_in: boolean }> {
   const t = deviceToken()
-  const r = await fetch(hubBase() + '/auth/state', {
+  const r = await fetch('/auth/state', {
     credentials: 'include',
     headers: t ? { authorization: `Bearer ${t}` } : {},
   })
@@ -74,5 +69,6 @@ export async function newPairingCode(): Promise<string> {
 
 export async function signOut() {
   clearDeviceToken()
-  await post('/auth/logout', {}).catch(() => {})
+  void clearCache(cacheScope(activeHubOrigin))
+  await post('/auth/logout', {}).catch((e) => console.warn("couldn't sign out on the hub", e))
 }

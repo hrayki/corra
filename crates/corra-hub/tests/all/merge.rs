@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -65,12 +64,13 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
-    *hub.github_api.lock().unwrap() = format!("http://{addr}");
-    hub.secrets.set("github.token", "fake").unwrap();
+    hub.set_github_api(format!("http://{addr}"));
+    crate::sign_in_to_github(&hub, "fake").await;
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
@@ -78,6 +78,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -93,32 +94,43 @@ async fn setup() -> (tempfile::TempDir, HubRef, Shared, Thread) {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     (dir, hub, fake, t)
 }
 
 async fn shown_request(hub: &HubRef, thread: ThreadId) -> (String, Value) {
-    for _ in 0..100 {
-        for e in hub.db.events_after(thread, 0, 1000).unwrap() {
-            if let Event::Request {
-                id,
-                request: AgentRequest::HubAction { input, .. },
-                ..
-            } = e.event
-            {
-                return (id, input);
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    async fn asked(hub: &HubRef, thread: ThreadId) -> Option<(String, Value)> {
+        hub.db()
+            .events_after(thread, 0, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|e| {
+                if let Event::Request {
+                    id,
+                    request: AgentRequest::HubAction { input, .. },
+                    ..
+                } = e.event
+                {
+                    Some((id, input))
+                } else {
+                    None
+                }
+            })
     }
-    panic!("the merge never asked");
+    crate::until(hub, "the merge asking", move || async move {
+        asked(hub, thread).await.is_some()
+    })
+    .await;
+    asked(hub, thread).await.unwrap()
 }
 
 async fn merge_after_yes(move_branch: bool) -> (Result<Value, String>, Value, Shared) {
@@ -143,6 +155,7 @@ async fn merge_after_yes(move_branch: bool) -> (Result<Value, String>, Value, Sh
         fake.lock().unwrap().head = "c".repeat(40);
     }
     hub.respond(t.id, request, RequestResponse::Allow { always: false })
+        .await
         .unwrap();
     (call.await.unwrap(), shown, fake)
 }

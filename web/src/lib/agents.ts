@@ -1,7 +1,6 @@
 import type { ItemView, ThreadView, TurnView } from './timeline'
 import type { Subagent } from '../proto/Subagent'
 import type { BackgroundWork } from '../proto/BackgroundWork'
-import { canonicalToolName } from './toolnames.ts'
 
 export type AgentState = 'running' | 'done' | 'failed' | 'stopped'
 
@@ -27,26 +26,14 @@ type ToolBody = Extract<ItemView['body'], { type: 'tool_call' }>
 type InfoBody = Extract<ItemView['body'], { type: 'agent_info' }>
 
 export function subagentOf(it: ItemView): Subagent | undefined {
-  const b = it.body
-  if (b.type !== 'tool_call') return undefined
-  if (b.subagent) return b.subagent
-  if (b.name !== 'Agent' && b.name !== 'Task') return undefined
-  const s = (k: string) => text(field(b, k))
-  return {
-    description: s('description') ?? 'Agent',
-    prompt: s('prompt') ?? '',
-    kind: s('subagent_type'),
-    model: s('model'),
-    effort: s('effort'),
-    background: field(b, 'run_in_background') === true,
-  }
+  return it.body.type === 'tool_call' ? (it.body.subagent ?? undefined) : undefined
 }
 
 export const isAgentCall = (it: ItemView) => subagentOf(it) !== undefined
 
 export function startedThread(it: ItemView): string | undefined {
   const b = it.body
-  if (b.type !== 'tool_call' || canonicalToolName(b.name) !== 'corra.threads_start' || b.status !== 'completed') return undefined
+  if (b.type !== 'tool_call' || b.name !== 'corra.threads_start' || b.status !== 'completed') return undefined
   try {
     const v = JSON.parse(b.output?.text ?? '') as { thread?: unknown }
     return typeof v.thread === 'string' ? v.thread : undefined
@@ -58,14 +45,6 @@ export function startedThread(it: ItemView): string | undefined {
 export const runningHere = (it: ItemView) =>
   isAgentCall(it) && (it.body as ToolBody).status === 'running' && subagentOf(it)?.background !== true
 
-export const isTaskCall = (it: ItemView) =>
-  isAgentCall(it) || (it.body.type === 'tool_call' && it.body.name === 'Bash' && field(it.body, 'run_in_background') === true)
-
-function field(b: ToolBody, k: string): unknown {
-  const i = b.input
-  return i && typeof i === 'object' && !Array.isArray(i) ? (i as Record<string, unknown>)[k] : undefined
-}
-
 export function runningWork(live: { work?: BackgroundWork[]; agents?: string[] } | undefined): BackgroundWork[] | undefined {
   if (!live) return undefined
   if (live.work) return live.work
@@ -76,8 +55,6 @@ const TRAILER = /\n*agentId: [\s\S]*$/
 const RECEIPT = /^Async agent launched successfully/
 
 export const isAgentStep = (k: ItemView) => !k.id.startsWith('task:') && k.body.type !== 'agent_info'
-
-const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
 
 export function agentInfo(it: ItemView, kids: ItemView[], running: string[] | undefined, now: number): AgentInfo {
   const b = it.body as ToolBody

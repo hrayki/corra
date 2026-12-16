@@ -1,15 +1,16 @@
+use corra_hub::calls::exec_call;
 use corra_hub::hub::{HubRef, NewProject, Outbound};
-use corra_hub::ws::exec_call;
 use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::*;
 
-fn test_hub(dir: &std::path::Path) -> HubRef {
+async fn test_hub(dir: &std::path::Path) -> HubRef {
     corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub
@@ -18,9 +19,9 @@ fn test_hub(dir: &std::path::Path) -> HubRef {
 #[tokio::test]
 async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    hub.secrets.set("env.FOO", "1").unwrap();
-    hub.secrets.set("github.token", "ghp_test").unwrap();
+    let hub = test_hub(dir.path()).await;
+    hub.secrets().set("env.FOO", "1").await.unwrap();
+    crate::sign_in_to_github(&hub, "ghp_test").await;
 
     let p = hub
         .create_project(NewProject {
@@ -30,35 +31,53 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
             env: vec!["FOO".into(), "MISSING".into()],
             ..Default::default()
         })
+        .await
         .unwrap();
 
     let info = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
         .await
         .unwrap();
     assert_eq!(info["env_injected"], serde_json::json!(["FOO"]));
-    assert_eq!(info["manager_env"], serde_json::json!([]));
-    assert!(
-        !info["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "projects.*")
-    );
+    let chips = |info: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(info["tools"].clone()).unwrap()
+    };
+    let untrusted = chips(&info);
+    for given in [
+        "threads.*",
+        "reminders.*",
+        "files.*",
+        "usage.limits",
+        "secret.request",
+    ] {
+        assert!(
+            untrusted.iter().any(|c| c == given),
+            "{given} missing from {untrusted:?}"
+        );
+    }
+    assert!(!untrusted.iter().any(|c| c == "projects.*" || c == "exa.*"));
 
     let mut p_trusted = p.clone();
     p_trusted.trusted = true;
-    hub.db.update_project(&p_trusted).unwrap();
+    let row = p_trusted.clone();
+    hub.db()
+        .change_project(p_trusted.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     let info2 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
         .await
         .unwrap();
-    assert_eq!(info2["manager_env"], serde_json::json!(["GH_TOKEN"]));
-    assert!(
-        info2["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "projects.*")
-    );
+    assert!(chips(&info2).iter().any(|c| c == "projects.*"));
+    hub.secrets()
+        .set(corra_hub::keys::EXA, "exa-key")
+        .await
+        .unwrap();
+    let info3 = exec_call(&hub, AppCall::ProjectSetupLog { project: p.id })
+        .await
+        .unwrap();
+    assert!(chips(&info3).iter().any(|c| c == "exa.*"));
 
     exec_call(
         &hub,
@@ -69,7 +88,7 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
     )
     .await
     .unwrap();
-    let after = hub.db.project(p.id).unwrap().unwrap();
+    let after = hub.db().project(p.id).await.unwrap().unwrap();
     assert_eq!(after.repos.len(), 1);
     assert_eq!(after.repos[0].name, "two");
     assert!(
@@ -103,16 +122,17 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
 
-    let mut rx = hub.apps.subscribe();
+    let mut rx = hub.subscribe();
     exec_call(&hub, AppCall::DeleteProject { project: p.id })
         .await
         .unwrap();
-    assert!(hub.db.project(p.id).unwrap().is_none());
-    assert!(hub.db.thread(t.id).unwrap().is_none());
+    assert!(hub.db().project(p.id).await.unwrap().is_none());
+    assert!(hub.db().thread(t.id).await.unwrap().is_none());
 
     let mut saw_thread_removed = false;
     let mut saw_project_removed = false;
@@ -135,25 +155,25 @@ async fn remove_repo_runtime_info_and_delete_project_clean_up_everything() {
 #[tokio::test]
 async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
+    let hub = test_hub(dir.path()).await;
     let p = hub
         .create_project(NewProject {
             name: "beta".into(),
             provider: Some("existing".into()),
-            setup: Some("rust".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
 
-    let mut rx = hub.apps.subscribe();
-    hub.set_project_stage(p.id, Some("Waking Modal machine…".into()));
+    let mut rx = hub.subscribe();
+    hub.set_project_stage(p.id, Some("Waking Modal machine…".into()))
+        .await;
     let log = SetupLog {
         ok: false,
         at: now_ms(),
-        setup: Some("rust".into()),
         log: "cargo failed\n".into(),
     };
-    hub.save_project_setup_log(p.id, &log);
+    hub.save_project_setup_log(p.id, &log).await;
 
     let mut saw_stage = false;
     let mut saw_log = false;
@@ -176,7 +196,7 @@ async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
     assert!(saw_stage);
     assert!(saw_log);
 
-    let replayed = hub.project_status_messages();
+    let replayed = hub.project_status_messages().await;
     assert!(replayed.iter().any(|m| matches!(
         m,
         HubToApp::ProjectStatus { project, stage, setup }
@@ -189,14 +209,14 @@ async fn project_stage_and_setup_log_stream_and_replay_on_connect() {
 #[tokio::test]
 async fn static_manage_actions_match_defs() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    for d in corra_hub::manage::defs(&hub) {
+    let hub = test_hub(dir.path()).await;
+    for d in corra_hub::manage::defs(&hub).await {
         assert!(
             corra_hub::manage::is_manage(&d.action),
             "missing manage action {}",
             d.action
         );
     }
-    assert!(!corra_hub::manage::is_manage("github.pr.list"));
+    assert!(!corra_hub::manage::is_manage("github.list"));
     assert!(!corra_hub::manage::is_manage("unknown.tool"));
 }

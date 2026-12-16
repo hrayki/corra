@@ -1,37 +1,42 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::{
     AgentKind, AgentPick, AgentSettings, AgentUsage, InputPart, LiveDelta, Machine, MachineId,
     Project, ProjectId, ProviderInfo, RequestResponse, SetupLog, StoredEvent, Thread, ThreadId,
-    ToolInfo,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AppRequest {
     pub id: u64,
     #[serde(flatten)]
     pub body: AppCall,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "op", rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum AppCall {
     Subscribe {
         thread: ThreadId,
         after_seq: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         tail: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after_ts: Option<i64>,
     },
     Earlier {
         thread: ThreadId,
         before_seq: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         to_seq: Option<i64>,
     },
     Find {
@@ -50,33 +55,38 @@ pub enum AppCall {
         #[serde(default)]
         repos: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         machine: Option<MachineId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         provider: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         kind: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         size: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        setup: Option<String>,
+        #[serde(default)]
+        rules: String,
+        #[serde(default)]
+        tools: Vec<String>,
+        #[serde(default)]
+        packages: Vec<String>,
+        #[serde(default)]
+        script: String,
         #[serde(default)]
         env: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         permission_mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         allow_main: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         trusted: Option<bool>,
     },
     AddRepo {
@@ -106,16 +116,15 @@ pub enum AppCall {
         project: ProjectId,
     },
     ListRepos,
-    ListSetups,
     ListEnv,
     SetEnv {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         key: Option<String>,
         label: String,
         var: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         value: Option<String>,
     },
     DeleteEnv {
@@ -124,33 +133,27 @@ pub enum AppCall {
     UpdateMachine {
         machine: MachineId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        use_hub_claude: Option<bool>,
+        #[cfg_attr(feature = "ts", ts(optional))]
+        use_hub_logins: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        apply_kit: Option<bool>,
+        #[cfg_attr(feature = "ts", ts(optional))]
+        apply_setup: Option<bool>,
     },
     CreatePairingCode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         name: Option<String>,
     },
     UpdateRunner {
         machine: MachineId,
     },
-    MoveThread {
-        thread: ThreadId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        machine: Option<MachineId>,
-    },
     ForkThread {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         turn: Option<String>,
     },
     RewindThread {
@@ -171,8 +174,14 @@ pub enum AppCall {
     },
     GetSettings,
     SetSettings {
-        #[ts(type = "Record<string, unknown>")]
-        settings: Value,
+        settings: SettingChange,
+    },
+    SetSkill {
+        name: String,
+        files: Vec<SkillFile>,
+    },
+    DeleteSkill {
+        name: String,
     },
     SetPick {
         agent: AgentKind,
@@ -180,45 +189,51 @@ pub enum AppCall {
     },
     RefreshUsage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         agent: Option<AgentKind>,
     },
     UsageStats {
         range: UsageRange,
+        #[serde(default)]
+        filter: UsageFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         thread: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        zone: Option<String>,
     },
     CreateThread {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        project: Option<ProjectId>,
+        project: ProjectId,
         agent: AgentKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         machine: Option<MachineId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         cwd: Option<String>,
         settings: AgentSettings,
         input: Vec<InputPart>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         fresh: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         max_hours: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        client_id: Option<String>,
     },
     Send {
         thread: ThreadId,
         input: Vec<InputPart>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         settings: Option<AgentSettings>,
         #[serde(default)]
         queue: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         client_id: Option<String>,
     },
     DeleteThread {
@@ -265,19 +280,19 @@ pub enum AppCall {
     UpdateThread {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         pinned: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         settled: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         hidden: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         settings: Option<AgentSettings>,
     },
     SetSecret {
@@ -292,8 +307,20 @@ pub enum AppCall {
     GithubSignIn,
     GithubCancelSignIn,
     GithubSignOut,
+    ChatgptAuth,
+    ChatgptSignIn,
+    ChatgptFinishSignIn {
+        url: String,
+    },
+    ChatgptCancelSignIn,
+    ChatgptSignOut,
+    ClaudeAuth,
+    ClaudeSignIn,
+    ClaudeFinishSignIn {
+        code: String,
+    },
+    ClaudeCancelSignIn,
     ListProviders,
-    ListTools,
     Presence {
         focused: bool,
     },
@@ -315,34 +342,43 @@ pub enum AppCall {
     UpdateProject {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         repos: Option<Vec<crate::Repo>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         default_machine: Option<MachineId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        setup: Option<String>,
+        #[cfg_attr(feature = "ts", ts(optional))]
+        rules: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        tools: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        packages: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        script: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         env: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         provider: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         kind: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         size: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         settings: Option<AgentSettings>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         allow_main: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         trusted: Option<bool>,
     },
     ListDir {
@@ -355,7 +391,7 @@ pub enum AppCall {
     ThreadPr {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         repo: Option<String>,
         branch: String,
     },
@@ -364,14 +400,15 @@ pub enum AppCall {
         #[serde(default)]
         path: String,
     },
-    ClaudeSessions {
+    AgentSessions {
         machine: MachineId,
     },
     ImportSession {
         machine: MachineId,
+        agent: AgentKind,
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         project: Option<ProjectId>,
     },
     TermOpen {
@@ -409,15 +446,178 @@ pub enum AppCall {
     Git {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         repo: Option<String>,
         args: Vec<String>,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct HubSettings {
+    pub retention_days: Option<u32>,
+    pub auto_settle_days: Option<u32>,
+    pub auto_resume: bool,
+    pub compact_idle: bool,
+    pub compact_over: u64,
+    pub auto_compact_window: AutoCompact,
+    pub notify: NotifyKinds,
+    pub agents: SharedAgentSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SharedAgentSettings {
+    pub rules: String,
+    pub skills: Vec<SkillInfo>,
+    pub git_name: String,
+    pub git_email: String,
+    pub memory: bool,
+    pub attribution: bool,
+    pub telemetry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillInfo {
+    pub name: String,
+    pub files: u32,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillFile {
+    pub path: String,
+    pub data: String,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+impl Default for HubSettings {
+    fn default() -> Self {
+        HubSettings {
+            retention_days: Some(30),
+            auto_settle_days: Some(3),
+            auto_resume: true,
+            compact_idle: true,
+            compact_over: 200_000,
+            auto_compact_window: AutoCompact::Auto,
+            notify: NotifyKinds {
+                needs: true,
+                done: true,
+                failed: true,
+            },
+            agents: SharedAgentSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum AutoCompact {
+    Auto,
+    Off,
+    Tokens(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct NotifyKinds {
+    pub needs: bool,
+    pub done: bool,
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum SettingChange {
+    RetentionDays(Option<u32>),
+    AutoSettleDays(Option<u32>),
+    AutoResume(bool),
+    CompactIdle(bool),
+    CompactOver(u64),
+    AutoCompactWindow(AutoCompact),
+    Notify(NotifyKinds),
+    AgentRules(String),
+    GitIdentity { name: String, email: String },
+    AgentMemory(bool),
+    AiAttribution(bool),
+    AgentTelemetry(bool),
+}
+
+pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
+
+impl AutoCompact {
+    pub fn limit(self) -> Option<u64> {
+        match self {
+            AutoCompact::Auto => None,
+            AutoCompact::Off => Some(0),
+            AutoCompact::Tokens(n) => Some(n),
+        }
+    }
+
+    pub fn from_limit(limit: Option<u64>) -> AutoCompact {
+        match limit {
+            None => AutoCompact::Auto,
+            Some(0) => AutoCompact::Off,
+            Some(n) => AutoCompact::Tokens(n),
+        }
+    }
+}
+
+impl HubSettings {
+    pub fn change(&mut self, change: SettingChange) -> Result<(), String> {
+        let days = |d: Option<u32>| match d {
+            Some(0) => Err("a number of days is at least 1, or nothing to turn it off".to_string()),
+            d => Ok(d),
+        };
+        match change {
+            SettingChange::RetentionDays(d) => self.retention_days = days(d)?,
+            SettingChange::AutoSettleDays(d) => self.auto_settle_days = days(d)?,
+            SettingChange::AutoResume(on) => self.auto_resume = on,
+            SettingChange::CompactIdle(on) => self.compact_idle = on,
+            SettingChange::CompactOver(0) => return Err("compact over at least 1 token".into()),
+            SettingChange::CompactOver(n) => self.compact_over = n,
+            SettingChange::AutoCompactWindow(AutoCompact::Tokens(n))
+                if n < MIN_AUTO_COMPACT_WINDOW =>
+            {
+                return Err(format!(
+                    "an auto-compact window is at least {MIN_AUTO_COMPACT_WINDOW} tokens"
+                ));
+            }
+            SettingChange::AutoCompactWindow(w) => self.auto_compact_window = w,
+            SettingChange::Notify(kinds) => self.notify = kinds,
+            SettingChange::AgentRules(r) => self.agents.rules = r,
+            SettingChange::GitIdentity { name, email } => {
+                let (name, email) = (name.trim(), email.trim());
+                if name.contains(['<', '>', '\n']) || email.contains(['<', '>', '\n', ' ']) {
+                    return Err("a git name or email can't hold <, > or a line break".into());
+                }
+                self.agents.git_name = name.into();
+                self.agents.git_email = email.into();
+            }
+            SettingChange::AgentMemory(on) => self.agents.memory = on,
+            SettingChange::AiAttribution(on) => self.agents.attribution = on,
+            SettingChange::AgentTelemetry(on) => self.agents.telemetry = on,
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum UsageRange {
     Day,
     #[serde(rename = "7d")]
@@ -427,43 +627,74 @@ pub enum UsageRange {
     All,
 }
 
-impl UsageRange {
-    pub fn span_ms(self) -> Option<i64> {
-        const DAY: i64 = 24 * 60 * 60 * 1000;
-        match self {
-            UsageRange::Day => Some(DAY),
-            UsageRange::Week => Some(7 * DAY),
-            UsageRange::Month => Some(30 * DAY),
-            UsageRange::All => None,
-        }
-    }
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct UsageFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent: Option<AgentKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum UsageStep {
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageTotals {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
-    pub cache_hit: f64,
-    pub cost_usd: f64,
+    pub reasoning_tokens: u64,
+    pub reported_usd: f64,
     pub estimated_usd: f64,
+    pub calls_usd: f64,
     pub unpriced_tokens: u64,
     pub turns: u64,
+    pub timed_turns: u64,
     pub duration_ms: u64,
     pub compactions: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageGroup {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub name: Option<String>,
     pub totals: UsageTotals,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct UsageBucket {
+    pub start: i64,
+    pub end: i64,
+    pub agents: Vec<UsageGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ThreadUsage {
     pub thread: ThreadId,
     pub project: ProjectId,
@@ -471,46 +702,119 @@ pub struct ThreadUsage {
     pub totals: UsageTotals,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageReport {
     pub range: UsageRange,
+    pub filter: UsageFilter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub since: Option<i64>,
+    pub until: i64,
+    pub step: UsageStep,
+    pub buckets: Vec<UsageBucket>,
     pub totals: UsageTotals,
     pub agents: Vec<UsageGroup>,
     pub models: Vec<UsageGroup>,
     pub projects: Vec<UsageGroup>,
     pub threads: Vec<ThreadUsage>,
     pub more_threads: u64,
+    pub limits: Vec<LimitReading>,
+    pub limits_thinned: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct LimitReading {
+    pub agent: AgentKind,
+    pub window: String,
+    pub label: String,
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub used_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub resets_at: Option<i64>,
+    pub blocked: bool,
+    pub cause: LimitCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thread: Option<ThreadId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum LimitCause {
+    Reading,
+    Hit,
+    Resume,
+}
+
+impl LimitCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LimitCause::Reading => "reading",
+            LimitCause::Hit => "hit",
+            LimitCause::Resume => "resume",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<LimitCause> {
+        [LimitCause::Reading, LimitCause::Hit, LimitCause::Resume]
+            .into_iter()
+            .find(|c| c.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Found {
     pub hits: Vec<FindHit>,
     pub capped: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct FindHit {
     pub seq: i64,
     pub n: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct LocalState {
+    pub hub_connected: bool,
+    pub hub_url: String,
+    pub unsynced_events: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine_id: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project_id: Option<ProjectId>,
+    pub recent_folders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum HubToApp {
     Reply {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         ok: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         err: Option<String>,
     },
     Snapshot {
@@ -518,23 +822,23 @@ pub enum HubToApp {
         machines: Vec<Machine>,
         threads: Vec<Thread>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         build: Option<String>,
-        #[serde(default)]
-        #[ts(type = "Record<string, unknown>")]
-        settings: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        settings: Option<HubSettings>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        local: Option<LocalState>,
         #[serde(default)]
         providers: Vec<ProviderInfo>,
-        #[serde(default)]
-        tools: Vec<ToolInfo>,
         #[serde(default)]
         picks: Vec<AgentPick>,
         #[serde(default)]
         harnesses: Vec<crate::HarnessInfo>,
     },
     Settings {
-        #[ts(type = "Record<string, unknown>")]
-        settings: Value,
+        settings: HubSettings,
     },
     Picks {
         picks: Vec<AgentPick>,
@@ -548,10 +852,10 @@ pub enum HubToApp {
     ProjectStatus {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         stage: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         setup: Option<SetupLog>,
     },
     Machine {
@@ -604,15 +908,15 @@ pub enum HubToApp {
         #[serde(default)]
         commands: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         since: Option<i64>,
     },
     HubUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         version: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         changes: Option<String>,
     },
     Notify {
@@ -626,6 +930,12 @@ pub enum HubToApp {
     TermExit {
         thread: ThreadId,
         term: String,
+    },
+    ChatgptAuth {
+        auth: crate::ChatgptSignIn,
+    },
+    ClaudeAuth {
+        auth: crate::ClaudeSignIn,
     },
     GithubAuth {
         auth: crate::GithubSignIn,

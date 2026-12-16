@@ -9,12 +9,12 @@ use serde_json::Value;
 
 use crate::hub::{Hub, HubRef, Outbound};
 
-pub const DEFAULT_CLIENT_ID: Option<&str> = Some("Ov23lijJlo3xM7rgmIzV");
-pub const PAT: &str = "github.token";
-pub const SECRET: &str = "github.oauth";
-const SCOPE: &str = "repo workflow";
+pub const DEFAULT_CLIENT_ID: &str = "Ov23lijJlo3xM7rgmIzV";
+pub const SCOPE: &str = "repo workflow read:org gist delete_repo write:packages admin:org";
 const REFRESH_AHEAD_MS: i64 = 5 * 60 * 1000;
 const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings → Keys";
+pub(crate) const SIGNED_OUT: &str =
+    "the hub isn't signed in to GitHub; sign in with GitHub in Settings → Keys";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
@@ -58,25 +58,26 @@ enum Flow {
 
 pub struct GithubAuth {
     pub web: Mutex<String>,
-    pub client_id: Mutex<Option<String>>,
+    pub client_id: Mutex<String>,
     refreshing: tokio::sync::Mutex<()>,
     flow: Mutex<(u64, Flow)>,
-    signed_in: Mutex<u64>,
+    signed_in: tokio::sync::Mutex<u64>,
     shown: Mutex<Option<GithubSignIn>>,
 }
 
 impl Default for GithubAuth {
     fn default() -> Self {
-        let client_id = match std::env::var("CORRA_GITHUB_CLIENT_ID") {
-            Ok(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
-            Err(_) => DEFAULT_CLIENT_ID.map(String::from),
-        };
+        let client_id = std::env::var("CORRA_GITHUB_CLIENT_ID")
+            .ok()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| DEFAULT_CLIENT_ID.into());
         GithubAuth {
             web: Mutex::new("https://github.com".into()),
             client_id: Mutex::new(client_id),
             refreshing: tokio::sync::Mutex::new(()),
             flow: Mutex::new((0, Flow::Idle { error: None })),
-            signed_in: Mutex::new(0),
+            signed_in: tokio::sync::Mutex::new(0),
             shown: Mutex::new(None),
         }
     }
@@ -116,7 +117,7 @@ pub fn poll_step(v: &Value, interval: u64, now: i64) -> Poll {
             "GitHub refused the sign-in: {}",
             v["error_description"].as_str().unwrap_or(other)
         )),
-        None => Poll::Failed("GitHub sent an answer corra couldn't read.".into()),
+        None => Poll::Failed("GitHub sent an answer Corra couldn't read.".into()),
     }
 }
 
@@ -124,7 +125,7 @@ async fn post_form(hub: &Hub, path: &str, fields: &[(&str, &str)]) -> reqwest::R
     let body = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(fields)
         .finish();
-    hub.http
+    hub.http()
         .post(format!("{}{path}", web(hub)))
         .header("accept", "application/json")
         .header("user-agent", "corra")
@@ -136,7 +137,7 @@ async fn post_form(hub: &Hub, path: &str, fields: &[(&str, &str)]) -> reqwest::R
         .await
 }
 
-fn client_id(hub: &Hub) -> Option<String> {
+fn client_id(hub: &Hub) -> String {
     hub.github_auth.client_id.lock().unwrap().clone()
 }
 
@@ -149,28 +150,33 @@ fn web(hub: &Hub) -> String {
         .to_string()
 }
 
-pub fn stored(hub: &Hub) -> Option<Tokens> {
-    hub.secrets
-        .get(SECRET)
+pub async fn stored(hub: &Hub) -> Option<Tokens> {
+    hub.secrets()
+        .get(crate::keys::GITHUB_SIGN_IN)
+        .await
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
-fn save(hub: &Hub, t: &Tokens) -> Result<()> {
-    hub.secrets.set(SECRET, &serde_json::to_string(t)?)
+async fn save(hub: &Hub, t: &Tokens) -> Result<()> {
+    hub.secrets()
+        .set(crate::keys::GITHUB_SIGN_IN, &serde_json::to_string(t)?)
+        .await?;
+    hub.github_recheck().await;
+    Ok(())
 }
 
-fn sign_in_count(hub: &Hub) -> u64 {
-    *hub.github_auth.signed_in.lock().unwrap()
+async fn sign_in_count(hub: &Hub) -> u64 {
+    *hub.github_auth.signed_in.lock().await
 }
 
-fn save_same_sign_in(hub: &Hub, seen: u64, t: &Tokens) -> Result<()> {
-    let now = hub.github_auth.signed_in.lock().unwrap();
+async fn save_same_sign_in(hub: &Hub, seen: u64, t: &Tokens) -> Result<()> {
+    let now = hub.github_auth.signed_in.lock().await;
     if *now != seen {
         bail!("GitHub was signed out or signed in again while the token refreshed");
     }
-    save(hub, t)
+    save(hub, t).await
 }
 
 fn usable(t: &Tokens, now: i64) -> bool {
@@ -184,25 +190,13 @@ fn retryable(error: &str) -> bool {
     )
 }
 
-fn pat(hub: &Hub) -> Option<String> {
-    hub.secrets
-        .get(PAT)
-        .ok()
-        .flatten()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-pub fn current(hub: &Hub) -> Option<String> {
-    match stored(hub) {
-        Some(t) if usable(&t, now_ms()) => Some(t.access_token),
-        _ => pat(hub),
-    }
+pub async fn current(hub: &Hub) -> Option<Tokens> {
+    stored(hub).await.filter(|t| usable(t, now_ms()))
 }
 
 pub async fn token(hub: &Hub) -> Result<String> {
     let now = now_ms();
-    if let Some(t) = stored(hub).filter(|t| !t.needs_sign_in) {
+    if let Some(t) = stored(hub).await.filter(|t| !t.needs_sign_in) {
         if !t.expires_at.is_some_and(|at| at - now < REFRESH_AHEAD_MS) {
             return Ok(t.access_token);
         }
@@ -210,54 +204,49 @@ pub async fn token(hub: &Hub) -> Result<String> {
             Ok(fresh) => return Ok(fresh),
             Err(e) => {
                 tracing::warn!("couldn't refresh the GitHub token: {e:#}");
-                if let Some(s) = stored(hub).filter(|s| usable(s, now)) {
+                if let Some(s) = stored(hub).await.filter(|s| usable(s, now)) {
                     return Ok(s.access_token);
                 }
             }
         }
     }
-    pat(hub).ok_or_else(|| {
-        if stored(hub).is_some() {
-            anyhow!(SIGN_IN_AGAIN)
-        } else {
-            anyhow!(
-                "the hub has no GitHub credential yet; sign in with GitHub or add a token in Settings → Keys"
-            )
-        }
-    })
+    if stored(hub).await.is_some() {
+        bail!(SIGN_IN_AGAIN)
+    }
+    bail!(SIGNED_OUT)
 }
 
-pub async fn token_after_rejected(hub: &Hub, rejected: &str) -> Option<String> {
-    let seen = sign_in_count(hub);
-    let mut t = stored(hub)?;
+pub async fn token_after_rejected(hub: &Hub, rejected: &str) -> Result<String> {
+    let seen = sign_in_count(hub).await;
+    let mut t = stored(hub).await.ok_or_else(|| anyhow!(SIGNED_OUT))?;
     if t.needs_sign_in {
-        return None;
+        bail!(SIGN_IN_AGAIN);
     }
     if t.refresh_token.is_none() {
         if t.access_token != rejected {
-            return Some(t.access_token);
+            return Ok(t.access_token);
         }
-        let _ = needs_sign_in(hub, seen, &mut t);
-        return pat(hub);
+        return needs_sign_in(hub, seen, &mut t).await;
     }
-    match refresh(hub, rejected).await {
-        Ok(fresh) => Some(fresh),
-        Err(_) if stored(hub).is_some_and(|t| t.needs_sign_in) => pat(hub),
-        Err(_) => None,
-    }
+    refresh(hub, rejected).await
 }
 
 pub async fn keep_fresh(hub: &Hub) {
-    if stored(hub).is_some_and(|t| !t.needs_sign_in && t.refresh_token.is_some()) {
+    if stored(hub)
+        .await
+        .is_some_and(|t| !t.needs_sign_in && t.refresh_token.is_some())
+    {
         let _ = token(hub).await;
-        publish_if_changed(hub);
+        publish_if_changed(hub).await;
     }
 }
 
 async fn refresh(hub: &Hub, seen: &str) -> Result<String> {
     let _one = hub.github_auth.refreshing.lock().await;
-    let sign_in = sign_in_count(hub);
-    let mut t = stored(hub).ok_or_else(|| anyhow!("GitHub is signed out"))?;
+    let sign_in = sign_in_count(hub).await;
+    let mut t = stored(hub)
+        .await
+        .ok_or_else(|| anyhow!("GitHub is signed out"))?;
     if t.needs_sign_in {
         bail!(SIGN_IN_AGAIN);
     }
@@ -269,9 +258,9 @@ async fn refresh(hub: &Hub, seen: &str) -> Result<String> {
     };
     let now = now_ms();
     if t.refresh_expires_at.is_some_and(|at| at <= now) {
-        return needs_sign_in(hub, sign_in, &mut t);
+        return needs_sign_in(hub, sign_in, &mut t).await;
     }
-    let client = client_id(hub).ok_or_else(|| anyhow!("this hub has no GitHub client ID"))?;
+    let client = client_id(hub);
     let v = post_form(
         hub,
         "/login/oauth/access_token",
@@ -292,12 +281,12 @@ async fn refresh(hub: &Hub, seen: &str) -> Result<String> {
                 login: t.login,
                 needs_sign_in: false,
             };
-            save_same_sign_in(hub, sign_in, &next)?;
-            publish_if_changed(hub);
+            save_same_sign_in(hub, sign_in, &next).await?;
+            publish_if_changed(hub).await;
             Ok(next.access_token)
         }
         None if v["error"].as_str().is_some_and(|e| !retryable(e)) => {
-            needs_sign_in(hub, sign_in, &mut t)
+            needs_sign_in(hub, sign_in, &mut t).await
         }
         None => bail!(
             "GitHub didn't refresh the token: {}",
@@ -309,38 +298,35 @@ async fn refresh(hub: &Hub, seen: &str) -> Result<String> {
     }
 }
 
-fn needs_sign_in(hub: &Hub, sign_in: u64, t: &mut Tokens) -> Result<String> {
+async fn needs_sign_in(hub: &Hub, sign_in: u64, t: &mut Tokens) -> Result<String> {
     t.needs_sign_in = true;
-    save_same_sign_in(hub, sign_in, t)?;
-    publish(hub);
+    save_same_sign_in(hub, sign_in, t).await?;
+    publish(hub).await;
     bail!(SIGN_IN_AGAIN)
 }
 
-pub fn status(hub: &Hub) -> GithubSignIn {
-    if let (
-        _,
+pub async fn status(hub: &Hub) -> GithubSignIn {
+    let waiting = match &hub.github_auth.flow.lock().unwrap().1 {
         Flow::Waiting {
             user_code,
             verification_uri,
             expires_at,
-        },
-    ) = &*hub.github_auth.flow.lock().unwrap()
-    {
-        return GithubSignIn::Waiting {
+        } => Some(GithubSignIn::Waiting {
             user_code: user_code.clone(),
             verification_uri: verification_uri.clone(),
             expires_at: *expires_at,
-        };
+        }),
+        Flow::Idle { .. } => None,
+    };
+    if let Some(waiting) = waiting {
+        return waiting;
     }
-    if let Some(t) = stored(hub) {
+    if let Some(t) = stored(hub).await {
         return if usable(&t, now_ms()) {
             GithubSignIn::SignedIn { login: t.login }
         } else {
             GithubSignIn::Expired { login: t.login }
         };
-    }
-    if client_id(hub).is_none() {
-        return GithubSignIn::Off;
     }
     match &hub.github_auth.flow.lock().unwrap().1 {
         Flow::Idle { error } => GithubSignIn::SignedOut {
@@ -350,15 +336,16 @@ pub fn status(hub: &Hub) -> GithubSignIn {
     }
 }
 
-fn publish(hub: &Hub) {
-    let auth = status(hub);
+async fn publish(hub: &Hub) {
+    let auth = status(hub).await;
     *hub.github_auth.shown.lock().unwrap() = Some(auth.clone());
     hub.publish(Outbound::All(HubToApp::GithubAuth { auth }));
 }
 
-fn publish_if_changed(hub: &Hub) {
-    if hub.github_auth.shown.lock().unwrap().as_ref() != Some(&status(hub)) {
-        publish(hub);
+async fn publish_if_changed(hub: &Hub) {
+    let now = status(hub).await;
+    if hub.github_auth.shown.lock().unwrap().as_ref() != Some(&now) {
+        publish(hub).await;
     }
 }
 
@@ -372,8 +359,7 @@ fn set_flow(hub: &Hub, generation: u64, flow: Flow) -> bool {
 }
 
 pub async fn start(hub: &HubRef) -> Result<GithubSignIn> {
-    let client = client_id(hub)
-        .ok_or_else(|| anyhow!("this hub has no GitHub client ID, so add a token instead"))?;
+    let client = client_id(hub);
     let v = post_form(
         hub,
         "/login/device/code",
@@ -405,7 +391,7 @@ pub async fn start(hub: &HubRef) -> Result<GithubSignIn> {
         };
         f.0
     };
-    publish(hub);
+    publish(hub).await;
     tokio::spawn(poll(
         hub.clone(),
         client,
@@ -414,25 +400,26 @@ pub async fn start(hub: &HubRef) -> Result<GithubSignIn> {
         expires_at,
         generation,
     ));
-    Ok(status(hub))
+    Ok(status(hub).await)
 }
 
-pub fn cancel(hub: &Hub) {
+pub async fn cancel(hub: &Hub) {
     {
         let mut f = hub.github_auth.flow.lock().unwrap();
         f.0 += 1;
         f.1 = Flow::Idle { error: None };
     }
-    publish(hub);
+    publish(hub).await;
 }
 
-pub fn sign_out(hub: &Hub) -> Result<()> {
+pub async fn sign_out(hub: &Hub) -> Result<()> {
     {
-        let mut signed_in = hub.github_auth.signed_in.lock().unwrap();
+        let mut signed_in = hub.github_auth.signed_in.lock().await;
         *signed_in += 1;
-        hub.secrets.delete(SECRET)?;
+        hub.secrets().delete(crate::keys::GITHUB_SIGN_IN).await?;
     }
-    cancel(hub);
+    hub.github_recheck().await;
+    cancel(hub).await;
     Ok(())
 }
 
@@ -444,9 +431,9 @@ async fn poll(
     expires_at: i64,
     generation: u64,
 ) {
-    let fail = |error: String| {
+    let fail = async |error: String| {
         if set_flow(&hub, generation, Flow::Idle { error: Some(error) }) {
-            publish(&hub);
+            publish(&hub).await;
         }
     };
     loop {
@@ -455,7 +442,7 @@ async fn poll(
             return;
         }
         if now_ms() >= expires_at {
-            return fail("The code expired before it was entered. Start again.".into());
+            return fail("The code expired before it was entered. Start again.".into()).await;
         }
         let answer = post_form(
             &hub,
@@ -476,11 +463,13 @@ async fn poll(
         };
         match poll_step(&v, interval, now_ms()) {
             Poll::Wait(next) => interval = next,
-            Poll::Failed(error) => return fail(error),
+            Poll::Failed(error) => return fail(error).await,
             Poll::Done(g) => {
                 let login = match login(&hub, &g.access_token).await {
                     Ok(l) => l,
-                    Err(e) => return fail(format!("Signed in, but GitHub didn't say who: {e:#}")),
+                    Err(e) => {
+                        return fail(format!("Signed in, but GitHub didn't say who: {e:#}")).await;
+                    }
                 };
                 if hub.github_auth.flow.lock().unwrap().0 != generation {
                     return;
@@ -494,16 +483,15 @@ async fn poll(
                     needs_sign_in: false,
                 };
                 let saved = {
-                    let mut signed_in = hub.github_auth.signed_in.lock().unwrap();
+                    let mut signed_in = hub.github_auth.signed_in.lock().await;
                     *signed_in += 1;
-                    save(&hub, &tokens)
+                    save(&hub, &tokens).await
                 };
                 if let Err(e) = saved {
-                    return fail(format!("Couldn't save the sign-in: {e:#}"));
+                    return fail(format!("Couldn't save the sign-in: {e:#}")).await;
                 }
-                hub.kit_cache.lock().unwrap().take();
                 set_flow(&hub, generation, Flow::Idle { error: None });
-                return publish(&hub);
+                return publish(&hub).await;
             }
         }
     }
@@ -511,8 +499,8 @@ async fn poll(
 
 async fn login(hub: &Hub, token: &str) -> Result<String> {
     let v: Value = hub
-        .http
-        .get(format!("{}/user", hub.github_api.lock().unwrap()))
+        .http()
+        .get(format!("{}/user", hub.github_api()))
         .bearer_auth(token)
         .header("user-agent", "corra")
         .header("accept", "application/vnd.github+json")

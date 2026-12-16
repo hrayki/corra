@@ -1,6 +1,4 @@
-use std::io::Write;
-
-use corra_hub::gitproxy::{MAX_PUSH_BYTES, approval_key, gunzip, is_guarded, push_commands};
+use corra_hub::gitproxy::{approval_key, is_guarded, push_commands};
 
 const ZERO: &str = "0000000000000000000000000000000000000000";
 
@@ -106,27 +104,6 @@ fn garbage_and_truncated_pushes_are_refused() {
     let mut bad = main.clone();
     bad[8] = b'g';
     assert!(push_commands(&bad).is_none());
-}
-
-#[test]
-fn a_gzipped_push_unpacks_to_the_same_commands() {
-    let raw = body("several");
-    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
-    gz.write_all(&raw).unwrap();
-    let packed = gz.finish().unwrap();
-    let unpacked = gunzip(&packed, MAX_PUSH_BYTES).unwrap().unwrap();
-    assert_eq!(push_commands(&unpacked), push_commands(&raw));
-}
-
-#[test]
-fn a_push_that_unpacks_past_the_limit_is_refused() {
-    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::best());
-    gz.write_all(&vec![0u8; 8 << 20]).unwrap();
-    let bomb = gz.finish().unwrap();
-    assert!(bomb.len() < 64 << 10);
-    assert!(gunzip(&bomb, 1 << 20).unwrap().is_none());
-    assert_eq!(gunzip(&bomb, 8 << 20).unwrap().unwrap().len(), 8 << 20);
-    assert!(gunzip(b"not gzip", 1 << 20).is_err());
 }
 
 #[test]

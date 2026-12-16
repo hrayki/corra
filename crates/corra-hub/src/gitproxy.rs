@@ -7,10 +7,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use futures_util::StreamExt;
+use rusqlite::OptionalExtension;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 use crate::auth::AppState;
+
+const PUSH_GRANT_MS: i64 = 3_600_000;
 
 fn machine_token(headers: &HeaderMap) -> Option<String> {
     let v = headers.get("authorization")?.to_str().ok()?;
@@ -186,9 +189,9 @@ async fn handle(
     let Some(token) = machine_token(&headers) else {
         return Ok(unauthorized());
     };
-    let m = match s.hub.verify_git_token(&token)? {
+    let m = match s.hub.verify_git_token(&token).await? {
         Some(m) => m,
-        None => match s.hub.auth_machine_token(&token)? {
+        None => match s.hub.auth_machine_token(&token).await? {
             Some(m) => m,
             None => return Ok(unauthorized()),
         },
@@ -214,20 +217,7 @@ async fn handle(
         return Ok(denied("unsupported git service"));
     }
 
-    let projects = s.hub.db.projects()?;
-    let machine_projects: Vec<_> = projects
-        .iter()
-        .filter(|p| {
-            p.default_machine == Some(m.id)
-                || s.hub
-                    .db
-                    .machine(m.id)
-                    .ok()
-                    .flatten()
-                    .and_then(|x| x.project)
-                    == Some(p.id)
-        })
-        .collect();
+    let machine_projects = s.hub.machine_projects(m.id).await?;
     let trusted = machine_projects.iter().any(|p| p.trusted);
     let allowed = trusted
         || machine_projects.iter().any(|p| {
@@ -312,22 +302,23 @@ async fn handle(
         });
         if !guarded.is_empty() && !project.is_some_and(|p| p.allow_main) {
             let key = approval_key(&full, &commands, &default);
-            if !granted(&s, &key) {
-                let waiting = s.hub.git_pending.lock().unwrap().get(&key).cloned();
-                let mut rx = match waiting {
-                    Some(rx) => rx,
-                    None => {
-                        let Some((thread, turn)) = asking_thread(&s, m.id, &headers) else {
-                            let why = format!(
-                                "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
-                            );
-                            return Ok(refuse_all(&|r: &str| {
-                                is_guarded(r, &default).then(|| why.clone())
-                            }));
-                        };
-                        let shown = serde_json::json!({ "repo": full, "push": guarded });
-                        s.hub.ask_push(thread, &turn, &shown, &key, &default)?
-                    }
+            if !granted(&s, &key).await {
+                let shown = serde_json::json!({ "repo": full, "push": guarded });
+                let asked = s
+                    .hub
+                    .push_answer(&key, &default, async {
+                        asking_thread(&s, m.id, &headers)
+                            .await
+                            .map(|(thread, turn)| (thread, turn, shown))
+                    })
+                    .await?;
+                let Some(mut rx) = asked else {
+                    let why = format!(
+                        "a push to {default} or a tag waits for a yes in one of this machine's threads, and it has none"
+                    );
+                    return Ok(refuse_all(&|r: &str| {
+                        is_guarded(r, &default).then(|| why.clone())
+                    }));
                 };
                 let mut shutdown = s.hub.subscribe_shutdown();
                 let answer = tokio::time::timeout(std::time::Duration::from_secs(240), async {
@@ -336,7 +327,7 @@ async fn handle(
                             return a;
                         }
                         tokio::select! {
-                            _ = shutdown.changed() => return Err("the hub is restarting; run the push again".to_string()),
+                            _ = shutdown.wait_for(|down| *down) => return Err("the hub is restarting; run the push again".to_string()),
                             res = rx.changed() => {
                                 if res.is_err() {
                                     return Err("the push was cancelled".to_string());
@@ -358,12 +349,11 @@ async fn handle(
         }
         push
     } else {
-        // Streaming pass-through for info/refs, git-upload-pack, or trusted repos.
         let url = format!(
             "https://github.com/{full}.git/{rest}{}",
             query.map(|q| format!("?{q}")).unwrap_or_default()
         );
-        let client = &s.hub.http;
+        let client = &s.hub.http();
         let build = |token: &str| {
             let mut req = client
                 .request(method.clone(), &url)
@@ -378,7 +368,7 @@ async fn handle(
         let resp = if method == Method::GET {
             let first = build(&gh).send().await?;
             if first.status() == reqwest::StatusCode::UNAUTHORIZED
-                && let Some(fresh) = crate::github_auth::token_after_rejected(&s.hub, &gh).await
+                && let Ok(fresh) = crate::github_auth::token_after_rejected(&s.hub, &gh).await
             {
                 build(&fresh).send().await?
             } else {
@@ -405,7 +395,7 @@ async fn handle(
         query.map(|q| format!("?{q}")).unwrap_or_default()
     );
     let gh = crate::github_auth::token(&s.hub).await.unwrap_or(gh);
-    let client = &s.hub.http;
+    let client = &s.hub.http();
     let file = tokio::fs::File::from_std(push.file);
     let mut req = client
         .request(method, &url)
@@ -429,15 +419,7 @@ async fn handle(
     Ok(out.body(Body::from_stream(resp.bytes_stream()))?)
 }
 
-pub const MAX_PUSH_BYTES: usize = 256 << 20;
-
-pub fn gunzip(body: &[u8], limit: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let mut out = vec![];
-    flate2::read::GzDecoder::new(body)
-        .take(limit as u64 + 1)
-        .read_to_end(&mut out)?;
-    Ok((out.len() <= limit).then_some(out))
-}
+const MAX_PUSH_BYTES: usize = 256 << 20;
 
 pub fn approval_key(full: &str, commands: &[(String, String, String)], default: &str) -> String {
     let mut exact: Vec<String> = commands
@@ -497,14 +479,20 @@ fn rejected(refs: &[(String, String)], sideband: bool) -> Response {
         .into_response()
 }
 
-fn granted(s: &AppState, key: &str) -> bool {
+async fn granted(s: &AppState, key: &str) -> bool {
+    let key = key.to_owned();
     s.hub
-        .db
-        .kv_get(&format!("push_ok:{key}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<i64>().ok())
-        .is_some_and(|at| corra_proto::now_ms() - at < 3_600_000)
+        .db()
+        .read(move |c| {
+            c.query_row(
+                "SELECT 1 FROM push_grants WHERE key = ?1 AND at > ?2",
+                rusqlite::params![key, corra_proto::now_ms() - PUSH_GRANT_MS],
+                |_| Ok(()),
+            )
+            .optional()
+        })
+        .await
+        .is_ok_and(|found| found.is_some())
 }
 
 fn odd_ref(r: &str) -> bool {
@@ -532,13 +520,13 @@ fn describe(new: &str, r: &str) -> String {
     }
 }
 
-pub fn asking_thread(
+pub async fn asking_thread(
     s: &AppState,
     machine: corra_proto::MachineId,
     headers: &HeaderMap,
 ) -> Option<(corra_proto::ThreadId, String)> {
-    let turn_of = |tid: corra_proto::ThreadId| -> Option<String> {
-        let events = s.hub.db.last_turns_started(tid, 1).ok()?;
+    let turn_of = async |tid: corra_proto::ThreadId| -> Option<String> {
+        let events = s.hub.db().last_turns_started(tid, 1).await.ok()?;
         events.iter().find_map(|e| match &e.event {
             corra_proto::Event::TurnStarted { turn, .. } => Some(turn.clone()),
             _ => None,
@@ -548,17 +536,18 @@ pub fn asking_thread(
         .get("x-corra-thread")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<corra_proto::ThreadId>().ok())
-        && let Ok(Some(t)) = s.hub.db.thread(tid)
+        && let Ok(Some(t)) = s.hub.db().thread(tid).await
         && t.machine == Some(machine)
         && t.hidden_at.is_none()
-        && let Some(turn) = turn_of(t.id)
+        && let Some(turn) = turn_of(t.id).await
     {
         return Some((t.id, turn));
     }
     let t = s
         .hub
-        .db
+        .db()
         .threads()
+        .await
         .ok()?
         .into_iter()
         .filter(|t| t.machine == Some(machine) && t.hidden_at.is_none())
@@ -571,7 +560,7 @@ pub fn asking_thread(
                 t.updated_at,
             )
         })?;
-    Some((t.id, turn_of(t.id)?))
+    Some((t.id, turn_of(t.id).await?))
 }
 
 pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
@@ -611,17 +600,25 @@ pub fn push_commands(body: &[u8]) -> Option<Vec<(String, String, String)>> {
 }
 
 async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String> {
-    let key = format!("default_branch:{full}");
-    if let Some(v) = s.hub.db.kv_get(&key)?
-        && let Ok(c) = serde_json::from_str::<serde_json::Value>(&v)
-        && let (Some(b), Some(at)) = (c["branch"].as_str(), c["at"].as_i64())
-        && corra_proto::now_ms() - at < 86_400_000
-    {
-        return Ok(b.to_string());
+    let repo = full.to_owned();
+    let cached: Option<String> = s
+        .hub
+        .db()
+        .read(move |c| {
+            c.query_row(
+                "SELECT branch FROM default_branches WHERE repo = ?1 AND at > ?2",
+                rusqlite::params![repo, corra_proto::now_ms() - 86_400_000],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await?;
+    if let Some(b) = cached {
+        return Ok(b);
     }
     let v: serde_json::Value = s
         .hub
-        .http
+        .http()
         .get(format!("https://api.github.com/repos/{full}"))
         .bearer_auth(token)
         .header("user-agent", "corra")
@@ -635,9 +632,31 @@ async fn default_branch(s: &AppState, token: &str, full: &str) -> Result<String>
         .as_str()
         .ok_or_else(|| anyhow!("no default branch"))?
         .to_string();
-    s.hub.db.kv_set(
-        &key,
-        &serde_json::json!({ "branch": b, "at": corra_proto::now_ms() }).to_string(),
-    )?;
+    let (repo, saved) = (full.to_owned(), b.clone());
+    s.hub.db().write(move |c| {
+        c.execute(
+            "INSERT INTO default_branches (repo, branch, at) VALUES (?1, ?2, ?3) ON CONFLICT(repo) DO UPDATE SET branch = excluded.branch, at = excluded.at",
+            rusqlite::params![repo, saved, corra_proto::now_ms()],
+        )
+    }).await?;
     Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_push_past_the_limit_is_refused_packed_or_unpacked() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(&vec![0u8; 4 << 20]).unwrap();
+        let bomb = gz.finish().unwrap();
+        assert!(bomb.len() < 16 << 10, "{} bytes", bomb.len());
+        let unpacked = spool_receive_pack(Body::from(bomb), true, 1 << 20).await;
+        assert!(matches!(unpacked, Err(SpoolError::TooLarge)));
+        let raw = spool_receive_pack(Body::from(vec![0u8; 2048]), false, 1024).await;
+        assert!(matches!(raw, Err(SpoolError::TooLarge)));
+    }
 }

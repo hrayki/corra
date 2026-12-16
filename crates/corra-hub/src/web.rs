@@ -1,6 +1,9 @@
-use axum::http::{StatusCode, Uri, header};
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use rust_embed::Embed;
+use rust_embed::{Embed, EmbeddedFile};
 
 #[derive(Embed)]
 #[folder = "../../web/dist"]
@@ -8,21 +11,9 @@ use rust_embed::Embed;
 struct Assets;
 
 pub fn csp() -> String {
-    [
-        "default-src 'self'".to_string(),
-        "script-src 'self' 'wasm-unsafe-eval'".into(),
-        "style-src 'self' 'unsafe-inline'".into(),
-        "img-src 'self' data: blob:".into(),
-        "media-src 'self' blob:".into(),
-        "font-src 'self' data:".into(),
-        "connect-src 'self' data:".into(),
-        "worker-src 'self' blob:".into(),
-        "object-src 'none'".into(),
-        "base-uri 'none'".into(),
-        "form-action 'self'".into(),
-        "frame-ancestors 'none'".into(),
-    ]
-    .join("; ")
+    let directives: Vec<String> = serde_json::from_str(include_str!("../../../web/csp.json"))
+        .expect("web/csp.json is a list of directives");
+    directives.join("; ")
 }
 
 pub fn build() -> Option<String> {
@@ -40,6 +31,94 @@ pub fn build() -> Option<String> {
         .clone()
 }
 
+fn etag_of(file: &EmbeddedFile) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(66);
+    out.push('"');
+    for b in file.metadata.sha256_hash() {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out.push('"');
+    out
+}
+
+fn etag_matches(raw: &str, etag: &str) -> bool {
+    raw.split(',').map(str::trim).any(|tag| {
+        tag == "*"
+            || tag
+                .strip_prefix("W/")
+                .or_else(|| tag.strip_prefix("w/"))
+                .unwrap_or(tag)
+                == etag
+    })
+}
+
+fn encoded_etag(base: &str, encoding: &str) -> String {
+    match base.strip_suffix('"') {
+        Some(prefix) => format!("{prefix}-{encoding}\""),
+        None => format!("{base}-{encoding}"),
+    }
+}
+
+pub async fn vary_etag(req: Request, next: Next) -> Response {
+    let check_304 = matches!(*req.method(), Method::GET | Method::HEAD);
+    let inm = req
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let mut res = next.run(req).await;
+    let Some(base_etag) = res
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+    else {
+        return res;
+    };
+    let final_etag = match res
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+    {
+        Some(enc) => {
+            let varied = encoded_etag(&base_etag, enc);
+            if let Ok(val) = HeaderValue::from_str(&varied) {
+                res.headers_mut().insert(header::ETAG, val);
+            }
+            varied
+        }
+        None => base_etag,
+    };
+    if check_304
+        && res.status() == StatusCode::OK
+        && inm
+            .as_deref()
+            .is_some_and(|raw| etag_matches(raw, &final_etag))
+    {
+        *res.status_mut() = StatusCode::NOT_MODIFIED;
+        *res.body_mut() = Body::empty();
+        res.headers_mut().remove(header::CONTENT_LENGTH);
+        res.headers_mut().remove(header::CONTENT_TYPE);
+        res.headers_mut().remove(header::CONTENT_ENCODING);
+    }
+    res
+}
+
+fn serve_file(file: EmbeddedFile, mime: &str, cache: &str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
+            (header::ETAG, etag_of(&file)),
+        ],
+        file.data,
+    )
+        .into_response()
+}
+
 pub async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
@@ -50,28 +129,14 @@ pub async fn static_handler(uri: Uri) -> Response {
         } else {
             "no-cache"
         };
-        return (
-            [
-                (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                (header::CACHE_CONTROL, cache.to_string()),
-            ],
-            file.data,
-        )
-            .into_response();
+        return serve_file(file, mime.as_ref(), cache);
     }
     let api = ["dist/", "git/", "runner", "auth/", "app"];
     if path.contains('.') || api.iter().any(|p| path.starts_with(p)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     match Assets::get("index.html") {
-        Some(file) => (
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
-                (header::CACHE_CONTROL, "no-cache".to_string()),
-            ],
-            file.data,
-        )
-            .into_response(),
+        Some(file) => serve_file(file, "text/html; charset=utf-8", "no-cache"),
         None => (
             StatusCode::NOT_FOUND,
             "the web app isn't built: run pnpm build in web/",

@@ -1,21 +1,20 @@
-import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
+import { Match, Show, Switch, createSignal, lazy, onMount } from 'solid-js'
 import { Sidebar } from './ui/Sidebar'
 import { ThreadPane } from './ui/ThreadPane'
 import { NewThread } from './ui/NewThread'
-import { Settings } from './ui/Settings'
-import { UsageStats } from './ui/UsageStats'
 import { Gate } from './ui/Gate'
-import { DesktopSetup } from './ui/DesktopSetup'
-import { ContextMenuHost, PictureViewer } from './ui/bits'
+import { LazyPane } from './ui/controls'
+import { ContextMenuHost } from './ui/menus'
+import { PictureViewer } from './ui/pictures'
 import { RenameDialog, ToastHost } from './ui/Overlays'
-import { CommandPalette } from './ui/CommandPalette'
-import { NewProject } from './ui/NewProject'
-import { ImportSession } from './ui/ImportSession'
-import { ProjectPage } from './ui/ProjectPage'
 import { hubOrigin } from './lib/auth'
-import { boot, canLeaveHubSetup, closeHubSetup, enterOfflineMode, hubDown, openHubSetup, state } from './lib/store'
-import { desktop, hubConfigured, initDesktopBridge, localConnected, localUnsynced } from './lib/desktop'
-import { route } from './lib/route'
+import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
+import { paletteOpen, setPaletteOpen } from './lib/dialogs'
+import { canLeaveHubSetup, hubConfigured, hubDown, localConnected, localUnsynced, screen } from './lib/state'
+import { desktop } from './lib/bridge'
+import { initDesktopBridge } from './lib/desktop'
+import { route } from './lib/nav'
+import { lazyPart } from './lib/version'
 import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -26,6 +25,16 @@ const rail = 'flex size-8 items-center justify-center rounded-lg text-mute hover
 import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
+import { href } from './lib/route'
+import { keyLabel, pressed, useKeys } from './lib/keymap'
+
+const Settings = lazy(lazyPart(() => import('./ui/Settings').then((m) => ({ default: m.Settings }))))
+const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
+const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
+const CommandPalette = lazy(lazyPart(() => import('./ui/CommandPalette').then((m) => ({ default: m.CommandPalette }))))
+const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
+const ImportSession = lazy(lazyPart(() => import('./ui/ImportSession').then((m) => ({ default: m.ImportSession }))))
+const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
 export default function App() {
   onMount(() => {
@@ -34,17 +43,19 @@ export default function App() {
   })
   return (
     <Switch>
-      <Match when={state.boot === 'loading'}>
+      <Match when={screen() === 'loading'}>
         <div class="h-full" />
       </Match>
-      <Match when={state.boot === 'setup'}>
-        <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
+      <Match when={screen() === 'setup'}>
+        <LazyPane what="hub setup" class="h-full">
+          <DesktopSetup canBack={canLeaveHubSetup()} onBack={() => closeHubSetup()} />
+        </LazyPane>
       </Match>
-      <Match when={state.boot === 'unreachable'}>
+      <Match when={screen() === 'unreachable'}>
         <div class="flex h-full items-center justify-center bg-bg p-6 text-center text-ink">
           <div class="w-full max-w-sm">
             <img src="/favicon.svg" alt="" class="mx-auto mb-4 size-8" />
-            <p class="text-[15px] font-medium">Can&apos;t reach corra.</p>
+            <p class="text-[15px] font-medium">Can&apos;t reach Corra.</p>
             <Show when={desktop() && hubOrigin()}>
               <p class="mt-1 truncate font-mono text-[12px] text-mute">{hubOrigin()}</p>
             </Show>
@@ -64,10 +75,10 @@ export default function App() {
           </div>
         </div>
       </Match>
-      <Match when={state.boot === 'signin'}>
+      <Match when={screen() === 'signin'}>
         <Gate onDone={() => location.reload()} onOffline={() => enterOfflineMode()} onChangeHub={() => openHubSetup()} />
       </Match>
-      <Match when={state.boot === 'ready'}>
+      <Match when={screen() === 'ready'}>
         <Main />
       </Match>
     </Switch>
@@ -78,29 +89,43 @@ function Main() {
   const r = route
   const [dragging, setDragging] = createSignal(false)
   const offline = () => hubConfigured() && hubDown()
+  useKeys('global', (e) => {
+    if (!pressed(e, 'mod+k')) return false
+    setPaletteOpen((v) => !v)
+    return true
+  })
   return (
     <div class="flex h-full">
       <PictureViewer />
       <ContextMenuHost />
       <ToastHost />
       <RenameDialog />
-      <CommandPalette />
+      <Show when={paletteOpen()}>
+        <LazyPane what="the command palette" onClose={() => setPaletteOpen(false)} class="fixed inset-0 z-50 bg-bg/80 backdrop-blur-xs">
+          <CommandPalette />
+        </LazyPane>
+      </Show>
       <Show when={sidebarCollapsed()}>
         <div class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-line bg-panel md:flex">
           <div class="flex flex-col items-center gap-1 py-2.5">
-            <a href="#/" aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
+            <a href={href({ kind: 'home' })} aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
               <img src="/favicon.svg" alt="" class="size-[22px]" />
             </a>
-            <a href="#/new" class={rail} aria-label="New thread" title="New thread">
+            <a href={href({ kind: 'new' })} class={rail} aria-label="New thread" title="New thread">
               <SquarePen size={16} />
             </a>
           </div>
           <div class="flex-1" />
-          <a href="#/settings" class={rail} aria-label="Settings" title="Settings">
+          <a href={href({ kind: 'settings' })} class={rail} aria-label="Settings" title="Settings">
             <SettingsIcon size={16} />
           </a>
           <div class="mt-1 flex h-[52px] w-full items-center justify-center border-t border-line">
-            <button class={rail} aria-label="Show the sidebar" title="Show the sidebar (Ctrl+B)" onClick={() => toggleSidebar(false)}>
+            <button
+              class={rail}
+              aria-label="Show the sidebar"
+              title={`Show the sidebar (${keyLabel('mod+b')})`}
+              onClick={() => toggleSidebar(false)}
+            >
               <PanelLeftOpen size={16} />
             </button>
           </div>
@@ -161,22 +186,34 @@ function Main() {
             {(id) => <ThreadPane id={id} />}
           </Match>
           <Match when={r().kind === 'settings'}>
-            <Settings />
+            <LazyPane what="Settings" backHref={href({ kind: 'home' })}>
+              <Settings />
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'usage'}>
-            <UsageStats />
+            <LazyPane what="Usage" backHref={href({ kind: 'home' })}>
+              <UsagePage />
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'new-project'}>
-            <NewProject />
+            <LazyPane what="New project" backHref={href({ kind: 'home' })}>
+              <NewProject />
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'import'}>
-            <ImportSession machine={(r() as { machine?: string }).machine} />
+            <LazyPane what="Import session" backHref={href({ kind: 'home' })}>
+              <ImportSession machine={(r() as { machine?: string }).machine} />
+            </LazyPane>
           </Match>
           <Match when={r().kind === 'project' && (r() as { id: string }).id} keyed>
-            {(id) => <ProjectPage id={id} />}
+            {(id) => (
+              <LazyPane what="this project" backHref={href({ kind: 'home' })}>
+                <ProjectPage id={id} />
+              </LazyPane>
+            )}
           </Match>
           <Match when={true}>
-            <NewThread project={(r() as { project?: string }).project} machine={(r() as { machine?: string }).machine} />
+            <NewThread project={(r() as { project?: string }).project} />
           </Match>
         </Switch>
       </main>

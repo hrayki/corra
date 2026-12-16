@@ -1,4 +1,4 @@
-import { ErrorBoundary, Show, createMemo, createSignal, lazy, type JSX } from 'solid-js'
+import { Show, createMemo, lazy, type JSX } from 'solid-js'
 import X from 'lucide-solid/icons/x'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import FileDiff from 'lucide-solid/icons/file-diff'
@@ -6,130 +6,22 @@ import FolderTree from 'lucide-solid/icons/folder-tree'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
 import Bot from 'lucide-solid/icons/bot'
 import Network from 'lucide-solid/icons/network'
-import { call, state } from '../lib/store'
+import { state } from '../lib/state'
 import { lazyPart } from '../lib/version'
-import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth } from '../lib/panel'
+import { panel, panelOverlays, panelWidth, setPanel, setPanelWidth, windowWidth } from '../lib/panel'
 import { refreshChanges, totals } from '../lib/changes'
-import { providerOf } from '../lib/catalog'
-import { AgentPanel } from './Agents'
+import { AgentPanel } from './panel/AgentPanel'
 import { DiffPanel } from './panel/DiffPanel'
 import { FilesPanel } from './panel/FilesPanel'
-import { SwarmPanel } from './panel/SwarmPanel'
-import { workersOf } from '../lib/swarm'
-import { Btn } from './bits'
-import type { MachineStatus } from '../proto/MachineStatus'
+import { StartedPanel } from './panel/StartedPanel'
+import { LazyPane } from './controls'
+import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
 
-function Part(props: { what: string; children: JSX.Element }) {
-  return (
-    <ErrorBoundary
-      fallback={
-        <div class="p-6 text-[13px] text-mute">
-          Couldn't load {props.what}. Corra may have been updated since this page opened.{' '}
-          <button class="underline decoration-line underline-offset-4 hover:text-ink" onClick={() => location.reload()}>
-            Reload
-          </button>
-        </div>
-      }
-    >
-      {props.children}
-    </ErrorBoundary>
-  )
-}
-
-export function projectOf(thread: string) {
-  const t = state.threads[thread]
-  return t ? state.projects[t.project] : undefined
-}
-
-export function machineOf(thread: string) {
-  const t = state.threads[thread]
-  if (!t) return undefined
-  if (t.machine && state.machines[t.machine]) return state.machines[t.machine]
-  return Object.values(state.machines)
-    .filter((m) => m.project === t.project && m.status !== 'destroyed')
-    .sort((a, b) => b.created_at - a.created_at)[0]
-}
-
-const AWAY: Partial<Record<MachineStatus, string>> = {
-  offline: 'This project’s machine isn’t answering.',
-  creating: 'This project’s machine is starting.',
-  failed: 'This project’s machine failed to start.',
-  destroying: 'This project’s machine is being removed.',
-}
-
-export function machineAway(thread: string) {
-  return machineOf(thread)?.status !== 'connected'
-}
-
-export function WakeNotice(props: { thread: string; compact?: boolean }) {
-  const [waking, setWaking] = createSignal(false)
-  const [err, setErr] = createSignal('')
-  const p = () => projectOf(props.thread)
-  const m = () => machineOf(props.thread)
-  const makes = () => !!providerOf(p()?.provider)?.creates_machines
-  const stage = () => (p() ? state.projectStatus[p()!.id]?.stage : undefined)
-  const needsWake = () => !!p() && makes() && m()?.status !== 'connected'
-  const offline = () => !!p() && !makes() && m()?.status !== 'connected'
-  const box = () =>
-    props.compact
-      ? 'flex items-center gap-2 border-b border-line bg-panel px-3 py-2 text-[12px]'
-      : 'm-4 rounded-xl border border-line bg-panel p-4 text-[13px]'
-  const wake = async () => {
-    const proj = p()
-    if (!proj) return
-    setErr('')
-    setWaking(true)
-    try {
-      await call({ op: 'wake_project', project: proj.id })
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setWaking(false)
-    }
-  }
-  return (
-    <>
-      <Show when={offline()}>
-        <div class={box()}>
-          <span class="min-w-0 flex-1 text-mute">{m()?.name ?? 'This thread’s computer'} is offline.</span>
-        </div>
-      </Show>
-      <Show when={needsWake()}>
-        <div class={box()}>
-          <div class="min-w-0 flex-1">
-            <Show
-              when={stage() || waking()}
-              fallback={
-                <span class="text-mute">
-                  {m() ? (AWAY[m()!.status] ?? 'This project’s machine is asleep.') : 'This project doesn’t have a running machine yet.'}
-                </span>
-              }
-            >
-              <span class="inline-flex items-center gap-2 text-ink">
-                <span class="size-2 shrink-0 rounded-full bg-accent pulse" />
-                {stage() ?? 'Waking machine…'}
-              </span>
-            </Show>
-            <Show when={err()}>
-              <div class="mt-1 text-[12px] text-bad">{err()}</div>
-            </Show>
-          </div>
-          <Show when={!stage() && !waking()}>
-            <Btn kind="primary" onClick={() => void wake()}>
-              Wake machine
-            </Btn>
-          </Show>
-        </div>
-      </Show>
-    </>
-  )
-}
-
 export function SidePanel(props: { thread: string }) {
-  const workers = createMemo(() => workersOf(Object.values(state.threads), props.thread))
-  const tab = () => (panel()?.kind === 'swarm' && !workers().length ? 'diff' : panel()?.kind)
+  const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
+  const tab = () => (panel()?.kind === 'threads' && !started().length ? 'diff' : panel()?.kind)
   const changed = () => totals(props.thread).files
   const startDrag = (e: PointerEvent) => {
     e.preventDefault()
@@ -145,18 +37,18 @@ export function SidePanel(props: { thread: string }) {
     <aside
       class="relative flex min-w-0 flex-col border-line bg-bg max-md:flex-1 md:shrink-0 md:border-l"
       classList={{ 'md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays() }}
-      style={{ width: window.innerWidth >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
+      style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
     >
       <div class="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize max-md:hidden" onPointerDown={startDrag} />
       <div class="flex h-[52px] shrink-0 items-center gap-1 border-b border-line px-3">
         <div class="flex min-w-0 flex-1 items-center gap-1 no-scrollbar overflow-x-auto">
-          <Show when={workers().length}>
+          <Show when={started().length}>
             <Tab
-              active={tab() === 'swarm'}
-              onClick={() => setPanel({ kind: 'swarm' })}
+              active={tab() === 'threads'}
+              onClick={() => setPanel({ kind: 'threads' })}
               icon={<Network size={14} />}
-              label="Swarm"
-              count={workers().length}
+              label="Threads"
+              count={started().length}
             />
           </Show>
           <Tab
@@ -197,8 +89,8 @@ export function SidePanel(props: { thread: string }) {
         </button>
       </div>
       <div class="min-h-0 flex-1 overflow-auto">
-        <Show when={tab() === 'swarm'}>
-          <SwarmPanel workers={workers()} />
+        <Show when={tab() === 'threads'}>
+          <StartedPanel parent={props.thread} threads={started()} />
         </Show>
         <Show when={tab() === 'diff'}>
           <DiffPanel thread={props.thread} turn={(panel() as { turn?: string }).turn} file={(panel() as { file?: string }).file} />
@@ -207,9 +99,9 @@ export function SidePanel(props: { thread: string }) {
           <FilesPanel thread={props.thread} />
         </Show>
         <Show when={tab() === 'terminal'}>
-          <Part what="the terminal">
+          <LazyPane what="the terminal">
             <TerminalPanel thread={props.thread} />
-          </Part>
+          </LazyPane>
         </Show>
         <Show when={panel()?.kind === 'agent' && (panel() as { tool: string }).tool} keyed>
           {(tool) => <AgentPanel thread={props.thread} tool={tool} />}

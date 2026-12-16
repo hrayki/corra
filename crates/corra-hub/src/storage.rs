@@ -24,6 +24,39 @@ pub struct Storage {
     http: reqwest::Client,
 }
 
+pub struct BlobUpload {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+pub struct Answered {
+    pub status: reqwest::StatusCode,
+    pub timed_out: bool,
+}
+
+impl std::fmt::Display for Answered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.timed_out {
+            return write!(f, "the storage bucket stopped waiting for a blob's bytes");
+        }
+        write!(f, "the storage bucket answered {} for a blob", self.status)
+    }
+}
+
+impl std::error::Error for Answered {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrote {
+    Created,
+    Existed,
+}
+
+pub struct Listed {
+    pub sha256: String,
+    pub modified_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
     pub holder: String,
@@ -130,7 +163,7 @@ pub async fn keep(
     t: Timing,
     released: &std::sync::atomic::AtomicBool,
 ) -> Option<Lost> {
-    let mut last_ok = std::time::Instant::now();
+    let mut last_ok = tokio::time::Instant::now();
     loop {
         if released.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
@@ -140,7 +173,7 @@ pub async fn keep(
             return None;
         }
         match attempt {
-            Ok(Ok(Ok(()))) => last_ok = std::time::Instant::now(),
+            Ok(Ok(Ok(()))) => last_ok = tokio::time::Instant::now(),
             Ok(Ok(Err(other))) => return Some(Lost::TakenBy(other)),
             Ok(Err(e)) => tracing::warn!("couldn't renew the storage lease: {e:#}"),
             Err(_) => tracing::warn!("renewing the storage lease timed out"),
@@ -149,6 +182,23 @@ pub async fn keep(
             return Some(Lost::Unreachable);
         }
         tokio::time::sleep(t.renew).await;
+    }
+}
+
+pub async fn holding<T>(
+    st: &dyn LeaseStore,
+    holder: &str,
+    t: Timing,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    tokio::select! {
+        done = work => done,
+        lost = keep(st, holder, t, &never) => match lost {
+            Some(Lost::TakenBy(other)) => bail!("another hub ({other}) took the storage lease while this one was starting"),
+            Some(Lost::Unreachable) => bail!("the storage lease couldn't be renewed while this hub was starting"),
+            None => bail!("the storage lease was let go while this hub was starting"),
+        },
     }
 }
 
@@ -171,64 +221,252 @@ pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
 }
 
 pub fn from_env() -> Result<Option<Arc<Storage>>> {
-    let get = |k: &str| {
-        std::env::var(k)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-    };
-    let names = [
-        "CORRA_STORAGE_ENDPOINT",
-        "CORRA_STORAGE_BUCKET",
-        "CORRA_STORAGE_ACCESS_KEY",
-        "CORRA_STORAGE_SECRET_KEY",
-    ];
-    let vals: Vec<Option<String>> = names.iter().map(|n| get(n)).collect();
-    if vals.iter().all(Option::is_none) {
+    let Some(env) = corra_proto::launcher::Storage::from_env().map_err(anyhow::Error::msg)? else {
         return Ok(None);
-    }
-    if vals.iter().any(Option::is_none) {
-        bail!(
-            "set all of {} for remote storage, or none",
-            names.join(", ")
-        );
-    }
+    };
     for k in ["CORRA_MASTER_KEY", "CORRA_ACCESS_KEY"] {
-        if get(k).is_none() {
+        if !std::env::var(k).is_ok_and(|v| !v.trim().is_empty()) {
             bail!("with remote storage, set {k}: the hub's disk doesn't last");
         }
     }
-    let endpoint = vals[0].clone().unwrap();
-    let endpoint = if endpoint.starts_with("http") {
-        endpoint
-    } else {
-        format!("https://{endpoint}")
-    };
-    let bucket_name = vals[1].clone().unwrap();
-    let region = get("CORRA_STORAGE_REGION").unwrap_or_else(|| "auto".into());
-    let bucket = Bucket::new(
-        endpoint.parse()?,
-        UrlStyle::Path,
-        bucket_name.clone(),
-        region.clone(),
-    )
-    .map_err(|e| anyhow!("storage bucket: {e}"))?;
-    Ok(Some(Arc::new(Storage {
-        endpoint,
-        bucket_name,
-        prefix: get("CORRA_STORAGE_PREFIX").unwrap_or_else(|| "corra".into()),
-        region,
-        bucket,
-        creds: Credentials::new(vals[2].clone().unwrap(), vals[3].clone().unwrap()),
-        http: reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()?,
-    })))
+    Storage::new(env).map(Some)
+}
+
+fn iso_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let num = |from: usize, len: usize| -> Option<i64> { s.get(from..from + len)?.parse().ok() };
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let (y, m, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000)
 }
 
 impl Storage {
+    pub fn new(env: corra_proto::launcher::Storage) -> Result<Arc<Storage>> {
+        let bucket = Bucket::new(
+            env.endpoint.parse()?,
+            UrlStyle::Path,
+            env.bucket.clone(),
+            env.region.clone(),
+        )
+        .map_err(|e| anyhow!("storage bucket: {e}"))?;
+        Ok(Arc::new(Storage {
+            endpoint: env.endpoint,
+            bucket_name: env.bucket,
+            prefix: env.prefix,
+            region: env.region,
+            bucket,
+            creds: Credentials::new(env.access_key, env.secret_key),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()?,
+        }))
+    }
+
     fn lease_key(&self) -> String {
         format!("{}/lease.json", self.prefix)
+    }
+
+    fn blob_key(&self, sha256: &str) -> String {
+        format!("{}/blobs/{}/{sha256}", self.prefix, &sha256[..2])
+    }
+
+    pub(crate) fn blob_upload(&self, sha256: &str, checksum: String, ttl: Duration) -> BlobUpload {
+        let key = self.blob_key(sha256);
+        let mut put = self.bucket.put_object(Some(&self.creds), &key);
+        put.headers_mut()
+            .insert("x-amz-checksum-sha256", checksum.clone());
+        put.headers_mut().insert("if-none-match", "*");
+        BlobUpload {
+            url: put.sign(ttl).to_string(),
+            headers: vec![
+                ("x-amz-checksum-sha256".into(), checksum),
+                ("if-none-match".into(), "*".into()),
+            ],
+        }
+    }
+
+    pub(crate) fn blob_download(&self, sha256: &str, ttl: Duration) -> String {
+        self.bucket
+            .get_object(Some(&self.creds), &self.blob_key(sha256))
+            .sign(ttl)
+            .to_string()
+    }
+
+    pub(crate) async fn put_blob(
+        &self,
+        http: &reqwest::Client,
+        sha256: &str,
+        checksum: String,
+        body: reqwest::Body,
+        size: u64,
+    ) -> Result<Wrote> {
+        let up = self.blob_upload(sha256, checksum, Duration::from_secs(300));
+        let mut req = http
+            .put(&up.url)
+            .timeout(Duration::from_secs(120 + size / (64 << 10)))
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(body);
+        for (k, v) in &up.headers {
+            req = req.header(k, v);
+        }
+        let r = req.send().await?;
+        if r.status().is_success() {
+            return Ok(Wrote::Created);
+        }
+        if matches!(
+            r.status(),
+            reqwest::StatusCode::PRECONDITION_FAILED | reqwest::StatusCode::CONFLICT
+        ) {
+            return Ok(Wrote::Existed);
+        }
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        Err(Answered {
+            status,
+            timed_out: corra_host::bucket_timed_out(status.as_u16(), &body),
+        }
+        .into())
+    }
+
+    pub(crate) async fn checks_sha256(
+        &self,
+        http: &reqwest::Client,
+        wrong: String,
+    ) -> Result<bool> {
+        let key = format!("{}/checksum-check", self.prefix);
+        let mut put = self.bucket.put_object(Some(&self.creds), &key);
+        put.headers_mut()
+            .insert("x-amz-checksum-sha256", wrong.clone());
+        let url = put.sign(Duration::from_secs(300));
+        let r = http
+            .put(url)
+            .header("x-amz-checksum-sha256", wrong)
+            .body(&b"corra"[..])
+            .send()
+            .await?;
+        let status = r.status();
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            let body = r.text().await.unwrap_or_default();
+            if body.contains("<Code>BadDigest</Code>") {
+                return Ok(true);
+            }
+            bail!("the storage bucket refused the checksum check for another reason: {body}");
+        }
+        if !status.is_success() && status != reqwest::StatusCode::NOT_IMPLEMENTED {
+            bail!("the storage bucket answered {status} checking it verifies checksums");
+        }
+        let gone = self
+            .bucket
+            .delete_object(Some(&self.creds), &key)
+            .sign(Duration::from_secs(300));
+        if let Err(e) = http.delete(gone).send().await {
+            tracing::warn!("couldn't remove the checksum check from the bucket: {e}");
+        }
+        Ok(false)
+    }
+
+    pub(crate) async fn open_blob(
+        &self,
+        http: &reqwest::Client,
+        sha256: &str,
+    ) -> Result<Option<impl futures_util::Stream<Item = reqwest::Result<axum::body::Bytes>> + use<>>>
+    {
+        let r = http
+            .get(self.blob_download(sha256, Duration::from_secs(300)))
+            .send()
+            .await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} for a blob", r.status());
+        }
+        Ok(Some(r.bytes_stream()))
+    }
+
+    pub(crate) async fn blob_head(
+        &self,
+        http: &reqwest::Client,
+        sha256: &str,
+    ) -> Result<Option<(u64, Option<String>)>> {
+        let key = self.blob_key(sha256);
+        let mut head = self.bucket.head_object(Some(&self.creds), &key);
+        head.headers_mut().insert("x-amz-checksum-mode", "ENABLED");
+        let url = head.sign(Duration::from_secs(300));
+        let r = http
+            .head(url)
+            .header("x-amz-checksum-mode", "ENABLED")
+            .send()
+            .await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} for a blob", r.status());
+        }
+        let header = |name: &str| {
+            r.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let Some(size) = header("content-length").and_then(|v| v.parse().ok()) else {
+            bail!("the storage bucket gave a blob no size");
+        };
+        Ok(Some((size, header("x-amz-checksum-sha256"))))
+    }
+
+    pub(crate) async fn list_blobs(
+        &self,
+        http: &reqwest::Client,
+        after: Option<String>,
+    ) -> Result<(Vec<Listed>, Option<String>)> {
+        let prefix = format!("{}/blobs/", self.prefix);
+        let mut list = self.bucket.list_objects_v2(Some(&self.creds));
+        list.with_prefix(prefix.as_str());
+        list.with_max_keys(1000);
+        if let Some(token) = &after {
+            list.with_continuation_token(token.as_str());
+        }
+        let url = list.sign(Duration::from_secs(300));
+        let r = http.get(url).send().await?;
+        if !r.status().is_success() {
+            bail!("the storage bucket answered {} listing blobs", r.status());
+        }
+        let page = rusty_s3::actions::ListObjectsV2::parse_response(&r.text().await?)
+            .map_err(|e| anyhow!("the storage bucket's list of blobs didn't parse: {e}"))?;
+        let listed = page
+            .contents
+            .into_iter()
+            .filter_map(|c| {
+                Some(Listed {
+                    sha256: c.key.rsplit('/').next()?.to_string(),
+                    modified_ms: iso_ms(c.last_modified.as_deref()?)?,
+                })
+            })
+            .collect();
+        Ok((listed, page.next_continuation_token))
+    }
+
+    pub(crate) async fn delete_blob(&self, http: &reqwest::Client, sha256: &str) -> Result<()> {
+        let url = self
+            .bucket
+            .delete_object(Some(&self.creds), &self.blob_key(sha256))
+            .sign(Duration::from_secs(300));
+        let r = http.delete(url).send().await?;
+        if r.status().is_success() || r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        bail!("the storage bucket answered {} deleting a blob", r.status())
     }
 
     fn litestream_config(&self, db: &Path) -> String {
@@ -312,36 +550,28 @@ fn litestream_bin() -> PathBuf {
 pub async fn run_under_litestream(
     st: Arc<Storage>,
     data: &Path,
-    listen: std::net::SocketAddr,
+    early: crate::starting::Early,
+    starting: &crate::starting::Starting,
 ) -> Result<()> {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    let starting = axum::Router::new()
-        .route("/healthz", axum::routing::get(|| async { "ok" }))
-        .fallback(|| async {
-            (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "corra is starting",
-            )
-        });
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, starting)
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .await;
-    });
-    let holder = crate::hub::new_token("hold");
+    starting.phase("waiting for the storage lease");
+    let holder = format!("hold_{}", corra_proto::new_id().simple());
     take(st.as_ref(), &holder, TIMING).await?;
-    let _ = stop.send(());
-    let _ = server.await;
     let db = data.join("corra.db");
     let config = std::env::temp_dir().join("corra-litestream.yml");
     std::fs::write(&config, st.litestream_config(&db))?;
-    if let Err(e) = restore(&config, &db).await {
+    starting.phase("restoring the database from the bucket");
+    if let Err(e) = holding(
+        st.as_ref(),
+        &holder,
+        TIMING,
+        restore(&config, &db, starting),
+    )
+    .await
+    {
         let _ = release(st.as_ref(), &holder).await;
         return Err(e);
     }
+    early.stop().await;
     let exe = std::env::current_exe()?;
     tracing::info!("starting the hub under litestream");
     let err = std::process::Command::new(litestream_bin())
@@ -356,27 +586,60 @@ pub async fn run_under_litestream(
     Err(anyhow!("couldn't start litestream: {err}"))
 }
 
-async fn restore(config: &Path, db: &Path) -> Result<()> {
+fn restored_bytes(db: &Path) -> u64 {
+    let Some(dir) = db.parent() else {
+        return 0;
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+async fn restore(config: &Path, db: &Path, starting: &crate::starting::Starting) -> Result<()> {
     tracing::info!("restoring the hub's data if needed");
-    let out = tokio::process::Command::new(litestream_bin())
+    let running = tokio::process::Command::new(litestream_bin())
         .arg("restore")
         .arg("-config")
         .arg(config)
         .args(["-if-db-not-exists", "-if-replica-exists"])
         .arg(db)
-        .output()
-        .await
-        .map_err(|e| anyhow!("couldn't start litestream: {e}"))?;
+        .kill_on_drop(true)
+        .output();
+    let mut running = std::pin::pin!(running);
+    let mut seen = restored_bytes(db);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let out = loop {
+        tokio::select! {
+            out = &mut running => break out,
+            _ = tick.tick() => {
+                let now = tokio::task::spawn_blocking({
+                    let db = db.to_path_buf();
+                    move || restored_bytes(&db)
+                })
+                .await?;
+                if now != seen {
+                    seen = now;
+                    starting.tick();
+                }
+            }
+        }
+    };
+    let out = out.map_err(|e| anyhow!("couldn't start litestream: {e}"))?;
     if !out.status.success() {
         bail!(
             "litestream couldn't restore the hub's data: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    if let Some(v) = crate::db::schema_of(db)?
-        && v > crate::db::SCHEMA_VERSION
+    if let Some(v) = crate::schema::schema_of(db)?
+        && v > crate::schema::SCHEMA_VERSION
     {
-        return Err(crate::db::NewerDatabase(v).into());
+        return Err(crate::schema::NewerDatabase(v).into());
     }
     Ok(())
 }

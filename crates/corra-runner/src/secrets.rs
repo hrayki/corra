@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 pub const KEPT_FOR: Duration = Duration::from_secs(24 * 3600);
 
 pub fn dir() -> PathBuf {
-    crate::files::home().join(".corra/secrets")
+    crate::paths::home().join(".corra/secrets")
 }
 
 pub fn valid_name(name: &str) -> bool {

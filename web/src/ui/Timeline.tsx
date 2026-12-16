@@ -13,14 +13,27 @@ import Folder from 'lucide-solid/icons/folder'
 import GitFork from 'lucide-solid/icons/git-fork'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import Minimize2 from 'lucide-solid/icons/minimize-2'
-import { call, loadItemDetail, restoreDraft, state, threadHarness } from '../lib/store'
+import { call } from '../lib/transport'
+import { loadItemDetail, restoreDraft } from '../lib/feed'
+import { state, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
 import { pushToast } from '../lib/toast'
-import { folds, isCompactCommand, isCompaction, isWork, type Entry, type ItemView, type RequestView, type TurnView } from '../lib/timeline'
+import {
+  folds,
+  hubNote,
+  isCompactCommand,
+  isCompaction,
+  isWork,
+  type Entry,
+  type ItemView,
+  type RequestView,
+  type TurnView,
+} from '../lib/timeline'
 import type { InputPart } from '../proto/InputPart'
 import { bytes, clock, duration, epochMs, fullTimestamp, shortPath, timeOfDay, tokens } from '../lib/format'
 import { setPanel } from '../lib/panel'
-import { Btn, Thumbs } from './bits'
+import { Btn } from './controls'
+import { Thumbs } from './pictures'
 import { ToolDetail, toolSummary } from './tools'
 import { AgentRow, ThreadRow } from './Agents'
 import { isAgentCall, runningHere, startedThread } from '../lib/agents'
@@ -28,10 +41,13 @@ import { holds } from '../lib/find'
 import { findTarget } from './Find'
 import { Markdown } from './Markdown'
 import { RequestCard } from './Requests'
+import { holdsTurn } from '../lib/status'
+import { go } from '../lib/nav'
+import { errorText } from '../lib/action'
+import { download, downloadStarting, startingLabel } from '../lib/download'
 
 export { Markdown }
 
-const NOTE = '[corra] '
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
 export function TurnBlock(props: {
@@ -148,7 +164,7 @@ export function TurnBlock(props: {
                     </Show>
                   )}
                 </For>
-                <Show when={props.last && segments().heads.length === 0}>
+                <Show when={props.last && segments().heads.length === 0 && state.threads[props.thread]?.status !== 'starting'}>
                   <Show when={compactOnly()} fallback={<Working />}>
                     <CompactionLine running since={props.turn.started} />
                   </Show>
@@ -194,13 +210,19 @@ export function TurnBlock(props: {
             'border-warn/40 bg-warn/10 text-ink': limitedTurn(),
           }}
         >
-          <Show when={props.turn.resetsAt} fallback={props.turn.error}>
+          <Show when={props.turn.resetsAt} fallback={props.turn.summary ?? props.turn.error}>
             {(at) => (
-              <span title={props.turn.error}>
+              <span>
                 You've hit {threadHarness(props.thread).name}'s usage limit.{' '}
                 {epochMs(at()) > Date.now() ? `It resets at ${clock(epochMs(at()))}.` : `It reset at ${clock(epochMs(at()))}.`}
               </span>
             )}
+          </Show>
+          <Show when={props.turn.resetsAt !== undefined || props.turn.summary}>
+            <details class="group/details mt-1">
+              <summary class="w-fit cursor-pointer text-[12px] text-mute select-none hover:text-ink">Details</summary>
+              <pre class="mt-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-mute">{props.turn.error}</pre>
+            </details>
           </Show>
         </div>
       </Show>
@@ -245,8 +267,7 @@ export function TurnBlock(props: {
         <div class="mt-2 flex items-center gap-1.5 text-[11.5px] text-faint">
           <Show when={firstFold() < 0 && took()}>
             <span>
-              {props.turn.outcome === 'interrupted' ? 'Stopped · ' : ''}
-              {took()}
+              {props.turn.outcome === 'interrupted' ? 'Stopped after' : 'Worked for'} {took()}
             </span>
           </Show>
           <Show when={props.turn.ended}>
@@ -428,11 +449,11 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
       op: 'send',
       thread: props.thread,
       input: props.input,
-      queue: s === 'running' || s === 'waiting' || s === 'starting',
+      queue: !!s && holdsTurn(s),
       client_id: crypto.randomUUID(),
     })
       .then(() => setSent(true))
-      .catch((e) => setError((e as Error).message))
+      .catch((e) => setError(errorText(e)))
   }
   return (
     <div class="flex items-center justify-end gap-1 text-[12.5px] text-faint">
@@ -461,7 +482,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
   const texts = () => props.turn.input.filter((p) => p.type === 'text')
   const busy = () => {
     const s = state.threads[props.thread]?.status
-    return s === 'running' || s === 'waiting' || s === 'starting'
+    return !!s && holdsTurn(s)
   }
   const [whole, setWhole] = createSignal(false)
   const [confirmRewind, setConfirmRewind] = createSignal(false)
@@ -471,10 +492,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
     const t = text()?.text ?? ''
     return t.length > 1400 || t.split('\n').length > 16
   }
-  const note = () => {
-    const t = text()?.text
-    return props.turn.input.length === 1 && t?.startsWith(NOTE) ? t.slice(NOTE.length) : null
-  }
+  const note = () => hubNote(props.turn.input)
   const doRewind = async () => {
     setRewinding(true)
     try {
@@ -483,7 +501,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
       if (t) restoreDraft(props.thread, [t], true)
       setConfirmRewind(false)
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setRewinding(false)
     }
@@ -577,10 +595,10 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
 
 async function forkAt(thread: string, turn: string) {
   try {
-    const t = await call<{ id: string }>({ op: 'fork_thread', thread, turn })
-    location.hash = `#/t/${t.id}`
+    const t = await call({ op: 'fork_thread', thread, turn })
+    go({ kind: 'thread', id: t.id })
   } catch (e) {
-    pushToast((e as Error).message)
+    pushToast(errorText(e))
   }
 }
 
@@ -604,6 +622,7 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
       <Match when={props.entry.type === 'notice' && props.entry}>
         {(e) => {
           const n = e() as { level: string; text: string; ts: number }
+          const cut = n.text.indexOf('\n\n')
           return (
             <div
               tabIndex={-1}
@@ -614,7 +633,12 @@ export function EntryView(props: { thread: string; entry: Entry; kids?: Map<stri
                 'text-mute bg-ink/[0.03]': n.level === 'info',
               }}
             >
-              <span class="min-w-0 flex-1">{n.text}</span>
+              <div class="min-w-0 flex-1 break-words whitespace-pre-wrap">
+                {cut < 0 ? n.text : n.text.slice(0, cut)}
+                <Show when={cut >= 0}>
+                  <div class="mt-1.5 border-l-2 border-ink/15 pl-3 text-mute">{n.text.slice(cut + 2)}</div>
+                </Show>
+              </div>
               <Show when={n.ts > 0}>
                 <time
                   class="num shrink-0 text-[11px] text-faint opacity-0 transition-opacity duration-100 group-hover/note:opacity-100 group-focus/note:opacity-100"
@@ -682,6 +706,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       <Match when={b().type === 'download' && (b() as Extract<ItemView['body'], { type: 'download' }>)}>
         {(dl) => <DownloadCard thread={props.thread} item={dl()} cwd={props.cwd} />}
       </Match>
+      <Match when={b().type === 'user_message' && hubNote((b() as { content: InputPart[] }).content) !== null}>
+        <HubNote text={hubNote((b() as { content: InputPart[] }).content)!} find={found()} />
+      </Match>
       <Match when={b().type === 'user_message'}>
         <div class="flex flex-col items-end gap-1">
           <Thumbs parts={(b() as { content: InputPart[] }).content} class="mb-1" />
@@ -710,9 +737,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
 }
 
 function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], { type: 'download' }>; cwd?: string }) {
-  const [busy, setBusy] = createSignal(false)
   const filename = () => (props.item.dir ? `${props.item.name}.zip` : props.item.name)
   const title = () => props.item.label || filename()
+  const busy = () => !!props.thread && downloadStarting(props.thread, props.item.path)
   const meta = () => {
     const parts: string[] = []
     if (props.item.label) parts.push(filename())
@@ -722,23 +749,6 @@ function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], 
     if (p && p !== title() && p !== filename()) parts.push(p)
     return parts.join(' · ')
   }
-  const download = async () => {
-    if (!props.thread || busy()) return
-    setBusy(true)
-    try {
-      const { url } = await call<{ url: string }>({ op: 'prepare_download', thread: props.thread, path: props.item.path })
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename()
-      document.body.append(a)
-      a.click()
-      a.remove()
-    } catch (e) {
-      pushToast((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <div class="my-2 flex items-center gap-3 rounded-xl border border-line bg-raised px-3.5 py-2.5" title={props.item.path}>
       <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-ink/[0.05] text-mute">
@@ -746,13 +756,22 @@ function DownloadCard(props: { thread?: string; item: Extract<ItemView['body'], 
       </span>
       <div class="min-w-0 flex-1 leading-snug">
         <div class="truncate text-[13px] font-medium text-ink">{title()}</div>
-        <Show when={meta()}>
-          <div class="truncate text-[12px] text-mute">{meta()}</div>
+        <Show when={busy() ? startingLabel(props.thread!) : meta()}>
+          {(line) => (
+            <div class="truncate text-[12px] text-mute" classList={{ pulse: busy() }}>
+              {line()}
+            </div>
+          )}
         </Show>
       </div>
-      <Btn small kind="primary" disabled={busy() || !props.thread} onClick={() => void download()}>
+      <Btn
+        small
+        kind="primary"
+        disabled={busy() || !props.thread}
+        onClick={() => props.thread && void download(props.thread, props.item.path)}
+      >
         <Download size={13} />
-        {busy() ? 'Preparing…' : 'Download'}
+        Download
       </Btn>
     </div>
   )
@@ -820,7 +839,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     setLoadingDetail(true)
     setDetailErr('')
     void loadItemDetail(props.thread, props.item.id, props.item.seq)
-      .catch((e) => setDetailErr((e as Error).message))
+      .catch((e) => setDetailErr(errorText(e)))
       .finally(() => setLoadingDetail(false))
   }
   const toggle = () => {
@@ -849,8 +868,8 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
         <Show when={status() === 'denied'}>
           <span class="shrink-0 text-[11.5px] text-warn">denied</span>
         </Show>
-        <Show when={kids().length > 0}>
-          <span class="shrink-0 text-[11.5px] text-faint">{kids().filter((k) => k.body.type === 'tool_call').length} steps</span>
+        <Show when={kids().filter((k) => k.body.type === 'tool_call').length}>
+          {(n) => <span class="shrink-0 text-[11.5px] text-faint">{n() === 1 ? '1 step' : `${n()} steps`}</span>}
         </Show>
       </button>
       <Show when={open()}>

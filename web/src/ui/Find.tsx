@@ -3,10 +3,12 @@ import Search from 'lucide-solid/icons/search'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import X from 'lucide-solid/icons/x'
-import { eventsOf, findIn, loadEarlier, loadingEarlier, state } from '../lib/store'
+import { eventsOf, findIn, loadEarlier, loadingEarlier } from '../lib/feed'
+import { state } from '../lib/state'
 import { indexAt, itemAt, keep, label, occurrences, shows, spotAt, step, total } from '../lib/find'
 import type { FindHit } from '../proto/FindHit'
-import { IconBtn } from './bits'
+import { IconBtn } from './controls'
+import { bind, pressed } from '../lib/keymap'
 
 export const [findTarget, setFindTarget] = createSignal<{ thread: string; item: string } | null>(null, { equals: false })
 
@@ -250,16 +252,19 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
     setOpen(false)
     setResult(null)
     setIndex(-1)
+    setFindTarget(null)
     clear()
   }
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f') return
-    if (open() && document.activeElement === input) return
-    e.preventDefault()
-    show()
-  }
-  window.addEventListener('keydown', onKey)
+  const unbind = bind(
+    'global',
+    (e) => {
+      if (!pressed(e, 'mod+f') || (open() && document.activeElement === input)) return false
+      show()
+      return true
+    },
+    { yields: true },
+  )
 
   let seen = 0
   let refresh: number | undefined
@@ -296,7 +301,7 @@ export function createFind(opts: { thread: string; scroller: () => HTMLElement |
   })
 
   onCleanup(() => {
-    window.removeEventListener('keydown', onKey)
+    unbind()
     clearTimeout(typing)
     clearTimeout(refresh)
     clearTimeout(repaint)

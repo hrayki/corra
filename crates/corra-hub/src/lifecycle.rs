@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use corra_proto::*;
 
+use crate::db::Db;
 use crate::hub::{Hub, hash_token, new_token};
 
 fn idle_ms() -> i64 {
@@ -20,142 +21,247 @@ pub(crate) const DEAD_AFTER_MS: i64 = 10 * 60 * 1000;
 const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 
-pub fn spawn(hub: Arc<Hub>) {
-    if let Ok(machines) = hub.db.machines() {
+pub async fn spawn(hub: Arc<Hub>) {
+    if let Ok(machines) = hub.db().machines().await {
         for m in machines {
-            if m.status == MachineStatus::Connected && !hub.runner_connected(m.id) {
-                let _ = hub.db.set_machine_status(m.id, MachineStatus::Offline);
+            if m.status == MachineStatus::Connected
+                && let Err(e) = hub.offline_if_gone(m.id).await
+            {
+                tracing::warn!(machine = %m.name, "couldn't mark a machine offline: {e:#}");
             }
         }
     }
+    let soon = Duration::from_secs(30);
+    every(
+        &hub,
+        Duration::ZERO,
+        Duration::from_secs(10),
+        |hub| async move {
+            if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
+                tracing::warn!("firing reminders failed: {e:#}");
+            }
+        },
+    );
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = sweep(&hub).await {
+            tracing::warn!("machine sweep failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = hub.settle_strays(now_ms()).await {
+            tracing::warn!("settling stray threads failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = crate::schedule::continue_limited(&hub, now_ms()).await {
+            tracing::warn!("continuing limited threads failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        if let Err(e) = crate::schedule::compact_idle(&hub, now_ms()).await {
+            tracing::warn!("compacting idle threads failed: {e:#}");
+        }
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        crate::usage::poll(&hub, None, true).await;
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        crate::github_auth::keep_fresh(&hub).await;
+    });
+    every(&hub, Duration::ZERO, soon, |hub| async move {
+        hub.chatgpt().keep_fresh().await;
+    });
+    once(&hub, soon, |hub| async move {
+        hub.redeliver_unconnected().await
+    });
+    every(&hub, soon, Duration::from_secs(600), |hub| async move {
+        orphans(&hub).await;
+        let now = now_ms();
+        if let Err(e) = hub.auto_settle(now).await {
+            tracing::warn!("auto-settling idle threads failed: {e:#}");
+        }
+        if let Err(e) = hub.db().forget_stale_records(now).await {
+            tracing::warn!("forgetting stale records failed: {e:#}");
+        }
+        hub.forget_deliveries_before(now - 24 * 3600 * 1000).await;
+        if let Err(e) = empty_trash(&hub, now).await {
+            tracing::warn!("couldn't empty the trash: {e:#}");
+        }
+    });
+    let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    every(
+        &hub,
+        Duration::from_secs(15),
+        Duration::from_secs(600),
+        move |hub| {
+            let moved = moved.clone();
+            async move {
+                if moved.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                match hub.move_old_data().await {
+                    Ok(true) => moved.store(true, std::sync::atomic::Ordering::Relaxed),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(
+                        "couldn't move old files and images into the blob store: {e:#}"
+                    ),
+                }
+            }
+        },
+    );
+    every(&hub, soon, Duration::from_secs(600), |hub| async move {
+        match hub.shrink_database().await {
+            Ok(shrink) => shrink.report(),
+            Err(e) => tracing::warn!("couldn't shrink the database file: {e:#}"),
+        }
+    });
+    hourly(&hub, soon);
+}
+
+fn hourly(hub: &Arc<Hub>, soon: Duration) {
+    every(hub, soon, Duration::from_secs(3600), |hub| async move {
+        if let Err(e) = refresh_prices(&hub, now_ms()).await {
+            tracing::warn!("couldn't refresh model prices from models.dev: {e:#}");
+        }
+    });
+    every(hub, soon, Duration::from_secs(3600), |hub| async move {
+        match hub.sweep_blobs(now_ms()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("deleted {n} blobs nothing has used for a week"),
+            Err(e) => tracing::warn!("couldn't sweep unused blobs: {e:#}"),
+        }
+    });
+}
+
+async fn refresh_prices(hub: &Hub, now: i64) -> Result<()> {
+    if hub.db().prices_due(now).await? {
+        let listed =
+            crate::model_prices::fetch(hub.http(), crate::model_prices::MODELS_DEV).await?;
+        hub.db().save_prices(listed, now).await?;
+    }
+    Ok(())
+}
+
+fn every<F, Job>(hub: &Arc<Hub>, first: Duration, period: Duration, job: F)
+where
+    F: Fn(Arc<Hub>) -> Job + Send + 'static,
+    Job: std::future::Future<Output = ()> + Send,
+{
+    let hub = hub.clone();
     let mut shutdown = hub.subscribe_shutdown();
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(30));
-        let mut reminder_tick = tokio::time::interval(Duration::from_secs(10));
-        let mut rounds: u64 = 0;
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + first, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = shutdown.changed() => break,
-                _ = reminder_tick.tick() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                    if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
-                        tracing::warn!("firing reminders failed: {e:#}");
-                    }
-                    continue;
-                }
                 _ = tick.tick() => {}
             }
             if *shutdown.borrow() {
                 break;
             }
-            if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
-                tracing::warn!("firing reminders failed: {e:#}");
-            }
-            if let Err(e) = sweep(&hub).await {
-                tracing::warn!("machine sweep failed: {e:#}");
-            }
-            if let Err(e) = hub.settle_strays(now_ms()) {
-                tracing::warn!("settling stray threads failed: {e:#}");
-            }
-            if let Err(e) = crate::schedule::continue_limited(&hub, now_ms()).await {
-                tracing::warn!("continuing limited threads failed: {e:#}");
-            }
-            if let Err(e) = crate::schedule::compact_idle(&hub, now_ms()).await {
-                tracing::warn!("compacting idle threads failed: {e:#}");
-            }
-            crate::usage::check_antigravity(&hub, true);
-            crate::github_auth::keep_fresh(&hub).await;
-            if rounds == 1 {
-                hub.redeliver_unconnected();
-            }
-            if rounds % 20 == 1 {
-                orphans(&hub).await;
-                let now = now_ms();
-                if let Err(e) = hub.auto_settle(now) {
-                    tracing::warn!("auto-settling idle threads failed: {e:#}");
-                }
-                let _ = hub.db.forget_sends_before(now - 24 * 3600 * 1000);
-                hub.forget_deliveries_before(now - 24 * 3600 * 1000);
-                let swept = hub
-                    .db
-                    .kv_get("retention_last")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                if now - swept > 86_400_000 {
-                    match hub.sweep_hidden(now).await {
-                        Ok(n) => {
-                            if n > 0 {
-                                tracing::info!(
-                                    "deleted {n} threads hidden longer than the retention setting"
-                                );
-                            }
-                            let _ = hub.db.kv_set("retention_last", &now.to_string());
-                        }
-                        Err(e) => tracing::warn!("couldn't delete old hidden threads: {e:#}"),
-                    }
-                }
-            }
-            rounds += 1;
+            job(hub.clone()).await;
         }
     });
 }
 
+fn once<F, Job>(hub: &Arc<Hub>, after: Duration, job: F)
+where
+    F: FnOnce(Arc<Hub>) -> Job + Send + 'static,
+    Job: std::future::Future<Output = ()> + Send,
+{
+    let hub = hub.clone();
+    let mut shutdown = hub.subscribe_shutdown();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown.changed() => {}
+            _ = tokio::time::sleep(after) => {
+                if !*shutdown.borrow() {
+                    job(hub).await;
+                }
+            }
+        }
+    });
+}
+
+async fn empty_trash(hub: &Arc<Hub>, now: i64) -> Result<()> {
+    let swept: Option<i64> = hub
+        .db()
+        .read(move |c| c.query_row("SELECT retention_last FROM hub", [], |r| r.get(0)))
+        .await?;
+    if now - swept.unwrap_or(0) <= 86_400_000 {
+        return Ok(());
+    }
+    let n = hub.sweep_hidden(now).await?;
+    if n > 0 {
+        tracing::info!("deleted {n} threads hidden longer than the retention setting");
+    }
+    hub.db()
+        .write(move |c| c.execute("UPDATE hub SET retention_last = ?1", [now]))
+        .await?;
+    Ok(())
+}
+
 pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     let now = now_ms();
-    let threads = hub.db.threads()?;
-    for m in hub.db.machines()? {
-        let Some(provider) = hub.providers.get(&m.provider) else {
+    let threads = hub.db().threads().await?;
+    let projects = hub.db().projects().await?;
+    for m in hub.db().machines().await? {
+        let Some(provider) = hub.providers().get(&m.provider) else {
             continue;
         };
         if !provider.creates_machines() {
             continue;
         }
-        if let Some(eph) = hub.ephemeral_info(m.id)
+        if let Some(eph) = hub.ephemeral_info(m.id).await
             && !matches!(m.status, MachineStatus::Destroyed)
-            && !hub.providers.is_starting(m.id)
+            && !hub.providers().is_starting(m.id)
         {
-            let owner = threads.iter().find(|t| t.id == eph.thread);
+            let owner = match threads.iter().find(|t| t.id == eph.thread) {
+                Some(t) => Some(t.clone()),
+                None => hub.providers().reserved_for(hub, eph.thread).await?,
+            };
             let done = owner.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some());
-            let expired = eph.expires_at <= now;
+            let expired = !eph.live();
+            if done && !expired && hub.holds_files(&m) {
+                hub.nudge_update(m.id);
+                continue;
+            }
             if done || expired {
                 tracing::info!(machine = %m.name, done, expired, "retiring temporary machine");
-                retire(
+                if let Err(e) = retire(
                     hub,
                     m.id,
                     expired.then_some(
                         "This temporary machine reached its time limit and was removed.",
                     ),
                 )
-                .await;
+                .await
+                {
+                    tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+                }
                 continue;
             }
+        }
+        if unused_old(hub, &m, &projects).await? {
+            if hub.holds_files(&m) {
+                hub.nudge_update(m.id);
+            } else if let Err(e) = retire(hub, m.id, None).await {
+                tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+            }
+            continue;
         }
         let on_machine: Vec<&Thread> = threads.iter().filter(|t| t.machine == Some(m.id)).collect();
         let running = on_machine
             .iter()
             .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
         let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
-        let watched = {
-            let w = hub.watching.lock().unwrap();
-            on_machine
-                .iter()
-                .any(|t| w.get(&t.id).copied().unwrap_or(0) > 0)
-        };
+        let watched = hub.watched(&on_machine);
         if running {
             hub.touch_machine(m.id);
         }
-        let last = hub
-            .activity
-            .lock()
-            .unwrap()
-            .get(&m.id)
-            .copied()
-            .unwrap_or(m.created_at);
-        let compact_only = hub.compact_woke.lock().unwrap().contains(&m.id);
+        let last = hub.last_activity(m.id).unwrap_or(m.created_at);
+        let compact_only = hub.awake_only_to_compact(m.id);
         let limit = if watched || waiting {
             WATCHED_IDLE_MS
         } else if compact_only {
@@ -165,56 +271,62 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         };
         match m.status {
             MachineStatus::Connected if !hub.runner_connected(m.id) => {
-                hub.db.set_machine_status(m.id, MachineStatus::Offline)?;
+                if hub.offline_if_gone(m.id).await? {
+                    hub.publish_machine(m.id).await;
+                }
             }
             MachineStatus::Connected => {
                 let since = hub
-                    .db
-                    .kv_get(&format!("awake_since:{}", m.id))?
-                    .and_then(|v| v.parse::<i64>().ok())
+                    .db()
+                    .machine_since(m.id)
+                    .await?
+                    .awake
                     .unwrap_or(m.created_at);
                 let age = Duration::from_millis((now - since).max(0) as u64);
                 let ends_within =
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
                 if ends_within(Duration::from_secs(5 * 60)) {
                     tracing::info!(machine = %m.name, "the machine's time is nearly up");
-                    rest(hub, &m, Some("This machine reached its provider's time limit, so corra put it to sleep. Send a message to wake it."), true).await;
+                    rest(hub, &m, Some("This machine reached its provider's time limit, so Corra put it to sleep. Send a message to wake it."), true).await;
                 } else if !running
                     && (now - last > limit || ends_within(Duration::from_secs(30 * 60)))
                 {
                     tracing::info!(machine = %m.name, "an idle machine goes to sleep");
-                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so corra put the machine to sleep. Send a message to wake it."), false).await;
+                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."), false).await;
                 }
             }
             MachineStatus::Offline => {
-                if hub.providers.is_starting(m.id)
+                if hub.providers().is_starting(m.id)
                     || now - m.last_seen.unwrap_or(m.created_at) < LOST_AFTER_MS
                 {
                     continue;
                 }
                 let gone = provider_gone(hub, provider.as_ref(), &m).await?;
                 if (gone || now - m.last_seen.unwrap_or(m.created_at) > DEAD_AFTER_MS)
-                    && !hub.providers.is_starting(m.id)
+                    && !hub.providers().is_starting(m.id)
                 {
                     tracing::warn!(machine = %m.name, "a machine was lost");
                     lost(hub, &m).await;
                 }
             }
             MachineStatus::Creating | MachineStatus::Failed => {
-                if hub.providers.is_starting(m.id) {
+                if hub.providers().is_starting(m.id) {
                     continue;
                 }
                 let since = hub
-                    .db
-                    .kv_get(&crate::providers::starting_key(m.id))?
-                    .and_then(|v| v.parse::<i64>().ok())
+                    .db()
+                    .machine_since(m.id)
+                    .await?
+                    .starting
                     .unwrap_or(m.created_at);
                 if now - since > 15 * 60 * 1000 && !hub.runner_connected(m.id) {
                     lost(hub, &m).await;
                 }
             }
             MachineStatus::Destroying => {
-                retire(hub, m.id, None).await;
+                if let Err(e) = retire(hub, m.id, None).await {
+                    tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+                }
             }
             _ => {}
         }
@@ -227,10 +339,10 @@ pub(crate) async fn provider_gone(
     provider: &dyn crate::providers::Provider,
     m: &Machine,
 ) -> Result<bool> {
-    Ok(match hub.db.machine_provider_ref(m.id)? {
+    Ok(match hub.db().machine_provider_ref(m.id).await? {
         Some(r) => match provider.status(hub, &r).await {
             Ok(crate::providers::ProviderStatus::Stopped) => {
-                let _ = hub.db.set_machine_sleep_ref(m.id, Some(&r));
+                let _ = hub.db().set_machine_sleep_ref(m.id, Some(&r)).await;
                 true
             }
             Ok(crate::providers::ProviderStatus::Gone) => true,
@@ -244,71 +356,85 @@ async fn stop_sessions(hub: &Arc<Hub>, machine: MachineId) {
     if !hub.runner_connected(machine) {
         return;
     }
-    let Ok(threads) = hub.db.threads_on_machine(machine) else {
+    let Ok(threads) = hub.db().threads_on_machine(machine).await else {
         return;
     };
     if threads.is_empty() {
         return;
     }
-    if hub.runner_supports_prompt(machine) {
-        futures_util::future::join_all(threads.iter().map(|t| hub.stop_session(machine, t.id)))
-            .await;
-    } else {
-        for t in &threads {
-            hub.stop_live(t);
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
+    futures_util::future::join_all(threads.iter().map(|t| hub.stop_session(machine, t.id))).await;
 }
 
-fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
-    if let Ok(threads) = hub.db.threads_on_machine(machine) {
+async fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
+    if let Ok(threads) = hub.db().threads_on_machine(machine).await {
         for t in threads {
-            hub.background_gone(t.id);
+            hub.background_gone(t.id).await;
             if matches!(
                 t.status,
                 ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-            ) && !hub.start_pending(&t).unwrap_or(false)
+            ) && !hub.start_pending(&t).await.unwrap_or(false)
             {
                 if let Some(n) = notice {
-                    hub.hub_notice(t.id, NoticeLevel::Warning, n);
+                    hub.hub_notice(t.id, NoticeLevel::Warning, n).await;
                 }
-                let _ = hub.close_open_turn(t.id);
-                let _ = hub.set_thread_status(t.id, ThreadStatus::Idle);
+                let _ = hub.close_open_turn(t.id).await;
+                let _ = hub
+                    .change_status_from(t.id, t.status, ThreadStatus::Idle)
+                    .await;
             }
         }
     }
 }
 
 async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
-    let Some(provider) = hub.providers.get(&m.provider) else {
+    let Some(provider) = hub.providers().get(&m.provider) else {
         return;
     };
-    if !provider.sleeps() {
-        retire(hub, m.id, notice).await;
-        return;
-    }
-    let Ok(Some(r)) = hub.db.machine_provider_ref(m.id) else {
-        retire(hub, m.id, notice).await;
-        return;
+    let r = match how_to_rest(hub.db(), provider.sleeps(), m).await {
+        Rest::Sleep(r) => r,
+        Rest::Retire if !force && hub.holds_files(m) => {
+            hub.nudge_update(m.id);
+            return;
+        }
+        Rest::Retire => {
+            if let Err(e) = retire(hub, m.id, notice).await {
+                tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+            }
+            return;
+        }
+        Rest::Stay => return,
     };
-    if !hub.sleeping.lock().unwrap().insert(m.id) {
+    if !hub.begin_sleep(m.id) {
         return;
     }
-    if !force && hub.busy_machine(m.id) {
+    if !force && hub.busy_machine(m.id).await {
         tracing::info!(machine = %m.name, "a message came in, so the machine stays awake");
-        sleep_over(hub, m.id);
+        hub.end_sleep(m.id).await;
         return;
     }
-    hub.publish_machine(m.id);
+    hub.publish_machine(m.id).await;
     sleep_now(hub, m, &provider, &r, notice).await;
-    sleep_over(hub, m.id);
+    hub.end_sleep(m.id).await;
 }
 
-fn sleep_over(hub: &Arc<Hub>, machine: MachineId) {
-    hub.sleeping.lock().unwrap().remove(&machine);
-    hub.publish_machine(machine);
-    hub.slept.notify_waiters();
+enum Rest {
+    Sleep(String),
+    Retire,
+    Stay,
+}
+
+async fn how_to_rest(db: &Db, sleeps: bool, m: &Machine) -> Rest {
+    if !sleeps {
+        return Rest::Retire;
+    }
+    match db.machine_provider_ref(m.id).await {
+        Ok(Some(r)) => Rest::Sleep(r),
+        Ok(None) => Rest::Retire,
+        Err(e) => {
+            tracing::warn!(machine = %m.name, "couldn't read the machine's provider id, so it stays as it is for now: {e:#}");
+            Rest::Stay
+        }
+    }
 }
 
 async fn sleep_now(
@@ -319,22 +445,23 @@ async fn sleep_now(
     notice: Option<&str>,
 ) {
     stop_sessions(hub, m.id).await;
-    let old = hub.db.machine_sleep_ref(m.id).ok().flatten();
+    let old = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
     match provider.sleep(hub, r).await {
         Ok(new) => {
-            let recorded = hub.db.set_machine_sleep_ref(m.id, Some(&new));
+            let recorded = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await;
             if let Err(e) = &recorded {
                 tracing::error!(
                     machine = %m.name,
                     "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
                 );
             }
-            let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
-            let _ = hub.db.kv_delete(&format!("awake_since:{}", m.id));
-            hub.publish_machine(m.id);
-            settle_threads(hub, m.id, notice);
-            hub.activity.lock().unwrap().remove(&m.id);
-            hub.compact_woke.lock().unwrap().remove(&m.id);
+            now_asleep(hub.db(), m).await;
+            if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
+                tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
+            }
+            hub.publish_machine(m.id).await;
+            settle_threads(hub, m.id, notice).await;
+            hub.forget_activity(m.id);
             if recorded.is_ok()
                 && let Some(old) = old.filter(|o| *o != new)
                 && let Err(e) = provider.forget(hub, &old).await
@@ -343,90 +470,134 @@ async fn sleep_now(
             }
         }
         Err(e) => {
+            hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
             tracing::warn!(machine = %m.name, "couldn't put the machine to sleep, will try again: {e:#}")
         }
     }
 }
 
+async fn now_asleep(db: &Db, m: &Machine) {
+    let why = match db.move_machine(m.id, MachineStatus::Asleep).await {
+        Ok(true) => return,
+        Ok(false) => "it was removed meanwhile".to_string(),
+        Err(e) => format!("{e:#}"),
+    };
+    tracing::warn!(machine = %m.name, "couldn't record that the machine is asleep: {why}");
+}
+
 pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
-    let sleep_ref = hub.db.machine_sleep_ref(m.id).ok().flatten();
+    let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
     if let Some(s) = &sleep_ref {
         if let (Ok(Some(r)), Some(provider)) = (
-            hub.db.machine_provider_ref(m.id),
-            hub.providers.get(&m.provider),
+            hub.db().machine_provider_ref(m.id).await,
+            hub.providers().get(&m.provider),
         ) && r != *s
             && let Err(e) = provider.destroy(hub, &r).await
         {
             tracing::warn!(machine = %m.name, "couldn't delete what was left of a lost machine: {e:#}");
         }
-        let _ = hub.db.set_machine_status(m.id, MachineStatus::Asleep);
-        hub.publish_machine(m.id);
+        now_asleep(hub.db(), m).await;
+        hub.publish_machine(m.id).await;
         settle_threads(
             hub,
             m.id,
             Some(
                 "The machine running this thread stopped. Send a message to wake it as it was when it last slept.",
             ),
-        );
-        hub.activity.lock().unwrap().remove(&m.id);
-        hub.compact_woke.lock().unwrap().remove(&m.id);
+        ).await;
+        hub.forget_activity(m.id);
         return;
     }
-    retire(
+    if let Err(e) = retire(
         hub,
         m.id,
         Some(
             "The machine running this thread stopped. Send a message to carry on on a new machine.",
         ),
     )
-    .await;
+    .await
+    {
+        tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+    }
 }
 
-async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) {
-    stop_sessions(hub, machine).await;
-    if let Err(e) = hub.providers.destroy_machine(hub, machine).await {
-        tracing::warn!(%machine, "couldn't destroy a machine, will try again: {e:#}");
-        return;
+pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) -> Result<()> {
+    let Some(_retiring) = hub.providers().begin_retiring(machine) else {
+        return Ok(());
+    };
+    let m = hub
+        .db()
+        .machine(machine)
+        .await?
+        .ok_or_else(|| anyhow!("no such machine"))?;
+    if m.status == MachineStatus::Destroyed {
+        return Ok(());
     }
-    if let (Ok(Some(m)), Ok(Some(s))) = (hub.db.machine(machine), hub.db.machine_sleep_ref(machine))
+    stop_sessions(hub, machine).await;
+    if let Some(provider) = hub
+        .providers()
+        .get(&m.provider)
+        .filter(|p| p.creates_machines())
     {
-        if let Some(provider) = hub.providers.get(&m.provider)
+        hub.db()
+            .move_machine(machine, MachineStatus::Destroying)
+            .await?;
+        hub.publish_machine(machine).await;
+        if let Some(r) = hub.db().machine_provider_ref(machine).await?
+            && m.status != MachineStatus::Asleep
+        {
+            provider.destroy(hub, &r).await?;
+        }
+        if let Some(s) = hub.db().machine_sleep_ref(machine).await?
             && let Err(e) = provider.forget(hub, &s).await
         {
-            tracing::warn!(%machine, "couldn't delete the machine's sleep: {e:#}");
+            tracing::warn!(machine = %m.name, "couldn't delete the machine's sleep: {e:#}");
         }
-        let _ = hub.db.set_machine_sleep_ref(machine, None);
     }
-    let _ = hub.secrets.delete(&format!("machine_token.{machine}"));
-    let _ = hub.db.kv_delete(&format!("awake_since:{machine}"));
-    let _ = hub.db.kv_delete(&crate::providers::starting_key(machine));
-    hub.clear_ephemeral(machine);
-    settle_threads(hub, machine, notice);
-    hub.activity.lock().unwrap().remove(&machine);
-    hub.compact_woke.lock().unwrap().remove(&machine);
+    hub.db()
+        .retire_machine(machine, &hash_token(&new_token("removed")))
+        .await?;
+    if let Err(e) = hub
+        .secrets()
+        .delete(&crate::keys::machine_token(machine))
+        .await
+    {
+        tracing::warn!(machine = %m.name, "couldn't delete the machine's token: {e:#}");
+    }
+    hub.kick_removed();
+    hub.publish_machine(machine).await;
+    hub.give_back_waiting(machine, &m.name).await;
+    settle_threads(hub, machine, notice).await;
+    hub.forget_activity(machine);
+    hub.github_recheck().await;
+    Ok(())
 }
 
 pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
-    let ids: Vec<MachineId> = hub
-        .db
-        .machines()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| {
-            m.status != MachineStatus::Destroyed
-                && hub.ephemeral_info(m.id).is_some_and(|e| e.thread == thread)
-        })
-        .map(|m| m.id)
-        .collect();
+    let mut ids: Vec<MachineId> = Vec::new();
+    for m in hub.db().machines().await.unwrap_or_default() {
+        if m.status != MachineStatus::Destroyed
+            && !hub.holds_files(&m)
+            && hub
+                .ephemeral_info(m.id)
+                .await
+                .is_some_and(|e| e.thread == thread)
+        {
+            ids.push(m.id);
+        }
+    }
     for id in ids {
-        retire(hub, id, None).await;
+        if let Err(e) = retire(hub, id, None).await {
+            tracing::warn!("couldn't retire a machine, will try again: {e:#}");
+        }
     }
 }
 
 pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     let m = hub
-        .db
-        .machine(machine)?
+        .db()
+        .machine(machine)
+        .await?
         .ok_or_else(|| anyhow!("no such machine"))?;
     if matches!(
         m.status,
@@ -435,44 +606,35 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
         anyhow::bail!("{} is already removed", m.name);
     }
     if !hub
-        .providers
+        .providers()
         .get(&m.provider)
         .is_some_and(|p| !p.creates_machines())
     {
         anyhow::bail!("{} isn't a paired machine", m.name);
     }
-    stop_sessions(hub, machine).await;
-    hub.db
-        .set_machine_token(machine, &hash_token(&new_token("removed")))?;
-    hub.db
-        .set_machine_status(machine, MachineStatus::Destroyed)?;
-    let _ = hub.secrets.delete(&format!("machine_token.{machine}"));
-    hub.kick_removed();
-    hub.publish_machine(machine);
-    settle_threads(
+    retire(
         hub,
         machine,
-        Some("Its machine was removed from corra, so the agent stopped."),
-    );
-    hub.activity.lock().unwrap().remove(&machine);
-    hub.compact_woke.lock().unwrap().remove(&machine);
+        Some("Its machine was removed from Corra, so the agent stopped."),
+    )
+    .await?;
     tracing::info!(machine = %m.name, "removed a paired machine");
     Ok(())
 }
 
 pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     let m = hub
-        .db
-        .machines()?
+        .db()
+        .machines()
+        .await?
         .into_iter()
-        .find(|m| {
-            m.project == Some(project)
-                && !hub.is_ephemeral(m.id)
-                && m.status == MachineStatus::Connected
+        .filter(|m| {
+            m.project == Some(project) && !m.ephemeral && m.status == MachineStatus::Connected
         })
+        .max_by_key(|m| m.created_at)
         .ok_or_else(|| anyhow!("this project has no awake machine"))?;
     let provider = hub
-        .providers
+        .providers()
         .get(&m.provider)
         .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
     if !provider.creates_machines() || !provider.sleeps() {
@@ -484,7 +646,8 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     hub.set_project_stage(
         project,
         Some("Saving disk & putting machine to sleep…".into()),
-    );
+    )
+    .await;
     rest(
         hub,
         &m,
@@ -492,57 +655,41 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         true,
     )
     .await;
-    hub.set_project_stage(project, None);
+    hub.set_project_stage(project, None).await;
     Ok(())
 }
 
 pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     let m = hub
-        .db
-        .machine(machine)?
+        .db()
+        .machine(machine)
+        .await?
         .ok_or_else(|| anyhow!("no such machine"))?;
-    let Some(provider) = hub.providers.get(&m.provider) else {
-        hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
-        hub.publish_machine(m.id);
-        return Ok(());
-    };
-    if !provider.creates_machines() {
+    if m.status == MachineStatus::Destroyed {
+        anyhow::bail!("{} is already removed", m.name);
+    }
+    if hub
+        .providers()
+        .get(&m.provider)
+        .is_some_and(|p| !p.creates_machines())
+    {
         anyhow::bail!("{} is a paired machine; remove it instead", m.name);
     }
-    stop_sessions(hub, m.id).await;
-    if let Some(r) = hub.db.machine_provider_ref(m.id)?
-        && m.status != MachineStatus::Asleep
-    {
-        provider.destroy(hub, &r).await?;
-    }
-    if let Some(s) = hub.db.machine_sleep_ref(m.id)? {
-        provider.forget(hub, &s).await?;
-    }
-    hub.db.set_machine_sleep_ref(m.id, None)?;
-    hub.db.set_machine_status(m.id, MachineStatus::Destroyed)?;
-    let _ = hub.secrets.delete(&format!("machine_token.{}", m.id));
-    let _ = hub.db.kv_delete(&format!("awake_since:{}", m.id));
-    let _ = hub.db.kv_delete(&crate::providers::starting_key(m.id));
-    hub.publish_machine(m.id);
-    settle_threads(hub, m.id, None);
-    hub.activity.lock().unwrap().remove(&m.id);
-    hub.compact_woke.lock().unwrap().remove(&m.id);
-    Ok(())
+    retire(hub, machine, None).await
 }
 
 pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     let machines: Vec<Machine> = hub
-        .db
-        .machines()?
+        .db()
+        .machines()
+        .await?
         .into_iter()
         .filter(|m| {
-            m.project == Some(project)
-                && !hub.is_ephemeral(m.id)
-                && m.status != MachineStatus::Destroyed
+            m.project == Some(project) && !m.ephemeral && m.status != MachineStatus::Destroyed
         })
         .collect();
     for m in machines {
-        let Some(provider) = hub.providers.get(&m.provider) else {
+        let Some(provider) = hub.providers().get(&m.provider) else {
             continue;
         };
         if !provider.creates_machines() {
@@ -553,9 +700,25 @@ pub async fn reset_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     Ok(())
 }
 
+async fn known_refs(hub: &Hub, machines: &[&Machine]) -> HashSet<String> {
+    let mut known = HashSet::new();
+    for m in machines {
+        if m.status == MachineStatus::Destroyed {
+            continue;
+        }
+        if let Ok(Some(r)) = hub.db().machine_provider_ref(m.id).await {
+            known.insert(r);
+        }
+        if let Ok(Some(s)) = hub.db().machine_sleep_ref(m.id).await {
+            known.insert(s);
+        }
+    }
+    known
+}
+
 pub async fn orphans(hub: &Arc<Hub>) {
-    for name in hub.providers.names() {
-        let Some(provider) = hub.providers.get(name) else {
+    for name in hub.providers().names() {
+        let Some(provider) = hub.providers().get(name) else {
             continue;
         };
         if !provider.creates_machines() {
@@ -565,30 +728,16 @@ pub async fn orphans(hub: &Arc<Hub>) {
             Ok(r) => r,
             Err(_) => continue,
         };
-        let Ok(machines) = hub.db.machines() else {
+        let Ok(machines) = hub.db().machines().await else {
             return;
         };
         let mine: Vec<&Machine> = machines.iter().filter(|m| m.provider == name).collect();
         if mine.iter().any(|m| m.status == MachineStatus::Creating) {
             continue;
         }
-        let mut known: HashSet<String> = HashSet::new();
-        for m in &mine {
-            if m.status == MachineStatus::Destroyed {
-                continue;
-            }
-            if let Ok(Some(r)) = hub.db.machine_provider_ref(m.id) {
-                known.insert(r);
-            }
-            if let Ok(Some(s)) = hub.db.machine_sleep_ref(m.id) {
-                known.insert(s);
-            }
-        }
-        for r in running {
-            if known.contains(&r) {
-                continue;
-            }
-            tracing::warn!(provider = name, machine = %r, "stopping a machine corra had lost track of");
+        let known = known_refs(hub, &mine).await;
+        for r in running.into_iter().filter(|r| !known.contains(r)) {
+            tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
             if let Err(e) = provider.destroy(hub, &r).await {
                 tracing::warn!(provider = name, machine = %r, "couldn't stop it: {e:#}");
             }
@@ -596,98 +745,45 @@ pub async fn orphans(hub: &Arc<Hub>) {
     }
 }
 
-pub fn retire_moved(hub: &Arc<Hub>, project: ProjectId) {
-    let Ok(Some(p)) = hub.db.project(project) else {
+async fn unused_old(hub: &Hub, m: &Machine, projects: &[Project]) -> Result<bool> {
+    let old = !m.ephemeral
+        && !matches!(
+            m.status,
+            MachineStatus::Destroyed | MachineStatus::Destroying
+        )
+        && hub
+            .providers()
+            .get(&m.provider)
+            .is_some_and(|x| x.creates_machines())
+        && m.project
+            .and_then(|id| projects.iter().find(|p| p.id == id))
+            .is_some_and(|p| !hub.providers().ours(p, m));
+    Ok(old
+        && !hub
+            .db()
+            .threads_on_machine(m.id)
+            .await?
+            .iter()
+            .any(Thread::is_open))
+}
+
+pub async fn retire_replaced(hub: &Arc<Hub>, project: ProjectId) {
+    let (Ok(machines), Ok(projects)) = (hub.db().machines().await, hub.db().projects().await)
+    else {
         return;
     };
-    let current = hub.providers.disk_kind(&p.provider, p.kind.as_deref());
-    let old: Vec<Machine> = hub
-        .db
-        .machines()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| {
-            m.project == Some(project)
-                && !matches!(
-                    m.status,
-                    MachineStatus::Destroyed | MachineStatus::Destroying
-                )
-                && hub
-                    .providers
-                    .get(&m.provider)
-                    .is_some_and(|x| x.creates_machines())
-                && (m.provider != p.provider
-                    || hub.providers.disk_kind(&m.provider, m.kind.as_deref()) != current)
-        })
-        .collect();
-    for m in old {
+    for m in machines {
+        if m.project != Some(project)
+            || !unused_old(hub, &m, &projects).await.unwrap_or(false)
+            || hub.holds_files(&m)
+        {
+            continue;
+        }
         let hub = hub.clone();
-        let p = p.clone();
         tokio::spawn(async move {
-            if let Err(e) = move_off(&hub, &p, &m).await {
-                tracing::warn!(machine = %m.name, "couldn't move the threads off an old machine: {e:#}");
+            if let Err(e) = retire(&hub, m.id, None).await {
+                tracing::warn!(machine = %m.name, "couldn't retire an old machine: {e:#}");
             }
         });
     }
-}
-
-async fn move_off(hub: &Arc<Hub>, p: &Project, m: &Machine) -> Result<()> {
-    let provider = hub
-        .providers
-        .get(&m.provider)
-        .ok_or_else(|| anyhow::anyhow!("unknown provider {}", m.provider))?;
-    let threads = hub.db.threads_on_machine(m.id)?;
-    if !threads.is_empty() && !hub.runner_connected(m.id) {
-        let sleep_ref = hub.db.machine_sleep_ref(m.id)?.ok_or_else(|| {
-            anyhow::anyhow!("the machine isn't running and has no sleep to wake from")
-        })?;
-        let req = crate::providers::CreateRequest {
-            name: m.name.clone(),
-            machine: m.id,
-            kind: hub.providers.kind_name(&m.provider, m.kind.as_deref()),
-            size: crate::providers::Size::parse(&m.size),
-            env: hub.providers.machine_env(hub, m.id)?,
-        };
-        hub.db.set_machine_status(m.id, MachineStatus::Creating)?;
-        hub.publish_machine(m.id);
-        let r = provider.wake(hub, &sleep_ref, req).await?;
-        hub.db.set_machine_provider_ref(m.id, &r)?;
-        crate::providers::await_runner(hub, provider.as_ref(), m.id, &r)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))?;
-    }
-    for t in threads {
-        if hub.runner_connected(m.id) {
-            hub.stop_session(m.id, t.id).await;
-            hub.runner_request_timeout(
-                m.id,
-                corra_proto::runner::RunnerRequest::SaveWork {
-                    cwd: t.cwd.clone(),
-                    thread: t.id,
-                },
-                Duration::from_secs(120),
-            )
-            .await?;
-        }
-        if let Ok(Some(mut t)) = hub.db.thread(t.id) {
-            let from = t.cwd.clone();
-            t.machine = None;
-            if matches!(
-                t.status,
-                ThreadStatus::Running | ThreadStatus::Waiting | ThreadStatus::Starting
-            ) {
-                t.status = ThreadStatus::Idle;
-            }
-            t.cwd = format!("~/projects/{}", p.name);
-            t.updated_at = now_ms();
-            hub.db.reset_runner_seq(t.id)?;
-            hub.db.update_thread(&t)?;
-            hub.publish_thread(&t);
-            if from != t.cwd {
-                hub.set_thread_kv(t.id, "moved_from", &from);
-            }
-        }
-    }
-    retire(hub, m.id, None).await;
-    Ok(())
 }

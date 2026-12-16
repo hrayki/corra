@@ -2,18 +2,242 @@ pub mod acp;
 pub mod antigravity;
 mod child;
 pub mod claude;
-pub mod claude_proxy;
 pub mod codex;
-pub mod import;
 pub mod mcp;
 pub mod opencode;
 mod record;
 #[cfg(test)]
 mod replay;
+pub mod session;
+pub mod title;
 pub mod updates;
 
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
 use corra_proto::*;
+use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
+
+use corra_proto::reply::{AgentSessions, FoundSession, Missed};
+use corra_proto::runner::AgentEnv;
+use updates::{Found, Places, Release};
+
+pub type Env = Vec<(String, String)>;
+
+pub struct Wanted {
+    pub session: String,
+    pub cwd: Option<String>,
+    pub env: Env,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Brought {
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub history: Vec<(i64, Event)>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Titled {
+    pub title: String,
+    pub models: Vec<ModelUsage>,
+}
+
+const LISTING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub async fn found_sessions(agents: Vec<AgentEnv>) -> AgentSessions {
+    let lists = futures_util::future::join_all(
+        agents
+            .into_iter()
+            .filter(|a| harness(a.agent).installed().is_some())
+            .map(|a| async move {
+                let listed = tokio::time::timeout(LISTING_FOR, harness(a.agent).sessions(a.env))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!(
+                            "{} took too long to list its sessions",
+                            a.agent.name()
+                        ))
+                    });
+                (a.agent, listed)
+            }),
+    )
+    .await;
+    let mut out = AgentSessions::default();
+    for (agent, listed) in lists {
+        match listed {
+            Ok(list) => out.sessions.extend(list),
+            Err(e) => out.missed.push(Missed {
+                agent,
+                error: format!("{e:#}"),
+            }),
+        }
+    }
+    out.sessions.retain(|s| !title::is_folder(&s.cwd));
+    out.sessions
+        .sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    out
+}
+
+pub trait Harness: Sync {
+    fn kind(&self) -> AgentKind;
+
+    fn installed(&self) -> Option<PathBuf>;
+
+    fn session_base(&self, cwd: &Path) -> PathBuf;
+
+    fn session_files(&self, cwd: &Path, session: &str) -> Vec<PathBuf>;
+
+    fn export_dir(&self, _session: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn export_session(
+        &'static self,
+        _cwd: PathBuf,
+        _session: String,
+        files: Vec<PathBuf>,
+    ) -> BoxFuture<'static, Result<Vec<PathBuf>>> {
+        Box::pin(async { Ok(files) })
+    }
+
+    fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()>;
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>>;
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>>;
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>>;
+
+    fn forget(&self, cwd: &Path, session: &str) {
+        for f in self.session_files(cwd, session) {
+            if let Err(e) = std::fs::remove_file(&f) {
+                tracing::warn!("couldn't remove {}: {e}", f.display());
+            }
+        }
+    }
+
+    fn pinned(&self) -> bool {
+        false
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool;
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>>;
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>>;
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf>;
+
+    fn skills_folder(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
+        let name = self.kind().name();
+        Box::pin(async move { bail!("{name} doesn't report its usage to Corra") })
+    }
+}
+
+const HARNESSES: [&dyn Harness; 4] = [
+    &claude::Claude,
+    &antigravity::Antigravity,
+    &codex::Codex,
+    &opencode::Opencode,
+];
+
+pub fn found() -> Found {
+    let mut bins = std::collections::HashMap::new();
+    let mut pinned = std::collections::HashSet::new();
+    for h in HARNESSES {
+        if let Some(bin) = h.installed() {
+            bins.insert(h.kind(), bin);
+        }
+        if h.pinned() {
+            pinned.insert(h.kind());
+        }
+    }
+    Found::new(bins, pinned)
+}
+
+pub fn skill_folders() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for dir in HARNESSES.into_iter().filter_map(|h| h.skills_folder()) {
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+pub fn session_vars(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+    project: Option<ProjectId>,
+    github_sign_in: bool,
+) -> Vec<(String, String)> {
+    let mut env = crate::mise::session_env(project);
+    env.extend(crate::git::session_env_pairs(
+        hub_url,
+        git_proxy,
+        thread,
+        github_sign_in,
+    ));
+    if github_sign_in {
+        let path = env
+            .iter()
+            .rfind(|(k, _)| k == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"));
+        if let Some(path) = crate::gh::with_wrapper(path) {
+            env.retain(|(k, _)| k != "PATH");
+            env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+        }
+    }
+    env
+}
+
+pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
+    for (k, v) in session_vars(
+        &ctx.hub_url,
+        ctx.git_proxy.as_deref(),
+        Some(ctx.spec.thread),
+        ctx.spec.project,
+        ctx.spec.github_sign_in,
+    ) {
+        cmd.env(k, v);
+    }
+    let Some(s) = &ctx.spec.shared else { return };
+    for (vars, value) in [
+        (["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"], &s.git_name),
+        (["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"], &s.git_email),
+    ] {
+        if !value.is_empty() {
+            for v in vars {
+                cmd.env(v, value);
+            }
+        }
+    }
+}
+
+pub fn harness(kind: AgentKind) -> &'static dyn Harness {
+    HARNESSES
+        .into_iter()
+        .find(|h| h.kind() == kind)
+        .expect("every agent has a harness")
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +273,7 @@ pub enum AgentOut {
     },
     Status(ThreadStatus),
     Usage(AgentUsage),
+    Title(String),
     Exited {
         error: Option<String>,
     },
@@ -72,14 +297,14 @@ pub struct SessionCtx {
     pub spec: StartSpec,
     pub cwd: std::path::PathBuf,
     pub extra_dirs: Vec<std::path::PathBuf>,
-    pub out: mpsc::UnboundedSender<AgentOut>,
+    pub out: session::Out,
     pub cmds: mpsc::UnboundedReceiver<SessionCmd>,
     pub initial: Option<Vec<InputPart>>,
 }
 
 pub fn runtime_context(ctx: &SessionCtx) -> String {
     let mut out = format!(
-        "You are working in a corra thread on this machine. The project folder is {}.",
+        "You are working in a Corra thread on this machine. The project folder is {}.",
         ctx.cwd.display()
     );
     if !ctx.extra_dirs.is_empty() {
@@ -90,81 +315,116 @@ pub fn runtime_context(ctx: &SessionCtx) -> String {
             .collect();
         out.push_str(&format!(" You can also use {}.", dirs.join(", ")));
     }
-    if let Some(old) = &ctx.spec.moved_from {
-        out.push_str(&format!(
-            " This thread moved here from another machine; the project folder was {old} there."
-        ));
-    }
     if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
         out.push_str("\n\n");
         out.push_str(given.trim_end());
     }
+    let shared = ctx.spec.shared.as_ref().map_or("", |s| s.rules.trim());
+    for rules in [shared, ctx.spec.rules.trim()] {
+        if !rules.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(rules);
+        }
+    }
     out
 }
 
-pub async fn inline_images(input: Vec<InputPart>, uploads: &std::path::Path) -> Vec<InputPart> {
-    use base64::Engine;
-    let mut out = Vec::with_capacity(input.len());
+fn named(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+pub async fn prepare_input(
+    input: Vec<InputPart>,
+    out: &session::Out,
+    shelf: &crate::images::Shelf,
+    agent: AgentKind,
+    model: Option<&str>,
+) -> Vec<InputPart> {
+    let mut remaining = input.iter().filter(|p| crate::images::is_image(p)).count();
+    if remaining == 0 {
+        return input;
+    }
+    out.status(ThreadStatus::Running);
+    let harness = HarnessInfo::of(agent);
+    let limits = harness.images.of(model).clone();
+    let mut held = out.held();
+    let mut no_room = vec![];
+    let mut parts = Vec::with_capacity(input.len());
     for part in input {
-        out.push(match part {
-            InputPart::File {
-                name,
-                path,
-                size,
-                media_type: Some(media_type),
-            } if media_type.starts_with("image/") => {
-                let file = crate::files::expand(&path);
-                match tokio::fs::read(&file).await {
-                    Ok(bytes) => {
-                        remove_upload(&file, uploads).await;
-                        InputPart::Image {
-                            media_type,
-                            data: base64::engine::general_purpose::STANDARD.encode(bytes),
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("couldn't read the uploaded image {path}: {e}");
-                        InputPart::File {
-                            name,
-                            path,
-                            size,
-                            media_type: Some(media_type),
-                        }
-                    }
-                }
+        let InputPart::File { name, path, .. } = &part else {
+            parts.push(part);
+            continue;
+        };
+        if !crate::images::is_image(&part) {
+            parts.push(part);
+            continue;
+        }
+        let share = crate::images::share(&limits, &held, remaining);
+        remaining -= 1;
+        let Some(share) = share else {
+            no_room.push(name.clone());
+            parts.push(part);
+            continue;
+        };
+        let file = crate::paths::expand(path);
+        let want = crate::images::Wanted {
+            path: &file,
+            name,
+            shown_path: path,
+            limits: &limits,
+            share,
+        };
+        match crate::images::take_one(want, shelf).await {
+            Ok(image) => {
+                held.add(&image, &limits);
+                parts.push(InputPart::StoredImage(image));
             }
-            other => other,
-        });
+            Err(e) => {
+                tracing::warn!("couldn't make {path} into an image for the agent: {e:#}");
+                out.notice(
+                    NoticeLevel::Warning,
+                    format!("{name} went to the agent as a file, not an image: Corra couldn't read it as one ({e})."),
+                );
+                parts.push(part);
+            }
+        }
     }
-    out
+    if !no_room.is_empty() {
+        out.notice(
+            NoticeLevel::Warning,
+            format!(
+                "{} went to the agent as files, not images: the conversation already holds as many images as {} takes. Compacting it makes room.",
+                named(&no_room),
+                harness.name
+            ),
+        );
+    }
+    parts
 }
 
-async fn remove_upload(file: &std::path::Path, uploads: &std::path::Path) {
-    let (Ok(file), Ok(uploads)) = (
-        tokio::fs::canonicalize(file).await,
-        tokio::fs::canonicalize(uploads).await,
-    ) else {
-        return;
-    };
-    if file != uploads
-        && file.starts_with(&uploads)
-        && let Err(e) = tokio::fs::remove_file(&file).await
-    {
-        tracing::warn!("couldn't remove the inlined upload {}: {e}", file.display());
-    }
-}
-
-fn inline_sends(ctx: &mut SessionCtx) {
+fn prepare_sends(ctx: &mut SessionCtx) {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut upstream = std::mem::replace(&mut ctx.cmds, rx);
-    let uploads = crate::files::upload_dir(ctx.spec.thread);
+    let out = ctx.out.clone();
+    let agent = ctx.spec.agent;
+    let mut model = ctx.spec.settings.model.clone();
+    let shelf = crate::images::Shelf::here();
     tokio::spawn(async move {
         while let Some(cmd) = upstream.recv().await {
             let cmd = match cmd {
-                SessionCmd::Send { input, settings } => SessionCmd::Send {
-                    input: inline_images(input, &uploads).await,
-                    settings,
-                },
+                SessionCmd::Send { input, settings } => {
+                    if let Some(m) = settings.as_ref().and_then(|s| s.model.clone()) {
+                        model = Some(m);
+                    }
+                    SessionCmd::Send {
+                        input: prepare_input(input, &out, &shelf, agent, model.as_deref()).await,
+                        settings,
+                    }
+                }
                 other => other,
             };
             if tx.send(cmd).is_err() {
@@ -176,10 +436,13 @@ fn inline_sends(ctx: &mut SessionCtx) {
 
 pub fn spawn(mut ctx: SessionCtx) {
     tokio::spawn(async move {
-        inline_sends(&mut ctx);
+        prepare_sends(&mut ctx);
         if let Some(input) = ctx.initial.take() {
-            ctx.initial =
-                Some(inline_images(input, &crate::files::upload_dir(ctx.spec.thread)).await);
+            let model = ctx.spec.settings.model.clone();
+            let shelf = crate::images::Shelf::here();
+            ctx.initial = Some(
+                prepare_input(input, &ctx.out, &shelf, ctx.spec.agent, model.as_deref()).await,
+            );
         }
         for p in crate::git::ensure_repos_with_proxy(
             &ctx.cwd,
@@ -190,10 +453,7 @@ pub fn spawn(mut ctx: SessionCtx) {
         )
         .await
         {
-            let _ = ctx.out.send(AgentOut::Event(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: p,
-            }));
+            ctx.out.notice(NoticeLevel::Warning, p);
         }
         if let Some(sync) = ctx.sync.clone() {
             restore(&ctx, &sync).await;
@@ -206,83 +466,37 @@ pub fn spawn(mut ctx: SessionCtx) {
                 }
             }
         }
-        match acp::Adapter::of(ctx.spec.agent) {
-            None => claude::run(ctx).await,
-            Some(adapter) => acp::run(ctx, adapter).await,
-        }
+        harness(ctx.spec.agent).run(ctx).await;
     });
 }
 
-pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
-}
-
-pub fn installed(kind: AgentKind) -> Option<std::path::PathBuf> {
-    match acp::Adapter::of(kind) {
-        None => Some(std::path::PathBuf::from(claude::find_bin())),
-        Some(a) => a.installed(),
-    }
-}
-
-fn notice(ctx: &SessionCtx, level: NoticeLevel, text: String) {
-    let _ = ctx.out.send(AgentOut::Event(Event::Notice { level, text }));
-}
-
-fn folders(r: &[String]) -> String {
-    r.iter()
-        .map(|x| {
-            if x == "." {
-                "the project folder".to_string()
-            } else {
-                x.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
+pub use crate::paths::on_path;
 
 async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     let thread = ctx.spec.thread;
-    if ctx.spec.moved_from.is_some() {
-        match crate::git::restore_work_with_proxy(
-            sync,
-            thread,
-            &ctx.cwd,
-            &ctx.hub_url,
-            ctx.git_proxy.as_deref(),
-        )
-        .await
-        {
-            Ok(r) if !r.is_empty() => notice(
-                ctx,
-                NoticeLevel::Info,
-                format!(
-                    "Brought this thread's uncommitted work in {} along.",
-                    folders(&r)
-                ),
-            ),
-            Ok(_) => {}
-            Err(e) => notice(
-                ctx,
-                NoticeLevel::Warning,
-                format!("Couldn't bring the uncommitted work along: {e:#}"),
-            ),
-        }
-    }
-    let base = session_base(ctx.spec.agent, &ctx.cwd);
+    let h = harness(ctx.spec.agent);
+    let base = h.session_base(&ctx.cwd);
+    let dir = |s: &str| h.export_dir(s).into_iter().collect::<Vec<_>>();
     let mut sources = vec![];
-    if ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some() {
-        sources.push(thread);
+    let own = ctx
+        .spec
+        .resume_session
+        .as_deref()
+        .map(dir)
+        .unwrap_or_default();
+    match &ctx.spec.fork_of {
+        Some(f) => match f.thread {
+            Some(parent) => {
+                sources.push((thread, own));
+                sources.push((parent, dir(&f.session)));
+            }
+            None => sources.push((thread, [own, dir(&f.session)].concat())),
+        },
+        None if ctx.spec.resume_session.is_some() => sources.push((thread, own)),
+        None => {}
     }
-    if let Some(parent) = ctx.spec.fork_of.as_ref().and_then(|f| f.thread) {
-        sources.push(parent);
-    }
-    let force_mutable = ctx.spec.moved_from.is_some();
-    for t in sources {
-        match sync.restore(t, &base, force_mutable).await {
+    for (t, stale) in sources {
+        match sync.restore_replacing(t, &base, &stale).await {
             Ok(n) if n > 0 => tracing::info!(%thread, "restored {n} session files from the hub"),
             Ok(_) => {}
             Err(e) => tracing::warn!(%thread, "couldn't restore session files: {e:#}"),
@@ -290,101 +504,148 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
     }
 }
 
-pub fn session_files(
-    agent: AgentKind,
-    cwd: &std::path::Path,
-    session_id: &str,
-) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
-    match acp::Adapter::of(agent) {
-        None => (
-            claude::session_base(cwd),
-            claude::session_files(cwd, session_id),
-        ),
-        Some(a) => (a.store_dir(), a.session_files(session_id)),
-    }
-}
-
-pub fn session_base(agent: AgentKind, cwd: &std::path::Path) -> std::path::PathBuf {
-    match acp::Adapter::of(agent) {
-        None => claude::session_base(cwd),
-        Some(a) => a.store_dir(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const PNG: [u8; 6] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a];
+    #[test]
+    fn every_agent_has_exactly_one_harness() {
+        for kind in AgentKind::ALL {
+            assert_eq!(
+                HARNESSES.iter().filter(|h| h.kind() == kind).count(),
+                1,
+                "{kind:?}"
+            );
+            assert_eq!(harness(kind).kind(), kind);
+        }
+        assert_eq!(HARNESSES.len(), AgentKind::ALL.len());
+    }
 
-    fn file(name: &str, path: &std::path::Path, media_type: &str) -> InputPart {
+    fn image_file(dir: &std::path::Path, name: &str, w: u32, h: u32) -> InputPart {
+        let path = dir.join(name);
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x % 200) as u8, (y % 200) as u8, 90])
+        }))
+        .save_with_format(&path, image::ImageFormat::Png)
+        .unwrap();
         InputPart::File {
             name: name.into(),
             path: path.to_string_lossy().to_string(),
-            size: 6,
-            media_type: Some(media_type.into()),
+            size: std::fs::metadata(&path).unwrap().len(),
+            media_type: Some("image/png".into()),
+            hub_copy: None,
         }
     }
 
+    fn notices(rx: &mut mpsc::UnboundedReceiver<AgentOut>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|o| match o {
+                AgentOut::Event(Event::Notice { text, .. }) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn an_uploaded_image_reaches_the_agent_inline_and_leaves_the_disk() {
-        let root = tempfile::tempdir().unwrap();
-        let uploads = root.path().join("uploads").join(new_id().to_string());
-        let elsewhere = root.path().join("elsewhere");
-        std::fs::create_dir_all(&uploads).unwrap();
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let shot = uploads.join("a1-shot.png");
-        let notes = uploads.join("a2-notes.txt");
-        let screen = elsewhere.join("screen.png");
-        let linked = uploads.join("a3-linked.png");
-        std::fs::write(&shot, PNG).unwrap();
-        std::fs::write(&notes, PNG).unwrap();
-        std::fs::write(&screen, PNG).unwrap();
-        std::os::unix::fs::symlink(&screen, &linked).unwrap();
-        let sneaky = uploads
-            .join("..")
-            .join("..")
-            .join("elsewhere")
-            .join("screen.png");
-        let missing = uploads.join("gone.png");
-        let inlined = InputPart::Image {
-            media_type: "image/png".into(),
-            data: "iVBORw0K".into(),
+    async fn an_uploaded_image_reaches_the_agent_by_reference_and_stays_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = crate::images::Shelf::at(dir.path().join("shelf"));
+        let shot = image_file(dir.path(), "shot.png", 640, 480);
+        let notes = InputPart::File {
+            name: "notes.txt".into(),
+            path: dir.path().join("notes.txt").to_string_lossy().to_string(),
+            size: 3,
+            media_type: None,
+            hub_copy: None,
         };
-        let input = vec![
-            file("shot.png", &shot, "image/png"),
-            file("notes.txt", &notes, "text/plain"),
-            file("screen.png", &screen, "image/png"),
-            file("screen.png", &sneaky, "image/png"),
-            file("linked.png", &linked, "image/png"),
-            file("gone.png", &missing, "image/png"),
-            InputPart::Text {
-                text: "what's wrong here?".into(),
-            },
-        ];
+        let broken_path = dir.path().join("broken.png");
+        std::fs::write(&broken_path, b"not a picture").unwrap();
+        let broken = InputPart::File {
+            name: "broken.png".into(),
+            path: broken_path.to_string_lossy().to_string(),
+            size: 13,
+            media_type: Some("image/png".into()),
+            hub_copy: None,
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let out = session::Out::new(tx);
+        let text = InputPart::Text {
+            text: "what's wrong here?".into(),
+        };
+        let got = prepare_input(
+            vec![shot, notes.clone(), broken.clone(), text.clone()],
+            &out,
+            &shelf,
+            AgentKind::Claude,
+            None,
+        )
+        .await;
+        let [
+            InputPart::StoredImage(image),
+            kept_notes,
+            kept_broken,
+            kept_text,
+        ] = &got[..]
+        else {
+            panic!("{got:?}");
+        };
+        assert!(
+            matches!(rx.try_recv(), Ok(AgentOut::Status(ThreadStatus::Running))),
+            "the thread shows it's working while its images are fitted"
+        );
+        assert_eq!(image.name.as_deref(), Some("shot.png"));
+        assert_eq!((image.width, image.height), (Some(640), Some(480)));
+        assert!(shelf.has(&image.sha256));
+        assert!(dir.path().join("shot.png").exists(), "the original went");
         assert_eq!(
-            inline_images(input, &uploads).await,
-            vec![
-                inlined.clone(),
-                file("notes.txt", &notes, "text/plain"),
-                inlined.clone(),
-                inlined.clone(),
-                inlined,
-                file("gone.png", &missing, "image/png"),
-                InputPart::Text {
-                    text: "what's wrong here?".into(),
-                },
-            ]
+            (kept_notes, kept_broken, kept_text),
+            (&notes, &broken, &text)
         );
-        assert!(!shot.exists(), "the inlined upload stayed on disk");
-        assert!(notes.exists(), "a file that isn't an image went");
-        assert!(
-            screen.exists(),
-            "an image outside the thread's uploads went"
+        let said = notices(&mut rx);
+        assert!(said.iter().any(|n| n.contains("broken.png")), "{said:?}");
+
+        let blocks = session::content(
+            &got,
+            &shelf,
+            |media_type, data| serde_json::json!({ "image": media_type, "bytes": data.len() }),
         );
+        assert!(blocks[0]["text"].as_str().unwrap().contains("shot.png"));
+        assert_eq!(blocks[1]["image"], "image/png");
+        let gone = InputPart::StoredImage(corra_proto::images::ImageRef {
+            sha256: "0".repeat(64),
+            ..image.clone()
+        });
+        let missing = session::content(&[gone], &shelf, |_, _| serde_json::json!({}));
         assert!(
-            linked.symlink_metadata().is_ok(),
-            "a link out of the uploads went"
+            missing[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("doesn't have it")
+        );
+    }
+
+    #[tokio::test]
+    async fn images_past_what_the_agent_takes_go_as_files_with_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = crate::images::Shelf::at(dir.path().join("shelf"));
+        let full = corra_proto::images::HeldImages {
+            all: corra_proto::images::ImageTally {
+                count: 600,
+                bytes: 0,
+                tokens: 0,
+            },
+            newest: corra_proto::images::ImageTally::default(),
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let out = session::Out::holding(tx, HarnessInfo::of(AgentKind::Claude).images.limits, full);
+        let shot = image_file(dir.path(), "late.png", 64, 64);
+        let got = prepare_input(vec![shot.clone()], &out, &shelf, AgentKind::Claude, None).await;
+        assert_eq!(got, [shot]);
+        let said = notices(&mut rx);
+        assert!(
+            said.iter()
+                .any(|n| n.contains("late.png") && n.contains("Compacting")),
+            "{said:?}"
         );
     }
 }

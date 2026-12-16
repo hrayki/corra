@@ -22,6 +22,7 @@ pub struct JsonlChild {
     lines: tokio::io::Lines<BufReader<Reader>>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     stderr_reader: Option<tokio::task::JoinHandle<()>>,
+    log_target: &'static str,
     pub rec: Option<Recorder>,
 }
 
@@ -70,6 +71,7 @@ impl JsonlChild {
             lines: BufReader::new(stdout).lines(),
             stderr: tail,
             stderr_reader,
+            log_target,
             rec,
         })
     }
@@ -82,12 +84,31 @@ impl JsonlChild {
             lines: BufReader::new(reader).lines(),
             stderr: Default::default(),
             stderr_reader: None,
+            log_target: "test",
             rec: None,
         }
     }
 
-    pub async fn next_line(&mut self) -> Result<Option<String>> {
-        Ok(self.lines.next_line().await?)
+    pub async fn next_json(&mut self) -> Result<Option<Value>> {
+        loop {
+            let Some(line) = self.lines.next_line().await? else {
+                return Ok(None);
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(r) = &mut self.rec {
+                r.claude(&line);
+            }
+            match serde_json::from_str::<Value>(&line) {
+                Ok(v) => return Ok(Some(v)),
+                Err(_) => tracing::debug!(
+                    target: "corra_runner::agent",
+                    agent = self.log_target,
+                    "not JSON: {line}"
+                ),
+            }
+        }
     }
 
     pub async fn write_json(&mut self, v: &Value) -> Result<()> {

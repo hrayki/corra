@@ -2,32 +2,27 @@ import { For, Match, Show, Switch, createEffect, createMemo, type JSX } from 'so
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import KeyRound from 'lucide-solid/icons/key-round'
+import Bot from 'lucide-solid/icons/bot'
 import Cpu from 'lucide-solid/icons/cpu'
 import Server from 'lucide-solid/icons/server'
-import { state } from '../lib/store'
-import { route } from '../lib/route'
+import { state } from '../lib/state'
+import { replaceRoute, route } from '../lib/nav'
 import { GeneralPage } from './settings/GeneralPage'
 import { KeysPage } from './settings/KeysPage'
+import { AgentsPage } from './settings/AgentsPage'
 import { MachinesPage } from './settings/MachinesPage'
 import { HubPage } from './settings/HubPage'
+import { href } from '../lib/route'
+import { prefs } from '../lib/prefs'
 
-type PageKey = 'general' | 'keys' | 'machines' | 'hub'
+type PageKey = 'general' | 'agents' | 'keys' | 'machines' | 'hub'
 
-const SAVED = 'corra_settings_page'
-
-const ALIASES: Record<string, PageKey> = {
+const PAGES: Record<string, PageKey> = {
   general: 'general',
-  app: 'general',
+  agents: 'agents',
   keys: 'keys',
-  secrets: 'keys',
-  tools: 'keys',
-  env: 'keys',
   machines: 'machines',
-  providers: 'machines',
-  setup: 'machines',
   hub: 'hub',
-  devices: 'hub',
-  data: 'hub',
 }
 
 export function Settings() {
@@ -35,6 +30,7 @@ export function Settings() {
   const pages = createMemo(() => {
     const all: { key: PageKey; label: string; icon: (p: { size: number }) => JSX.Element; show: boolean; dot?: boolean }[] = [
       { key: 'general', label: 'General', icon: SlidersHorizontal, show: true },
+      { key: 'agents', label: 'Agents', icon: Bot, show: hubUp() },
       { key: 'keys', label: 'Keys', icon: KeyRound, show: hubUp() },
       { key: 'machines', label: 'Machines', icon: Cpu, show: true },
       { key: 'hub', label: 'Hub', icon: Server, show: hubUp(), dot: !!state.hubUpdate?.version },
@@ -44,14 +40,14 @@ export function Settings() {
   const wanted = (): PageKey => {
     const r = route()
     const asked = r.kind === 'settings' ? r.page : undefined
-    return ALIASES[asked ?? ''] ?? ALIASES[localStorage.getItem(SAVED) ?? ''] ?? 'general'
+    return PAGES[asked ?? ''] ?? PAGES[prefs.settingsPage.get() ?? ''] ?? 'general'
   }
   const on = () => (pages().some((p) => p.key === wanted()) ? wanted() : 'general')
   createEffect(() => {
     const r = route()
-    if (r.kind === 'settings' && r.page && ALIASES[r.page]) localStorage.setItem(SAVED, ALIASES[r.page])
+    if (r.kind === 'settings' && r.page && PAGES[r.page]) prefs.settingsPage.set(PAGES[r.page])
   })
-  const go = (k: PageKey) => location.replace(`#/settings/${k}`)
+  const go = (k: PageKey) => replaceRoute({ kind: 'settings', page: k })
   const link = (k: PageKey) => (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
     e.preventDefault()
@@ -66,7 +62,7 @@ export function Settings() {
             <For each={pages()}>
               {(p) => (
                 <a
-                  href={`#/settings/${p.key}`}
+                  href={href({ kind: 'settings', page: p.key })}
                   class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13.5px]"
                   classList={{
                     'bg-ink/[0.06] font-medium text-ink': on() === p.key,
@@ -89,7 +85,11 @@ export function Settings() {
         </nav>
         <div class="min-w-0 flex-1 md:max-w-2xl">
           <div class="mb-3 flex items-center gap-2 md:hidden">
-            <a href="#/" aria-label="Back" class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5">
+            <a
+              href={href({ kind: 'home' })}
+              aria-label="Back"
+              class="-ml-1 flex size-9 items-center justify-center rounded-lg text-mute hover:bg-ink/5"
+            >
               <ArrowLeft size={18} />
             </a>
             <span class="text-[15px] font-semibold tracking-tight">Settings</span>
@@ -98,7 +98,7 @@ export function Settings() {
             <For each={pages()}>
               {(p) => (
                 <a
-                  href={`#/settings/${p.key}`}
+                  href={href({ kind: 'settings', page: p.key })}
                   class="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[13px] whitespace-nowrap"
                   classList={{ 'bg-ink/[0.07] font-medium text-ink': on() === p.key, 'text-mute': on() !== p.key }}
                   aria-current={on() === p.key ? 'page' : undefined}
@@ -115,6 +115,9 @@ export function Settings() {
           <Switch>
             <Match when={on() === 'general'}>
               <GeneralPage />
+            </Match>
+            <Match when={on() === 'agents'}>
+              <AgentsPage />
             </Match>
             <Match when={on() === 'keys'}>
               <KeysPage />

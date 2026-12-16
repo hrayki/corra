@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use corra_proto::reply::{ChangedFile, RepoChanges};
 use corra_proto::{FileChange, RepoCheckpoint, ThreadId};
 use tokio::process::Command;
 
@@ -43,7 +44,7 @@ pub fn repos(root: &Path) -> Vec<(String, PathBuf)> {
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-pub async fn uncommitted(root: &Path) -> serde_json::Value {
+pub async fn uncommitted(root: &Path) -> Vec<RepoChanges> {
     let mut out = vec![];
     for (name, path) in repos(root) {
         let base = match git(&path, &["rev-parse", "--verify", "-q", "HEAD"], &[]).await {
@@ -56,13 +57,13 @@ pub async fn uncommitted(root: &Path) -> serde_json::Value {
                 let mut it = line.splitn(3, '\t');
                 let (a, r, p) = (it.next(), it.next(), it.next());
                 let Some(p) = p else { continue };
-                files.push(serde_json::json!({
-                    "path": p,
-                    "added": a.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
-                    "removed": r.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
-                    "binary": a == Some("-"),
-                    "untracked": false,
-                }));
+                files.push(ChangedFile {
+                    path: p.to_string(),
+                    added: a.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+                    removed: r.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+                    binary: a == Some("-"),
+                    untracked: false,
+                });
             }
         }
         if let Ok(list) = git(&path, &["ls-files", "--others", "--exclude-standard"], &[]).await {
@@ -77,13 +78,13 @@ pub async fn uncommitted(root: &Path) -> serde_json::Value {
                     },
                     Err(_) => (0, false),
                 };
-                files.push(serde_json::json!({
-                    "path": p,
-                    "added": lines,
-                    "removed": 0,
-                    "binary": binary,
-                    "untracked": true,
-                }));
+                files.push(ChangedFile {
+                    path: p.to_string(),
+                    added: lines,
+                    removed: 0,
+                    binary,
+                    untracked: true,
+                });
             }
         }
         let branch = git(&path, &["symbolic-ref", "--short", "HEAD"], &[])
@@ -91,11 +92,14 @@ pub async fn uncommitted(root: &Path) -> serde_json::Value {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| (base != EMPTY_TREE).then(|| base.chars().take(7).collect::<String>()));
-        out.push(
-            serde_json::json!({ "repo": name, "base": base, "branch": branch, "files": files }),
-        );
+        out.push(RepoChanges {
+            repo: name,
+            base,
+            branch,
+            files,
+        });
     }
-    serde_json::Value::Array(out)
+    out
 }
 
 fn line_count(bytes: &[u8]) -> u64 {
@@ -230,6 +234,37 @@ pub fn proxy_env_pairs(
     git_proxy: Option<&str>,
     thread: Option<ThreadId>,
 ) -> Vec<(String, String)> {
+    config_env(proxy_entries(hub_url, git_proxy, thread))
+}
+
+pub fn session_env_pairs(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+    github_sign_in: bool,
+) -> Vec<(String, String)> {
+    let mut entries = proxy_entries(hub_url, git_proxy, thread);
+    if !github_sign_in {
+        return config_env(entries);
+    }
+    for host in ["https://github.com", "https://gist.github.com"] {
+        let key = format!("credential.{host}.helper");
+        entries.push((key.clone(), String::new()));
+        entries.push((key, "!gh auth git-credential".into()));
+    }
+    let mut env = config_env(entries);
+    env.push((
+        "GH_CONFIG_DIR".into(),
+        crate::paths::gh_config().to_string_lossy().into_owned(),
+    ));
+    env
+}
+
+fn proxy_entries(
+    hub_url: &str,
+    git_proxy: Option<&str>,
+    thread: Option<ThreadId>,
+) -> Vec<(String, String)> {
     let hub = hub_url.trim_end_matches('/');
     if hub.is_empty() {
         return vec![];
@@ -252,6 +287,10 @@ pub fn proxy_env_pairs(
             format!("X-Corra-Thread: {thread}"),
         ));
     }
+    entries
+}
+
+fn config_env(entries: Vec<(String, String)>) -> Vec<(String, String)> {
     if entries.is_empty() {
         return vec![];
     }
@@ -397,6 +436,24 @@ pub async fn ensure_repos_with_proxy(
             }
             continue;
         }
+        let existed = match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
+            Ok(false) => {
+                problems.push(format!(
+                    "{} already holds files and isn't a clone of {gh}, so Corra left it alone; move it away to have {gh} cloned there",
+                    dir.display()
+                ));
+                continue;
+            }
+            Ok(true) => true,
+            Err(_) if dir.symlink_metadata().is_ok() => {
+                problems.push(format!(
+                    "{} isn't a folder, so Corra didn't clone {gh} there",
+                    dir.display()
+                ));
+                continue;
+            }
+            Err(_) => false,
+        };
         if let Some(parent) = dir.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
@@ -404,7 +461,7 @@ pub async fn ensure_repos_with_proxy(
         let mut done = false;
         for attempt in 0..3 {
             if attempt > 0 {
-                let _ = tokio::fs::remove_dir_all(&dir).await;
+                undo_clone(&dir, existed).await;
                 tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
             }
             let mut cmd = Command::new("git");
@@ -436,195 +493,24 @@ pub async fn ensure_repos_with_proxy(
     problems
 }
 
-fn work_name(repo: &str) -> String {
-    if repo == "." {
-        "_root".into()
-    } else {
-        repo.replace('/', "_")
+async fn undo_clone(dir: &Path, existed: bool) {
+    if !existed {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+        return;
     }
-}
-
-pub async fn save_work(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-    repos: &[RepoCheckpoint],
-) -> Result<()> {
-    for r in repos {
-        let path = if r.repo == "." {
-            root.to_path_buf()
-        } else {
-            root.join(&r.repo)
-        };
-        let mut refs = thread_refs(&path, &thread.to_string()).await;
-        if refs.is_empty() {
-            refs.push(format!("refs/corra/{thread}/latest"));
-        }
-        let has_remote = !git(&path, &["remote"], &[])
-            .await
-            .unwrap_or_default()
-            .trim()
-            .is_empty();
-        let file = tempdir().join(format!("work-{}.bundle", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(tempdir())?;
-        let file_s = file.to_string_lossy().to_string();
-        let mut args = vec!["bundle", "create", "-q", file_s.as_str()];
-        args.extend(refs.iter().map(String::as_str));
-        if has_remote {
-            args.extend(["--not", "--remotes"]);
-        }
-        let made = git(&path, &args, &[]).await;
-        let data = match made {
-            Ok(_) => tokio::fs::read(&file).await?,
-            Err(e) => {
-                let _ = std::fs::remove_file(&file);
-                return Err(e);
-            }
-        };
-        let _ = std::fs::remove_file(&file);
-        let head = git(&path, &["rev-parse", &format!("{}^", r.after)], &[])
-            .await
-            .ok();
-        let name = work_name(&r.repo);
-        sync.put_file(thread, &format!("work/{name}.bundle"), data)
-            .await?;
-        let meta = serde_json::json!({ "repo": r.repo, "branch": r.branch, "head": head, "wip": r.after, "origin": origin_slug(&path).await });
-        sync.put_file(
-            thread,
-            &format!("work/{name}.json"),
-            meta.to_string().into_bytes(),
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn thread_refs(path: &Path, thread: &str) -> Vec<String> {
-    git(
-        path,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            &format!("refs/corra/{thread}/"),
-        ],
-        &[],
-    )
-    .await
-    .map(|o| {
-        o.lines()
-            .filter(|l| !l.is_empty())
-            .map(String::from)
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-async fn repo_for(root: &Path, meta: &serde_json::Value) -> Option<PathBuf> {
-    let repo = meta["repo"].as_str().unwrap_or(".");
-    let path = if repo == "." {
-        root.to_path_buf()
-    } else {
-        root.join(repo)
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
     };
-    if path.join(".git").exists() {
-        return Some(path);
-    }
-    let want = meta["origin"].as_str()?;
-    for (_, candidate) in repos(root) {
-        if origin_slug(&candidate).await.as_deref() == Some(want) {
-            return Some(candidate);
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let gone = match entry.file_type().await {
+            Ok(t) if t.is_dir() => tokio::fs::remove_dir_all(&path).await,
+            Ok(_) | Err(_) => tokio::fs::remove_file(&path).await,
+        };
+        if let Err(e) = gone {
+            tracing::warn!("couldn't clear a failed clone from {}: {e}", path.display());
         }
     }
-    None
-}
-
-async fn fetch_bundle(
-    path: &Path,
-    bundle: &[u8],
-    thread: ThreadId,
-    hub_url: &str,
-    git_proxy: Option<&str>,
-) -> Result<()> {
-    std::fs::create_dir_all(tempdir())?;
-    let file = tempdir().join(format!("restore-{}.bundle", uuid::Uuid::now_v7()));
-    tokio::fs::write(&file, bundle).await?;
-    let file_s = file.to_string_lossy().to_string();
-    let pairs = proxy_env_pairs(hub_url, git_proxy, Some(thread));
-    let refs: Vec<(&str, &str)> = pairs
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let _ = git(path, &["fetch", "-q", "origin"], &refs).await;
-    let spec = format!("+refs/corra/{thread}/*:refs/corra/{thread}/*");
-    let fetched = git(path, &["fetch", "-q", &file_s, &spec], &[]).await;
-    let _ = std::fs::remove_file(&file);
-    fetched.map(|_| ())
-}
-
-pub async fn restore_work(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-) -> Result<Vec<String>> {
-    restore_work_checked_with_proxy(sync, thread, root, false, "", None).await
-}
-
-pub async fn restore_work_with_proxy(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-    hub_url: &str,
-    git_proxy: Option<&str>,
-) -> Result<Vec<String>> {
-    restore_work_checked_with_proxy(sync, thread, root, false, hub_url, git_proxy).await
-}
-
-pub async fn origin_slug(repo: &Path) -> Option<String> {
-    let url = git(repo, &["remote", "get-url", "origin"], &[])
-        .await
-        .ok()?;
-    let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let tail = if let Some(i) = url.find("/git/") {
-        &url[i + 5..]
-    } else {
-        let i = url.find("github.com")?;
-        url[i + 10..].trim_start_matches([':', '/'])
-    };
-    let mut parts = tail.split('/');
-    let (o, r) = (parts.next()?, parts.next()?);
-    Some(format!("{o}/{r}").to_lowercase())
-}
-
-pub async fn save_current(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-) -> Result<usize> {
-    let mut cps = vec![];
-    for (name, path) in repos(root) {
-        let Ok(after) = snapshot(&path).await else {
-            continue;
-        };
-        let _ = git(
-            &path,
-            &["update-ref", &format!("refs/corra/{thread}/latest"), &after],
-            &[],
-        )
-        .await;
-        let branch = git(&path, &["branch", "--show-current"], &[])
-            .await
-            .ok()
-            .filter(|b| !b.is_empty());
-        cps.push(RepoCheckpoint {
-            repo: name,
-            before: None,
-            after,
-            branch,
-            files: vec![],
-        });
-    }
-    save_work(sync, thread, root, &cps).await?;
-    Ok(cps.len())
 }
 
 pub async fn rewind_all(
@@ -701,108 +587,6 @@ pub async fn rewind_all(
         done.push(name);
     }
     Ok(done)
-}
-
-pub async fn restore_work_checked(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-    clean_only: bool,
-) -> Result<Vec<String>> {
-    restore_work_checked_with_proxy(sync, thread, root, clean_only, "", None).await
-}
-
-async fn restore_work_checked_with_proxy(
-    sync: &crate::sync::Syncer,
-    thread: corra_proto::ThreadId,
-    root: &Path,
-    clean_only: bool,
-    hub_url: &str,
-    git_proxy: Option<&str>,
-) -> Result<Vec<String>> {
-    let mut restored = vec![];
-    for rel in sync.list_prefix(thread, "work/").await? {
-        let Some(name) = rel
-            .strip_prefix("work/")
-            .and_then(|n| n.strip_suffix(".json"))
-        else {
-            continue;
-        };
-        let Some(meta) = sync.get_file(thread, &rel).await? else {
-            continue;
-        };
-        let meta: serde_json::Value = serde_json::from_slice(&meta)?;
-        let repo = meta["repo"].as_str().unwrap_or(".");
-        let Some(path) = repo_for(root, &meta).await else {
-            continue;
-        };
-        if clean_only
-            && !git(&path, &["status", "--porcelain"], &[])
-                .await
-                .unwrap_or_default()
-                .trim()
-                .is_empty()
-        {
-            let known = git(
-                &path,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "-q",
-                    &format!("refs/corra/{thread}/latest^{{tree}}"),
-                ],
-                &[],
-            )
-            .await
-            .ok();
-            let now = match snapshot(&path).await {
-                Ok(sha) => git(&path, &["rev-parse", &format!("{sha}^{{tree}}")], &[])
-                    .await
-                    .ok(),
-                Err(_) => None,
-            };
-            if known.is_none() || known != now {
-                bail!(
-                    "{} has uncommitted changes that aren't this thread's; commit or stash them first",
-                    path.display()
-                );
-            }
-        }
-        let reference = format!("refs/corra/{thread}/latest");
-        let wip_want = meta["wip"].as_str().unwrap_or_default();
-        if let Ok(cur) = git(&path, &["rev-parse", "--verify", "-q", &reference], &[]).await
-            && cur.trim() == wip_want
-        {
-            continue;
-        }
-        let Some(bundle) = sync
-            .get_file(thread, &format!("work/{name}.bundle"))
-            .await?
-        else {
-            continue;
-        };
-        fetch_bundle(&path, &bundle, thread, hub_url, git_proxy).await?;
-        let wip = meta["wip"].as_str().unwrap_or_default().to_string();
-        if let (Some(branch), Some(head)) = (meta["branch"].as_str(), meta["head"].as_str()) {
-            git(&path, &["checkout", "-q", "-B", branch, head], &[]).await?;
-        } else if let Some(head) = meta["head"].as_str() {
-            git(&path, &["checkout", "-q", "--detach", head], &[]).await?;
-        }
-        git(
-            &path,
-            &[
-                "restore",
-                &format!("--source={wip}"),
-                "--worktree",
-                "--",
-                ".",
-            ],
-            &[],
-        )
-        .await?;
-        restored.push(repo.to_string());
-    }
-    Ok(restored)
 }
 
 #[cfg(test)]
@@ -927,6 +711,23 @@ mod tests {
     ];
 
     #[tokio::test]
+    async fn a_folder_with_files_where_a_repo_goes_is_never_cloned_over_or_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mine = tmp.path().join("notes.md");
+        std::fs::write(&mine, "my own notes").unwrap();
+        let repos = vec![corra_proto::Repo {
+            name: ".".into(),
+            github: Some("acme/app".into()),
+        }];
+        let problems = ensure_repos(tmp.path(), "http://127.0.0.1:9", "cg", &repos).await;
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my own notes");
+        assert!(
+            problems.len() == 1 && problems[0].contains("left it alone"),
+            "{problems:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn ensure_repos_rewrites_stale_hub_remotes_and_leaves_other_remotes_alone() {
         let new_hub = "https://corra.example.com";
         for case in REMOTE_CASES {
@@ -1044,9 +845,12 @@ mod tests {
             }
         });
         let hub_url = format!("http://{hub_addr}");
-        let proxy = crate::git_proxy::GitProxy::start(hub_url.clone(), "cg_live".into())
-            .await
-            .unwrap();
+        let proxy = crate::git_proxy::GitProxy::start(
+            hub_url.clone(),
+            crate::git_proxy::Token::new("cg_live".to_string().into()),
+        )
+        .await
+        .unwrap();
 
         let repo_dir = tmp.path().join("app");
         init_repo_with_origin(&repo_dir, "https://dead-hub.invalid/git/acme/app.git");

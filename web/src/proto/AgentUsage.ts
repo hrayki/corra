@@ -2,4 +2,4 @@
 import type { AgentKind } from "./AgentKind";
 import type { UsageWindow } from "./UsageWindow";
 
-export type AgentUsage = { agent: AgentKind, updated_at: number, windows: Array<UsageWindow>, error?: string, refreshable: boolean, };
+export type AgentUsage = { agent: AgentKind, updated_at: number, windows: Array<UsageWindow>, error?: string, refreshable: boolean, complete: boolean, };

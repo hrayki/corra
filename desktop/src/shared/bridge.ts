@@ -1,0 +1,130 @@
+import type { AppCall } from "../../../web/src/proto/AppCall.ts";
+import type { AppReplies } from "../../../web/src/proto/AppReplies.ts";
+import type { HubToApp } from "../../../web/src/proto/HubToApp.ts";
+
+export type HubProfile = { id: string; name: string; url: string };
+
+export type DesktopInfo = { version: string; platform: string };
+
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "restarting"
+  | "up_to_date"
+  | "error";
+
+export type UpdateState = {
+  status: UpdateStatus;
+  currentVersion: string;
+  availableVersion?: string;
+  changesUrl?: string;
+  progressPct?: number;
+  error?: string;
+};
+
+export type RunnerStatus = {
+  installed: boolean;
+  running: boolean;
+  socketReachable: boolean;
+  detail?: string;
+};
+
+export type PairRequest = { hubUrl: string; code: string; name?: string };
+
+export type PairResult = {
+  machineId: string;
+  name: string;
+  hubUrl: string;
+  service: boolean;
+};
+
+export type TrayStats = {
+  hubConnected: boolean;
+  localConnected: boolean;
+  working: number;
+  waiting: number;
+  waitingThreads: { id: string; title: string }[];
+};
+
+export type NotifyPayload = {
+  threadId: string;
+  title: string;
+  body: string;
+  kind: "waiting" | "done" | "error";
+};
+
+export type Invokes = {
+  "corra:info": () => DesktopInfo;
+  "corra:hubs:list": () => HubProfile[];
+  "corra:hubs:active": () => HubProfile | null;
+  "corra:hubs:add": (input: { name: string; url: string }) => HubProfile;
+  "corra:hubs:switch": (id: string) => HubProfile;
+  "corra:hubs:remove": (id: string) => boolean;
+  "corra:local:connected": () => boolean;
+  "corra:local:call": (body: AppCall) => unknown;
+  "corra:runner:status": () => RunnerStatus;
+  "corra:runner:pair": (req: PairRequest) => PairResult;
+  "corra:runner:start": () => void;
+  "corra:runner:restart": () => void;
+  "corra:updates:state": () => UpdateState;
+  "corra:updates:check": () => UpdateState;
+  "corra:updates:install": () => UpdateState;
+  "corra:windows:popout": (threadId: string) => boolean;
+  "corra:windows:active-thread": (threadId: string | null) => boolean;
+  "corra:windows:notify": (payload: NotifyPayload) => boolean;
+  "corra:windows:tray-stats": (stats: TrayStats) => boolean;
+};
+
+export type Events = {
+  "corra:local:message": HubToApp;
+  "corra:local:connected": boolean;
+  "corra:updates:state": UpdateState;
+  "corra:navigate": string;
+};
+
+type Invoke<C extends keyof Invokes> = (
+  ...args: Parameters<Invokes[C]>
+) => Promise<ReturnType<Invokes[C]>>;
+
+type Listen<E extends keyof Events> = (
+  cb: (payload: Events[E]) => void,
+) => () => void;
+
+export type CorraDesktopApi = {
+  info: Invoke<"corra:info">;
+  hubs: {
+    list: Invoke<"corra:hubs:list">;
+    active: Invoke<"corra:hubs:active">;
+    add: Invoke<"corra:hubs:add">;
+    switch: Invoke<"corra:hubs:switch">;
+    remove: Invoke<"corra:hubs:remove">;
+  };
+  local: {
+    connected: Invoke<"corra:local:connected">;
+    call<C extends AppCall>(body: C): Promise<AppReplies[C["op"]]>;
+    onMessage: Listen<"corra:local:message">;
+    onConnected: Listen<"corra:local:connected">;
+  };
+  runner: {
+    status: Invoke<"corra:runner:status">;
+    pair: Invoke<"corra:runner:pair">;
+    start: Invoke<"corra:runner:start">;
+    restart: Invoke<"corra:runner:restart">;
+  };
+  updates: {
+    state: Invoke<"corra:updates:state">;
+    check: Invoke<"corra:updates:check">;
+    install: Invoke<"corra:updates:install">;
+    onState: Listen<"corra:updates:state">;
+  };
+  windows: {
+    popOutThread: Invoke<"corra:windows:popout">;
+    setActiveThread: Invoke<"corra:windows:active-thread">;
+    notify: Invoke<"corra:windows:notify">;
+    setTrayStats: Invoke<"corra:windows:tray-stats">;
+  };
+  onNavigate: Listen<"corra:navigate">;
+};

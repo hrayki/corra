@@ -1,0 +1,228 @@
+use anyhow::Result;
+use corra_proto::*;
+use serde_json::{Value, json};
+
+use super::{Acp, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
+use crate::agents::SessionCtx;
+use crate::agents::session;
+
+pub(super) fn content(input: &[InputPart]) -> Vec<Value> {
+    session::content(
+        input,
+        &crate::images::Shelf::here(),
+        |media_type, data| json!({ "type": "image", "mimeType": media_type, "data": data }),
+    )
+}
+
+pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -> Result<u64> {
+    let id = acp
+        .request(
+            "session/prompt",
+            json!({ "sessionId": st.session, "prompt": content(input) }),
+        )
+        .await?;
+    st.prompts.push(id);
+    st.wake_until = None;
+    Ok(id)
+}
+
+pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
+    st.stop = None;
+    st.failed = None;
+    st.began = Some(tokio::time::Instant::now());
+    st.turns.start(&ctx.out, turn, input, &st.settings);
+}
+
+pub(super) fn start_wake(ctx: &SessionCtx, st: &mut State, cause: Option<String>) -> String {
+    st.stop = None;
+    st.failed = None;
+    st.began = Some(tokio::time::Instant::now());
+    let turn = st.turns.wake(&ctx.out, &st.settings, cause);
+    for id in st.work.ids_of(WorkKind::Wait) {
+        st.timers.retain(|(_, t)| *t != id);
+        st.work.end(&ctx.out, &id);
+    }
+    turn
+}
+
+pub(super) fn current(ctx: &SessionCtx, st: &mut State) -> String {
+    let turn = match st.turns.open().cloned() {
+        Some(t) => t,
+        None => start_wake(ctx, st, Some("Continued on its own.".into())),
+    };
+    st.reply_open = true;
+    rearm_wake(st);
+    turn
+}
+
+pub(super) fn rearm_wake(st: &mut State) {
+    if !st.turns.is_open() || !st.prompts.is_empty() {
+        return;
+    }
+    if !st.asks.is_empty() {
+        st.wake_until = None;
+        return;
+    }
+    let wait = if !st.tools.is_empty() {
+        WAKE_TOOL_HOLD
+    } else if st.saw_usage && st.reply_open && st.agent.reply_ends_with_usage() {
+        WAKE_MID_REPLY
+    } else {
+        WAKE_QUIET
+    };
+    st.wake_until = Some(tokio::time::Instant::now() + wait);
+}
+
+pub(super) fn close_text(ctx: &SessionCtx, st: &mut State) {
+    close_slot(ctx, st, false);
+    close_slot(ctx, st, true);
+}
+
+pub(super) fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
+    let Some(turn) = st.turns.open_or_last() else {
+        return;
+    };
+    let slot = if thought {
+        &mut st.thought
+    } else {
+        &mut st.text
+    };
+    let Some((id, text)) = slot.take() else {
+        return;
+    };
+    if !thought {
+        st.last_reply = Some(text.clone());
+    }
+    let body = if thought {
+        ItemBody::Reasoning { text }
+    } else {
+        ItemBody::AgentMessage { text }
+    };
+    ctx.out.event(Event::ItemCompleted {
+        turn,
+        item: Item {
+            id,
+            parent: None,
+            body,
+        },
+    });
+}
+
+pub(super) fn finish_turn(
+    ctx: &SessionCtx,
+    st: &mut State,
+    outcome: TurnOutcome,
+    error: Option<String>,
+) {
+    close_text(ctx, st);
+    let Some(turn) = st.turns.open().cloned() else {
+        return;
+    };
+    let limit = st
+        .last_reply
+        .take()
+        .and_then(|r| st.agent.limit_in_reply(&r, now_ms()))
+        .filter(|_| outcome == TurnOutcome::Completed);
+    let (outcome, error, resets_at) = match limit {
+        Some((text, resets_at)) => (TurnOutcome::Failed, Some(text), resets_at),
+        None => {
+            let resets = st.limit_resets.take();
+            (
+                outcome,
+                error,
+                resets.filter(|_| outcome == TurnOutcome::Failed),
+            )
+        }
+    };
+    let usage = turn_usage(st);
+    st.reply_open = false;
+    st.timers.retain(|(_, id)| st.work.has(id, WorkKind::Wait));
+    let ended: Vec<String> = st.tools.keys().cloned().collect();
+    for id in ended {
+        let Some(t) = st.tools.remove(&id) else {
+            continue;
+        };
+        ctx.out.event(Event::ItemCompleted {
+            turn: st.homes.get(&id).cloned().unwrap_or_else(|| turn.clone()),
+            item: Item {
+                id: id.clone(),
+                parent: None,
+                body: ItemBody::ToolCall {
+                    name: t.name,
+                    input: t.input,
+                    output: (!t.output.is_empty()).then(|| ToolOutput {
+                        text: t.output,
+                        is_error: false,
+                        images: vec![],
+                        deferred: None,
+                    }),
+                    status: if outcome == TurnOutcome::Completed {
+                        ToolStatus::Completed
+                    } else {
+                        ToolStatus::Failed
+                    },
+                    subagent: t.subagent.map(Box::new),
+                },
+            },
+        });
+        if st.work.has(&id, WorkKind::Command) {
+            st.work.end(&ctx.out, &id);
+        }
+    }
+    st.turns
+        .end(&ctx.out, outcome, Some(usage), error, None, resets_at);
+    st.wake_until = None;
+}
+
+pub(super) fn turn_usage(st: &mut State) -> Usage {
+    let mut usage = st.turn_usage.take().unwrap_or_default();
+    usage.duration_ms = st.began.take().map(|at| at.elapsed().as_millis() as u64);
+    let model = st
+        .choices
+        .model
+        .as_ref()
+        .map(|(_, _, now)| now.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| st.settings.model.clone());
+    if let Some(model) = model {
+        usage.models = vec![ModelUsage {
+            model,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cost_usd: usage.cost_usd,
+            reasoning_tokens: usage.reasoning_tokens,
+        }];
+    }
+    usage
+}
+
+pub(super) fn hold(ctx: &SessionCtx, st: &mut State, input: Vec<InputPart>) {
+    let id = uuid::Uuid::now_v7().to_string();
+    if let Some(turn) = st.turns.open().cloned() {
+        close_text(ctx, st);
+        ctx.out.user_message(&turn, &id, input.clone());
+    }
+    st.held.push_back((id, input));
+}
+
+pub(super) fn drop_held(ctx: &SessionCtx, st: &mut State) {
+    for (id, _) in st.held.drain(..) {
+        ctx.out.unread(&id);
+    }
+}
+
+pub(super) fn idle(ctx: &SessionCtx, st: &State) {
+    let status = if st.failed.is_some() {
+        ThreadStatus::Error
+    } else {
+        ThreadStatus::Idle
+    };
+    ctx.out.status(status);
+}
+
+pub(super) fn show_todos(ctx: &SessionCtx, st: &mut State, todos: Vec<Todo>) {
+    let turn = current(ctx, st);
+    ctx.out.todos(&turn, todos);
+}

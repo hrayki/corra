@@ -6,9 +6,50 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use super::Harness;
 use super::{AgentOut, HubCall, SessionCmd, SessionCtx};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+const PRIVATE: &[&str] = &[
+    "isUsingOverage",
+    "overageStatus",
+    "overageDisabledReason",
+    "overageResetsAt",
+    "memory_paths",
+    "messaging_socket_path",
+    "email",
+    "account",
+];
+
+fn scrub(v: &mut Value) {
+    if let Value::Array(a) = v {
+        a.iter_mut().for_each(scrub);
+    }
+    if let Value::Object(o) = v {
+        o.retain(|k, _| !PRIVATE.contains(&k.as_str()));
+        for (k, x) in o.iter_mut() {
+            if k == "utilization" && x.is_number() {
+                *x = json!(0);
+            } else {
+                scrub(x);
+            }
+        }
+    }
+}
+
+fn scrub_file(text: &str) -> String {
+    text.lines()
+        .map(|l| match serde_json::from_str::<Value>(l) {
+            Ok(mut v) => {
+                scrub(&mut v);
+                v.to_string()
+            }
+            Err(_) => l.to_string(),
+        })
+        .map(|l| l + "\n")
+        .collect()
+}
 
 fn load(name: &str) -> Vec<Value> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -131,10 +172,14 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         tools: serde_json::from_value(start["tools"].clone()).unwrap_or_default(),
         repos: vec![],
         agent_env: vec![],
-        moved_from: None,
         resume_at: None,
         fork_of: None,
         context: None,
+        shared: None,
+        rules: String::new(),
+        github_sign_in: false,
+        images: Default::default(),
+        project: None,
     };
     let ctx = SessionCtx {
         baseline: Default::default(),
@@ -146,7 +191,7 @@ async fn replay_entries(name: &str, entries: Vec<Value>, linger: Duration) -> Ve
         spec,
         cwd: "/tmp".into(),
         extra_dirs: vec![],
-        out: out_tx,
+        out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
         initial,
     };
@@ -426,11 +471,129 @@ fn committed_recordings_hold_no_account_details() {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let text = std::fs::read_to_string(e.path()).unwrap();
         assert!(
-            text == super::record::scrub_file(&text),
+            text == scrub_file(&text),
             "{} has account details; record it again",
             e.path().display()
         );
     }
+}
+
+async fn written(
+    lines: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    ty: &str,
+) -> Value {
+    loop {
+        let line = tokio::time::timeout(WAIT, lines.next_line())
+            .await
+            .expect("the runner went quiet")
+            .unwrap()
+            .expect("the runner closed");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["type"] == ty {
+            return v;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and_answers() {
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (hub_tx, mut hub_rx) = mpsc::unbounded_channel::<HubCall>();
+    let thread = new_id();
+    let ctx = SessionCtx {
+        baseline: Default::default(),
+        hub_url: String::new(),
+        git_token: String::new(),
+        git_proxy: None,
+        hub: hub_tx,
+        sync: None,
+        spec: StartSpec {
+            thread,
+            agent: AgentKind::Claude,
+            cwd: "/tmp".into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![ToolDef {
+                action: "threads.list".into(),
+                description: "List threads".into(),
+                input_schema: json!({ "type": "object" }),
+            }],
+            repos: vec![],
+            agent_env: vec![],
+            resume_at: None,
+            fork_of: None,
+            context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+            project: None,
+        },
+        cwd: "/tmp".into(),
+        extra_dirs: vec![],
+        out: super::session::Out::new(out_tx),
+        cmds: cmd_rx,
+        initial: Some(vec![InputPart::Text {
+            text: "list my threads".into(),
+        }]),
+    };
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (runner_reads, runner_writes) = tokio::io::split(theirs);
+    let (claude_reads, mut claude_writes) = tokio::io::split(ours);
+    let session = tokio::spawn(super::claude::replay(
+        ctx,
+        Box::new(runner_reads),
+        Box::new(runner_writes),
+    ));
+    let mut from_runner = BufReader::new(claude_reads).lines();
+    let init = written(&mut from_runner, "control_request").await;
+    assert_eq!(init["request"]["sdkMcpServers"], json!(["corra"]));
+    let turn = written(&mut from_runner, "user").await["uuid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mcp = |id: &str, message: Value| {
+        let mut l = json!({ "type": "control_request", "request_id": id, "request": { "subtype": "mcp_message", "server_name": "corra", "message": message } }).to_string();
+        l.push('\n');
+        l
+    };
+    claude_writes
+        .write_all(mcp("m1", json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "threads_list", "arguments": { "project": "p" } } })).as_bytes())
+        .await
+        .unwrap();
+    let call = tokio::time::timeout(WAIT, hub_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((call.thread, call.turn.as_str()), (thread, turn.as_str()));
+    assert_eq!(call.input, json!({ "project": "p" }));
+    call.reply.send(Ok(json!("two threads"))).unwrap();
+    let answer = written(&mut from_runner, "control_response").await;
+    assert_eq!(answer["response"]["request_id"], "m1");
+    let rpc = &answer["response"]["response"]["mcp_response"];
+    assert_eq!(rpc["id"], 4);
+    assert_eq!(rpc["result"]["content"][0]["text"], "two threads");
+    claude_writes
+        .write_all(
+            mcp(
+                "m2",
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let ack = written(&mut from_runner, "control_response").await;
+    assert_eq!(ack["response"]["request_id"], "m2");
+    assert_eq!(
+        ack["response"]["response"]["mcp_response"],
+        json!({ "jsonrpc": "2.0", "id": 0, "result": {} })
+    );
+    drop(cmd_tx);
+    tokio::time::timeout(WAIT, session).await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -773,9 +936,9 @@ async fn an_exit_marks_a_message_claude_code_never_took_and_shows_it_once() {
     assert_eq!(shown(&out, "SECOND_DONE"), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_whose_result_never_comes_ends_when_claude_code_says_its_command_finished() {
-    let out = replay_without("mid_turn_message", 69, Duration::from_millis(500)).await;
+    let out = replay_without("mid_turn_message", 69, Duration::from_secs(10)).await;
     let turns = turns(&out);
     assert_eq!(turns.len(), 1, "{turns:#?}");
     assert_eq!(turns[0].outcome, Some(TurnOutcome::Completed));
@@ -1025,7 +1188,7 @@ async fn record_with(
     agent_env: Vec<(String, String)>,
     resume_session: Option<String>,
 ) {
-    let home = crate::files::home();
+    let home = crate::paths::home();
     let dir = super::record::dir();
     std::fs::create_dir_all(&dir).unwrap();
     let cwd = std::path::PathBuf::from(format!("/tmp/corra-replay/{name}"));
@@ -1064,20 +1227,24 @@ async fn record_with(
             tools: vec![],
             repos: vec![],
             agent_env,
-            moved_from: None,
             resume_at: None,
             fork_of: None,
             context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+            project: None,
         },
         cwd: cwd.clone(),
         extra_dirs: vec![],
-        out: out_tx,
+        out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
         initial: Some(vec![InputPart::Text {
             text: prompt.into(),
         }]),
     };
-    let session = tokio::spawn(super::claude::run(ctx));
+    let session = tokio::spawn(super::claude::Claude.run(ctx));
     let mut steps = steps.into_iter();
     let mut step = steps.next();
     let mut last_request = None;
@@ -1168,7 +1335,7 @@ async fn record_with(
         .join(format!("{name}.ndjson"));
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
     let text = std::fs::read_to_string(&made[0]).unwrap();
-    std::fs::write(&to, super::record::scrub_file(&text)).unwrap();
+    std::fs::write(&to, scrub_file(&text)).unwrap();
     eprintln!("{name}: wrote {}", to.display());
 }
 
@@ -1200,20 +1367,24 @@ async fn session_left_with_a_background_command(
             tools: vec![],
             repos: vec![],
             agent_env,
-            moved_from: None,
             resume_at: None,
             fork_of: None,
             context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+            project: None,
         },
         cwd,
         extra_dirs: vec![],
-        out: out_tx,
+        out: super::session::Out::new(out_tx),
         cmds: cmd_rx,
         initial: Some(vec![InputPart::Text {
             text: "Use the Bash tool with run_in_background set to true to run `sleep 300 && echo SLEPT`. Don't wait for it: as soon as it has started, reply with exactly STARTED and end your turn.".into(),
         }]),
     };
-    let run = tokio::spawn(super::claude::run(ctx));
+    let run = tokio::spawn(super::claude::Claude.run(ctx));
     let mut session = None;
     while let Ok(Some(o)) = tokio::time::timeout(Duration::from_secs(120), out_rx.recv()).await {
         if let AgentOut::Event(Event::Session { session_id, .. }) = &o {
@@ -1602,6 +1773,7 @@ async fn a_compaction_shows_in_its_turn_with_its_size_before_and_after() {
             cache_read_tokens: 16267,
             cache_write_tokens: 3626,
             cost_usd: Some(0.00121272),
+            reasoning_tokens: None,
         }],
         "the summary's tokens are only in the per-model breakdown"
     );

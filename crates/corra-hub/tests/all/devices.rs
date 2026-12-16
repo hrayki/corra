@@ -21,8 +21,9 @@ async fn serve(dir: &std::path::Path) -> (String, HubRef) {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
     let app = corra_hub::finish(built.router);
@@ -94,8 +95,12 @@ fn sessions_by_id(list: &Value) -> std::collections::HashMap<String, Value> {
 async fn a_signed_out_session_loses_its_open_app_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
-    let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
-    let phone = corra_hub::auth::create_device_session(&hub.db, "phone").unwrap();
+    let mine = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
+        .unwrap();
+    let phone = corra_hub::auth::create_device_session(hub.db(), "phone")
+        .await
+        .unwrap();
     let mut me = app(&addr, &mine).await;
     let mut lost = app(&addr, &phone).await;
 
@@ -120,7 +125,9 @@ async fn a_signed_out_session_loses_its_open_app_at_once() {
 async fn signing_out_through_the_api_closes_that_devices_app_too() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
-    let phone = corra_hub::auth::create_device_session(&hub.db, "phone").unwrap();
+    let phone = corra_hub::auth::create_device_session(hub.db(), "phone")
+        .await
+        .unwrap();
     let mut open = app(&addr, &phone).await;
     let r = reqwest::Client::new()
         .post(format!("http://{addr}/auth/logout"))
@@ -131,54 +138,29 @@ async fn signing_out_through_the_api_closes_that_devices_app_too() {
         .unwrap();
     assert!(r.status().is_success());
     assert_eq!(closed_with(&mut open).await, Some(CloseCode::from(4401)));
-    assert!(!corra_hub::auth::session_valid(&hub, &phone));
+    assert!(!corra_hub::auth::session_valid(&hub, &phone).await);
 }
 
 #[tokio::test]
-async fn the_list_marks_the_callers_own_session_and_reads_old_ones() {
+async fn the_list_marks_the_callers_own_session() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
-    let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
-    let other = corra_hub::auth::create_device_session(&hub.db, "pixel").unwrap();
-    let far = now_ms() + 86_400_000;
-    let old_browser = "a".repeat(64);
-    let old_phone = "b".repeat(64);
-    hub.db
-        .kv_set(
-            &format!("session:{old_browser}"),
-            &json!({ "kind": "browser", "name": "Chrome on Linux", "created": 1, "expires": far })
-                .to_string(),
-        )
+    let mine = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
         .unwrap();
-    hub.db
-        .kv_set(
-            &format!("session:{old_phone}"),
-            &json!({
-                "kind": "device",
-                "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple",
-                "created": 2,
-                "expires": far,
-            })
-            .to_string(),
-        )
+    let other = corra_hub::auth::create_device_session(hub.db(), "pixel")
+        .await
         .unwrap();
-
     let mut ws = app(&addr, &mine).await;
     let list = ask(&mut ws, 1, json!({ "op": "sessions" })).await.unwrap();
     assert_eq!(list[0]["id"], hash_token(&mine), "{list}");
     let rows = sessions_by_id(&list);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[&hash_token(&mine)]["current"], true);
     assert_eq!(rows[&hash_token(&mine)]["title"], "laptop");
     assert!(rows[&hash_token(&mine)]["used"].as_i64().is_some());
     assert_eq!(rows[&hash_token(&other)]["current"], false);
     assert_eq!(rows[&hash_token(&other)]["method"], "cli");
-    assert_eq!(rows[&old_browser]["title"], "Chrome on Linux");
-    assert_eq!(rows[&old_browser]["method"], "key");
-    assert_eq!(rows[&old_browser]["form"], "desktop");
-    assert_eq!(rows[&old_phone]["title"], "iPhone");
-    assert_eq!(rows[&old_phone]["method"], "pair");
-    assert_eq!(rows[&old_phone]["form"], "phone");
 
     let mut theirs = app(&addr, &other).await;
     let list = ask(&mut theirs, 1, json!({ "op": "sessions" }))
@@ -193,7 +175,9 @@ async fn the_list_marks_the_callers_own_session_and_reads_old_ones() {
 async fn a_paired_device_is_named_from_its_own_user_agent() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
-    let mine = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let mine = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
+        .unwrap();
     let http = reqwest::Client::new();
     let code: Value = http
         .post(format!("http://{addr}/auth/pair/start"))
@@ -232,11 +216,14 @@ async fn runner(addr: &str, token: &str) -> Ws {
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let hello = RunnerMsg::Hello {
         protocol: PROTOCOL_VERSION,
-        info: MachineInfo::default(),
+        info: MachineInfo {
+            runner_api: Some(corra_proto::RUNNER_API),
+            ..Default::default()
+        },
         threads: vec![],
-        takes: true,
-        prompt: true,
         waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
     };
     ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
         .await
@@ -261,7 +248,7 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
     let (addr, hub) = serve(dir.path()).await;
     let token = new_token("cm");
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "desk".into(),
             provider: "existing".into(),
@@ -272,6 +259,7 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
             status: MachineStatus::Offline,
             kind: None,
         })
+        .await
         .unwrap()
         .id;
     let project = hub
@@ -282,6 +270,7 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let thread = Thread {
         id: new_id(),
@@ -302,12 +291,15 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
     let mut box_ws = runner(&addr, &token).await;
-    let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let me = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
+        .unwrap();
     let mut ws = app(&addr, &me).await;
     let box_closed = tokio::spawn(async move {
         loop {
@@ -349,13 +341,13 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
         }
         other => panic!("the old token was let back in: {:?}", other.map(|_| ())),
     }
-    assert!(hub.auth_machine_token(&token).unwrap().is_none());
+    assert!(hub.auth_machine_token(&token).await.unwrap().is_none());
     assert!(!hub.runner_connected(machine));
     assert_eq!(
-        hub.db.machine(machine).unwrap().unwrap().status,
+        hub.db().machine(machine).await.unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
-    assert!(hub.db.thread(thread.id).unwrap().is_some());
+    assert!(hub.db().thread(thread.id).await.unwrap().is_some());
 
     let again = ask(
         &mut ws,
@@ -372,7 +364,7 @@ async fn a_machine_corra_made_cant_be_removed_as_paired() {
     let (addr, hub) = serve(dir.path()).await;
     let token = new_token("cm");
     let machine = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "cloud".into(),
             provider: "modal".into(),
@@ -383,9 +375,12 @@ async fn a_machine_corra_made_cant_be_removed_as_paired() {
             status: MachineStatus::Connected,
             kind: None,
         })
+        .await
         .unwrap()
         .id;
-    let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let me = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
+        .unwrap();
     let mut ws = app(&addr, &me).await;
     let r = ask(
         &mut ws,
@@ -395,25 +390,28 @@ async fn a_machine_corra_made_cant_be_removed_as_paired() {
     .await;
     assert!(r.is_err());
     assert_ne!(
-        hub.db.machine(machine).unwrap().unwrap().status,
+        hub.db().machine(machine).await.unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
-    assert!(hub.auth_machine_token(&token).unwrap().is_some());
+    assert!(hub.auth_machine_token(&token).await.unwrap().is_some());
 }
 
 #[tokio::test]
 async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, hub) = serve(dir.path()).await;
-    let token = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let token = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
+        .unwrap();
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
-    let thread = |title: &str| {
+    let thread = async |title: &str| {
         let t = Thread {
             id: new_id(),
             project: p.id,
@@ -433,13 +431,14 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         };
-        hub.db.insert_thread(&t).unwrap();
+        hub.db().insert_thread(&t).await.unwrap();
         t
     };
-    let mine = thread("mine");
-    let other = thread("other");
+    let mine = thread("mine").await;
+    let other = thread("other").await;
     let mut me = app(&addr, &token).await;
 
     let before = now_ms();
@@ -450,9 +449,11 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
     )
     .await
     .unwrap();
-    corra_hub::manage::run(
+    corra_hub::tools::call(
         &hub,
-        &mine,
+        new_id(),
+        mine.id,
+        "turn",
         "threads.send",
         json!({ "thread": other.id.to_string(), "message": "from an agent" }),
     )
@@ -461,9 +462,9 @@ async fn a_message_i_send_is_timed_and_one_an_agent_sends_is_not() {
 
     let mut fresh = app(&addr, &token).await;
     let mut sent = std::collections::HashMap::new();
-    while let Ok(Some(Ok(Message::Text(t)))) =
-        tokio::time::timeout(Duration::from_millis(500), fresh.next()).await
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(500), fresh.next()).await
     {
+        let Message::Text(t) = m else { continue };
         let v: Value = serde_json::from_str(&t).unwrap();
         if v["t"] == "sent" {
             sent.insert(
@@ -527,16 +528,17 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
         destroyed: Default::default(),
         forgotten: Default::default(),
     });
-    hub.providers.add(fake.clone());
+    hub.providers().add(fake.clone());
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("fakecloud".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "cloud-asleep".into(),
             provider: "fakecloud".into(),
@@ -547,10 +549,17 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
             status: MachineStatus::Asleep,
             kind: None,
         })
+        .await
         .unwrap()
         .id;
-    hub.db.set_machine_sleep_ref(m, Some("snap-1")).unwrap();
-    hub.secrets.set(&format!("machine_token.{m}"), "t").unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap-1"))
+        .await
+        .unwrap();
+    hub.secrets()
+        .set(&format!("machine_token.{m}"), "t")
+        .await
+        .unwrap();
     let thread = Thread {
         id: new_id(),
         project: p.id,
@@ -565,16 +574,19 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&thread).unwrap();
+    hub.db().insert_thread(&thread).await.unwrap();
 
-    let me = corra_hub::auth::create_device_session(&hub.db, "laptop").unwrap();
+    let me = corra_hub::auth::create_device_session(hub.db(), "laptop")
+        .await
+        .unwrap();
     let mut ws = app(&addr, &me).await;
     ask(
         &mut ws,
@@ -586,19 +598,20 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
 
     assert!(fake.destroyed.lock().unwrap().is_empty());
     assert_eq!(*fake.forgotten.lock().unwrap(), vec!["snap-1"]);
-    assert!(hub.db.machine_sleep_ref(m).unwrap().is_none());
+    assert!(hub.db().machine_sleep_ref(m).await.unwrap().is_none());
     assert!(
-        hub.secrets
+        hub.secrets()
             .get(&format!("machine_token.{m}"))
+            .await
             .unwrap()
             .is_none()
     );
     assert_eq!(
-        hub.db.machine(m).unwrap().unwrap().status,
+        hub.db().machine(m).await.unwrap().unwrap().status,
         MachineStatus::Destroyed
     );
     assert_eq!(
-        hub.db.thread(thread.id).unwrap().unwrap().status,
+        hub.db().thread(thread.id).await.unwrap().unwrap().status,
         ThreadStatus::Idle
     );
 }

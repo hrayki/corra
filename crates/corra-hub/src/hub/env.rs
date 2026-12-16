@@ -1,23 +1,10 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
-use serde::{Deserialize, Serialize};
+use rusqlite::OptionalExtension;
 
 use super::Hub;
+use crate::db::Readable;
 
-const SECRET: &str = "env.";
-const META: &str = "env_meta:";
-
-const MANAGER_KEYS: &[(&str, &str, &str)] = &[
-    ("railway.token", "RAILWAY_API_TOKEN", "Railway"),
-    ("cloudflare.token", "CLOUDFLARE_API_TOKEN", "Cloudflare"),
-    (
-        "cloudflare.account_id",
-        "CLOUDFLARE_ACCOUNT_ID",
-        "Cloudflare account ID",
-    ),
-];
-
-#[derive(Serialize, Deserialize)]
 struct Meta {
     label: String,
     var: String,
@@ -31,57 +18,134 @@ fn valid_var(var: &str) -> bool {
 }
 
 impl Hub {
-    fn env_meta(&self, key: &str) -> Meta {
+    async fn env_meta(&self, key: &str) -> Option<Meta> {
+        let key = key.to_owned();
         self.db
-            .kv_get(&format!("{META}{key}"))
+            .read(move |c| {
+                c.query_row(
+                    "SELECT label, var FROM env_vars WHERE key = ?1",
+                    [key],
+                    |r| {
+                        Ok(Meta {
+                            label: r.get(0)?,
+                            var: r.get(1)?,
+                        })
+                    },
+                )
+                .optional()
+            })
+            .await
             .ok()
             .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| Meta {
-                label: key.to_string(),
-                var: key.to_string(),
-            })
     }
 
-    fn env_keys(&self) -> Result<Vec<String>> {
+    async fn env_exists(&self, key: &str) -> bool {
+        self.env_meta(key).await.is_some()
+    }
+
+    pub async fn env_var_of(&self, key: &str) -> String {
+        self.env_meta(key)
+            .await
+            .map_or_else(|| key.to_string(), |m| m.var)
+    }
+
+    fn in_settings(&self, name: &str) -> bool {
+        crate::keys::kind_of(name, &self.providers.key_names()).is_some_and(|k| k.set_in_settings())
+    }
+
+    pub async fn set_credential(&self, name: &str, value: &str) -> Result<()> {
+        let name = name.trim();
+        if !self.in_settings(name) {
+            bail!("Settings has no key called {name}");
+        }
+        self.providers.check_credential(name, value)?;
+        self.secrets.set(name, value.trim()).await?;
+        self.credential_changed(name).await;
+        Ok(())
+    }
+
+    pub async fn delete_credential(&self, name: &str) -> Result<()> {
+        if !self.in_settings(name) {
+            bail!("Settings has no key called {name}");
+        }
+        self.secrets.delete(name).await?;
+        self.credential_changed(name).await;
+        Ok(())
+    }
+
+    pub async fn credential_names(&self) -> Result<Vec<String>> {
         Ok(self
             .secrets
-            .names()?
+            .names()
+            .await?
             .into_iter()
-            .filter_map(|n| n.strip_prefix(SECRET).map(String::from))
+            .filter(|n| self.in_settings(n))
             .collect())
     }
 
-    fn env_exists(&self, key: &str) -> bool {
-        self.secrets
-            .get(&format!("{SECRET}{key}"))
-            .ok()
-            .flatten()
-            .is_some()
+    pub(super) async fn exa_key(&self) -> Result<Option<String>> {
+        Ok(self
+            .secrets
+            .get(crate::keys::EXA)
+            .await?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()))
     }
 
-    pub fn env_var_of(&self, key: &str) -> String {
-        self.env_meta(key).var
+    pub async fn exa_tools(&self) -> Vec<ToolDef> {
+        match self.exa_key().await {
+            Ok(Some(key)) => self.exa.defs(&self.http, key).await,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::warn!("couldn't read {}: {e:#}", crate::keys::EXA);
+                Vec::new()
+            }
+        }
     }
 
-    pub fn env_secrets(&self) -> Result<Vec<EnvSecret>> {
+    pub async fn exa_call(
+        &self,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let key = self.exa_key().await?;
+        self.exa.call(&self.http, key, tool, input).await
+    }
+
+    pub fn set_exa_url(&self, url: String) {
+        self.exa.set_url(url);
+    }
+
+    async fn credential_changed(&self, name: &str) {
+        for agent in crate::keys::agents_signing_in_with(name) {
+            self.usage.reset(agent);
+            crate::usage::publish_current(self, agent).await;
+        }
+        if name == crate::keys::EXA {
+            self.exa.invalidate();
+        }
+    }
+
+    pub async fn env_secrets(&self) -> Result<Vec<EnvSecret>> {
         let mut out: Vec<EnvSecret> = self
-            .env_keys()?
-            .into_iter()
-            .map(|key| {
-                let m = self.env_meta(&key);
-                EnvSecret {
-                    label: m.label,
-                    var: m.var,
-                    key,
-                }
+            .db
+            .read(move |c| {
+                c.prepare("SELECT key, label, var FROM env_vars")?
+                    .query_map([], |r| {
+                        Ok(EnvSecret {
+                            key: r.get(0)?,
+                            label: r.get(1)?,
+                            var: r.get(2)?,
+                        })
+                    })?
+                    .readable("the env vars")
             })
-            .collect();
+            .await?;
         out.sort_by_key(|e| (e.label.to_lowercase(), e.key.clone()));
         Ok(out)
     }
 
-    pub fn save_env(
+    pub async fn save_env(
         &self,
         key: Option<&str>,
         label: &str,
@@ -99,7 +163,7 @@ impl Hub {
             );
         }
         let value = value.filter(|v| !v.is_empty());
-        let others = self.env_secrets()?;
+        let others = self.env_secrets().await?;
         if let Some(o) = others
             .iter()
             .find(|o| Some(o.key.as_str()) != key && o.label.eq_ignore_ascii_case(label))
@@ -108,7 +172,7 @@ impl Hub {
         }
         let key = match key {
             Some(k) => {
-                if !self.env_exists(k) {
+                if !self.env_exists(k).await {
                     bail!("no such secret");
                 }
                 k.to_string()
@@ -120,52 +184,79 @@ impl Hub {
                 new_id().to_string()
             }
         };
-        if self.env_var_of(&key) != var {
-            for p in self.db.projects()?.iter().filter(|p| p.env.contains(&key)) {
-                if let Some(other) = p
-                    .env
-                    .iter()
-                    .find(|e| **e != key && self.env_var_of(e) == var)
-                {
+        if self.env_var_of(&key).await != var {
+            for p in self
+                .db
+                .projects()
+                .await?
+                .iter()
+                .filter(|p| p.env.contains(&key))
+            {
+                let mut other = None;
+                for e in p.env.iter().filter(|e| **e != key) {
+                    if self.env_var_of(e).await == var {
+                        other = Some(e);
+                        break;
+                    }
+                }
+                if let Some(other) = other {
                     bail!(
                         "{} already gets {var} from {}",
                         p.name,
-                        self.env_meta(other).label
+                        self.env_meta(other)
+                            .await
+                            .map_or_else(|| other.clone(), |m| m.label)
                     );
                 }
             }
         }
         if let Some(v) = value {
-            self.secrets.set(&format!("{SECRET}{key}"), v)?;
+            self.secrets.set(&crate::keys::env_value(&key), v).await?;
         }
-        self.db.kv_set(
-            &format!("{META}{key}"),
-            &serde_json::to_string(&Meta {
-                label: label.to_string(),
-                var: var.to_string(),
-            })?,
-        )?;
-        self.env_secrets()?
+        let row = [key.clone(), label.to_string(), var.to_string()];
+        self.db.write(move |c| {
+            c.execute(
+                "INSERT INTO env_vars (key, label, var) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET label = excluded.label, var = excluded.var",
+                row,
+            )
+        }).await?;
+        self.env_secrets()
+            .await?
             .into_iter()
             .find(|e| e.key == key)
             .ok_or_else(|| anyhow!("the secret didn't save"))
     }
 
-    pub fn delete_env(&self, key: &str) -> Result<()> {
-        self.secrets.delete(&format!("{SECRET}{key}"))?;
-        self.db.kv_delete(&format!("{META}{key}"))?;
-        for mut p in self.db.projects()? {
-            if p.env.iter().any(|e| e == key) {
-                p.env.retain(|e| e != key);
-                self.db.update_project(&p)?;
+    pub async fn delete_env(&self, key: &str) -> Result<()> {
+        self.secrets.delete(&crate::keys::env_value(key)).await?;
+        let row = key.to_owned();
+        self.db
+            .write(move |c| c.execute("DELETE FROM env_vars WHERE key = ?1", [row]))
+            .await?;
+        for p in self.db.projects().await? {
+            if !p.env.iter().any(|e| e == key) {
+                continue;
+            }
+            let gone = key.to_owned();
+            if let Some((p, ())) = self
+                .db
+                .change_project(p.id, move |p| {
+                    if !p.env.contains(&gone) {
+                        return Ok(None);
+                    }
+                    p.env.retain(|e| *e != gone);
+                    Ok(Some(()))
+                })
+                .await?
+            {
                 self.publish_project(&p);
             }
         }
         Ok(())
     }
 
-    pub fn resolve_env(&self, refs: &[String], loose: bool) -> Result<Vec<String>> {
-        let all = self.env_secrets()?;
+    pub async fn resolve_env(&self, refs: &[String], loose: bool) -> Result<Vec<String>> {
+        let all = self.env_secrets().await?;
         let mut out: Vec<String> = vec![];
         for r in refs.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
             let key = if !loose || all.iter().any(|e| e.key == r) {
@@ -218,77 +309,13 @@ impl Hub {
         Ok(out)
     }
 
-    pub fn project_env(&self, p: &Project) -> Vec<(String, String)> {
-        p.env
-            .iter()
-            .filter_map(|key| {
-                let v = self.secrets.get(&format!("{SECRET}{key}")).ok().flatten()?;
-                Some((self.env_var_of(key), v))
-            })
-            .collect()
-    }
-
-    pub fn move_manager_keys(&self) -> Result<()> {
-        for (old, var, label) in MANAGER_KEYS {
-            let Some(value) = self.secrets.get(old)? else {
-                continue;
-            };
-            let value = value.trim().to_string();
-            if !value.is_empty() {
-                let same = self.env_keys()?.into_iter().find(|k| {
-                    self.env_var_of(k) == *var
-                        && self
-                            .secrets
-                            .get(&format!("{SECRET}{k}"))
-                            .ok()
-                            .flatten()
-                            .is_some_and(|v| v.trim() == value)
-                });
-                let key = match same {
-                    Some(k) => k,
-                    None => {
-                        let named = self
-                            .db
-                            .projects()?
-                            .iter()
-                            .any(|p| p.env.iter().any(|e| e == var));
-                        let key = if self.env_exists(var) || named {
-                            new_id().to_string()
-                        } else {
-                            var.to_string()
-                        };
-                        let taken = self
-                            .env_secrets()?
-                            .iter()
-                            .any(|e| e.label.eq_ignore_ascii_case(label));
-                        let label = if taken {
-                            format!("{label} (manager)")
-                        } else {
-                            label.to_string()
-                        };
-                        self.secrets.set(&format!("{SECRET}{key}"), &value)?;
-                        self.db.kv_set(
-                            &format!("{META}{key}"),
-                            &serde_json::to_string(&Meta {
-                                label,
-                                var: var.to_string(),
-                            })?,
-                        )?;
-                        key
-                    }
-                };
-                for mut p in self.db.projects()?.into_iter().filter(|p| p.trusted) {
-                    if p.env.iter().any(|e| self.env_var_of(e) == *var) {
-                        continue;
-                    }
-                    p.env.push(key.clone());
-                    self.db.update_project(&p)?;
-                    self.publish_project(&p);
-                }
+    pub async fn project_env(&self, p: &Project) -> Vec<(String, String)> {
+        let mut out = Vec::with_capacity(p.env.len());
+        for key in &p.env {
+            if let Ok(Some(v)) = self.secrets.get(&crate::keys::env_value(key)).await {
+                out.push((self.env_var_of(key).await, v));
             }
-            self.secrets.delete(old)?;
-            tracing::info!("moved {old} into the saved env vars as {var}");
         }
-        Ok(())
+        out
     }
 }

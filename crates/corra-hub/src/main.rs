@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use corra_hub::db::{Checkpoints, Db, NewMachine};
+use corra_hub::db::{Db, NewMachine};
 use corra_hub::hub::{hash_token, new_token};
 use corra_hub::{auth, secrets};
 use corra_proto::MachineStatus;
@@ -77,7 +77,7 @@ async fn main() -> Result<()> {
     match run().await {
         Err(e) if corra_hub::db::is_newer_database(&e) => {
             tracing::error!("{e:#}");
-            std::process::exit(corra_hub::db::NEWER_DATABASE);
+            std::process::exit(corra_proto::launcher::NEWER_DATABASE);
         }
         r => r,
     }
@@ -101,9 +101,17 @@ async fn run() -> Result<()> {
     {
         return serve(cli.data, listen, public_url, dev_no_auth).await;
     }
-    let checkpoints = Checkpoints::under_litestream(corra_hub::storage::from_env()?.is_some());
-    let db = Db::open(&cli.data.join("corra.db"), checkpoints)?;
-    match cli.cmd {
+    command(&cli.data, cli.cmd).await
+}
+
+async fn command(data: &std::path::Path, cmd: Cmd) -> Result<()> {
+    let checkpoints =
+        match corra_proto::launcher::Storage::from_env().map_err(anyhow::Error::msg)? {
+            Some(_) => corra_hub::db::Checkpoints::Litestream,
+            None => corra_hub::db::Checkpoints::Sqlite,
+        };
+    let db = Db::open(&data.join("corra.db"), checkpoints, || {})?;
+    match cmd {
         Cmd::Serve { .. } => unreachable!(),
         Cmd::Machine {
             cmd: MachineCmd::Add { name, token_file },
@@ -112,16 +120,18 @@ async fn run() -> Result<()> {
                 bail!("{} already exists", token_file.display());
             }
             let token = new_token("cm");
-            let m = db.insert_machine(NewMachine {
-                name,
-                provider: "existing".into(),
-                project: None,
-                size: "existing".into(),
-                token_hash: hash_token(&token),
-                provider_ref: None,
-                status: MachineStatus::Offline,
-                kind: None,
-            })?;
+            let m = db
+                .insert_machine(NewMachine {
+                    name,
+                    provider: "existing".into(),
+                    project: None,
+                    size: "existing".into(),
+                    token_hash: hash_token(&token),
+                    provider_ref: None,
+                    status: MachineStatus::Offline,
+                    kind: None,
+                })
+                .await?;
             write_private(&token_file, &token)?;
             println!(
                 "machine {} ({}); its token is in {}",
@@ -132,7 +142,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Secret { cmd } => {
-            let secrets = secrets::Secrets::open(db, &cli.data)?;
+            let secrets = secrets::Secrets::open(db, data).await?;
             match cmd {
                 SecretCmd::Set { name } => {
                     let mut value = String::new();
@@ -140,15 +150,15 @@ async fn run() -> Result<()> {
                     if value.trim().is_empty() {
                         bail!("give the value on stdin");
                     }
-                    secrets.set(&name, value.trim())?;
+                    secrets.set(&name, value.trim()).await?;
                     println!("saved {name}");
                 }
                 SecretCmd::Delete { name } => {
-                    secrets.delete(&name)?;
+                    secrets.delete(&name).await?;
                     println!("deleted {name}");
                 }
                 SecretCmd::List => {
-                    for n in secrets.names()? {
+                    for n in secrets.names().await? {
                         println!("{n}");
                     }
                 }
@@ -161,7 +171,7 @@ async fn run() -> Result<()> {
             if token_file.exists() {
                 bail!("{} already exists", token_file.display());
             }
-            let token = auth::create_device_session(&db, &name)?;
+            let token = auth::create_device_session(&db, &name).await?;
             write_private(&token_file, &token)?;
             println!("device {name}; its token is in {}", token_file.display());
             Ok(())
@@ -169,7 +179,7 @@ async fn run() -> Result<()> {
         Cmd::Machine {
             cmd: MachineCmd::List,
         } => {
-            for m in db.machines()? {
+            for m in db.machines().await? {
                 println!(
                     "{}  {}  {}  {}",
                     m.id,
@@ -231,23 +241,33 @@ async fn serve(
         ),
     };
     let storage = corra_hub::storage::from_env()?;
+    let listener =
+        std::net::TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
+    let starting = corra_hub::starting::Starting::default();
+    let early = starting.serve(listener.try_clone()?)?;
     if let Some(st) = &storage
         && std::env::var_os(corra_hub::storage::CHILD).is_none()
     {
-        return corra_hub::storage::run_under_litestream(st.clone(), &data, listen).await;
+        return corra_hub::storage::run_under_litestream(st.clone(), &data, early, &starting).await;
     }
-    let built = corra_hub::build(corra_hub::Options {
-        data: data.clone(),
-        public_url,
-        dev_no_auth,
-        checkpoints: Checkpoints::under_litestream(storage.is_some()),
-    })?;
-    let app = corra_hub::finish(built.router);
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("hub listening on {listen}");
     let holder = storage
         .as_ref()
         .map(|st| corra_hub::storage::hold(st.clone()));
+    let built = corra_hub::build_reporting(
+        corra_hub::Options {
+            data: data.clone(),
+            public_url,
+            dev_no_auth,
+            storage: storage.clone(),
+        },
+        &starting,
+    )
+    .await?;
+    let app = corra_hub::finish(built.router);
+    early.stop().await;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    starting.done();
+    tracing::info!("hub listening on {listen}");
     let hub = built.state.hub.clone();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let (grace_tx, grace_rx) = tokio::sync::oneshot::channel::<()>();

@@ -3,6 +3,12 @@ import type { Machine } from '../proto/Machine'
 import type { Project } from '../proto/Project'
 import type { Thread } from '../proto/Thread'
 
+export function computerProject(projects: Iterable<Project>, machine: string | null | undefined): Project | undefined {
+  if (!machine) return undefined
+  for (const p of projects) if (p.computer === machine) return p
+  return undefined
+}
+
 export type SourceSnapshot = {
   projects: Project[]
   machines: Machine[]
@@ -49,7 +55,7 @@ export function mergeSources(hub: SourceSnapshot | null, local: SourceSnapshot |
 
   const projectsById = new Map<string, Project>()
   for (const p of hub?.projects ?? []) projectsById.set(p.id, p)
-  const hubProjectForLocal = localMachineId ? [...projectsById.values()].find((p) => p.default_machine === localMachineId) : undefined
+  const hubProjectForLocal = computerProject(projectsById.values(), localMachineId)
   if (localProject && !hubProjectForLocal) {
     projectsById.set(localProject.id, localProject)
   }
@@ -138,7 +144,7 @@ const LOCAL_THREAD_OPS = new Set<AppCall['op']>([
   'term_close',
 ])
 
-const LOCAL_FALLBACK_OPS = new Set<AppCall['op']>(['get_settings', 'list_providers', 'list_tools', 'presence'])
+const LOCAL_FALLBACK_OPS = new Set<AppCall['op']>(['get_settings', 'list_providers', 'presence'])
 
 export function pickTransport(call: AppCall, ctx: RouteContext): 'local' | 'hub' {
   if (!ctx.localConnected) return 'hub'
@@ -156,7 +162,7 @@ export function pickTransport(call: AppCall, ctx: RouteContext): 'local' | 'hub'
     }
     return 'hub'
   }
-  if ((call.op === 'list_folders' || call.op === 'claude_sessions') && ctx.localMachineId && call.machine === ctx.localMachineId) {
+  if (call.op === 'list_folders' && ctx.localMachineId && call.machine === ctx.localMachineId) {
     return 'local'
   }
   if (!ctx.hubConnected && LOCAL_FALLBACK_OPS.has(call.op)) {

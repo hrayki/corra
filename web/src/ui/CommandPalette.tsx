@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import Search from 'lucide-solid/icons/search'
 import SquarePen from 'lucide-solid/icons/square-pen'
@@ -7,15 +7,16 @@ import SettingsIcon from 'lucide-solid/icons/settings'
 import Folder from 'lucide-solid/icons/folder'
 import SunMoon from 'lucide-solid/icons/sun-moon'
 import PanelLeft from 'lucide-solid/icons/panel-left'
-import { liveStatus, state } from '../lib/store'
-import { paletteOpen, setPaletteOpen } from '../lib/toast'
-import { route } from '../lib/route'
+import { liveStatus, state } from '../lib/state'
+import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
+import { go, route } from '../lib/nav'
 import { unread } from '../lib/seen'
-import { shownStatus, type Shown } from '../lib/status'
+import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, setChoice, type ThemeChoice } from '../lib/theme'
-import { StatusMark, statusWord } from './bits'
+import { StatusMark } from './status'
+import { escapeCloses, keyLabel } from '../lib/keymap'
 
 type PaletteEntry = {
   id: string
@@ -32,16 +33,7 @@ export function CommandPalette() {
   const [selected, setSelected] = createSignal(0)
   let inputRef: HTMLInputElement | undefined
 
-  createEffect(() => {
-    const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPaletteOpen((v) => !v)
-      }
-    }
-    window.addEventListener('keydown', onGlobalKey)
-    onCleanup(() => window.removeEventListener('keydown', onGlobalKey))
-  })
+  escapeCloses(paletteOpen, () => setPaletteOpen(false), 'dialog')
 
   createEffect(() => {
     if (!paletteOpen()) return
@@ -62,27 +54,27 @@ export function CommandPalette() {
         label: 'New thread',
         hint: 'Start a conversation',
         icon: 'new',
-        run: () => (location.hash = '#/new'),
+        run: () => go({ kind: 'new' }),
       },
       {
         id: 'act:new-project',
         section: 'Actions',
         label: 'New project',
         icon: 'project-new',
-        run: () => (location.hash = '#/new-project'),
+        run: () => go({ kind: 'new-project' }),
       },
       {
         id: 'act:settings',
         section: 'Actions',
         label: 'Settings',
         icon: 'settings',
-        run: () => (location.hash = '#/settings'),
+        run: () => go({ kind: 'settings' }),
       },
       {
         id: 'act:sidebar',
         section: 'Actions',
         label: 'Toggle sidebar',
-        hint: 'Ctrl+B',
+        hint: keyLabel('mod+b'),
         icon: 'sidebar',
         run: () => toggleSidebar(),
       },
@@ -108,14 +100,14 @@ export function CommandPalette() {
       const proj = state.projects[t.project]?.name ?? ''
       if (!matches(t.title, proj, t.agent)) continue
       const shown = shownStatus(liveStatus(t), unread(t), t.id === cur)
-      const word = statusWord[shown]
+      const word = statusWord(shown)
       out.push({
         id: `t:${t.id}`,
         section: 'Threads',
         label: t.title,
         hint: [proj, word || ago(t.updated_at)].filter(Boolean).join(' · '),
         status: shown,
-        run: () => (location.hash = `#/t/${t.id}`),
+        run: () => go({ kind: 'thread', id: t.id }),
       })
       if (out.length >= 40) break
     }
@@ -129,7 +121,7 @@ export function CommandPalette() {
         label: p.name,
         hint: p.repos.length ? p.repos.map((r) => r.name).join(', ') : 'Project settings',
         icon: 'project',
-        run: () => (location.hash = `#/project/${p.id}`),
+        run: () => go({ kind: 'project', id: p.id }),
       })
     }
 

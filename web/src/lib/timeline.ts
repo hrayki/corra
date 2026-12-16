@@ -48,6 +48,7 @@ export type TurnView = {
   outcome?: TurnOutcome
   usage?: Usage
   error?: string
+  summary?: string
   resetsAt?: number
   ended?: number
   checkpoint?: RepoCheckpoint[]
@@ -79,6 +80,21 @@ export const isCompaction = (e: Entry) => e.type === 'compacted' || (e.type === 
 
 export const isCompactCommand = (input: InputPart[]) =>
   input.length === 1 && input[0].type === 'text' && input[0].text.trim() === '/compact'
+
+const NOTE = '[corra] '
+
+export function hubNote(input: InputPart[]): string | null {
+  const only = input.length === 1 ? input[0] : undefined
+  return only?.type === 'text' && only.text.startsWith(NOTE) ? only.text.slice(NOTE.length) : null
+}
+
+export function openRequest(v?: ThreadView): RequestView | undefined {
+  for (const t of v?.turns.filter((t) => !t.outcome) ?? []) {
+    const e = t.entries.find((e) => e.type === 'request' && !e.request.response)
+    if (e?.type === 'request') return e.request
+  }
+  return undefined
+}
 
 export type Fold = { lead?: Entry; work: Entry[]; rest: Entry[] }
 
@@ -218,6 +234,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       t.outcome = e.outcome
       t.usage = e.usage
       t.error = e.error
+      t.summary = e.summary
       t.resetsAt = e.resets_at
       t.ended = e.ts
       for (const x of t.entries)

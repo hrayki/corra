@@ -1,0 +1,432 @@
+use corra_hub::blobs::sha256_hex;
+use corra_hub::db::{NewMachine, SCHEMA_VERSION};
+use corra_hub::hub::{HubRef, NewProject};
+use corra_proto::*;
+use serde_json::json;
+
+use super::schema::{copy_tree, migrate, old};
+
+async fn thread(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+    title: &str,
+) -> Thread {
+    let t = Thread {
+        id: new_id(),
+        project,
+        title: title.into(),
+        agent: AgentKind::Claude,
+        machine,
+        session_id: Some(format!("session-{title}").replace(' ', "-")),
+        cwd: "~/projects/fixture".into(),
+        settings: AgentSettings {
+            model: Some("opus".into()),
+            ..Default::default()
+        },
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 1_764_000_000_000,
+        updated_at: 1_764_000_000_000,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+async fn fixture_project(hub: &HubRef) -> Project {
+    hub.secrets()
+        .set("exa.api_key", "fixture-exa-key")
+        .await
+        .unwrap();
+    crate::sign_in_to_github(hub, "fixture-github-sign-in").await;
+    hub.secrets().set("env.FOO", "bar").await.unwrap();
+    hub.set_pick(
+        AgentKind::Claude,
+        &AgentSettings {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            permission_mode: None,
+        },
+    )
+    .await
+    .unwrap();
+    hub.create_project(NewProject {
+        name: "fixture".into(),
+        repos: vec!["o/r".into()],
+        provider: Some("modal".into()),
+        kind: Some("vm".into()),
+        size: Some("4x8".into()),
+        rules: "Run the checks before pushing.".into(),
+        tools: vec!["node@22".into(), "go@latest".into()],
+        packages: vec!["ffmpeg".into()],
+        script: "cargo fetch\n".into(),
+        env: vec!["FOO".into()],
+        permission_mode: Some("acceptEdits".into()),
+        allow_main: true,
+        trusted: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+}
+
+async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {
+    let laptop = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: EXISTING_PROVIDER.into(),
+            token_hash: "fixture-token-hash-1".into(),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    let sleeper = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "sleeper".into(),
+            provider: "modal".into(),
+            project: Some(project),
+            size: "4x8".into(),
+            token_hash: "fixture-token-hash-2".into(),
+            provider_ref: Some("sb-fixture".into()),
+            status: MachineStatus::Asleep,
+            kind: Some("vm".into()),
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(sleeper.id, Some("im-fixture"))
+        .await
+        .unwrap();
+    (laptop, sleeper)
+}
+
+async fn fixture_nested(hub: &HubRef, lead: &Thread, worker: &Thread) {
+    let row = Thread {
+        started_by: Some(lead.id),
+        nested: true,
+        worktree: Some(Worktree {
+            path: "~/worktrees/builder".into(),
+            branch: "corra/builder".into(),
+        }),
+        ..worker.clone()
+    };
+    hub.db().delete_thread(worker.id).await.unwrap();
+    hub.db().insert_thread(&row).await.unwrap();
+    hub.wait_on(lead.id, vec![worker.id]).await.unwrap();
+}
+
+async fn fixture_turns(hub: &HubRef, lead: &Thread, worker: &Thread) {
+    let started = |turn: &str, text: &str| Event::TurnStarted {
+        turn: turn.into(),
+        input: vec![InputPart::Text { text: text.into() }],
+        settings: AgentSettings {
+            model: Some("opus".into()),
+            ..Default::default()
+        },
+        cause: None,
+    };
+    let notice = serde_json::from_value(
+        json!({ "kind": "notice", "level": "info", "text": "started a swarm" }),
+    )
+    .unwrap();
+    let completed = Event::TurnCompleted {
+        turn: "t1".into(),
+        outcome: TurnOutcome::Completed,
+        usage: Some(Usage {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cache_read_tokens: 5_000,
+            cache_write_tokens: 400,
+            cost_usd: Some(0.0125),
+            duration_ms: Some(4_000),
+            ..Default::default()
+        }),
+        error: None,
+        anchor: None,
+        resets_at: None,
+        summary: None,
+    };
+    let listed = Event::ItemCompleted {
+        turn: "t1".into(),
+        item: Item {
+            id: "call-1".into(),
+            parent: None,
+            body: ItemBody::ToolCall {
+                name: "corra.threads_list".into(),
+                input: json!({ "project": "fixture" }),
+                output: None,
+                status: ToolStatus::Completed,
+                subagent: None,
+            },
+        },
+    };
+    for (i, (thread, event)) in [
+        (lead.id, started("t1", "split the fixture work")),
+        (lead.id, listed),
+        (lead.id, notice),
+        (lead.id, completed),
+        (worker.id, started("w1", "build it")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hub.append(thread, None, 1_764_000_001_000 + i as i64, event)
+            .await
+            .unwrap();
+    }
+}
+
+async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
+    hub.enqueue(
+        lead.id,
+        vec![InputPart::Text {
+            text: "after this".into(),
+        }],
+        Some("queued-fixture".into()),
+    )
+    .await
+    .unwrap();
+    hub.note_sent(lead.id).await;
+    hub.set_resume_at(worker.id, "msg-fixture").await.unwrap();
+    hub.fork_thread(lead.id, None).await.unwrap();
+    corra_hub::schedule::plan_continue(hub, lead.id, 4_102_444_800_000).await;
+    corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000).await;
+}
+
+async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
+    hub.set_machine_prefs(
+        laptop.id,
+        corra_hub::hub::MachinePrefs {
+            use_hub_logins: true,
+            apply_setup: false,
+        },
+    )
+    .await
+    .unwrap();
+    hub.computer_project(laptop.id).await.unwrap();
+    hub.save_project_setup_log(
+        p.id,
+        &SetupLog {
+            ok: true,
+            at: 1_764_000_004_000,
+            log: "installed".into(),
+        },
+    )
+    .await;
+    let temporary = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "temporary".into(),
+            provider: "modal".into(),
+            project: Some(p.id),
+            size: "4x8".into(),
+            token_hash: "fixture-token-hash-3".into(),
+            provider_ref: Some("sb-temporary".into()),
+            status: MachineStatus::Connected,
+            kind: Some("vm".into()),
+        })
+        .await
+        .unwrap();
+    hub.set_ephemeral(
+        temporary.id,
+        &corra_hub::hub::EphemeralMachine {
+            thread: lead.id,
+            expires_at: 4_102_444_800_000,
+        },
+    )
+    .await
+    .unwrap();
+    hub.db()
+        .set_machine_awake(temporary.id, Some(1_764_000_005_000))
+        .await
+        .unwrap();
+}
+
+async fn fixture_hub_records(hub: &HubRef) {
+    let token = corra_hub::auth::create_device_session(hub.db(), "fixture phone")
+        .await
+        .unwrap();
+    corra_hub::notify::subscribe(
+        hub,
+        &corra_hub::hub::hash_token(&token),
+        &corra_hub::notify::Device::default(),
+        "https://push.example.com/fixture",
+        &corra_hub::webpush::b64(&[4; 65]),
+        &corra_hub::webpush::b64(&[1; 16]),
+    )
+    .await
+    .unwrap();
+    hub.save_env(None, "Fixture key", "FIXTURE_KEY", Some("fixture"))
+        .await
+        .unwrap();
+    hub.set_skill(
+        "review",
+        vec![corra_proto::app::SkillFile {
+            path: "SKILL.md".into(),
+            data: "LS0tCm5hbWU6IHJldmlldwotLS0K".into(),
+            executable: false,
+        }],
+    )
+    .await
+    .unwrap();
+    for change in [
+        corra_proto::app::SettingChange::AgentRules("Answer plainly.".into()),
+        corra_proto::app::SettingChange::GitIdentity {
+            name: "Fixture".into(),
+            email: "fixture@example.com".into(),
+        },
+    ] {
+        hub.change_setting(change).await.unwrap();
+    }
+    assert!(hub.first_send("fixture-send").await);
+    corra_hub::usage::ingest_usage(
+        hub,
+        AgentUsage {
+            source: None,
+            agent: AgentKind::Claude,
+            updated_at: 1_764_000_000_000,
+            windows: vec![],
+            error: None,
+            refreshable: false,
+            complete: false,
+        },
+    )
+    .await;
+}
+
+async fn fixture_image(hub: &HubRef, lead: &Thread) {
+    let shot = b"\x89PNG\r\n\x1a\nthe fixture's screenshot".to_vec();
+    let thumb = b"\xff\xd8\xffthe fixture's thumbnail".to_vec();
+    let (shot_sha, thumb_sha) = (sha256_hex(&shot), sha256_hex(&thumb));
+    for (sha, bytes) in [(&shot_sha, &shot), (&thumb_sha, &thumb)] {
+        hub.put_image_blob(sha, bytes.clone().into()).await.unwrap();
+    }
+    hub.append(
+        lead.id,
+        None,
+        1_764_000_000_500,
+        Event::ItemCompleted {
+            turn: "t1".into(),
+            item: serde_json::from_value(json!({
+                "id": "t1:shot",
+                "type": "user_message",
+                "content": [{
+                    "type": "stored_image",
+                    "media_type": "image/png",
+                    "sha256": shot_sha,
+                    "size": shot.len(),
+                    "name": "shot.png",
+                    "width": 1600,
+                    "height": 900,
+                    "path": "~/shots/shot.png",
+                    "thumb": { "media_type": "image/jpeg", "sha256": thumb_sha, "size": thumb.len() },
+                }],
+            }))
+            .unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn make_the_schema_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(old().join("master.key"), dir.path().join("master.key")).unwrap();
+    let hub = migrate(dir.path()).await;
+    let p = fixture_project(&hub).await;
+    let (laptop, sleeper) = fixture_machines(&hub, p.id).await;
+    let lead = thread(&hub, p.id, Some(sleeper.id), "lead the fixture work").await;
+    let worker = thread(&hub, p.id, Some(sleeper.id), "build the fixture").await;
+    let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread").await;
+    done.settled_at = Some(1_764_000_100_000);
+    done.pinned_at = Some(1_764_000_050_000);
+    let row = done.clone();
+    hub.db()
+        .modify_thread(done.id, move |t| {
+            *t = row;
+            true
+        })
+        .await
+        .unwrap();
+    fixture_nested(&hub, &lead, &worker).await;
+    fixture_turns(&hub, &lead, &worker).await;
+    fixture_image(&hub, &lead).await;
+    super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
+    drop(
+        hub.push_answer("fixture-push", "main", async {
+            Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
+        })
+        .await,
+    );
+    corra_hub::reminders::schedule(
+        &hub,
+        lead.id,
+        4_102_531_200_000,
+        "check on the builder",
+        4_102_444_800_000,
+    )
+    .await
+    .unwrap();
+    fixture_thread_records(&hub, &lead, &worker).await;
+    let away = thread(&hub, p.id, Some(laptop.id), "a message for the laptop").await;
+    hub.send(
+        away.id,
+        vec![InputPart::Text {
+            text: "when you're back".into(),
+        }],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(hub.queued(away.id).await[0].waits_for, Some(laptop.id));
+    fixture_machine_records(&hub, &p, &laptop, &lead).await;
+    fixture_hub_records(&hub).await;
+    for change in [
+        corra_proto::app::SettingChange::RetentionDays(Some(10)),
+        corra_proto::app::SettingChange::AutoCompactWindow(corra_proto::app::AutoCompact::Tokens(
+            600_000,
+        )),
+        corra_proto::app::SettingChange::Notify(corra_proto::app::NotifyKinds {
+            needs: true,
+            done: false,
+            failed: true,
+        }),
+    ] {
+        hub.change_setting(change).await.unwrap();
+    }
+
+    let out = old().join(format!("corra-v{SCHEMA_VERSION}.db"));
+    if out.exists() {
+        std::fs::remove_file(&out).unwrap();
+    }
+    let blobs = old().join(format!("corra-v{SCHEMA_VERSION}.blobs"));
+    if blobs.exists() {
+        std::fs::remove_dir_all(&blobs).unwrap();
+    }
+    copy_tree(&dir.path().join("blobs"), &blobs);
+    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    c.execute(
+        "INSERT INTO tool_calls_to_upgrade (thread) VALUES (?1)",
+        [lead.id.to_string()],
+    )
+    .unwrap();
+    c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
+        .unwrap();
+}

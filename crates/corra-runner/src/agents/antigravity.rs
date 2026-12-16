@@ -9,8 +9,200 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use futures_util::future::BoxFuture;
+
+use super::Harness;
 use super::SessionCtx;
-use super::acp::{Side, Watch, WatchCall};
+use super::acp::{AcpAgent, Side, Watch, WatchCall};
+use super::updates::{
+    Download, Found, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
+};
+use super::{Brought, Env, Titled, Wanted};
+use corra_proto::reply::FoundSession;
+
+pub struct Antigravity;
+
+impl Harness for Antigravity {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Antigravity
+    }
+
+    fn installed(&self) -> Option<PathBuf> {
+        installed()
+    }
+
+    fn skills_folder(&self) -> Option<PathBuf> {
+        Some(crate::paths::home().join(".gemini/skills"))
+    }
+
+    fn session_base(&self, _cwd: &Path) -> PathBuf {
+        store_dir()
+    }
+
+    fn session_files(&self, _cwd: &Path, session: &str) -> Vec<PathBuf> {
+        session_files(session)
+    }
+
+    fn forget(&self, _cwd: &Path, session: &str) {
+        let base = store_dir();
+        let mut gone: Vec<PathBuf> = ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|s| base.join(format!("conversations/{session}.db{s}")))
+            .collect();
+        gone.push(base.join("brain").join(session));
+        for p in gone {
+            let removed = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            if let Err(e) = removed
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("couldn't remove {}: {e}", p.display());
+            }
+        }
+    }
+
+    fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
+        Box::pin(super::acp::run(ctx, self))
+    }
+
+    fn sessions(&'static self, env: Env) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
+        Box::pin(super::acp::found::list(self, env))
+    }
+
+    fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Brought>> {
+        Box::pin(super::acp::found::load(self, wanted))
+    }
+
+    fn title(&'static self, prompt: String, env: Env) -> BoxFuture<'static, Result<Titled>> {
+        Box::pin(super::acp::titled::title(self, prompt, env))
+    }
+
+    fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
+        Box::pin(fetch_usage())
+    }
+
+    fn owns(&self, places: &Places, found: &Found) -> bool {
+        owns(places, found)
+    }
+
+    fn latest<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+    ) -> BoxFuture<'a, Result<Release>> {
+        Box::pin(latest(client, places))
+    }
+
+    fn update<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        places: &'a Places,
+        release: &'a Release,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(update(client, places, release))
+    }
+
+    fn install_dirs(&self, places: &Places) -> Vec<PathBuf> {
+        vec![places.agy_dir()]
+    }
+}
+
+impl AcpAgent for Antigravity {
+    fn program(&self) -> &'static str {
+        "agy"
+    }
+
+    fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
+        Box::pin(install(ctx))
+    }
+
+    fn args(&self, cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
+        args(cmd, ctx, bypass)
+    }
+
+    fn bypass_flag(&self) -> bool {
+        true
+    }
+
+    fn reply_ends_with_usage(&self) -> bool {
+        true
+    }
+
+    fn auth_method(&self, ctx: &SessionCtx) -> Option<&'static str> {
+        Some(auth_method(ctx))
+    }
+
+    fn login(&self, bin: &Path, ctx: &SessionCtx) -> Option<Command> {
+        Some(login(bin, ctx))
+    }
+
+    fn signed_out(&self) -> String {
+        "Antigravity needs a Google sign-in on this machine".into()
+    }
+
+    fn key_refused(&self, code: i64, msg: &str) -> String {
+        format!("Antigravity didn't take the Gemini API key ({code}): {msg}")
+    }
+
+    fn is_steps(&self, u: &Value) -> bool {
+        (u["title"] == "Run update_steps" || u["name"] == "update_steps")
+            && u["kind"].as_str().is_none_or(|k| k == "other")
+    }
+
+    fn background_after(&self, input: &Value) -> Option<Duration> {
+        let ms = input["WaitMsBeforeAsync"]
+            .as_u64()
+            .or_else(|| input["WaitMsBeforeAsync"].as_str()?.parse().ok())?;
+        Some(Duration::from_millis(ms))
+    }
+
+    fn wait_of(&self, name: &str, input: &Value) -> Option<Duration> {
+        if name != "schedule" {
+            return None;
+        }
+        let s = input["DurationSeconds"]
+            .as_u64()
+            .or_else(|| input["DurationSeconds"].as_str()?.parse().ok())?;
+        Some(Duration::from_secs(s))
+    }
+
+    fn subagent(&self, name: &str, input: &Value) -> Option<Subagent> {
+        subagent(name, input)
+    }
+
+    fn watch(&self, session: &str) -> Option<Watch> {
+        Some(watch(session))
+    }
+
+    fn limit_in_reply(&self, reply: &str, now: i64) -> Option<(String, Option<i64>)> {
+        let last = reply.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+        last.starts_with('⚠')
+            .then(|| quota_reached(last, now))
+            .flatten()
+    }
+
+    fn approval_warning(&self, options: &[Value]) -> Option<String> {
+        let warned = options
+            .iter()
+            .find(|o| o["kind"] == "allow_always")
+            .into_iter()
+            .chain(options.iter())
+            .map(|o| &o["_meta"]["agy.security.warning"])
+            .find(|w| w.is_object())?;
+        warned["message"]
+            .as_str()
+            .or_else(|| warned["title"].as_str())
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| m.chars().take(512).collect())
+    }
+
+    fn asks_question(&self, tool_call: &str) -> bool {
+        tool_call.starts_with("interaction_")
+    }
+}
 
 pub fn installed() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CORRA_AGY_BIN") {
@@ -93,6 +285,7 @@ pub fn parse_agy_usage(raw: &Value) -> Vec<UsageWindow> {
                 continue;
             }
             out.push(UsageWindow {
+                source: None,
                 key: id.to_string(),
                 label: agy_window_label(id, group_name, bucket["window"].as_str()),
                 used_pct: Some(used_pct),
@@ -116,7 +309,7 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
         .stderr(Stdio::piped())
         .env_remove("CORRA_TOKEN")
         .env_remove("CORRA_TOKEN_FILE")
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(20), cmd.output())
@@ -139,32 +332,34 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
         bail!("Antigravity returned no usage windows");
     }
     Ok(AgentUsage {
+        source: Some("antigravity".into()),
         agent: AgentKind::Antigravity,
         updated_at: now_ms(),
         windows,
         error: None,
         refreshable: false,
+        complete: true,
     })
 }
 
-pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
-    let release = super::updates::agy_latest(&client, &places).await?;
-    let _ = ctx.out.send(super::AgentOut::Event(Event::Notice {
-        level: NoticeLevel::Info,
-        text: format!(
+    let release = latest(&client, &places).await?;
+    ctx.out.notice(
+        NoticeLevel::Info,
+        format!(
             "Installing Antigravity CLI {} on this machine.",
             release.version
         ),
-    }));
-    super::updates::install_missing_agy(&client, &places, &release).await
+    );
+    install_missing(&client, &places, &release).await
 }
 
-pub fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
+fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
     cmd.arg("acp");
     if bypass {
         cmd.arg("--dangerously-skip-permissions");
@@ -172,23 +367,26 @@ pub fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
     for d in &ctx.extra_dirs {
         cmd.arg("--add-dir").arg(d);
     }
+    if ctx.spec.shared.as_ref().is_some_and(|s| !s.telemetry) {
+        cmd.arg("--disable-telemetry");
+    }
     env(cmd);
 }
 
 pub fn env(cmd: &mut Command) {
     cmd.env_remove("GEMINI_API_KEY")
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 
-pub fn has_key(ctx: &SessionCtx) -> bool {
+fn has_key(ctx: &SessionCtx) -> bool {
     ctx.spec
         .agent_env
         .iter()
         .any(|(k, v)| k == "GEMINI_API_KEY" && !v.is_empty())
 }
 
-pub fn auth_method(ctx: &SessionCtx) -> &'static str {
+fn auth_method(ctx: &SessionCtx) -> &'static str {
     if has_key(ctx) {
         "gemini-api-key"
     } else {
@@ -197,7 +395,7 @@ pub fn auth_method(ctx: &SessionCtx) -> &'static str {
 }
 
 pub fn store_dir() -> PathBuf {
-    crate::files::home().join(".gemini/antigravity-cli")
+    crate::paths::home().join(".gemini/antigravity-cli")
 }
 
 pub fn session_files(session: &str) -> Vec<PathBuf> {
@@ -222,28 +420,6 @@ pub fn session_files(session: &str) -> Vec<PathBuf> {
         }
     }
     out
-}
-
-pub fn is_steps(u: &Value) -> bool {
-    (u["title"] == "Run update_steps" || u["name"] == "update_steps")
-        && u["kind"].as_str().is_none_or(|k| k == "other")
-}
-
-pub fn background_after(input: &Value) -> Option<Duration> {
-    let ms = input["WaitMsBeforeAsync"]
-        .as_u64()
-        .or_else(|| input["WaitMsBeforeAsync"].as_str()?.parse().ok())?;
-    Some(Duration::from_millis(ms))
-}
-
-pub fn wait_of(name: &str, input: &Value) -> Option<Duration> {
-    if name != "schedule" {
-        return None;
-    }
-    let s = input["DurationSeconds"]
-        .as_u64()
-        .or_else(|| input["DurationSeconds"].as_str()?.parse().ok())?;
-    Some(Duration::from_secs(s))
 }
 
 fn arg(v: &Value) -> Value {
@@ -317,7 +493,7 @@ pub fn tool(name: &str, args: &Value) -> (String, Value) {
     (canonical, input)
 }
 
-pub fn subagent(name: &str, input: &Value) -> Option<Subagent> {
+fn subagent(name: &str, input: &Value) -> Option<Subagent> {
     if name != "invoke_subagent" {
         return None;
     }
@@ -578,7 +754,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-pub fn watch(session: &str) -> Watch {
+fn watch(session: &str) -> Watch {
     let (calls_tx, mut calls_rx) = mpsc::unbounded_channel::<WatchCall>();
     let (tx, rx) = mpsc::unbounded_channel::<Side>();
     let root = brain(session);
@@ -666,7 +842,7 @@ pub fn watch(session: &str) -> Watch {
     Watch::new(calls_tx, rx, task)
 }
 
-pub fn login(bin: &Path, ctx: &SessionCtx) -> Command {
+fn login(bin: &Path, ctx: &SessionCtx) -> Command {
     let mut cmd = Command::new(bin);
     cmd.args(["acp", "--login"])
         .current_dir(&ctx.cwd)
@@ -683,13 +859,160 @@ pub fn login(bin: &Path, ctx: &SessionCtx) -> Command {
     cmd
 }
 
-pub fn key_refused(code: i64, msg: &str) -> String {
-    format!("Antigravity didn't take the Gemini API key ({code}): {msg}")
+fn quota_reached(line: &str, now: i64) -> Option<(String, Option<i64>)> {
+    let text = line.trim_start_matches('⚠').trim();
+    let lower = text.to_ascii_lowercase();
+    if !(lower.contains("quota")
+        || lower.contains("resource_exhausted")
+        || lower.contains("(code 429)"))
+    {
+        return None;
+    }
+    let resets_at = text
+        .find("quotaResetTimeStamp:")
+        .and_then(|i| {
+            let rest = &text[i + "quotaResetTimeStamp:".len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == ']')
+                .unwrap_or(rest.len());
+            parse_rfc3339_ms(&rest[..end])
+        })
+        .or_else(|| {
+            let i = text.find("Resets in ")?;
+            go_duration_ms(&text[i + "Resets in ".len()..]).map(|ms| now + ms)
+        });
+    Some((text.to_string(), resets_at))
+}
+
+fn go_duration_ms(s: &str) -> Option<i64> {
+    let mut total = 0f64;
+    let mut rest = s;
+    let mut any = false;
+    while rest.starts_with(|c: char| c.is_ascii_digit()) {
+        let num_len = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let n: f64 = rest[..num_len].parse().ok()?;
+        rest = &rest[num_len..];
+        let (unit, ms) = [
+            ("ms", 1.0),
+            ("us", 0.001),
+            ("µs", 0.001),
+            ("ns", 0.000_001),
+            ("h", 3_600_000.0),
+            ("m", 60_000.0),
+            ("s", 1000.0),
+        ]
+        .into_iter()
+        .find(|(u, _)| rest.starts_with(u))?;
+        total += n * ms;
+        rest = &rest[unit.len()..];
+        any = true;
+    }
+    any.then_some(total.round() as i64)
+}
+
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn owns(places: &Places, found: &Found) -> bool {
+    found
+        .bin(AgentKind::Antigravity)
+        .is_some_and(|p| *p == places.agy_bin())
+}
+
+async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        a => bail!("Antigravity CLI has no build for {a}"),
+    };
+    let manifest: Value = client
+        .get(format!(
+            "{}/linux_{arch}.json",
+            places.agy_manifests.trim_end_matches('/')
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading the Antigravity CLI release manifest")?;
+    let (Some(url), Some(sha512)) = (manifest["url"].as_str(), manifest["sha512"].as_str()) else {
+        bail!("the Antigravity CLI release manifest has no download");
+    };
+    Ok(Release {
+        version: manifest["version"].as_str().unwrap_or_default().to_string(),
+        download: Some(Download {
+            url: url.to_string(),
+            sha512: sha512.to_string(),
+        }),
+    })
+}
+
+async fn update(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let _one = INSTALL.lock().await;
+    put(client, places, rel).await
+}
+
+async fn install_missing(
+    client: &reqwest::Client,
+    places: &Places,
+    rel: &Release,
+) -> Result<PathBuf> {
+    let _one = INSTALL.lock().await;
+    if !places.agy_bin().is_file() {
+        put(client, places, rel).await?;
+    }
+    Ok(places.agy_bin())
+}
+
+async fn put(client: &reqwest::Client, places: &Places, rel: &Release) -> Result<String> {
+    let Some(d) = &rel.download else {
+        bail!("the Antigravity CLI release has no download");
+    };
+    let dir = places.agy_dir();
+    tokio::fs::create_dir_all(&dir).await?;
+    let archive = dir.join(format!("agy.tar.gz.{PART}"));
+    fetch_checked::<sha2::Sha512>(client, &d.url, &archive, MAX_DOWNLOAD, &d.sha512).await?;
+    let part = dir.join(format!("agy.{PART}"));
+    unpack_one(&archive, &part, "the Antigravity CLI", |p| {
+        p.file_name().is_some_and(|n| n == "antigravity")
+    })
+    .await?;
+    let reported = try_binary(&part).await?;
+    tokio::fs::rename(&part, places.agy_bin()).await?;
+    Ok(reported)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_quota_warnings_count_as_a_limit_and_their_resets_parse() {
+        assert_eq!(
+            quota_reached("⚠ NOT_FOUND (code 404): Requested entity was not found.", 0),
+            None
+        );
+        assert_eq!(
+            quota_reached(
+                "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s.",
+                1000
+            ),
+            Some((
+                "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 40s.".into(),
+                Some(41_000)
+            ))
+        );
+        assert_eq!(
+            quota_reached("⚠ Error 429, Message: x, Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]", 0).and_then(|q| q.1),
+            parse_rfc3339_ms("2026-11-09T01:05:00Z")
+        );
+        assert_eq!(
+            go_duration_ms("102h19m11s."),
+            Some((102 * 3600 + 19 * 60 + 11) * 1000)
+        );
+    }
 
     const PARENT: &str = "call_7135488447863728285";
 
@@ -829,16 +1152,14 @@ mod tests {
             "cargo test"
         );
         assert_eq!(
-            background_after(&json!({"WaitMsBeforeAsync": 500})),
+            Antigravity.background_after(&json!({"WaitMsBeforeAsync": 500})),
             Some(Duration::from_millis(500))
         );
         assert_eq!(
-            wait_of("schedule", &json!({"DurationSeconds": "120"})),
+            Antigravity.wait_of("schedule", &json!({"DurationSeconds": "120"})),
             Some(Duration::from_secs(120))
         );
-        assert!(is_steps(
-            &json!({"title": "Run update_steps", "kind": "other"})
-        ));
+        assert!(Antigravity.is_steps(&json!({"title": "Run update_steps", "kind": "other"})));
     }
 
     #[test]

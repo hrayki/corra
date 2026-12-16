@@ -1,0 +1,1779 @@
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
+use serde_json::Value;
+
+const SCHEMA: &str = r#"
+CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    repos TEXT NOT NULL DEFAULT '[]',
+    default_machine TEXT,
+    provider TEXT NOT NULL,
+    size TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    path TEXT,
+    setup TEXT,
+    env TEXT NOT NULL DEFAULT '[]',
+    tools TEXT NOT NULL DEFAULT '["browser","phone"]',
+    allow_main INTEGER NOT NULL DEFAULT 0,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    kind TEXT
+);
+CREATE TABLE machines (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    project TEXT,
+    size TEXT NOT NULL,
+    info TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    provider_ref TEXT,
+    created_at INTEGER NOT NULL,
+    last_seen INTEGER,
+    install_id TEXT,
+    sleep_ref TEXT,
+    kind TEXT
+);
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    title TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    machine TEXT,
+    session_id TEXT,
+    cwd TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    runner_seq INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    pinned_at INTEGER,
+    settled_at INTEGER,
+    hidden_at INTEGER,
+    started_by TEXT,
+    follower TEXT,
+    last_reply_seq INTEGER NOT NULL DEFAULT 0,
+    seen_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX threads_by_project ON threads(project, updated_at);
+CREATE TABLE events (
+    thread TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (thread, seq)
+) WITHOUT ROWID;
+CREATE INDEX events_by_kind ON events(thread, kind, seq);
+CREATE TABLE kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE swarms (
+    id TEXT PRIMARY KEY,
+    coordinator TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    finished_at INTEGER
+);
+CREATE UNIQUE INDEX one_open_swarm ON swarms(coordinator) WHERE finished_at IS NULL;
+CREATE TABLE swarm_workers (
+    thread TEXT PRIMARY KEY,
+    swarm TEXT NOT NULL,
+    role TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    branch TEXT,
+    worktree TEXT,
+    batch TEXT NOT NULL,
+    wake TEXT NOT NULL,
+    outcome TEXT,
+    error TEXT,
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (swarm, role)
+);
+CREATE INDEX swarm_workers_by_batch ON swarm_workers(batch);
+CREATE TABLE thread_files (
+    thread TEXT NOT NULL,
+    path TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (thread, path, part)
+) WITHOUT ROWID;
+CREATE TABLE usage_turns (
+    turn TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    project TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    turns INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    compactions INTEGER NOT NULL,
+    PRIMARY KEY (turn, ts, model)
+) WITHOUT ROWID;
+CREATE INDEX usage_turns_by_ts ON usage_turns(ts);
+CREATE INDEX usage_turns_by_thread ON usage_turns(thread, ts);
+"#;
+
+const FIRST_VERSION: i64 = 18;
+type Migration = fn(&Transaction) -> Result<()>;
+const MIGRATIONS: &[Migration] = &[
+    upgrade_tool_calls,
+    upgrade_sessions,
+    thread_records,
+    machine_and_project_records,
+    hub_settings,
+    hub_records,
+    session_lists,
+    computer_projects,
+    project_setups,
+    shared_agent_settings,
+    blob_store,
+    session_files,
+    github_sign_in_only,
+    key_registry,
+    threads_under_threads,
+    no_moves,
+    tool_approvals,
+    one_codex_and_opencode_key,
+    reasoning_tokens,
+    limit_history,
+    model_prices,
+    limit_causes,
+    limit_threads,
+    price_estimates,
+    model_names,
+    held_images,
+    queue_waits_for_computers,
+    tool_calls_by_thread,
+    shrink_due,
+];
+pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
+
+#[derive(Debug)]
+pub struct NewerDatabase(pub i64);
+
+impl std::fmt::Display for NewerDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "the database is at schema version {}, which a newer hub made; this one knows up to {SCHEMA_VERSION}, so it won't open it",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NewerDatabase {}
+
+pub fn is_newer_database(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<NewerDatabase>())
+}
+
+pub fn schema_of(path: &Path) -> Result<Option<i64>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
+    Ok(Some(conn.pragma_query_value(
+        None,
+        "user_version",
+        |r| r.get(0),
+    )?))
+}
+
+pub(crate) fn migrate(conn: &mut Connection, stepped: &mut dyn FnMut()) -> Result<()> {
+    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(NewerDatabase(found).into());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut at = found;
+    let empty: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects')",
+        [],
+        |r| r.get(0),
+    )?;
+    if at == 0 && empty {
+        tx.execute_batch(SCHEMA)?;
+        at = FIRST_VERSION;
+    }
+    if at < FIRST_VERSION {
+        bail!(
+            "the database is at schema version {at}, older than {FIRST_VERSION}, the oldest this hub opens"
+        );
+    }
+    for (migration, to) in MIGRATIONS.iter().zip(FIRST_VERSION + 1..) {
+        if at < to {
+            let began = Instant::now();
+            migration(&tx)
+                .with_context(|| format!("moving the database to schema version {to}"))?;
+            tracing::info!(
+                "moved the database to schema version {to} in {:.2} s",
+                began.elapsed().as_secs_f64()
+            );
+            at = to;
+            stepped();
+        }
+    }
+    if at == found {
+        return Ok(tx.commit()?);
+    }
+    let began = Instant::now();
+    broken_references(&tx)?;
+    tx.pragma_update(None, "user_version", at)?;
+    tx.commit()?;
+    tracing::info!(
+        "checked and saved the database at schema version {at} in {:.2} s",
+        began.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn broken_references(tx: &Transaction) -> Result<()> {
+    let broken: Vec<(String, String)> = tx
+        .prepare("SELECT \"table\", parent FROM pragma_foreign_key_check GROUP BY 1, 2")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some((table, parent)) = broken.first() {
+        bail!("rows of {table} point at {parent} rows that don't exist");
+    }
+    Ok(())
+}
+
+fn table_sql(c: &Connection, name: &str) -> Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+
+fn same_shape(a: &str, b: &str) -> bool {
+    let tokens = |s: &str| {
+        let spaced: String = s
+            .chars()
+            .flat_map(|c| match c {
+                '(' | ')' | ',' => vec![' ', c, ' '],
+                c => vec![c],
+            })
+            .collect();
+        spaced
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+    };
+    tokens(a) == tokens(b)
+}
+
+fn rewrite_table(tx: &Transaction, name: &str, sql: &str) -> Result<()> {
+    let first = Connection::open_in_memory()?;
+    first.execute_batch(SCHEMA)?;
+    let Some(expected) = table_sql(&first, name)? else {
+        bail!("the starting schema has no table {name}");
+    };
+    let Some(found) = table_sql(tx, name)? else {
+        bail!("no table {name} to rewrite");
+    };
+    if !same_shape(&found, &expected) {
+        bail!(
+            "table {name} isn't in the shape this migration rewrites, so it was left as it is: {found}"
+        );
+    }
+    let version: i64 = tx.pragma_query_value(None, "schema_version", |r| r.get(0))?;
+    tx.pragma_update(None, "writable_schema", true)?;
+    tx.execute(
+        "UPDATE sqlite_schema SET sql = ?2 WHERE type = 'table' AND name = ?1",
+        params![name, sql],
+    )?;
+    tx.pragma_update(None, "schema_version", version + 1)?;
+    tx.pragma_update(None, "writable_schema", false)?;
+    Ok(())
+}
+
+fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
+    let mut rows = tx.prepare(
+        "SELECT e.thread, e.seq, e.data FROM (SELECT DISTINCT thread FROM events) t
+         JOIN events e INDEXED BY events_by_kind ON e.thread = t.thread AND e.kind = 'request'",
+    )?;
+    let mut changes = vec![];
+    let mut found = rows.query([])?;
+    while let Some(r) = found.next()? {
+        changes.extend(tool_call_change(
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            Asked::Approval,
+        ));
+    }
+    apply_tool_call_changes(tx, &changes)?;
+    tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct ToolCallChange {
+    thread: String,
+    seq: i64,
+    was: String,
+    path: &'static str,
+    name: Option<String>,
+    subagent: Option<String>,
+}
+
+pub const TOOL_CALL_KINDS: [&str; 2] = ["item_started", "item_completed"];
+
+pub struct ToolCallPage {
+    pub changes: Vec<ToolCallChange>,
+    pub next: Option<i64>,
+}
+
+pub fn tool_call_page(
+    c: &Connection,
+    thread: &str,
+    kind: &str,
+    after: i64,
+    most_bytes: usize,
+) -> Result<ToolCallPage> {
+    let mut rows = c.prepare_cached(
+        "SELECT seq, data FROM events INDEXED BY events_by_kind
+         WHERE thread = ?1 AND kind = ?2 AND seq > ?3 ORDER BY seq",
+    )?;
+    let mut found = rows.query(params![thread, kind, after])?;
+    let mut page = ToolCallPage {
+        changes: vec![],
+        next: None,
+    };
+    let mut bytes = 0;
+    while let Some(r) = found.next()? {
+        let seq: i64 = r.get(0)?;
+        if let Some(change) = tool_call_change(thread.to_string(), seq, r.get(1)?, Asked::Item) {
+            bytes += change.was.len();
+            page.changes.push(change);
+        }
+        if bytes >= most_bytes {
+            page.next = Some(seq);
+            break;
+        }
+    }
+    Ok(page)
+}
+
+pub fn apply_tool_call_changes(c: &Connection, changes: &[ToolCallChange]) -> Result<usize> {
+    let mut rename = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2 AND data = ?5",
+    )?;
+    let mut add_subagent = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2 AND data = ?4",
+    )?;
+    let mut both = c.prepare_cached(
+        "UPDATE events SET data = json_set(data, ?3, ?4, '$.item.subagent', json(?5)) WHERE thread = ?1 AND seq = ?2 AND data = ?6",
+    )?;
+    let mut changed = 0;
+    for ch in changes {
+        let (thread, seq, was) = (&ch.thread, ch.seq, &ch.was);
+        changed += match (&ch.name, &ch.subagent) {
+            (Some(name), Some(sub)) => {
+                both.execute(params![thread, seq, ch.path, name, sub, was])?
+            }
+            (Some(name), None) => rename.execute(params![thread, seq, ch.path, name, was])?,
+            (None, Some(sub)) => add_subagent.execute(params![thread, seq, sub, was])?,
+            (None, None) => 0,
+        };
+    }
+    Ok(changed)
+}
+
+#[derive(Clone, Copy)]
+enum Asked {
+    Item,
+    Approval,
+}
+
+fn text<'a>(v: &'a Value, at: &str) -> Option<&'a str> {
+    v.pointer(at).and_then(Value::as_str)
+}
+
+fn tool_call_change(thread: String, seq: i64, was: String, asked: Asked) -> Option<ToolCallChange> {
+    let v: Value = match serde_json::from_str(&was) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                thread,
+                seq,
+                "an event isn't JSON, so its tool call keeps the name it has: {e}"
+            );
+            return None;
+        }
+    };
+    let wanted = match asked {
+        Asked::Item => text(&v, "/item/type") == Some("tool_call"),
+        Asked::Approval => text(&v, "/request/type") == Some("tool_approval"),
+    };
+    if !wanted {
+        return None;
+    }
+    let item_name = text(&v, "/item/name");
+    let is_item = item_name.is_some();
+    let name = item_name
+        .or_else(|| text(&v, "/request/tool"))
+        .unwrap_or("");
+    let at = if is_item {
+        "/item/input"
+    } else {
+        "/request/input"
+    };
+    let title = text(&v, &format!("{at}/title"));
+    let to = renamed_v19(name, title);
+    let named = to.as_deref().unwrap_or(name);
+    let needs_subagent = text(&v, "/item/type") == Some("tool_call")
+        && v.pointer("/item/subagent").is_none_or(Value::is_null)
+        && matches!(named, "Agent" | "Task");
+    let subagent = needs_subagent.then(|| {
+        let input = v.pointer(at).cloned().unwrap_or(Value::Null);
+        json(&SubagentV19::of(&input))
+    });
+    if to.is_none() && subagent.is_none() {
+        return None;
+    }
+    Some(ToolCallChange {
+        thread,
+        seq,
+        was,
+        path: if is_item {
+            "$.item.name"
+        } else {
+            "$.request.tool"
+        },
+        name: to,
+        subagent,
+    })
+}
+
+fn renamed_v19(name: &str, title: Option<&str>) -> Option<String> {
+    let acp = |kind: &str| match kind {
+        "execute" => Some("Bash"),
+        "read" => Some("Read"),
+        "edit" => Some("Edit"),
+        "delete" => Some("Delete"),
+        "move" => Some("Move"),
+        "search" => Some("Grep"),
+        "fetch" => Some("WebFetch"),
+        "think" => Some("Think"),
+        "switch_mode" => Some("SwitchMode"),
+        _ => None,
+    };
+    let to = match name.strip_prefix("acp:") {
+        Some(kind) => acp(kind).map_or_else(
+            || {
+                title
+                    .filter(|t| !t.trim().is_empty())
+                    .map_or_else(|| "Tool".to_string(), tool_name_v19)
+            },
+            str::to_string,
+        ),
+        None => tool_name_v19(name),
+    };
+    (to != name).then_some(to)
+}
+
+fn tool_name_v19(raw: &str) -> String {
+    let name = raw.trim();
+    let name = name
+        .strip_prefix("Run ")
+        .filter(|n| n.starts_with("mcp_"))
+        .unwrap_or(name);
+    if let Some(rest) = name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("{server}.{tool}");
+    }
+    if let Some(rest) = name.strip_prefix("mcp_")
+        && let Some((server, tool)) = rest.split_once('_')
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return format!("{server}.{tool}");
+    }
+    name.to_string()
+}
+
+#[derive(serde::Serialize)]
+struct SubagentV19 {
+    description: String,
+    prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    background: bool,
+}
+
+impl SubagentV19 {
+    fn of(input: &Value) -> SubagentV19 {
+        let s = |k: &str| {
+            input[k]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        };
+        SubagentV19 {
+            description: s("description").unwrap_or_else(|| "Agent".into()),
+            prompt: s("prompt").unwrap_or_default(),
+            kind: s("subagent_type"),
+            model: s("model"),
+            effort: s("effort"),
+            background: input["run_in_background"] == true,
+        }
+    }
+}
+
+fn upgrade_sessions(tx: &Transaction) -> Result<()> {
+    let rows: Vec<(String, String)> = tx
+        .prepare("SELECT key, value FROM kv WHERE key LIKE 'session:%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (key, value) in rows {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&value).with_context(|| format!("reading {key}"))?;
+        if v.get("method").is_some() {
+            continue;
+        }
+        let name = v["name"].as_str().unwrap_or_default().to_string();
+        let (method, browser, os, form, name) = if name.starts_with("Mozilla/") {
+            let d = device_v20(&name);
+            (
+                "pair",
+                d.browser.map(String::from),
+                d.os.map(String::from),
+                d.form,
+                String::new(),
+            )
+        } else if v["kind"] == "browser" {
+            let (browser, os) = match name.split_once(" on ") {
+                Some((b, o)) => (
+                    Some(b.to_string()).filter(|b| b != "a browser"),
+                    match o {
+                        "unknown system" => None,
+                        "Mac OS" => Some("macOS".to_string()),
+                        o => Some(o.to_string()),
+                    },
+                ),
+                None => (None, None),
+            };
+            let form = os.as_deref().map(|o| match o {
+                "iPhone" | "Android" => "phone",
+                _ => "desktop",
+            });
+            ("key", browser, os, form, String::new())
+        } else {
+            ("cli", None, None, None, name)
+        };
+        v["method"] = method.into();
+        v["browser"] = browser.into();
+        v["os"] = os.into();
+        v["form"] = form.into();
+        v["name"] = name.into();
+        tx.execute(
+            "UPDATE kv SET value = ?2 WHERE key = ?1",
+            params![key, v.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+struct DeviceV20 {
+    browser: Option<&'static str>,
+    os: Option<&'static str>,
+    form: Option<&'static str>,
+}
+
+fn device_v20(ua: &str) -> DeviceV20 {
+    let has = |s: &str| ua.contains(s);
+    let full = has("Chrome/") || has("Firefox/") || has("Safari/") || has("Mobile");
+    let (os, form) = if has("iPhone") || has("iPod") {
+        (Some("iPhone"), Some("phone"))
+    } else if has("iPad") {
+        (Some("iPad"), Some("tablet"))
+    } else if has("Android") {
+        let tablet = full && !has("Mobile");
+        (
+            Some("Android"),
+            Some(if tablet { "tablet" } else { "phone" }),
+        )
+    } else if has("CrOS") {
+        (Some("ChromeOS"), Some("desktop"))
+    } else if has("Windows") {
+        (Some("Windows"), Some("desktop"))
+    } else if has("Macintosh") || has("Mac OS X") {
+        (Some("macOS"), Some("desktop"))
+    } else if has("Linux") || has("X11") {
+        (Some("Linux"), Some("desktop"))
+    } else {
+        (None, None)
+    };
+    let ios = matches!(os, Some("iPhone" | "iPad"));
+    let browser = if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
+        Some("Edge")
+    } else if has("OPR/") || has("OPiOS/") {
+        Some("Opera")
+    } else if has("SamsungBrowser/") {
+        Some("Samsung Internet")
+    } else if has("Firefox/") || has("FxiOS/") {
+        Some("Firefox")
+    } else if has("CriOS/") || has("Chrome/") || has("Chromium/") {
+        Some("Chrome")
+    } else if has("Safari/") || (ios && has("AppleWebKit/")) {
+        Some("Safari")
+    } else {
+        None
+    };
+    DeviceV20 { browser, os, form }
+}
+
+fn json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+}
+
+const THREAD_RECORDS: &str = r#"
+DELETE FROM threads WHERE project NOT IN (SELECT id FROM projects);
+UPDATE threads SET started_by = NULL WHERE started_by NOT IN (SELECT id FROM threads);
+UPDATE threads SET follower = NULL WHERE follower NOT IN (SELECT id FROM threads);
+CREATE TABLE new_threads (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    machine TEXT,
+    session_id TEXT,
+    cwd TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    runner_seq INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    pinned_at INTEGER,
+    settled_at INTEGER,
+    hidden_at INTEGER,
+    started_by TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    follower TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    last_reply_seq INTEGER NOT NULL DEFAULT 0,
+    seen_seq INTEGER NOT NULL DEFAULT 0,
+    sent_at INTEGER,
+    moved_from TEXT,
+    resume_at TEXT,
+    fork_session TEXT,
+    fork_message TEXT,
+    fork_thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    held_finish TEXT,
+    limit_resets_at INTEGER,
+    resume_off INTEGER NOT NULL DEFAULT 0,
+    resumes INTEGER NOT NULL DEFAULT 0,
+    cache_tokens INTEGER,
+    cache_at INTEGER,
+    cache_tried INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO new_threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq,
+    created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, follower, last_reply_seq, seen_seq)
+  SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq,
+    created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, follower, last_reply_seq, seen_seq
+  FROM threads;
+CREATE TEMP TABLE thread_kv AS
+  SELECT substr(key, 8, 36) AS thread, substr(key, 45) AS name, value FROM kv
+  WHERE key LIKE 'thread:%' AND substr(key, 44, 1) = ':';
+CREATE INDEX temp.thread_kv_by_name ON thread_kv(thread, name);
+UPDATE new_threads SET
+  sent_at = (SELECT CAST(value AS INTEGER) FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'sent'),
+  moved_from = (SELECT value FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'moved_from'),
+  resume_at = (SELECT value FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'resume_at'),
+  resumes = COALESCE((SELECT CAST(value AS INTEGER) FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'continues'), 0),
+  fork_session = (SELECT json_extract(value, '$.session') FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'fork_of'),
+  fork_message = (SELECT json_extract(value, '$.at_message') FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'fork_of'),
+  fork_thread = (SELECT json_extract(value, '$.thread') FROM temp.thread_kv k WHERE k.thread = new_threads.id AND k.name = 'fork_of'),
+  held_finish = (SELECT value FROM kv WHERE key = 'held_finish:' || new_threads.id),
+  limit_resets_at = (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'continue:' || new_threads.id),
+  resume_off = EXISTS (SELECT 1 FROM kv WHERE key = 'continue_off:' || new_threads.id),
+  cache_tokens = (SELECT json_extract(value, '$.tokens') FROM kv WHERE key = 'cache:' || new_threads.id),
+  cache_at = (SELECT json_extract(value, '$.at') FROM kv WHERE key = 'cache:' || new_threads.id),
+  cache_tried = COALESCE((SELECT json_extract(value, '$.tried') FROM kv WHERE key = 'cache:' || new_threads.id), 0);
+UPDATE new_threads SET fork_thread = NULL WHERE fork_thread NOT IN (SELECT id FROM new_threads);
+UPDATE new_threads SET limit_resets_at = NULL, resume_off = 0 WHERE limit_resets_at IS NULL;
+CREATE TABLE queue (
+    seq INTEGER PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    input TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    UNIQUE (thread, id)
+);
+INSERT INTO queue (thread, id, input, at)
+  SELECT k.thread, json_extract(q.value, '$.id'), q.value -> '$.input', json_extract(q.value, '$.at')
+  FROM temp.thread_kv k JOIN new_threads t ON t.id = k.thread, json_each(k.value) q
+  WHERE k.name = 'queue'
+  ORDER BY k.thread, q.key;
+CREATE TABLE deliveries (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    input TEXT NOT NULL,
+    settings TEXT,
+    at INTEGER NOT NULL
+);
+CREATE INDEX deliveries_by_thread ON deliveries(thread);
+INSERT INTO deliveries (id, thread, input, settings, at)
+  SELECT substr(key, 10), json_extract(value, '$.thread'), value -> '$.input',
+    CASE WHEN json_type(value, '$.settings') = 'object' THEN value -> '$.settings' END,
+    json_extract(value, '$.at')
+  FROM kv WHERE key LIKE 'delivery:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
+CREATE TABLE reminders (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX reminders_by_thread ON reminders(thread, at);
+INSERT INTO reminders (id, thread, at, message, created_at)
+  SELECT json_extract(value, '$.id'), json_extract(value, '$.thread'), json_extract(value, '$.at'),
+    json_extract(value, '$.message'), json_extract(value, '$.created_at')
+  FROM kv WHERE key LIKE 'reminder:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
+CREATE TABLE approvals (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    machine TEXT,
+    turn TEXT NOT NULL,
+    action TEXT NOT NULL,
+    input TEXT NOT NULL,
+    call INTEGER
+);
+CREATE INDEX approvals_by_thread ON approvals(thread);
+INSERT INTO approvals (id, thread, machine, turn, action, input, call)
+  SELECT substr(key, 10), json_extract(value, '$.thread'), json_extract(value, '$.machine'), json_extract(value, '$.turn'),
+    json_extract(value, '$.action'), COALESCE(value -> '$.input', 'null'), json_extract(value, '$.call')
+  FROM kv WHERE key LIKE 'approval:%' AND json_extract(value, '$.thread') IN (SELECT id FROM new_threads);
+DELETE FROM kv WHERE key LIKE 'thread:%' OR key LIKE 'held_finish:%' OR key LIKE 'continue:%' OR key LIKE 'continue_off:%'
+  OR key LIKE 'cache:%' OR key LIKE 'delivery:%' OR key LIKE 'reminder:%' OR key LIKE 'approval:%';
+DROP TABLE temp.thread_kv;
+DROP TABLE threads;
+ALTER TABLE new_threads RENAME TO threads;
+CREATE INDEX threads_by_project ON threads(project, updated_at);
+CREATE INDEX threads_by_machine ON threads(machine);
+DELETE FROM swarm_workers WHERE thread NOT IN (SELECT id FROM threads) OR swarm NOT IN (SELECT id FROM swarms WHERE coordinator IN (SELECT id FROM threads));
+DELETE FROM swarms WHERE coordinator NOT IN (SELECT id FROM threads);
+CREATE TABLE new_swarms (
+    id TEXT PRIMARY KEY,
+    coordinator TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    finished_at INTEGER
+);
+INSERT INTO new_swarms SELECT id, coordinator, created_at, finished_at FROM swarms;
+CREATE TABLE new_swarm_workers (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    swarm TEXT NOT NULL REFERENCES swarms(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    branch TEXT,
+    worktree TEXT,
+    batch TEXT NOT NULL,
+    wake TEXT NOT NULL,
+    outcome TEXT,
+    error TEXT,
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (swarm, role)
+);
+INSERT INTO new_swarm_workers
+  SELECT thread, swarm, role, workspace, branch, worktree, batch, wake, outcome, error, summary, created_at
+  FROM swarm_workers ORDER BY rowid;
+DROP TABLE swarm_workers;
+DROP TABLE swarms;
+ALTER TABLE new_swarms RENAME TO swarms;
+ALTER TABLE new_swarm_workers RENAME TO swarm_workers;
+CREATE UNIQUE INDEX one_open_swarm ON swarms(coordinator) WHERE finished_at IS NULL;
+CREATE INDEX swarms_by_coordinator ON swarms(coordinator);
+CREATE INDEX swarm_workers_by_batch ON swarm_workers(batch);
+DELETE FROM events WHERE thread IN (SELECT DISTINCT thread FROM events WHERE thread NOT IN (SELECT id FROM threads));
+DELETE FROM thread_files WHERE thread IN (SELECT DISTINCT thread FROM thread_files WHERE thread NOT IN (SELECT id FROM threads));
+"#;
+
+const EVENTS_WITH_THREAD: &str = "CREATE TABLE events (
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (thread, seq)
+) WITHOUT ROWID";
+
+const FILES_WITH_THREAD: &str = "CREATE TABLE thread_files (
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (thread, path, part)
+) WITHOUT ROWID";
+
+fn thread_records(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(THREAD_RECORDS)?;
+    rewrite_table(tx, "events", EVENTS_WITH_THREAD)?;
+    rewrite_table(tx, "thread_files", FILES_WITH_THREAD)?;
+    Ok(())
+}
+
+const MACHINE_AND_PROJECT_RECORDS: &str = r#"
+CREATE TABLE new_projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    repos TEXT NOT NULL DEFAULT '[]',
+    default_machine TEXT,
+    provider TEXT NOT NULL,
+    size TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    path TEXT,
+    setup TEXT,
+    env TEXT NOT NULL DEFAULT '[]',
+    allow_main INTEGER NOT NULL DEFAULT 0,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    kind TEXT,
+    personal_machine TEXT UNIQUE,
+    setup_ok INTEGER,
+    setup_at INTEGER,
+    setup_ran TEXT,
+    setup_log TEXT,
+    setup_failed TEXT
+);
+INSERT INTO new_projects (id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
+    allow_main, trusted, kind)
+  SELECT id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
+    allow_main, trusted, kind
+  FROM projects;
+UPDATE new_projects SET
+  personal_machine = (SELECT value FROM kv WHERE key = 'personal_project_owner:' || new_projects.id),
+  setup_ok = (SELECT json_extract(value, '$.ok') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_at = (SELECT json_extract(value, '$.at') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_ran = (SELECT json_extract(value, '$.setup') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_log = (SELECT json_extract(value, '$.log') FROM kv WHERE key = 'project:' || new_projects.id || ':setup_log'),
+  setup_failed = (SELECT value FROM kv WHERE key = 'setup_failed:' || new_projects.id);
+UPDATE new_projects SET personal_machine = NULL WHERE personal_machine NOT IN (SELECT id FROM machines);
+DROP TABLE projects;
+ALTER TABLE new_projects RENAME TO projects;
+CREATE TABLE new_machines (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    project TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    size TEXT NOT NULL,
+    info TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    provider_ref TEXT,
+    created_at INTEGER NOT NULL,
+    last_seen INTEGER,
+    install_id TEXT,
+    sleep_ref TEXT,
+    kind TEXT,
+    awake_since INTEGER,
+    starting_since INTEGER,
+    fresh_for TEXT,
+    expires_at INTEGER,
+    use_hub_claude INTEGER NOT NULL DEFAULT 0,
+    apply_kit INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO new_machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at,
+    last_seen, install_id, sleep_ref, kind)
+  SELECT id, name, provider, status, CASE WHEN project IN (SELECT id FROM projects) THEN project END, size, info,
+    token_hash, CASE WHEN status != 'destroyed' THEN provider_ref END, created_at, last_seen, install_id, sleep_ref, kind
+  FROM machines;
+UPDATE new_machines SET
+  awake_since = CASE WHEN status NOT IN ('asleep', 'destroyed')
+    THEN (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'awake_since:' || new_machines.id) END,
+  starting_since = CASE WHEN status IN ('creating', 'failed')
+    THEN (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'starting_since:' || new_machines.id) END,
+  fresh_for = CASE WHEN status != 'destroyed'
+    THEN (SELECT json_extract(value, '$.thread') FROM kv WHERE key = 'ephemeral_machine:' || new_machines.id) END,
+  expires_at = CASE WHEN status != 'destroyed'
+    THEN (SELECT json_extract(value, '$.expires_at') FROM kv WHERE key = 'ephemeral_machine:' || new_machines.id) END,
+  use_hub_claude = COALESCE((SELECT json_extract(value, '$.use_hub_claude') FROM kv WHERE key = 'machine_prefs:' || new_machines.id), 0),
+  apply_kit = COALESCE((SELECT json_extract(value, '$.apply_kit') FROM kv WHERE key = 'machine_prefs:' || new_machines.id), 0);
+DROP TABLE machines;
+ALTER TABLE new_machines RENAME TO machines;
+CREATE INDEX machines_by_project ON machines(project);
+DELETE FROM kv WHERE key LIKE 'awake_since:%' OR key LIKE 'starting_since:%' OR key LIKE 'ephemeral_machine:%'
+  OR key LIKE 'machine_prefs:%' OR key LIKE 'personal_project:%' OR key LIKE 'personal_project_owner:%'
+  OR key LIKE 'setup_failed:%' OR (key LIKE 'project:%' AND key LIKE '%:setup_log');
+"#;
+
+fn machine_and_project_records(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(MACHINE_AND_PROJECT_RECORDS)?;
+    Ok(())
+}
+
+const HUB_TABLES: &str = r#"
+CREATE TABLE settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    retention_days INTEGER,
+    auto_settle_days INTEGER,
+    auto_resume INTEGER NOT NULL,
+    compact_idle INTEGER NOT NULL,
+    compact_over INTEGER NOT NULL,
+    auto_compact_window INTEGER,
+    setup_repo TEXT,
+    notify_needs INTEGER NOT NULL,
+    notify_done INTEGER NOT NULL,
+    notify_failed INTEGER NOT NULL
+);
+CREATE TABLE hub (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    hub_id TEXT NOT NULL,
+    access_key TEXT,
+    retention_last INTEGER
+);
+INSERT INTO hub (id, hub_id, access_key, retention_last) VALUES (1,
+  COALESCE((SELECT value FROM kv WHERE key = 'hub_id'), lower(hex(randomblob(16)))),
+  (SELECT value FROM kv WHERE key = 'access_key'),
+  (SELECT CAST(value AS INTEGER) FROM kv WHERE key = 'retention_last'));
+CREATE TABLE agent_picks (
+    agent TEXT PRIMARY KEY,
+    settings TEXT NOT NULL
+);
+INSERT INTO agent_picks (agent, settings)
+  SELECT substr(key, 6), json_remove(value, '$.agent') FROM kv WHERE key LIKE 'pick:%' AND json_valid(value);
+DELETE FROM kv WHERE key IN ('settings', 'hub_id', 'access_key', 'retention_last') OR key LIKE 'pick:%';
+"#;
+
+fn hub_settings(tx: &Transaction) -> Result<()> {
+    let old: Option<String> = tx
+        .query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let old = old
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let s = settings_of(&old);
+    let setup_repo = old["setup_repo"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    tx.execute_batch(HUB_TABLES)?;
+    tx.execute(
+        "INSERT INTO settings (id, retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, setup_repo, notify_needs, notify_done, notify_failed) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            s.retention_days,
+            s.auto_settle_days,
+            s.auto_resume,
+            s.compact_idle,
+            s.compact_over as i64,
+            s.auto_compact_window.column(),
+            setup_repo,
+            s.notify.needs,
+            s.notify.done,
+            s.notify.failed
+        ],
+    )?;
+    Ok(())
+}
+
+const HUB_RECORDS: &str = r#"
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    method TEXT NOT NULL,
+    name TEXT NOT NULL,
+    browser TEXT,
+    os TEXT,
+    form TEXT,
+    created_at INTEGER NOT NULL,
+    used_at INTEGER,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE push_subscriptions (
+    session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    endpoint TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    client TEXT NOT NULL,
+    os TEXT,
+    form TEXT,
+    at INTEGER NOT NULL
+);
+CREATE TABLE secrets (
+    name TEXT PRIMARY KEY,
+    sealed TEXT NOT NULL
+);
+CREATE TABLE env_vars (
+    key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    var TEXT NOT NULL
+);
+CREATE TABLE usage_readings (
+    agent TEXT PRIMARY KEY,
+    reading TEXT NOT NULL
+);
+CREATE TABLE client_sends (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
+CREATE TABLE push_grants (
+    key TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
+CREATE TABLE default_branches (
+    repo TEXT PRIMARY KEY,
+    branch TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE TABLE base_images (
+    provider TEXT PRIMARY KEY,
+    recipe TEXT NOT NULL,
+    image TEXT NOT NULL
+);
+INSERT INTO sessions (id, kind, method, name, browser, os, form, created_at, used_at, expires_at)
+  SELECT substr(key, 9), COALESCE(json_extract(value, '$.kind'), 'device'),
+    COALESCE(json_extract(value, '$.method'), 'cli'), COALESCE(json_extract(value, '$.name'), ''),
+    json_extract(value, '$.browser'), json_extract(value, '$.os'), json_extract(value, '$.form'),
+    COALESCE(json_extract(value, '$.created'), 0), json_extract(value, '$.used'), json_extract(value, '$.expires')
+  FROM kv WHERE key >= 'session:' AND key < 'session;' AND json_valid(value)
+    AND json_type(value, '$.expires') = 'integer' AND json_extract(value, '$.expires') > unixepoch() * 1000;
+INSERT INTO push_subscriptions (session, endpoint, p256dh, auth, client, os, form, at)
+  SELECT substr(key, 6), json_extract(value, '$.endpoint'), json_extract(value, '$.p256dh'),
+    json_extract(value, '$.auth'), COALESCE(json_extract(value, '$.device.client'), 'browser'),
+    json_extract(value, '$.device.os'), json_extract(value, '$.device.form'), COALESCE(json_extract(value, '$.at'), 0)
+  FROM kv WHERE key >= 'push:' AND key < 'push;' AND json_valid(value)
+    AND json_extract(value, '$.endpoint') IS NOT NULL AND json_extract(value, '$.p256dh') IS NOT NULL
+    AND json_extract(value, '$.auth') IS NOT NULL AND substr(key, 6) IN (SELECT id FROM sessions);
+INSERT INTO secrets (name, sealed)
+  SELECT substr(key, 8), value FROM kv WHERE key >= 'secret:' AND key < 'secret;';
+DELETE FROM secrets WHERE name >= 'machine_token.' AND name < 'machine_token/'
+  AND substr(name, 15) NOT IN (SELECT id FROM machines WHERE status != 'destroyed');
+INSERT INTO env_vars (key, label, var)
+  SELECT substr(s.name, 5), COALESCE(json_extract(m.value, '$.label'), substr(s.name, 5)),
+    COALESCE(json_extract(m.value, '$.var'), substr(s.name, 5))
+  FROM secrets s LEFT JOIN kv m ON m.key = 'env_meta:' || substr(s.name, 5) AND json_valid(m.value)
+  WHERE s.name >= 'env.' AND s.name < 'env/';
+INSERT INTO usage_readings (agent, reading)
+  SELECT substr(key, 7), value FROM kv WHERE key >= 'usage:' AND key < 'usage;' AND json_valid(value);
+INSERT INTO client_sends (id, at)
+  SELECT substr(key, 6), CAST(value AS INTEGER) FROM kv
+  WHERE key >= 'sent:' AND key < 'sent;' AND CAST(value AS INTEGER) > unixepoch() * 1000 - 86400000;
+INSERT INTO push_grants (key, at)
+  SELECT substr(key, 9), CAST(value AS INTEGER) FROM kv
+  WHERE key >= 'push_ok:' AND key < 'push_ok;' AND CAST(value AS INTEGER) > unixepoch() * 1000 - 3600000;
+INSERT INTO default_branches (repo, branch, at)
+  SELECT substr(key, 16), json_extract(value, '$.branch'), json_extract(value, '$.at') FROM kv
+  WHERE key >= 'default_branch:' AND key < 'default_branch;' AND json_valid(value)
+    AND json_type(value, '$.branch') = 'text' AND json_type(value, '$.at') = 'integer';
+INSERT INTO base_images (provider, recipe, image)
+  SELECT 'modal', substr(key, 18), value FROM kv
+  WHERE key >= 'modal.base_image:' AND key < 'modal.base_image;' ORDER BY rowid DESC LIMIT 1;
+INSERT INTO base_images (provider, recipe, image)
+  SELECT 'daytona', substr(key, 20), value FROM kv
+  WHERE key >= 'daytona.base_image:' AND key < 'daytona.base_image;' ORDER BY rowid DESC LIMIT 1;
+DROP TABLE kv;
+"#;
+
+fn hub_records(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(HUB_RECORDS)?;
+    Ok(())
+}
+
+fn session_lists(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE events INDEXED BY events_by_kind SET data = json_insert(data, '$.tools', json('[]'), '$.slash_commands', json('[]'), '$.models', json('[]'), '$.efforts', json('[]'), '$.modes', json('[]'))
+         WHERE thread IN (SELECT id FROM threads) AND kind = 'session'
+           AND (json_type(data, '$.tools') IS NULL OR json_type(data, '$.slash_commands') IS NULL
+             OR json_type(data, '$.models') IS NULL OR json_type(data, '$.efforts') IS NULL
+             OR json_type(data, '$.modes') IS NULL);",
+    )?;
+    Ok(())
+}
+
+const COMPUTER_PROJECTS: &str = r#"
+CREATE TABLE new_projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    repos TEXT NOT NULL DEFAULT '[]',
+    default_machine TEXT,
+    provider TEXT NOT NULL,
+    size TEXT NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    path TEXT,
+    setup TEXT,
+    env TEXT NOT NULL DEFAULT '[]',
+    allow_main INTEGER NOT NULL DEFAULT 0,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    kind TEXT,
+    computer TEXT UNIQUE REFERENCES machines(id) ON DELETE SET NULL,
+    setup_ok INTEGER,
+    setup_at INTEGER,
+    setup_ran TEXT,
+    setup_log TEXT,
+    setup_failed TEXT
+);
+INSERT INTO new_projects (id, name, repos, default_machine, provider, size, settings, created_at, path, setup, env,
+    allow_main, trusted, kind, computer, setup_ok, setup_at, setup_ran, setup_log, setup_failed)
+  SELECT id, name, repos, COALESCE(personal_machine, default_machine), provider, size, settings, created_at,
+    CASE WHEN personal_machine IS NOT NULL THEN '~' ELSE path END, setup, env, allow_main, trusted, kind,
+    personal_machine, setup_ok, setup_at, setup_ran, setup_log, setup_failed
+  FROM projects;
+DROP TABLE projects;
+ALTER TABLE new_projects RENAME TO projects;
+"#;
+
+fn computer_projects(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(COMPUTER_PROJECTS)?;
+    let alone: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT id, name FROM machines WHERE provider = 'existing' AND status NOT IN ('destroying', 'destroyed')
+               AND id NOT IN (SELECT computer FROM projects WHERE computer IS NOT NULL)
+             ORDER BY created_at",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (machine, computer) in alone {
+        let base = project_name_v26(&computer);
+        let mut name = base.clone();
+        let mut i = 2;
+        while tx
+            .query_row(
+                "SELECT 1 FROM projects WHERE name = ?1",
+                [&name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            name = format!("{base}-{i}");
+            i += 1;
+        }
+        tx.execute(
+            "INSERT INTO projects (id, name, default_machine, computer, provider, size, created_at, path)
+             VALUES (?1, ?2, ?3, ?3, 'existing', '4x8', CAST(unixepoch('subsec') * 1000 AS INTEGER), '~')",
+            params![uuid::Uuid::now_v7().to_string(), name, machine],
+        )?;
+    }
+    Ok(())
+}
+
+fn project_name_v26(computer: &str) -> String {
+    let name: String = computer
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.trim_matches('-').is_empty() {
+        "computer".into()
+    } else {
+        name
+    }
+}
+
+const PROJECT_SETUPS: &str = r#"
+ALTER TABLE projects ADD COLUMN rules TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN tools TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN packages TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects DROP COLUMN setup;
+ALTER TABLE projects DROP COLUMN setup_ran;
+ALTER TABLE settings DROP COLUMN setup_repo;
+"#;
+
+fn project_setups(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(PROJECT_SETUPS)?;
+    Ok(())
+}
+
+const SHARED_AGENT_SETTINGS: &str = r#"
+ALTER TABLE settings ADD COLUMN agent_rules TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN git_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN git_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN agent_memory INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE settings ADD COLUMN ai_attribution INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE settings ADD COLUMN agent_telemetry INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE skill_files (
+    skill TEXT NOT NULL,
+    path TEXT NOT NULL,
+    executable INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (skill, path)
+);
+CREATE INDEX skill_files_by_sha256 ON skill_files(sha256);
+ALTER TABLE machines RENAME COLUMN apply_kit TO apply_setup;
+"#;
+
+fn shared_agent_settings(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(SHARED_AGENT_SETTINGS)?;
+    Ok(())
+}
+
+const BLOB_STORE: &str = r#"
+CREATE TABLE blobs (
+    sha256 TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    orphaned_at INTEGER,
+    deleting INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX blobs_by_orphaned ON blobs(orphaned_at) WHERE orphaned_at IS NOT NULL;
+CREATE TABLE event_blobs (
+    thread TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    blob TEXT NOT NULL REFERENCES blobs(sha256),
+    PRIMARY KEY (thread, seq, blob),
+    FOREIGN KEY (thread, seq) REFERENCES events(thread, seq) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX event_blobs_by_blob ON event_blobs(blob);
+CREATE TRIGGER event_blob_alive BEFORE INSERT ON event_blobs
+WHEN (SELECT deleting FROM blobs WHERE sha256 = NEW.blob) <> 0
+BEGIN SELECT RAISE(ABORT, 'that blob is being deleted'); END;
+CREATE TRIGGER event_blob_kept AFTER INSERT ON event_blobs
+BEGIN UPDATE blobs SET orphaned_at = NULL WHERE sha256 = NEW.blob AND orphaned_at IS NOT NULL; END;
+"#;
+
+fn blob_store(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(BLOB_STORE)?;
+    Ok(())
+}
+
+const SESSION_FILES: &str = r#"
+CREATE TABLE session_files (
+    thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (thread, path)
+) WITHOUT ROWID;
+CREATE TABLE session_chunks (
+    thread TEXT NOT NULL,
+    path TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    blob TEXT NOT NULL REFERENCES blobs(sha256),
+    PRIMARY KEY (thread, path, idx),
+    FOREIGN KEY (thread, path) REFERENCES session_files(thread, path) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX session_chunks_by_blob ON session_chunks(blob);
+CREATE TRIGGER session_chunk_alive BEFORE INSERT ON session_chunks
+WHEN (SELECT deleting FROM blobs WHERE sha256 = NEW.blob) <> 0
+BEGIN SELECT RAISE(ABORT, 'that blob is being deleted'); END;
+CREATE TRIGGER session_chunk_kept AFTER INSERT ON session_chunks
+BEGIN UPDATE blobs SET orphaned_at = NULL WHERE sha256 = NEW.blob AND orphaned_at IS NOT NULL; END;
+CREATE TABLE moving (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+INSERT INTO moving SELECT id FROM threads;
+"#;
+
+fn session_files(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(SESSION_FILES)?;
+    Ok(())
+}
+
+fn github_sign_in_only(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "DELETE FROM secrets WHERE name IN ('github.token', 'github.oauth')",
+        [],
+    )?;
+    Ok(())
+}
+
+const KEY_REGISTRY: &str = r#"
+DELETE FROM secrets
+WHERE name NOT IN ('key-check', 'push.vapid', 'github.oauth', 'exa.api_key', 'claude.token', 'anthropic.api_key',
+    'gemini.api_key', 'codex.access_token', 'openai.api_key', 'opencode.api_key', 'openrouter.api_key',
+    'modal.token_id', 'modal.token_secret', 'sprites.token', 'daytona.api_key', 'daytona.api_url', 'e2b.api_key',
+    'e2b.template', 'e2b.domain')
+  AND NOT (name >= 'machine_token.' AND name < 'machine_token/')
+  AND NOT (name >= 'env.' AND name < 'env/');
+ALTER TABLE machines RENAME COLUMN use_hub_claude TO use_hub_logins;
+"#;
+
+fn key_registry(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(KEY_REGISTRY)?;
+    Ok(())
+}
+
+const THREADS_UNDER_THREADS: &str = r#"
+ALTER TABLE threads ADD COLUMN nested INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN worktree TEXT;
+ALTER TABLE threads ADD COLUMN branch TEXT;
+CREATE TABLE waits (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    waiter TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    batch TEXT NOT NULL,
+    outcome TEXT,
+    error TEXT,
+    summary TEXT
+);
+CREATE INDEX waits_by_batch ON waits(batch);
+CREATE INDEX waits_by_waiter ON waits(waiter);
+CREATE TEMP TABLE workers AS
+  SELECT w.rowid AS n, w.thread, s.coordinator, s.finished_at IS NULL AS open, w.workspace, w.branch, w.worktree,
+    w.batch, w.wake, w.outcome, w.error, w.summary
+  FROM swarm_workers w JOIN swarms s ON s.id = w.swarm;
+UPDATE threads SET
+  nested = 1,
+  started_by = (SELECT coordinator FROM temp.workers w WHERE w.thread = threads.id),
+  worktree = (SELECT COALESCE(w.worktree, threads.cwd) FROM temp.workers w
+    WHERE w.thread = threads.id AND w.workspace = 'worktree' AND w.branch IS NOT NULL),
+  branch = (SELECT w.branch FROM temp.workers w
+    WHERE w.thread = threads.id AND w.workspace = 'worktree' AND w.branch IS NOT NULL)
+WHERE id IN (SELECT thread FROM temp.workers);
+INSERT INTO waits (thread, waiter, batch, outcome, error, summary)
+  SELECT thread, coordinator, batch, outcome, error, summary FROM temp.workers
+  WHERE open AND wake = 'batch' ORDER BY n;
+UPDATE threads SET follower = (SELECT coordinator FROM temp.workers w WHERE w.thread = threads.id)
+WHERE follower IS NULL
+  AND id IN (SELECT thread FROM temp.workers WHERE open AND wake = 'each')
+  AND NOT EXISTS (SELECT 1 FROM temp.workers w JOIN threads c ON c.id = w.coordinator
+    WHERE w.thread = threads.id AND c.follower = threads.id);
+DROP TABLE temp.workers;
+DROP TABLE swarm_workers;
+DROP TABLE swarms;
+"#;
+
+fn threads_under_threads(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(THREADS_UNDER_THREADS)?;
+    Ok(())
+}
+
+const NO_MOVES: &str = r#"
+ALTER TABLE threads DROP COLUMN moved_from;
+DELETE FROM session_chunks WHERE path >= 'work/' AND path < 'work0';
+DELETE FROM session_files WHERE path >= 'work/' AND path < 'work0';
+DELETE FROM thread_files WHERE path >= 'work/' AND path < 'work0';
+"#;
+
+fn no_moves(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(NO_MOVES)?;
+    Ok(())
+}
+
+const TOOL_APPROVALS: &str = r#"
+ALTER TABLE queue ADD COLUMN approved TEXT;
+ALTER TABLE deliveries ADD COLUMN approved TEXT;
+"#;
+
+fn tool_approvals(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(TOOL_APPROVALS)?;
+    Ok(())
+}
+
+fn one_codex_and_opencode_key(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "DELETE FROM secrets WHERE name IN ('codex.access_token', 'openrouter.api_key')",
+        [],
+    )?;
+    Ok(())
+}
+
+fn reasoning_tokens(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE usage_turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+         CREATE TEMP TABLE turn_reasoning AS
+           SELECT e.thread, json_extract(e.data, '$.turn') AS turn, e.seq,
+             json_extract(e.data, '$.usage.reasoning_tokens') AS tokens
+           FROM (SELECT DISTINCT thread FROM usage_turns WHERE turns = 1) u
+           JOIN events e INDEXED BY events_by_kind ON e.thread = u.thread AND e.kind = 'turn_completed'
+           WHERE json_type(e.data, '$.usage.reasoning_tokens') = 'integer';
+         CREATE INDEX temp.turn_reasoning_by_turn ON turn_reasoning(thread, turn, seq);
+         UPDATE usage_turns SET reasoning_tokens = COALESCE((
+             SELECT r.tokens FROM temp.turn_reasoning r
+             WHERE r.thread = usage_turns.thread AND r.turn = usage_turns.turn
+             ORDER BY r.seq DESC LIMIT 1), 0)
+         WHERE turns = 1;
+         DROP TABLE temp.turn_reasoning;",
+    )?;
+    Ok(())
+}
+
+fn limit_history(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE limit_readings (
+             id INTEGER PRIMARY KEY,
+             agent TEXT NOT NULL,
+             window TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             label TEXT NOT NULL,
+             used_pct REAL,
+             resets_at INTEGER,
+             blocked INTEGER NOT NULL
+         );
+         CREATE INDEX limit_readings_by_at ON limit_readings(at);
+         INSERT INTO limit_readings (agent, window, at, label, used_pct, resets_at, blocked)
+           SELECT r.agent, json_extract(w.value, '$.key'), json_extract(r.reading, '$.updated_at'),
+             COALESCE(json_extract(w.value, '$.label'), json_extract(w.value, '$.key')),
+             json_extract(w.value, '$.used_pct'), json_extract(w.value, '$.resets_at'),
+             COALESCE(json_extract(w.value, '$.blocked'), 0)
+           FROM usage_readings r, json_each(r.reading, '$.windows') w
+           WHERE json_valid(r.reading) AND json_type(r.reading, '$.updated_at') = 'integer'
+             AND json_type(w.value, '$.key') = 'text';",
+    )?;
+    Ok(())
+}
+
+fn model_prices(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE model_prices (
+             provider TEXT NOT NULL,
+             model TEXT NOT NULL,
+             input REAL NOT NULL,
+             output REAL NOT NULL,
+             cache_read REAL NOT NULL,
+             cache_write REAL NOT NULL,
+             PRIMARY KEY (provider, model)
+         ) WITHOUT ROWID;
+         ALTER TABLE hub ADD COLUMN prices_at INTEGER;",
+    )?;
+    Ok(())
+}
+
+fn limit_causes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE limit_readings ADD COLUMN cause TEXT NOT NULL DEFAULT 'reading';
+         ALTER TABLE limit_readings ADD COLUMN thread TEXT;",
+    )?;
+    Ok(())
+}
+
+fn limit_threads(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE limit_readings_new (
+             id INTEGER PRIMARY KEY,
+             agent TEXT NOT NULL,
+             window TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             label TEXT NOT NULL,
+             used_pct REAL,
+             resets_at INTEGER,
+             blocked INTEGER NOT NULL,
+             cause TEXT NOT NULL DEFAULT 'reading',
+             thread TEXT REFERENCES threads(id) ON DELETE CASCADE
+         );
+         INSERT INTO limit_readings_new
+           SELECT id, agent, window, at, label, used_pct, resets_at, blocked, cause, thread
+             FROM limit_readings
+            WHERE thread IS NULL OR thread IN (SELECT id FROM threads);
+         DROP TABLE limit_readings;
+         ALTER TABLE limit_readings_new RENAME TO limit_readings;
+         CREATE INDEX limit_readings_by_at ON limit_readings(at);
+         CREATE INDEX limit_readings_by_thread ON limit_readings(thread);",
+    )?;
+    Ok(())
+}
+
+fn price_estimates(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE usage_turns ADD COLUMN estimate_usd REAL;
+         INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write) VALUES
+           ('corra-seed', 'claude-fable-5-2', 8.0, 40.0, 0.20, 10.0),
+           ('corra-seed', 'claude-mythos-5-2', 8.0, 40.0, 0.20, 10.0),
+           ('corra-seed', 'claude-fable-5-1', 10.0, 50.0, 0.25, 12.5),
+           ('corra-seed', 'claude-mythos-5-1', 10.0, 50.0, 0.25, 12.5),
+           ('corra-seed', 'claude-fable-5', 10.0, 50.0, 1.0, 12.5),
+           ('corra-seed', 'claude-mythos-5', 10.0, 50.0, 1.0, 12.5),
+           ('corra-seed', 'claude-opus-5-5', 4.0, 20.0, 0.20, 5.0),
+           ('corra-seed', 'claude-opus-5', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-8', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-7', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-6', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-opus-4-5', 5.0, 25.0, 0.50, 6.25),
+           ('corra-seed', 'claude-sonnet-5-5', 2.0, 10.0, 0.10, 2.5),
+           ('corra-seed', 'claude-sonnet-5', 2.0, 10.0, 0.20, 2.5),
+           ('corra-seed', 'claude-sonnet-4-6', 3.0, 15.0, 0.30, 3.75),
+           ('corra-seed', 'claude-sonnet-4-5', 3.0, 15.0, 0.30, 3.75),
+           ('corra-seed', 'claude-haiku-5-5', 0.10, 0.50, 0.01, 0.125),
+           ('corra-seed', 'claude-haiku-4-5', 1.0, 5.0, 0.10, 1.25),
+           ('corra-seed', 'gemini-4-carbon', 4.0, 20.0, 0.20, 4.0),
+           ('corra-seed', 'gemini-4-argon', 4.0, 20.0, 0.20, 4.0),
+           ('corra-seed', 'gemini-4-neon', 3.0, 15.0, 0.15, 3.0),
+           ('corra-seed', 'gemini-4-hydrogen', 1.5, 7.5, 0.075, 1.5),
+           ('corra-seed', 'gemini-3.8-flash', 0.75, 3.75, 0.075, 0.75),
+           ('corra-seed', 'gemini-3.6-flash', 0.75, 3.75, 0.075, 0.75),
+           ('corra-seed', 'gemini-3.1-pro', 2.0, 12.0, 0.20, 2.0);",
+    )?;
+    Ok(())
+}
+
+fn model_names(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE model_prices ADD COLUMN name TEXT;
+         UPDATE hub SET prices_at = NULL;",
+    )?;
+    Ok(())
+}
+
+fn held_images(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE held_images (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+             count INTEGER NOT NULL,
+             bytes INTEGER NOT NULL,
+             tokens INTEGER NOT NULL,
+             newest_count INTEGER NOT NULL DEFAULT 0,
+             newest_bytes INTEGER NOT NULL DEFAULT 0,
+             newest_tokens INTEGER NOT NULL DEFAULT 0
+         ) WITHOUT ROWID;
+         INSERT INTO moving (thread)
+           SELECT id FROM threads WHERE id NOT IN (SELECT thread FROM moving);",
+    )?;
+    Ok(())
+}
+
+fn tool_calls_by_thread(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE tool_calls_to_upgrade (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+         ) WITHOUT ROWID;
+         INSERT INTO tool_calls_to_upgrade SELECT id FROM threads;",
+    )?;
+    Ok(())
+}
+
+fn shrink_due(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE hub ADD COLUMN shrink_due_since INTEGER;")?;
+    Ok(())
+}
+
+pub fn tool_calls_to_upgrade(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    c.prepare("SELECT thread FROM tool_calls_to_upgrade ORDER BY thread")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+pub fn tool_calls_waiting(c: &Connection, thread: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tool_calls_to_upgrade WHERE thread = ?1)",
+        [thread],
+        |r| r.get(0),
+    )
+}
+
+pub fn tool_calls_upgraded(c: &Connection, thread: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM tool_calls_to_upgrade WHERE thread = ?1",
+        [thread],
+    )?;
+    Ok(())
+}
+
+fn queue_waits_for_computers(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE queue ADD COLUMN waits_for TEXT REFERENCES machines(id) ON DELETE SET NULL;",
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowV23 {
+    Auto,
+    Off,
+    Tokens(u64),
+}
+
+impl WindowV23 {
+    fn column(self) -> Option<i64> {
+        match self {
+            WindowV23::Auto => None,
+            WindowV23::Off => Some(0),
+            WindowV23::Tokens(n) => Some(n as i64),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SettingsV23 {
+    retention_days: Option<u32>,
+    auto_settle_days: Option<u32>,
+    auto_resume: bool,
+    compact_idle: bool,
+    compact_over: u64,
+    auto_compact_window: WindowV23,
+    notify: NotifyV23,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NotifyV23 {
+    needs: bool,
+    done: bool,
+    failed: bool,
+}
+
+const DEFAULTS_V23: SettingsV23 = SettingsV23 {
+    retention_days: Some(30),
+    auto_settle_days: Some(3),
+    auto_resume: true,
+    compact_idle: true,
+    compact_over: 200_000,
+    auto_compact_window: WindowV23::Auto,
+    notify: NotifyV23 {
+        needs: true,
+        done: true,
+        failed: true,
+    },
+};
+
+fn settings_of(old: &Value) -> SettingsV23 {
+    let d = DEFAULTS_V23;
+    let days = |key: &str, default: Option<u32>| {
+        let v = &old[key];
+        if v.is_null() {
+            return default;
+        }
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .filter(|d| *d > 0)
+            .and_then(|d| u32::try_from(d).ok())
+    };
+    let on = |key: &str| old["notify"][key].as_bool().unwrap_or(true);
+    SettingsV23 {
+        retention_days: days("retention_days", d.retention_days),
+        auto_settle_days: days("auto_settle_days", d.auto_settle_days),
+        auto_resume: old["auto_resume"].as_bool().unwrap_or(d.auto_resume),
+        compact_idle: match &old["compact_idle"] {
+            Value::Bool(b) => *b,
+            Value::String(s) => s != "never",
+            Value::Null | Value::Number(_) | Value::Array(_) | Value::Object(_) => d.compact_idle,
+        },
+        compact_over: old["compact_over"]
+            .as_u64()
+            .or_else(|| {
+                old["compact_over"]
+                    .as_str()
+                    .and_then(|s| s.trim().parse().ok())
+            })
+            .filter(|n| *n > 0)
+            .unwrap_or(d.compact_over),
+        auto_compact_window: old_auto_compact(&old["auto_compact_window"]),
+        notify: NotifyV23 {
+            needs: on("needs"),
+            done: on("done"),
+            failed: on("failed"),
+        },
+    }
+}
+
+fn old_auto_compact(v: &Value) -> WindowV23 {
+    let tokens = |n: Option<u64>| {
+        n.filter(|n| *n >= 100_000)
+            .map_or(WindowV23::Auto, WindowV23::Tokens)
+    };
+    match v {
+        Value::Bool(false) => WindowV23::Off,
+        Value::Number(n) => tokens(n.as_u64()),
+        Value::String(s) => {
+            let s = s.trim().to_ascii_lowercase();
+            if s == "off" || s == "never" {
+                return WindowV23::Off;
+            }
+            let digits: String = s
+                .chars()
+                .filter(|c| !matches!(c, ',' | '_' | ' '))
+                .collect();
+            tokens(if let Some(n) = digits.strip_suffix('k') {
+                n.parse::<u64>().ok().and_then(|n| n.checked_mul(1_000))
+            } else if let Some(n) = digits.strip_suffix('m') {
+                n.parse::<u64>().ok().and_then(|n| n.checked_mul(1_000_000))
+            } else {
+                digits.parse().ok()
+            })
+        }
+        Value::Null | Value::Bool(true) | Value::Array(_) | Value::Object(_) => WindowV23::Auto,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Checkpoints, Db};
+
+    #[test]
+    fn a_database_a_newer_hub_changed_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corra.db");
+        assert_eq!(schema_of(&path).unwrap(), None);
+        drop(Db::open(&path, Checkpoints::Sqlite, || {}).unwrap());
+        assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        let err = Db::open(&path, Checkpoints::Sqlite, || {}).err().unwrap();
+        assert!(is_newer_database(&err), "{err:#}");
+        assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION + 1));
+    }
+
+    #[test]
+    fn settings_saved_in_any_old_shape_read_as_typed_values() {
+        use serde_json::json;
+        let windows = [
+            (json!(null), WindowV23::Auto),
+            (json!("auto"), WindowV23::Auto),
+            (json!("off"), WindowV23::Off),
+            (json!("Never"), WindowV23::Off),
+            (json!(false), WindowV23::Off),
+            (json!(400_000), WindowV23::Tokens(400_000)),
+            (json!("1m"), WindowV23::Tokens(1_000_000)),
+            (json!("350k"), WindowV23::Tokens(350_000)),
+            (json!("250,000"), WindowV23::Tokens(250_000)),
+            (json!(50_000), WindowV23::Auto),
+            (json!("bogus"), WindowV23::Auto),
+        ];
+        for (v, want) in windows {
+            assert_eq!(old_auto_compact(&v), want, "{v}");
+        }
+        let s = settings_of(&json!({
+            "auto_compact_window": 600000,
+            "auto_settle_days": "3",
+            "compact_idle": "never",
+            "compact_over": "150000",
+            "retention_days": "",
+            "notify": { "done": false }
+        }));
+        assert_eq!(
+            s,
+            SettingsV23 {
+                retention_days: None,
+                auto_settle_days: Some(3),
+                auto_resume: true,
+                compact_idle: false,
+                compact_over: 150_000,
+                auto_compact_window: WindowV23::Tokens(600_000),
+                notify: NotifyV23 {
+                    needs: true,
+                    done: false,
+                    failed: true,
+                },
+            }
+        );
+        assert_eq!(settings_of(&Value::Null), DEFAULTS_V23);
+    }
+}

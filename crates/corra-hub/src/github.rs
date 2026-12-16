@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
+use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, HubRef};
@@ -21,7 +22,7 @@ impl<'a> Api<'a> {
         if path.starts_with("https://") || path.starts_with("http://") {
             path.to_string()
         } else {
-            format!("{}{path}", self.hub.github_api.lock().unwrap())
+            format!("{}{path}", self.hub.github_api())
         }
     }
 
@@ -34,7 +35,7 @@ impl<'a> Api<'a> {
         let build = |token: &str| {
             let rb = self
                 .hub
-                .http
+                .http()
                 .request(method.clone(), self.url(path))
                 .bearer_auth(token)
                 .header("user-agent", "corra")
@@ -50,9 +51,7 @@ impl<'a> Api<'a> {
         if r.status() != reqwest::StatusCode::UNAUTHORIZED {
             return Ok(r);
         }
-        let Some(fresh) = crate::github_auth::token_after_rejected(self.hub, &token).await else {
-            return Ok(r);
-        };
+        let fresh = crate::github_auth::token_after_rejected(self.hub, &token).await?;
         *self.token.lock().unwrap() = fresh.clone();
         Ok(build(&fresh).send().await?)
     }
@@ -92,10 +91,39 @@ impl<'a> Api<'a> {
 
 pub struct Gh<'a> {
     api: Api<'a>,
-    pub repo: String,
+    repo: String,
+}
+
+type PrKey = (String, String);
+
+#[derive(Default)]
+pub struct PrCache(
+    std::sync::Mutex<std::collections::HashMap<PrKey, (std::time::Instant, Option<BranchPr>)>>,
+);
+
+impl PrCache {
+    pub(crate) fn fresh(&self, key: &PrKey) -> Option<Option<BranchPr>> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < PR_CACHE_TTL)
+            .map(|(_, v)| v.clone())
+    }
+
+    pub(crate) fn keep(&self, key: (String, String), v: Option<BranchPr>) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(key, (std::time::Instant::now(), v));
+    }
 }
 
 impl<'a> Gh<'a> {
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
     pub async fn new(hub: &'a Hub, project: &Project, input: &Value) -> Result<Self> {
         let repo = pick_repo(project, input)?;
         Ok(Gh {
@@ -215,9 +243,9 @@ pub async fn create_repo(hub: &HubRef, project: &Project, input: &Value) -> Resu
         .as_str()
         .ok_or_else(|| anyhow!("GitHub didn't say what the new repo is called"))?
         .to_string();
-    let (p, attached) = hub.attach_repo(project.id, &full)?;
+    let (p, attached) = hub.attach_repo(project.id, &full).await?;
     let cloned = match attached {
-        Some(m) => match crate::kit::prepare(hub, &p, m).await {
+        Some(m) => match hub.prepare_setup(&p, m).await {
             Ok(()) => Some(format!(
                 "{}/{}",
                 crate::hub::Hub::project_cwd(&p),
@@ -257,7 +285,7 @@ pub async fn merge_request(hub: &HubRef, project: &Project, input: &Value) -> Re
         .as_str()
         .ok_or_else(|| anyhow!("GitHub didn't say which commit pull request #{n} is at"))?;
     Ok(json!({
-        "repo": gh.repo,
+        "repo": gh.repo(),
         "number": n,
         "title": pr["title"],
         "head": pr["head"]["ref"],
@@ -315,7 +343,21 @@ fn text(input: &Value, key: &str) -> Result<String> {
 pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -> Result<Value> {
     let gh = Gh::new(hub, project, input).await?;
     match action {
-        "github.pr.list" => {
+        "github.list" if input["what"].as_str() == Some("issues") => {
+            let state = input["state"].as_str().unwrap_or("open");
+            let v = gh
+                .get(&format!("/issues?state={state}&per_page=30"))
+                .await?;
+            Ok(json!(v
+                .as_array()
+                .map(|a| a
+                    .iter()
+                    .filter(|i| i["pull_request"].is_null())
+                    .map(|i| json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": i["labels"].as_array().map(|l| l.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()), "url": i["html_url"] }))
+                    .collect::<Vec<_>>())
+                .unwrap_or_default()))
+        }
+        "github.list" => {
             let state = input["state"].as_str().unwrap_or("open");
             let v = gh.get(&format!("/pulls?state={state}&per_page=30")).await?;
             Ok(json!(
@@ -324,8 +366,19 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                     .unwrap_or_default()
             ))
         }
-        "github.pr.view" => {
+        "github.view" => {
             let n = num(input, "number")?;
+            let i = gh.get(&format!("/issues/{n}")).await?;
+            if i["pull_request"].is_null() {
+                let comments = gh
+                    .get(&format!("/issues/{n}/comments?per_page=50"))
+                    .await
+                    .unwrap_or(json!([]));
+                return Ok(json!({
+                    "number": i["number"], "title": i["title"], "state": i["state"], "body": i["body"], "author": i["user"]["login"], "url": i["html_url"],
+                    "comments": comments.as_array().map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"] })).collect::<Vec<_>>()),
+                }));
+            }
             let p = gh.get(&format!("/pulls/{n}")).await?;
             let sha = p["head"]["sha"].as_str().unwrap_or_default().to_string();
             let checks = checks_summary(&gh, &sha).await.unwrap_or(Value::Null);
@@ -404,7 +457,7 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                     .await?,
             ))
         }
-        "github.pr.comment" | "github.issue.comment" => {
+        "github.comment" => {
             let n = num(input, "number")?;
             let c = gh
                 .post(
@@ -485,32 +538,6 @@ pub async fn run(hub: &HubRef, project: &Project, action: &str, input: &Value) -
                 .await?;
             Ok(json!({ "ok": true, "run_id": run, "failed_only": failed_only }))
         }
-        "github.issue.list" => {
-            let state = input["state"].as_str().unwrap_or("open");
-            let v = gh
-                .get(&format!("/issues?state={state}&per_page=30"))
-                .await?;
-            Ok(json!(v
-                .as_array()
-                .map(|a| a
-                    .iter()
-                    .filter(|i| i["pull_request"].is_null())
-                    .map(|i| json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": i["labels"].as_array().map(|l| l.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()), "url": i["html_url"] }))
-                    .collect::<Vec<_>>())
-                .unwrap_or_default()))
-        }
-        "github.issue.view" => {
-            let n = num(input, "number")?;
-            let i = gh.get(&format!("/issues/{n}")).await?;
-            let comments = gh
-                .get(&format!("/issues/{n}/comments?per_page=50"))
-                .await
-                .unwrap_or(json!([]));
-            Ok(json!({
-                "number": i["number"], "title": i["title"], "state": i["state"], "body": i["body"], "author": i["user"]["login"], "url": i["html_url"],
-                "comments": comments.as_array().map(|a| a.iter().map(|c| json!({ "by": c["user"]["login"], "body": c["body"] })).collect::<Vec<_>>()),
-            }))
-        }
         "github.issue.create" => {
             let i = gh
                 .post("/issues", json!({ "title": text(input, "title")?, "body": input["body"].as_str().unwrap_or_default() }))
@@ -577,66 +604,69 @@ pub async fn branch_pr(
     project: &Project,
     repo: Option<&str>,
     branch: &str,
-) -> Result<Value> {
+) -> Result<Option<BranchPr>> {
     let branch = branch.trim();
     if branch.is_empty() || matches!(branch, "HEAD" | "main" | "master") {
-        return Ok(Value::Null);
+        return Ok(None);
     }
     let input = match repo.filter(|r| !r.is_empty() && *r != ".") {
         Some(r) => json!({ "repo": r }),
         None => json!({}),
     };
     let Ok(gh) = Gh::new(hub, project, &input).await else {
-        return Ok(Value::Null);
+        return Ok(None);
     };
-    let cache_key = (gh.repo.clone(), branch.to_string());
-    if let Some((at, cached)) = hub.pr_cache.lock().unwrap().get(&cache_key)
-        && at.elapsed() < PR_CACHE_TTL
-    {
-        return Ok(cached.clone());
+    let cache_key = (gh.repo().to_string(), branch.to_string());
+    if let Some(cached) = hub.cached_pr(&cache_key) {
+        return Ok(cached);
     }
-    let Some((owner, _)) = gh.repo.split_once('/') else {
-        return Ok(Value::Null);
+    let Some((owner, _)) = gh.repo().split_once('/') else {
+        return Ok(None);
     };
     let query = format!(
         "/pulls?state=open&head={}:{}&per_page=1",
         path_part(owner),
         path_part(branch)
     );
-    let result = match gh.get(&query).await {
-        Ok(v) => {
-            if let Some(p) = v.as_array().and_then(|a| a.first()) {
-                let sha = p["head"]["sha"].as_str().unwrap_or_default();
-                let checks = if sha.is_empty() {
-                    Value::Null
-                } else {
-                    checks_summary(&gh, sha).await.unwrap_or(Value::Null)
-                };
-                json!({
-                    "repo": gh.repo,
-                    "number": p["number"],
-                    "title": p["title"],
-                    "url": p["html_url"],
-                    "draft": p["draft"],
-                    "state": p["state"],
-                    "head": p["head"]["ref"],
-                    "base": p["base"]["ref"],
-                    "checks": checks,
-                })
-            } else {
-                Value::Null
-            }
-        }
-        Err(_) => Value::Null,
+    let found = match gh.get(&query).await {
+        Ok(v) => v.as_array().and_then(|a| a.first()).cloned(),
+        Err(_) => None,
     };
-    hub.pr_cache
-        .lock()
-        .unwrap()
-        .insert(cache_key, (std::time::Instant::now(), result.clone()));
+    let result = match found {
+        Some(p) => Some(open_pr(&gh, &p).await?),
+        None => None,
+    };
+    hub.keep_pr(cache_key, result.clone());
     Ok(result)
 }
 
-pub async fn list_repos(hub: &HubRef) -> Result<Value> {
+async fn open_pr(gh: &Gh<'_>, p: &Value) -> Result<BranchPr> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let sha = p["head"]["sha"].as_str().unwrap_or_default();
+    let checks = if sha.is_empty() {
+        None
+    } else {
+        checks_summary(gh, sha)
+            .await
+            .ok()
+            .and_then(|c| serde_json::from_value::<ChecksSummary>(c).ok())
+    };
+    Ok(BranchPr {
+        repo: gh.repo().to_string(),
+        number: p["number"]
+            .as_u64()
+            .ok_or_else(|| anyhow!("GitHub sent a pull request without a number"))?,
+        title: text(&p["title"]),
+        url: text(&p["html_url"]),
+        draft: p["draft"].as_bool().unwrap_or(false),
+        state: text(&p["state"]),
+        head: text(&p["head"]["ref"]),
+        base: text(&p["base"]["ref"]),
+        checks,
+    })
+}
+
+pub async fn list_repos(hub: &HubRef) -> Result<Vec<GithubRepo>> {
     let api = Api::new(hub).await?;
     let mut out = vec![];
     for page in 1..=5 {
@@ -647,18 +677,12 @@ pub async fn list_repos(hub: &HubRef) -> Result<Value> {
                 None,
             )
             .await?;
-        let Some(list) = v.as_array() else { break };
-        for r in list {
-            out.push(serde_json::json!({
-                "full_name": r["full_name"],
-                "private": r["private"],
-                "description": r["description"],
-                "pushed_at": r["pushed_at"],
-            }));
-        }
-        if list.len() < 100 {
+        let page: Vec<GithubRepo> = serde_json::from_value(v)?;
+        let full = page.len() == 100;
+        out.extend(page);
+        if !full {
             break;
         }
     }
-    Ok(Value::Array(out))
+    Ok(out)
 }

@@ -114,14 +114,8 @@ impl Modal {
     }
 
     async fn call<T: DeserializeOwned>(&self, hub: &Hub, req: &Request) -> Result<T> {
-        let id = hub
-            .secrets
-            .get("modal.token_id")?
-            .ok_or_else(|| anyhow!("add modal.token_id in Settings → Credentials"))?;
-        let secret = hub
-            .secrets
-            .get("modal.token_secret")?
-            .ok_or_else(|| anyhow!("add modal.token_secret in Settings → Credentials"))?;
+        let id = super::http::secret(hub, "modal.token_id").await?;
+        let secret = super::http::secret(hub, "modal.token_secret").await?;
         let mut child = tokio::process::Command::new(&self.helper)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -213,7 +207,7 @@ pub fn create_request(image: &str, req: &CreateRequest, hub_id: &str) -> Request
 impl Modal {
     async fn start(&self, hub: &Hub, image: &str, req: CreateRequest) -> Result<String> {
         let v: SandboxReply = self
-            .call(hub, &create_request(image, &req, &super::hub_id(hub)))
+            .call(hub, &create_request(image, &req, &super::hub_id(hub).await))
             .await?;
         Ok(v.sandbox_id)
     }
@@ -251,28 +245,24 @@ impl Provider for Modal {
                     name: "vm",
                     label: "VM",
                     about: "A full Linux machine: Docker, FUSE and systemd all work.",
-                    sizes: &[],
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                     }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
                 Kind {
                     name: "container",
                     label: "Container",
-                    about: "A lighter gVisor container: Docker runs only with --network host, no FUSE or systemd, and no GPUs in corra yet.",
-                    sizes: &[],
+                    about: "A lighter gVisor container: Docker runs only with --network host, no FUSE or systemd, and no GPUs in Corra yet.",
                     limits: Some(Limits {
                         cpus: CPUS,
                         memory_gb: MEMORY_GB,
                     }),
                     sleeps: "Its disk is snapshotted and the machine shut down.",
                     max_hours: Some(24),
-                    kvm: false,
                 }
                 .into(),
             ],
@@ -289,15 +279,12 @@ impl Provider for Modal {
     }
 
     async fn base_image(&self, hub: &Hub) -> Result<String> {
-        let key = format!(
-            "modal.base_image:{}",
-            crate::hub::hash_token(BASE_DOCKERFILE)
-        );
-        if let Some(id) = hub.db.kv_get(&key)? {
+        let recipe = crate::hub::hash_token(BASE_DOCKERFILE);
+        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe).await? {
             return Ok(id);
         }
         let _guard = self.base_image_lock.lock().await;
-        if let Some(id) = hub.db.kv_get(&key)? {
+        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe).await? {
             return Ok(id);
         }
         let v: ImageReply = self
@@ -310,7 +297,7 @@ impl Provider for Modal {
             )
             .await?;
         let id = v.image_id;
-        hub.db.kv_set(&key, &id)?;
+        super::save_base_image(hub.db(), "modal", &recipe, &id).await?;
         Ok(id)
     }
 
@@ -361,7 +348,7 @@ impl Provider for Modal {
             .call(
                 hub,
                 &Request::List {
-                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub))]),
+                    tags: BTreeMap::from([("corra-hub".to_string(), super::hub_id(hub).await)]),
                 },
             )
             .await?;

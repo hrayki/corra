@@ -9,29 +9,55 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import ImageIcon from 'lucide-solid/icons/image'
 import FileIcon from 'lucide-solid/icons/file'
 import { deviceToken } from '../lib/auth'
-import { addPending, call, dropPending, rememberPick, sendsLocally, settlePending, state, stopThread, takeRestored } from '../lib/store'
-import { UploadCancelled, imageBlob, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
+import { addPending, dropPending, settlePending, stopThread, takeRestored } from '../lib/feed'
+import { call, sendsLocally } from '../lib/transport'
+import { rememberPick } from '../lib/hub'
+import { state } from '../lib/state'
+import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
-import { Picture, formatBytes } from './bits'
+import { isPicture, keepPreview, pictureFile, viewPicture } from './pictures'
 import { SettingsPickers, rememberChoices } from './Pickers'
-import { continueList, loadDraft, saveDraftImages, saveDraftText } from '../lib/drafts'
+import { continueList, loadDraft, saveDraftImages, saveDraftText, type DraftImage } from '../lib/drafts'
 import { paired } from '../lib/catalog'
-import { clock } from '../lib/format'
+import { bytes, clock } from '../lib/format'
 import { pushToast } from '../lib/toast'
+import { holdsTurn } from '../lib/status'
+import { keyLabel } from '../lib/keymap'
+import { errorText } from '../lib/action'
 
 export { SettingsPickers }
 
-type Image = { media_type: string; data: string }
+type Image = DraftImage
+
+export function picked(file: File): Image | null {
+  const media_type = imageType(file)
+  return media_type ? { file, media_type, url: URL.createObjectURL(file) } : null
+}
+
+export function outgoing(images: Image[], files: File[]): Outgoing[] {
+  return [
+    ...images.map((im) => ({ name: im.file.name || 'image', blob: im.file, media_type: im.media_type })),
+    ...files.map((f) => ({ name: f.name, blob: f as Blob })),
+  ]
+}
+
+export function showSent(images: Image[], saved: Uploaded[]) {
+  images.forEach((im, i) => {
+    const at = saved[i]?.path
+    if (at) keepPreview(at, im.url)
+  })
+}
 
 export function useUpload() {
   const [progress, setProgress] = createSignal<UploadState | null>(null)
   let controller: AbortController | null = null
   const run = async (thread: string, items: Outgoing[]): Promise<Uploaded[]> => {
     controller = new AbortController()
+    const to = sendsLocally(thread) ? `/local-upload/${encodeURIComponent(thread)}` : `/upload/${encodeURIComponent(thread)}`
     try {
-      return await uploadAll(thread, items, deviceToken(), setProgress, controller.signal)
+      return await uploadAll(to, items, deviceToken(), setProgress, controller.signal)
     } finally {
       controller = null
       setProgress(null)
@@ -89,16 +115,14 @@ export function useInput(key?: () => string) {
     if (key) saveDraftImages(key(), images())
   }
   const addFile = (f: File) => {
-    if (f.type.startsWith('image/')) {
-      const r = new FileReader()
-      r.onload = () => {
-        const s = String(r.result)
-        setImages((xs) => [...xs, { media_type: f.type, data: s.slice(s.indexOf(',') + 1) }])
-      }
-      r.readAsDataURL(f)
-      return
-    }
-    setFiles((xs) => [...xs, f])
+    const image = picked(f)
+    if (image) setImages((xs) => [...xs, image])
+    else setFiles((xs) => [...xs, f])
+  }
+  const dropImage = (at: number) => {
+    const gone = images()[at]
+    if (gone) URL.revokeObjectURL(gone.url)
+    setImages((xs) => xs.filter((_, j) => j !== at))
   }
   const onPaste = (e: ClipboardEvent) => {
     for (const item of e.clipboardData?.items ?? []) {
@@ -115,8 +139,7 @@ export function useInput(key?: () => string) {
     e.preventDefault()
     dropped.forEach(addFile)
   }
-  const parts = (extraFiles: Uploaded[] = [], pics: Image[] = images()): InputPart[] => [
-    ...pics.map((i) => ({ type: 'image' as const, ...i })),
+  const parts = (extraFiles: Uploaded[] = []): InputPart[] => [
     ...[...uploaded(), ...extraFiles].map((f) => ({ type: 'file' as const, ...f })),
     ...(text().trim() ? [{ type: 'text' as const, text: text().trimEnd() }] : []),
   ]
@@ -132,6 +155,7 @@ export function useInput(key?: () => string) {
     setText,
     images,
     setImages,
+    dropImage,
     files,
     setFiles,
     uploaded,
@@ -144,6 +168,36 @@ export function useInput(key?: () => string) {
     addFile,
     opened,
   }
+}
+
+function PendingImage(props: { image: Image }) {
+  const [broken, setBroken] = createSignal(false)
+  return (
+    <Show
+      when={!broken()}
+      fallback={
+        <div
+          class="flex size-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-line bg-panel px-1 text-center"
+          title={props.image.file.name}
+        >
+          <ImageIcon size={14} class="shrink-0 text-mute" />
+          <span class="w-full truncate text-[10px] text-mute">{props.image.file.name || 'Image'}</span>
+        </div>
+      }
+    >
+      <img
+        class="size-14 cursor-zoom-in rounded-lg border border-line object-cover"
+        src={props.image.url}
+        alt={props.image.file.name}
+        role="button"
+        tabindex="0"
+        aria-label={`View ${props.image.file.name || 'image'}`}
+        onClick={() => viewPicture(props.image.url)}
+        onKeyDown={(e) => e.key === 'Enter' && viewPicture(props.image.url)}
+        onError={() => setBroken(true)}
+      />
+    </Show>
+  )
 }
 
 export function InputBox(props: {
@@ -242,15 +296,15 @@ export function InputBox(props: {
         onDragOver={(e) => e.preventDefault()}
       >
         <Show when={props.input.images().length || props.input.files().length || props.input.uploaded().length}>
-          <div class="flex shrink-0 flex-wrap items-center gap-2 overflow-x-auto px-3 pt-3">
+          <div class="flex max-h-36 shrink-0 flex-wrap items-center gap-2 overflow-y-auto px-3 pt-3 md:max-h-52">
             <For each={props.input.images()}>
               {(im, i) => (
                 <div class="relative shrink-0">
-                  <Picture class="size-14 rounded-lg border border-line object-cover" src={`data:${im.media_type};base64,${im.data}`} />
+                  <PendingImage image={im} />
                   <button
-                    aria-label="Remove image"
+                    aria-label={`Remove ${im.file.name || 'image'}`}
                     class="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-ink text-bg"
-                    onClick={() => props.input.setImages((xs) => xs.filter((_, j) => j !== i()))}
+                    onClick={() => props.input.dropImage(i())}
                   >
                     <X size={11} />
                   </button>
@@ -264,7 +318,7 @@ export function InputBox(props: {
                     <ImageIcon size={13} class="shrink-0 text-mute" />
                   </Show>
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
-                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
+                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${f.name}`}
@@ -281,7 +335,7 @@ export function InputBox(props: {
                 <div class="inline-flex max-w-60 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12.5px]">
                   <FileIcon size={13} class="shrink-0 text-mute" />
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
-                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{formatBytes(f.size)}</span>
+                  <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${f.name}`}
@@ -382,14 +436,15 @@ export function SendButton(props: { disabled?: boolean; onClick: () => void; lab
 }
 
 const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
-const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
-export function Composer(props: { thread: Thread }) {
+export type Waiting = { text: string; onShow?: () => void }
+
+export function Composer(props: { thread: Thread; waiting?: Waiting }) {
   const input = useInput(() => props.thread.id)
   const [error, setError] = createSignal('')
   const upload = useUpload()
   const uploading = () => !!upload.progress()
-  const busy = () => props.thread.status === 'running' || props.thread.status === 'waiting' || props.thread.status === 'starting'
+  const busy = () => holdsTurn(props.thread.status)
   createEffect(() => {
     if (!state.restore[props.thread.id]?.texts.length) return
     const back = takeRestored(props.thread.id)
@@ -401,57 +456,55 @@ export function Composer(props: { thread: Thread }) {
     const now = untrack(input.text).trimEnd()
     input.setText([...(now ? [now] : []), ...back.texts].join('\n\n'))
   })
-  const offline = () => {
+  const away = () => {
     const m = props.thread.machine ? state.machines[props.thread.machine] : undefined
-    return m && paired(m.provider) && m.status !== 'connected' ? m.name : null
+    if (!m || !paired(m.provider) || m.status === 'connected') return null
+    return m.status === 'destroyed' || m.status === 'destroying'
+      ? `${m.name} was removed from Corra, so this thread has nowhere to run.`
+      : `${m.name} isn't answering. Messages send when it's back.`
   }
   const send = async (now = false) => {
     if (!input.hasContent() || uploading()) return
     setError('')
-    const inline = sendsLocally(props.thread.id) || !!offline()
     const sent = { images: input.images(), files: input.files() }
     const before = input.uploaded()
-    const outgoing: Outgoing[] = [
-      ...(inline ? [] : sent.images.map((im, i) => imageBlob(im.media_type, im.data, i + 1))),
-      ...sent.files.map((f) => ({ name: f.name, blob: f as Blob, image: false })),
-    ]
+    const items = outgoing(sent.images, sent.files)
     let saved: Uploaded[] = []
-    if (outgoing.length) {
+    if (items.length) {
       try {
-        saved = await upload.run(props.thread.id, outgoing)
+        saved = await upload.run(props.thread.id, items)
       } catch (e) {
-        if (!(e instanceof UploadCancelled)) setError((e as Error).message)
+        if (!(e instanceof UploadCancelled)) setError(errorText(e))
         return
       }
     }
-    const parts = input.parts(saved, inline ? sent.images : [])
+    const parts = input.parts(saved)
     if (!parts.length) return
-    const shown = inline
-      ? parts
-      : [
-          ...sent.images.map((im) => ({ type: 'image' as const, ...im })),
-          ...parts.filter((p) => !(p.type === 'file' && p.media_type?.startsWith('image/'))),
-        ]
+    showSent(sent.images, saved)
     input.clear(sent)
     const queued = busy() && !now
     const client = crypto.randomUUID()
-    const pending = addPending(props.thread.id, shown, queued, client)
+    const pending = addPending(props.thread.id, parts, queued, client)
     try {
-      const r = await call<{ queued?: boolean } | null>({
+      const r = await call({
         op: 'send',
         thread: props.thread.id,
         input: parts,
         queue: queued,
         client_id: client,
       })
-      settlePending(props.thread.id, pending, r?.queued ?? queued)
+      settlePending(props.thread.id, pending, r.queued)
     } catch (e) {
       dropPending(props.thread.id, pending)
-      setError((e as Error).message)
+      setError(errorText(e))
       const t = parts.find((p) => p.type === 'text')
-      if (t && t.type === 'text') input.setText(t.text)
-      input.setImages((xs) => [...sent.images, ...xs])
-      input.setUploaded([...before, ...saved.filter((f) => !f.media_type)])
+      if (t && t.type === 'text') {
+        const typed = input.text().trimEnd()
+        input.setText(typed ? `${t.text}\n\n${typed}` : t.text)
+      }
+      const back = sent.images.map((im) => ({ ...im, url: URL.createObjectURL(im.file) }))
+      input.setImages((xs) => [...back, ...xs])
+      input.setUploaded((xs) => [...before, ...saved.filter((f) => !f.media_type), ...xs])
     }
   }
   const waking = () => {
@@ -487,16 +540,19 @@ export function Composer(props: { thread: Thread }) {
     onChange: (s) =>
       void call({ op: 'update_thread', thread: props.thread.id, settings: s })
         .then(() => rememberPick(props.thread.agent, s))
-        .catch((e) => setError((e as Error).message)),
+        .catch((e) => setError(errorText(e))),
   })
   const edit = (parts: InputPart[]) => {
     const text = parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n')
     const now = input.text().trimEnd()
     if (text) input.setText(now ? `${now}\n\n${text}` : text)
-    const pics = parts.flatMap((p) => (p.type === 'image' ? [{ media_type: p.media_type, data: p.data }] : []))
-    if (pics.length) input.setImages((xs) => [...xs, ...pics])
+    const pics = parts.filter(isPicture)
+    if (pics.length)
+      void Promise.all(pics.map(pictureFile))
+        .then((got) => input.setImages((xs) => [...xs, ...got.flatMap((f) => picked(f) ?? [])]))
+        .catch((e) => setError(errorText(e)))
     const savedFiles = parts.flatMap((p) =>
-      p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type }] : [],
+      p.type === 'file' ? [{ name: p.name, path: p.path, size: p.size, media_type: p.media_type, hub_copy: p.hub_copy }] : [],
     )
     if (savedFiles.length) input.setUploaded((xs) => [...xs, ...savedFiles])
     requestAnimationFrame(() => {
@@ -511,12 +567,13 @@ export function Composer(props: { thread: Thread }) {
         <Show when={error()}>
           <div class="mb-2 text-[12.5px] text-bad">{error()}</div>
         </Show>
-        <Show when={offline()}>
-          <div class="mb-2 text-[12.5px] text-mute">{offline()} is offline. The thread carries on when it's back.</div>
+        <Show when={away()}>
+          <div class="mb-2 text-[12.5px] text-mute">{away()}</div>
         </Show>
         <Show when={upload.progress()}>{(p) => <UploadBar progress={p()} waking={waking()} onCancel={upload.cancel} />}</Show>
         <RemindersTray thread={props.thread.id} />
         <QueueTray thread={props.thread} onEdit={edit} />
+        <Show when={props.waiting}>{(w) => <WaitingBar waiting={w()} />}</Show>
         <InputBox
           input={input}
           placeholder={
@@ -525,7 +582,7 @@ export function Composer(props: { thread: Thread }) {
                 ? 'Queue a message'
                 : 'Ask anything'
               : busy()
-                ? `Enter queues it for when the agent is done, ${MOD}+Enter sends it now`
+                ? `Enter queues it for when the agent is done, ${keyLabel('mod+enter')} sends it now`
                 : 'Ask anything. Shift+Enter for a new line, / for commands'
           }
           onSubmit={(now) => void send(now)}
@@ -553,7 +610,7 @@ export function Composer(props: { thread: Thread }) {
                   aria-label="Stop"
                   title="Stop"
                   class="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full border border-line text-ink hover:border-bad hover:text-bad"
-                  onClick={() => void stopThread(props.thread.id).catch((e) => setError((e as Error).message))}
+                  onClick={() => void stopThread(props.thread.id).catch((e) => setError(errorText(e)))}
                 >
                   <Square size={12} fill="currentColor" />
                 </button>
@@ -562,6 +619,26 @@ export function Composer(props: { thread: Thread }) {
           }
         />
       </div>
+    </div>
+  )
+}
+
+function WaitingBar(props: { waiting: Waiting }) {
+  return (
+    <div role="status" class="mb-2 flex min-h-9 items-center gap-2 rounded-xl bg-warn/10 py-1 pr-1 pl-3 text-[13px] max-md:min-h-11">
+      <span class="size-2 shrink-0 rounded-full bg-warn" />
+      <span class="min-w-0 flex-1">{props.waiting.text}</span>
+      <Show when={props.waiting.onShow}>
+        {(show) => (
+          <button
+            class="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium hover:bg-ink/[0.06] max-md:h-9"
+            onClick={() => show()()}
+          >
+            <ArrowUp size={13} />
+            Show it
+          </button>
+        )}
+      </Show>
     </div>
   )
 }
@@ -581,6 +658,10 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
   const waiting = () => (state.pending[props.thread.id] ?? []).filter((p) => p.queued)
   const count = () => items().length + waiting().length
   const held = () => props.thread.status === 'error'
+  const away = () => {
+    const id = items().find((q) => q.waits_for)?.waits_for
+    return id ? (state.machines[id]?.name ?? 'the computer') : null
+  }
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal('')
   const act = async (q: Queued, send: boolean, then?: () => void) => {
@@ -591,7 +672,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
       await call({ op: 'unqueue', thread: props.thread.id, item: q.id, send })
       then?.()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -603,16 +684,17 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
           <span class="font-medium text-mute">
             <span class="num">{count()}</span> queued
           </span>
-          <span class="truncate" classList={{ 'text-warn': held(), 'text-faint': !held() }}>
-            {held() ? 'Held: the last turn failed' : 'Sends when the agent is done'}
+          <span class="truncate" classList={{ 'text-warn': held() && !away(), 'text-faint': !held() || !!away() }}>
+            {away() ? `Sends when ${away()} is back` : held() ? 'Held: the last turn failed' : 'Sends when the agent is done'}
           </span>
         </div>
         <ul class="max-h-[30dvh] overflow-y-auto">
           <For each={items()}>
             {(q) => {
               const text = () => textOfParts(q.input)
-              const pics = () => q.input.filter((p) => p.type === 'image').length
-              const attached = () => q.input.filter((p) => p.type === 'file')
+              const isImageFile = (p: InputPart) => p.type === 'file' && !!p.media_type?.startsWith('image/')
+              const pics = () => q.input.filter((p) => isPicture(p) || isImageFile(p)).length
+              const attached = () => q.input.filter((p): p is Extract<InputPart, { type: 'file' }> => p.type === 'file' && !isImageFile(p))
               return (
                 <li class="flex min-w-0 items-center gap-1 rounded-lg py-0.5 pr-0.5 pl-2 hover:bg-ink/[0.035]">
                   <Show when={pics()}>
@@ -642,9 +724,11 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                   <span class="min-w-0 flex-1 truncate text-[13px] text-ink/85" title={text() || undefined}>
                     {text() || attached()[0]?.name || 'Image'}
                   </span>
-                  <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
-                    Send now
-                  </button>
+                  <Show when={!q.waits_for}>
+                    <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
+                      Send now
+                    </button>
+                  </Show>
                   <button
                     class={`${trayBtn} w-7 max-md:w-9`}
                     aria-label="Edit"
@@ -693,7 +777,7 @@ function RemindersTray(props: { thread: string }) {
     try {
       await call({ op: 'cancel_reminder', thread: props.thread, reminder: id })
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setCancelling(null)
     }
@@ -739,13 +823,13 @@ function ResumeChip(props: { thread: string }) {
     try {
       await call({ op: 'set_resume', thread: props.thread, on: off() })
     } catch (e) {
-      pushToast((e as Error).message)
+      pushToast(errorText(e))
     } finally {
       setSaving(false)
     }
   }
   return (
-    <Show when={at() > now() && state.settings.auto_resume !== false}>
+    <Show when={at() > now() && state.settings?.auto_resume !== false}>
       <button
         type="button"
         aria-pressed={!off()}

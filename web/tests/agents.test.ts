@@ -3,13 +3,21 @@ import assert from 'node:assert/strict'
 import { agentInfo } from '../src/lib/agents.ts'
 import type { ItemView } from '../src/lib/timeline.ts'
 
-const call = (input: object, status: string, output?: string, at = 1000, ended?: number): ItemView =>
+const call = (input: Record<string, unknown>, status: string, output?: string, at = 1000, ended?: number): ItemView =>
   ({
     id: 'toolu_1',
     body: {
       type: 'tool_call',
       name: 'Agent',
       input,
+      subagent: {
+        description: input.description ?? 'Agent',
+        prompt: input.prompt ?? '',
+        kind: input.subagent_type,
+        model: input.model,
+        effort: input.effort,
+        background: input.run_in_background === true,
+      },
       status,
       output: output === undefined ? null : { text: output, is_error: false, images: [] },
     },

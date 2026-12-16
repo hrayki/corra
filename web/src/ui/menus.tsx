@@ -1,0 +1,206 @@
+import { For, Show, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
+import { Portal } from 'solid-js/web'
+import { escapeCloses } from '../lib/keymap'
+
+export type MenuItem =
+  | {
+      label: string
+      hint?: string
+      detail?: string
+      icon?: JSX.Element
+      danger?: boolean
+      checked?: boolean
+      disabled?: boolean
+      onSelect: () => void
+    }
+  | 'sep'
+  | 'col'
+  | { heading: string }
+
+export function Menu(props: {
+  items: MenuItem[]
+  align?: 'start' | 'end'
+  side?: 'top' | 'bottom'
+  label: string
+  class?: string
+  children: JSX.Element
+}) {
+  const [open, setOpen] = createSignal(false)
+  const [pos, setPos] = createSignal<{ x: number; y: number; w: number; h: number }>({ x: 0, y: 0, w: 0, h: 0 })
+  let btn!: HTMLButtonElement
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
+  const columns = () => {
+    const out: Exclude<MenuItem, 'col'>[][] = [[]]
+    for (const it of props.items) {
+      if (it === 'col') out.push([])
+      else out[out.length - 1].push(it)
+    }
+    return out
+  }
+  const toggle = () => {
+    if (open()) return close()
+    const r = btn.getBoundingClientRect()
+    setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
+    setOpen(true)
+  }
+  const style = (): JSX.CSSProperties => {
+    const p = pos()
+    const s: JSX.CSSProperties = { position: 'fixed' }
+    const above = p.y - 12
+    const below = window.innerHeight - p.y - p.h - 12
+    const want = props.side ?? 'bottom'
+    const room = want === 'top' ? above : below
+    const other = want === 'top' ? below : above
+    const side = room < 320 && other > room ? (want === 'top' ? 'bottom' : 'top') : want
+    if (side === 'bottom') s.top = `${p.y + p.h + 4}px`
+    else s.bottom = `${window.innerHeight - p.y + 4}px`
+    s['max-height'] = `${Math.max(120, Math.min(window.innerHeight * 0.7, side === 'top' ? above : below))}px`
+    if ((props.align ?? 'start') === 'start') {
+      const left = Math.min(p.x, window.innerWidth - 240)
+      s.left = `${left}px`
+      s['max-width'] = `${window.innerWidth - left - 8}px`
+    } else {
+      const right = Math.max(8, window.innerWidth - p.x - p.w)
+      s.right = `${right}px`
+      s['max-width'] = `${window.innerWidth - right - 8}px`
+    }
+    return s
+  }
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        aria-label={props.label}
+        title={props.label}
+        aria-haspopup="menu"
+        aria-expanded={open()}
+        class={props.class}
+        onClick={toggle}
+      >
+        {props.children}
+      </button>
+      <Show when={open()}>
+        <Portal>
+          <div class="fixed inset-0 z-40" onClick={close} />
+          <div
+            role="menu"
+            style={style()}
+            class="z-50 flex min-w-44 flex-col rounded-xl border border-line bg-raised p-1 text-[13px]"
+            classList={{ 'shadow-[var(--shadow)]': true }}
+          >
+            <div class="flex min-h-0 gap-1">
+              {columns().map((items, i) => (
+                <div
+                  class="min-w-28 flex-auto overflow-y-auto overscroll-contain sm:min-w-36"
+                  classList={{ 'border-l border-line pl-1': i > 0 }}
+                >
+                  {items.map((it) =>
+                    it === 'sep' ? (
+                      <div class="my-1 h-px bg-line" />
+                    ) : 'heading' in it ? (
+                      <div class="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">{it.heading}</div>
+                    ) : (
+                      <button
+                        role="menuitem"
+                        disabled={it.disabled}
+                        class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40"
+                        classList={{ 'text-bad': it.danger }}
+                        onClick={() => {
+                          close()
+                          it.onSelect()
+                        }}
+                      >
+                        <Show when={it.icon}>
+                          <span class="-mr-1 flex w-5 shrink-0 justify-center text-mute">{it.icon}</span>
+                        </Show>
+                        <span class={it.hint ? 'shrink-0' : 'min-w-0 flex-1 truncate'}>
+                          {it.label}
+                          <Show when={it.detail}>
+                            <span class="mt-0.5 mb-px block max-w-64 text-[11.5px] leading-snug whitespace-normal text-faint">
+                              {it.detail}
+                            </span>
+                          </Show>
+                        </span>
+                        <Show when={it.hint}>
+                          <span class="min-w-0 flex-1 truncate text-right text-[11.5px] text-faint">{it.hint}</span>
+                        </Show>
+                        <Show when={it.checked}>
+                          <span class="text-accent">✓</span>
+                        </Show>
+                      </button>
+                    ),
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </Portal>
+      </Show>
+    </>
+  )
+}
+
+const [ctx, setCtx] = createSignal<{ x: number; y: number; items: MenuItem[] } | null>(null)
+
+export function openContextMenu(e: MouseEvent, items: MenuItem[]) {
+  e.preventDefault()
+  setCtx({ x: e.clientX, y: e.clientY, items })
+}
+
+export function ContextMenuHost() {
+  const close = () => setCtx(null)
+  escapeCloses(ctx, close)
+  createEffect(() => {
+    if (!ctx()) return
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    onCleanup(() => {
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    })
+  })
+  return (
+    <Show when={ctx()}>
+      {(c) => (
+        <Portal>
+          <div class="fixed inset-0 z-50" onPointerDown={close} onContextMenu={(e) => (e.preventDefault(), close())}>
+            <div
+              role="menu"
+              class="absolute min-w-48 rounded-xl border border-line bg-raised p-1 shadow-[var(--shadow)]"
+              style={{
+                left: `${Math.min(c().x, window.innerWidth - 216)}px`,
+                top: `${Math.min(c().y, window.innerHeight - 16 - c().items.length * 34)}px`,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <For each={c().items}>
+                {(it) =>
+                  it === 'sep' || it === 'col' ? (
+                    <div class="my-1 h-px bg-line" />
+                  ) : 'heading' in it ? (
+                    <div class="px-2.5 py-1 text-[11.5px] text-faint">{it.heading}</div>
+                  ) : (
+                    <button
+                      role="menuitem"
+                      disabled={it.disabled}
+                      class="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-ink/5 disabled:opacity-40 max-md:py-2.5"
+                      classList={{ 'text-bad': !!it.danger }}
+                      onClick={() => {
+                        close()
+                        it.onSelect()
+                      }}
+                    >
+                      {it.label}
+                    </button>
+                  )
+                }
+              </For>
+            </div>
+          </div>
+        </Portal>
+      )}
+    </Show>
+  )
+}

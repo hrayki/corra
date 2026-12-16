@@ -6,6 +6,8 @@ use base64::engine::general_purpose::STANDARD;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
+use rusqlite::OptionalExtension;
+
 use crate::db::Db;
 
 pub struct Secrets {
@@ -15,7 +17,7 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    pub fn open(db: Db, data: &Path) -> Result<Self> {
+    pub async fn open(db: Db, data: &Path) -> Result<Self> {
         let key = match std::env::var("CORRA_MASTER_KEY") {
             Ok(k) => STANDARD
                 .decode(k.trim())
@@ -52,7 +54,7 @@ impl Secrets {
             key: key_arr,
             db,
         };
-        s.check_key()?;
+        s.check_key().await?;
         Ok(s)
     }
 
@@ -64,17 +66,16 @@ impl Secrets {
         out.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn check_key(&self) -> Result<()> {
-        const CHECK: &str = "key-check";
-        match self.get(CHECK) {
+    async fn check_key(&self) -> Result<()> {
+        match self.get(crate::keys::KEY_CHECK).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
-                if let Some(first) = self.names()?.into_iter().next() {
-                    self.get(&first).map_err(|_| {
+                if let Some(first) = self.names().await?.into_iter().next() {
+                    self.get(&first).await.map_err(|_| {
                         anyhow!("the master key doesn't open the saved credentials: CORRA_MASTER_KEY and master.key differ, or the key changed")
                     })?;
                 }
-                self.set(CHECK, "corra")
+                self.set(crate::keys::KEY_CHECK, "corra").await
             }
             Err(_) => bail!(
                 "the master key doesn't open the saved credentials: CORRA_MASTER_KEY and master.key differ, or the key changed"
@@ -82,7 +83,7 @@ impl Secrets {
         }
     }
 
-    pub fn set(&self, name: &str, value: &str) -> Result<()> {
+    pub async fn set(&self, name: &str, value: &str) -> Result<()> {
         use rand::RngExt;
         let mut nonce = [0u8; 24];
         rand::rng().fill(&mut nonce);
@@ -90,14 +91,31 @@ impl Secrets {
             .cipher
             .encrypt(&XNonce::from(nonce), value.as_bytes())
             .map_err(|_| anyhow!("encryption failed"))?;
-        self.db.kv_set(
-            &format!("secret:{name}"),
-            &format!("{}.{}", STANDARD.encode(nonce), STANDARD.encode(ct)),
-        )
+        let sealed = format!("{}.{}", STANDARD.encode(nonce), STANDARD.encode(ct));
+        let name = name.to_string();
+        self.db
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO secrets (name, sealed) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed",
+                    [name, sealed],
+                )
+                .map(|_| ())
+            })
+            .await
     }
 
-    pub fn get(&self, name: &str) -> Result<Option<String>> {
-        let Some(v) = self.db.kv_get(&format!("secret:{name}"))? else {
+    pub async fn get(&self, name: &str) -> Result<Option<String>> {
+        let key = name.to_string();
+        let sealed: Option<String> = self
+            .db
+            .read(move |c| {
+                c.query_row("SELECT sealed FROM secrets WHERE name = ?1", [key], |r| {
+                    r.get(0)
+                })
+                .optional()
+            })
+            .await?;
+        let Some(v) = sealed else {
             return Ok(None);
         };
         let (n, c) = v
@@ -112,17 +130,23 @@ impl Secrets {
         Ok(Some(String::from_utf8(pt)?))
     }
 
-    pub fn delete(&self, name: &str) -> Result<()> {
-        self.db.kv_delete(&format!("secret:{name}"))
+    pub async fn delete(&self, name: &str) -> Result<()> {
+        let name = name.to_string();
+        self.db
+            .write(move |c| {
+                c.execute("DELETE FROM secrets WHERE name = ?1", [name])
+                    .map(|_| ())
+            })
+            .await
     }
 
-    pub fn names(&self) -> Result<Vec<String>> {
-        Ok(self
-            .db
-            .kv_keys("secret:")?
-            .into_iter()
-            .map(|k| k.trim_start_matches("secret:").to_string())
-            .filter(|n| n != "key-check")
-            .collect())
+    pub async fn names(&self) -> Result<Vec<String>> {
+        self.db
+            .read(move |c| {
+                c.prepare("SELECT name FROM secrets WHERE name != ?1 ORDER BY name")?
+                    .query_map([crate::keys::KEY_CHECK], |r| r.get(0))?
+                    .collect()
+            })
+            .await
     }
 }

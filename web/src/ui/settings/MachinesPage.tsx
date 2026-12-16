@@ -3,40 +3,35 @@ import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
 import Plus from 'lucide-solid/icons/plus'
-import { backgroundOn, call, state, updateSettings } from '../../lib/store'
+import { backgroundOn, state } from '../../lib/state'
+import { computerProject } from '../../lib/dual'
+import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
-import { createPairingCode, machineWord, projectMachine, seenAgo, type PairingCode } from '../../lib/machines'
+import { createPairingCode, isAwake, machineLook, projectMachine, seenAgo } from '../../lib/machines'
+import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
-import { Btn, ProviderIcon } from '../bits'
-import { RepoPicker } from '../RepoPicker'
-import { AddRow, Card, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Toggle, type Tone } from './shared'
-
-const code = 'font-mono text-[12px]'
+import { Btn } from '../controls'
+import { ProviderIcon } from '../icons'
+import { AddRow, InlineConfirm, Toggle } from '../controls'
+import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
+import { Dot } from '../status'
+import { href } from '../../lib/route'
+import { go } from '../../lib/nav'
+import { errorText, useAction } from '../../lib/action'
 
 export function MachinesPage() {
   const hubUp = () => state.conn === 'open'
   const [pairing, setPairing] = createSignal<PairingCode | null>(null)
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
+  const { run, busy, error } = useAction()
   const list = createMemo(() =>
     Object.values(state.machines)
       .filter((m) => m.status !== 'destroyed')
       .sort((a, b) => Number(b.status === 'connected') - Number(a.status === 'connected') || b.created_at - a.created_at),
   )
-  const awake = () => list().filter((m) => m.status === 'connected' && !m.sleeping).length
-  const startPair = async () => {
-    setError('')
-    setBusy(true)
-    try {
-      setPairing(await createPairingCode())
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const awake = () => list().filter(isAwake).length
+  const startPair = () => run(async () => setPairing(await createPairingCode()))
   return (
     <Page
       title="Machines"
@@ -58,9 +53,6 @@ export function MachinesPage() {
       </Show>
       <Machines list={list()} />
       <Projects />
-      <Show when={hubUp()}>
-        <Setup />
-      </Show>
     </Page>
   )
 }
@@ -107,20 +99,6 @@ function PairingCard(props: { code: PairingCode; busy: boolean; onNew: () => voi
   )
 }
 
-function machineTone(m: Machine): Tone {
-  if (m.sleeping) return 'off'
-  switch (m.status) {
-    case 'connected':
-      return 'ok'
-    case 'failed':
-      return 'bad'
-    case 'offline':
-      return 'warn'
-    default:
-      return 'off'
-  }
-}
-
 function Machines(props: { list: Machine[] }) {
   const [error, setError] = createSignal('')
   return (
@@ -138,14 +116,14 @@ function Machines(props: { list: Machine[] }) {
 
 function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
   const [options, setOptions] = createSignal(false)
-  const [updating, setUpdating] = createSignal(false)
-  const [saving, setSaving] = createSignal(false)
+  const updating = useAction(props.onError)
+  const saving = useAction(props.onError)
   const m = () => props.m
   const gone = () => providers().length > 0 && !providerOf(m().provider)
   const personal = () => paired(m().provider)
   const run = (p: Promise<unknown>) =>
     p.catch((e) => {
-      props.onError((e as Error).message)
+      props.onError(errorText(e))
     })
   const details = () => {
     const parts: string[] = []
@@ -155,31 +133,12 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
     return parts
   }
   const project = () => {
-    const p = m().project ? state.projects[m().project!] : undefined
-    return p && !p.personal ? p : undefined
+    const id = m().project
+    return id ? state.projects[id] : computerProject(Object.values(state.projects), m().id)
   }
-  const updateRunner = async () => {
-    props.onError('')
-    setUpdating(true)
-    try {
-      await call({ op: 'update_runner', machine: m().id })
-    } catch (e) {
-      props.onError((e as Error).message)
-    } finally {
-      setUpdating(false)
-    }
-  }
-  const setPref = async (patch: { use_hub_claude?: boolean; apply_kit?: boolean }) => {
-    props.onError('')
-    setSaving(true)
-    try {
-      await call({ op: 'update_machine', machine: m().id, ...patch })
-    } catch (e) {
-      props.onError((e as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const updateRunner = () => updating.run(() => call({ op: 'update_runner', machine: m().id }))
+  const setPref = (patch: { use_hub_logins?: boolean; apply_setup?: boolean }) =>
+    saving.run(() => call({ op: 'update_machine', machine: m().id, ...patch }))
   return (
     <>
       <Row
@@ -191,7 +150,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         title={
           <>
             <span class="min-w-0 truncate">{m().name}</span>
-            <Dot tone={machineTone(m())} text={machineWord(m())} />
+            <Dot tone={machineLook(m()).tone} text={machineLook(m()).word} />
             <Show when={m().ephemeral}>
               <span class="rounded-md bg-ink/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-mute">Temporary</span>
             </Show>
@@ -201,14 +160,14 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           </>
         }
         detail={
-          <span class="block truncate">
-            <Show when={!gone()} fallback={`From ${m().provider}, no longer in corra`}>
+          <span class="block">
+            <Show when={!gone()} fallback={`From ${m().provider}, no longer in Corra`}>
               {personal() ? 'Personal computer' : providerLabel(m().provider)}
               <Show when={project()}>
                 {(p) => (
                   <>
                     {' · '}
-                    <a href={`#/project/${p().id}`} class="underline-offset-2 hover:text-ink hover:underline">
+                    <a href={href({ kind: 'project', id: p().id })} class="underline-offset-2 hover:text-ink hover:underline">
                       {p().name}
                     </a>
                   </>
@@ -223,8 +182,8 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           <Show
             when={backgroundOn(m().id)}
             fallback={
-              <Btn small disabled={updating()} onClick={() => void updateRunner()}>
-                {updating() ? 'Updating…' : 'Update runner'}
+              <Btn small disabled={updating.busy()} onClick={() => void updateRunner()}>
+                {updating.busy() ? 'Updating…' : 'Update runner'}
               </Btn>
             }
           >
@@ -247,6 +206,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Show when={!personal() && !gone() && m().status !== 'destroying'}>
           <InlineConfirm
             label="Delete"
+            kind="danger-ghost"
             confirmLabel="Delete machine"
             danger
             class="max-md:h-10"
@@ -261,10 +221,11 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         <Show when={personal() && !gone()}>
           <InlineConfirm
             label="Remove"
+            kind="danger-ghost"
             confirmLabel="Remove"
             danger
             class="max-md:h-10"
-            title="Signs its runner out and removes it from corra. Its threads keep their history."
+            title="Signs its runner out and removes it from Corra. Its threads keep their history."
             onConfirm={() => run(call({ op: 'remove_machine', machine: m().id }))}
           />
         </Show>
@@ -272,7 +233,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
           <Btn
             small
             kind="ghost"
-            title="Removes it from corra. Anything it left on its provider stays there."
+            title="Removes it from Corra. Anything it left on its provider stays there."
             onClick={() => void run(call({ op: 'destroy_machine', machine: m().id }))}
           >
             Forget
@@ -280,16 +241,26 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
         </Show>
       </Row>
       <Show when={options() && personal() && !gone() && state.conn === 'open'}>
-        <Row inset indent title="Use the hub's agent keys" detail="Off uses this computer's own logins.">
+        <Row inset indent title="Use the hub's agent logins" detail="Off uses this computer's own logins.">
           <Toggle
-            label="Use the hub's agent keys"
-            on={m().use_hub_claude}
-            disabled={saving()}
-            onChange={(v) => void setPref({ use_hub_claude: v })}
+            label="Use the hub's agent logins"
+            on={m().use_hub_logins}
+            disabled={saving.busy()}
+            onChange={(v) => void setPref({ use_hub_logins: v })}
           />
         </Row>
-        <Row inset indent title="Apply hub setup and kit" detail="Off leaves ~/.claude, git remotes and local setup untouched.">
-          <Toggle label="Apply hub setup and kit" on={m().apply_kit} disabled={saving()} onChange={(v) => void setPref({ apply_kit: v })} />
+        <Row
+          inset
+          indent
+          title="Apply Corra's setup on this computer"
+          detail="Projects' tools, packages and setup scripts, and the shared skills. Off, Corra installs and writes nothing here; the shared rules and agent settings still reach the threads it runs."
+        >
+          <Toggle
+            label="Apply Corra's setup on this computer"
+            on={m().apply_setup}
+            disabled={saving.busy()}
+            onChange={(v) => void setPref({ apply_setup: v })}
+          />
         </Row>
       </Show>
     </>
@@ -297,11 +268,7 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
 }
 
 function Projects() {
-  const list = createMemo(() =>
-    Object.values(state.projects)
-      .filter((p) => !p.personal)
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  )
+  const list = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const openThreads = (p: Project) => Object.values(state.threads).filter((t) => t.project === p.id && !t.hidden_at && !t.settled_at).length
   return (
     <Section title="Projects" hint="The sidebar shows a project once it has open threads">
@@ -319,16 +286,16 @@ function Projects() {
                 }
                 title={
                   <>
-                    <a href={`#/project/${p.id}`} class="min-w-0 truncate underline-offset-2 hover:underline">
+                    <a href={href({ kind: 'project', id: p.id })} class="min-w-0 truncate underline-offset-2 hover:underline">
                       {p.name}
                     </a>
                     <Show when={m()} fallback={<Dot tone="off" text="No machine yet" />}>
-                      {(mm) => <Dot tone={machineTone(mm())} text={machineWord(mm())} />}
+                      {(mm) => <Dot tone={machineLook(mm()).tone} text={machineLook(mm()).word} />}
                     </Show>
                   </>
                 }
                 detail={
-                  <span class="block truncate">
+                  <span class="block">
                     {paired(p.provider) ? (m()?.name ?? 'Personal computer') : providerLabel(p.provider)}
                     {' · '}
                     {open() ? `${open()} open ${open() === 1 ? 'thread' : 'threads'}` : 'No open threads'}
@@ -336,7 +303,7 @@ function Projects() {
                 }
               >
                 <a
-                  href={`#/project/${p.id}`}
+                  href={href({ kind: 'project', id: p.id })}
                   class="inline-flex h-7 items-center rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium hover:border-faint"
                 >
                   Settings
@@ -346,42 +313,9 @@ function Projects() {
           }}
         </For>
         <Show when={state.conn === 'open'}>
-          <AddRow label="New project" onClick={() => (location.hash = '#/new-project')} />
+          <AddRow label="New project" onClick={() => go({ kind: 'new-project' })} />
         </Show>
       </Card>
-    </Section>
-  )
-}
-
-function Setup() {
-  const [saved, setSaved] = createSignal(false)
-  const [error, setError] = createSignal('')
-  const save = async (r: string) => {
-    setError('')
-    try {
-      await updateSettings({ setup_repo: r })
-      setSaved(true)
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
-  return (
-    <Section title="Setup" note={saved() ? 'Saved. Machines pick it up when they next wake, or on Re-run setup.' : undefined}>
-      <Card>
-        <Row
-          wide
-          title="Setup repo"
-          detail={
-            <>
-              Corra reads its <code class={code}>corra/</code> folder: <code class={code}>shared/</code> for every machine,{' '}
-              <code class={code}>setups/</code> for each project setup.
-            </>
-          }
-        >
-          <RepoPicker compact value={String(state.settings.setup_repo ?? '')} placeholder="Pick a repo" onPick={(r) => void save(r)} />
-        </Row>
-      </Card>
-      <Problem text={error()} />
     </Section>
   )
 }

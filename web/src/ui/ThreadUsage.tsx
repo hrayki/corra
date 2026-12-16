@@ -1,32 +1,39 @@
-import { Show, createMemo, createResource, createSignal, onCleanup, type JSX } from 'solid-js'
+import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { state } from '../lib/store'
+import { harnessOf, state } from '../lib/state'
 import { tokens } from '../lib/format'
-import { allTokens, modelName, money } from '../lib/usageStats'
-import { Breakdown, UsageFigures, usageReport } from './UsageStats'
-import { escapeCloses } from './bits'
+import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
+import { Breakdown, UsageFigures, usageReport } from './usage/parts'
+import { escapeCloses } from '../lib/keymap'
 
 export function ThreadUsage(props: { thread: string }) {
-  const finished = createMemo(() => state.views[props.thread]?.turns.filter((t) => t.outcome).length ?? 0)
-  const ask = createMemo(() => (state.conn === 'open' ? { thread: props.thread, turns: finished() } : null))
-  const [data] = createResource(ask, (a) => usageReport('all', a.thread))
+  const finished = createMemo(() => {
+    const v = state.views[props.thread]
+    return v ? v.turns.filter((t) => t.outcome).length : null
+  })
+  const ask = createMemo(() => {
+    const turns = finished()
+    if (state.conn !== 'open' || turns === null) return null
+    if (turns === 0 && state.earlier[props.thread] == null) return null
+    return { thread: props.thread, turns }
+  })
+  const [data] = createResource(ask, (a) => usageReport('all', {}, a.thread))
   const report = () => (data.state === 'errored' ? undefined : data.latest)
   const totals = () => report()?.totals
+  const by = () => {
+    const t = state.threads[props.thread]
+    return t ? harnessOf(t.agent).name : undefined
+  }
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   let btn!: HTMLButtonElement
-  const close = () => {
-    setOpen(false)
-    document.removeEventListener('keydown', onKey)
-  }
-  const onKey = escapeCloses(close)
-  onCleanup(() => document.removeEventListener('keydown', onKey))
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
   const toggle = () => {
     if (open()) return close()
     const r = btn.getBoundingClientRect()
     setPos({ x: r.right, y: r.top, h: r.height })
     setOpen(true)
-    document.addEventListener('keydown', onKey)
   }
   const style = (): JSX.CSSProperties => {
     const p = pos()
@@ -41,7 +48,7 @@ export function ThreadUsage(props: { thread: string }) {
   }
   const label = () => {
     const t = totals()
-    return t ? (t.cost_usd > 0 ? money(t.cost_usd) : `${tokens(allTokens(t))} tokens`) : ''
+    return t ? (cost(t) > 0 ? priceText(t) : priceOf(t).kind === 'unpriced' ? `${tokens(allTokens(t))} tokens` : '$0') : ''
   }
   return (
     <Show when={totals() && totals()!.turns > 0}>
@@ -69,9 +76,9 @@ export function ThreadUsage(props: { thread: string }) {
               style={style()}
               class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
             >
-              <UsageFigures totals={r().totals} compact />
+              <UsageFigures totals={r().totals} by={by()} compact />
               <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">
-                <Breakdown groups={r().models} name={modelName} narrow />
+                <Breakdown groups={r().models} name={modelName} />
               </div>
             </div>
           </Portal>

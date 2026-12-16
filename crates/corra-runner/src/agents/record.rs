@@ -4,52 +4,8 @@ use std::time::Instant;
 use corra_proto::{ThreadId, now_ms};
 use serde_json::{Value, json};
 
-#[cfg(test)]
-const PRIVATE: &[&str] = &[
-    "isUsingOverage",
-    "overageStatus",
-    "overageDisabledReason",
-    "overageResetsAt",
-    "memory_paths",
-    "messaging_socket_path",
-    "email",
-    "account",
-];
-
-#[cfg(test)]
-pub fn scrub(v: &mut Value) {
-    match v {
-        Value::Object(o) => {
-            o.retain(|k, _| !PRIVATE.contains(&k.as_str()));
-            for (k, x) in o.iter_mut() {
-                if k == "utilization" && x.is_number() {
-                    *x = json!(0);
-                } else {
-                    scrub(x);
-                }
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(scrub),
-        _ => {}
-    }
-}
-
-#[cfg(test)]
-pub fn scrub_file(text: &str) -> String {
-    text.lines()
-        .map(|l| match serde_json::from_str::<Value>(l) {
-            Ok(mut v) => {
-                scrub(&mut v);
-                v.to_string()
-            }
-            Err(_) => l.to_string(),
-        })
-        .map(|l| l + "\n")
-        .collect()
-}
-
 pub fn dir() -> std::path::PathBuf {
-    crate::files::home().join(".corra/recordings")
+    crate::paths::home().join(".corra/recordings")
 }
 
 pub struct Recorder {

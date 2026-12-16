@@ -1,6 +1,26 @@
 use corra_proto::*;
 
-const LAST_MESSAGE_CHARS: usize = 2000;
+pub const LAST_MESSAGE_CHARS: usize = 2000;
+
+pub fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let total = text.chars().count();
+    if total <= max {
+        return text.to_string();
+    }
+    let mut s: String = text.chars().take(max).collect();
+    s.push_str(&format!(
+        "…\n\n[Cut at {max} of {total} characters. threads.read with final: true returns the whole message.]"
+    ));
+    s
+}
+
+pub fn failure(error: Option<&str>, summary: Option<&str>) -> Option<String> {
+    match (summary, error) {
+        (Some(said), Some(raw)) => Some(format!("{said} The agent's error: {raw}")),
+        (said, raw) => said.or(raw).map(String::from),
+    }
+}
 
 pub fn line(t: &Thread, project: &str, what: &str) -> String {
     let end = if what.ends_with("```") { "" } else { "." };
@@ -12,8 +32,13 @@ pub fn line(t: &Thread, project: &str, what: &str) -> String {
 
 pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Option<String> {
     match event {
-        Event::TurnCompleted { outcome, error, .. } => {
-            let what = match (outcome, error) {
+        Event::TurnCompleted {
+            outcome,
+            error,
+            summary,
+            ..
+        } => {
+            let what = match (outcome, failure(error.as_deref(), summary.as_deref())) {
                 (TurnOutcome::Completed, _) => "finished its turn".to_string(),
                 (TurnOutcome::Interrupted, _) => "was stopped mid-turn".to_string(),
                 (TurnOutcome::Failed, Some(e)) => format!("stopped with an error: {e}"),
@@ -22,10 +47,7 @@ pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Opt
             let mut text = line(t, project, &what);
             if let Some(last) = last.map(str::trim).filter(|l| !l.is_empty()) {
                 text.push_str("\n\nIts last message:\n\n");
-                text.extend(last.chars().take(LAST_MESSAGE_CHARS));
-                if last.chars().count() > LAST_MESSAGE_CHARS {
-                    text.push('…');
-                }
+                text.push_str(&clip(last, LAST_MESSAGE_CHARS));
             }
             Some(text)
         }
@@ -63,7 +85,7 @@ pub fn status_note(t: &Thread, project: &str, event: &Event) -> Option<String> {
         Event::TurnCompleted { outcome, .. } => {
             let what = match outcome {
                 TurnOutcome::Completed => {
-                    "finished its turn. Use threads.read if you need its reply"
+                    "finished its turn. threads.read with final: true returns its reply"
                 }
                 TurnOutcome::Interrupted => "was stopped mid-turn",
                 TurnOutcome::Failed => "stopped with an error. Use threads.read for details",
@@ -109,13 +131,6 @@ pub fn pick<'a>(threads: &'a [Thread], key: &str) -> Result<&'a Thread, String> 
     }
 }
 
-pub fn spec_mark(tools: &[ToolDef], env: &[(String, String)], context: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(serde_json::to_vec(&(tools, env, context)).unwrap_or_default());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,7 +155,8 @@ mod tests {
             settled_at: None,
             hidden_at: None,
             started_by: None,
-            worker: None,
+            nested: false,
+            worktree: None,
         }
     }
 

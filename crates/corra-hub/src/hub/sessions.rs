@@ -1,0 +1,132 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Result, bail};
+use corra_proto::files::{CHUNK, Links, Missing, SessionFile, Upload};
+use corra_proto::{ThreadId, now_ms};
+
+use super::Hub;
+use crate::blobs::{is_sha256, sha256_hex};
+use crate::session_files as files;
+
+impl Hub {
+    pub async fn session_files(&self, thread: ThreadId) -> Result<Vec<SessionFile>> {
+        self.files_ready(thread).await?;
+        self.db.read(move |c| files::list(c, thread)).await
+    }
+
+    pub async fn missing_chunks(&self, mut chunks: Vec<String>) -> Result<Missing> {
+        chunks.sort();
+        chunks.dedup();
+        if let Some(bad) = chunks.iter().find(|c| !is_sha256(c)) {
+            bail!("{bad} isn't a sha256");
+        }
+        let sizes = self.blob_sizes(chunks.clone()).await?;
+        let missing: Vec<String> = chunks
+            .into_iter()
+            .zip(sizes)
+            .filter_map(|(sha, size)| size.is_none().then_some(sha))
+            .collect();
+        let mut uploads = BTreeMap::new();
+        if !missing.is_empty() {
+            self.store.ready().await?;
+        }
+        for sha in &missing {
+            if let Some(up) = self.blob_upload_link(sha)? {
+                uploads.insert(
+                    sha.clone(),
+                    Upload {
+                        url: up.url,
+                        headers: up.headers,
+                    },
+                );
+            }
+        }
+        Ok(Missing { missing, uploads })
+    }
+
+    pub async fn put_chunk(&self, sha256: &str, bytes: axum::body::Bytes) -> Result<()> {
+        if bytes.len() as u64 > CHUNK {
+            bail!("a chunk is at most {CHUNK} bytes");
+        }
+        if sha256_hex(&bytes) != sha256 {
+            bail!("the chunk doesn't match its hash");
+        }
+        self.put_blob_as(sha256, bytes).await
+    }
+
+    pub async fn save_session_files(
+        &self,
+        thread: ThreadId,
+        files: Vec<SessionFile>,
+    ) -> Result<Result<(), Vec<String>>> {
+        self.files_ready(thread).await?;
+        let mut wanted = vec![];
+        for f in &files {
+            let Some(sizes) = f.chunk_sizes() else {
+                bail!(
+                    "{} lists {} chunks for {} bytes",
+                    f.path,
+                    f.chunks.len(),
+                    f.size
+                );
+            };
+            if let Some(bad) = f.chunks.iter().find(|c| !is_sha256(c)) {
+                bail!("{bad} isn't a sha256");
+            }
+            wanted.extend(f.chunks.iter().cloned().zip(sizes));
+        }
+        let have = self
+            .blob_sizes(wanted.iter().map(|(sha, _)| sha.clone()).collect())
+            .await?;
+        let mut missing = vec![];
+        for ((sha, want), have) in wanted.iter().zip(have) {
+            match have {
+                Some(n) if n == *want => {}
+                Some(n) => bail!("chunk {sha} is {n} bytes where {want} were expected"),
+                None if self.adopt_blob(sha, *want).await? => {}
+                None => missing.push(sha.clone()),
+            }
+        }
+        if !missing.is_empty() {
+            missing.sort();
+            missing.dedup();
+            return Ok(Err(missing));
+        }
+        let _writing = self.files_lock(thread).await;
+        let now = now_ms();
+        self.db
+            .write(move |c| files::save(c, thread, &files, now))
+            .await?;
+        Ok(Ok(()))
+    }
+
+    pub async fn session_chunk(&self, thread: ThreadId, sha256: &str) -> Result<Option<Vec<u8>>> {
+        let sha = sha256.to_string();
+        if !self
+            .db
+            .read(move |c| files::uses_chunk(c, thread, &sha))
+            .await?
+        {
+            return Ok(None);
+        }
+        self.blob(sha256).await.map(Some)
+    }
+
+    pub async fn chunk_links(&self, thread: ThreadId, chunks: Vec<String>) -> Result<Links> {
+        let mut links = BTreeMap::new();
+        for sha in chunks {
+            let asked = sha.clone();
+            if !self
+                .db
+                .read(move |c| files::uses_chunk(c, thread, &asked))
+                .await?
+            {
+                continue;
+            }
+            if let Some(url) = self.blob_download_link(&sha) {
+                links.insert(sha, url);
+            }
+        }
+        Ok(Links { links })
+    }
+}

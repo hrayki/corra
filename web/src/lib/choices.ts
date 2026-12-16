@@ -56,7 +56,7 @@ export function pickerState(p: PickerInput) {
   const rawModes = p.modes?.length ? p.modes.map((m) => ({ ...m, id: normalizeModeId(m.id)! })) : defaultModes
   const all = rawModes.some((m) => m.id === 'bypassPermissions')
     ? rawModes
-    : [...rawModes, { id: 'bypassPermissions', name: 'Bypass Permissions' }]
+    : [...rawModes, { id: 'bypassPermissions', name: 'Bypass permissions' }]
   const modes = h.auto_mode_per_model ? all.filter((m) => m.id !== 'auto' || model?.supports_auto_mode === true) : all
   const stored = normalizeModeId(p.settings.permission_mode) ?? 'default'
   const liveMode = normalizeModeId(p.mode)

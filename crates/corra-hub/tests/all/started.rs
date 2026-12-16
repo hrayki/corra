@@ -1,0 +1,1075 @@
+use std::collections::HashSet;
+use std::time::Duration;
+
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
+use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::*;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+struct Setup {
+    hub: HubRef,
+    machine: MachineId,
+    lead: Thread,
+    rx: mpsc::UnboundedReceiver<HubMsg>,
+    _dir: tempfile::TempDir,
+}
+
+async fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "box".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: EXISTING_PROVIDER.into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.attach_runner(m.id, tx, Default::default()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "app".into(),
+            provider: Some(EXISTING_PROVIDER.into()),
+            machine: Some(m.id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    hub.mark_prepared(m.id, p.id);
+    let lead = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "lead".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m.id),
+        session_id: None,
+        cwd: "~/projects/app".into(),
+        settings: AgentSettings {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            permission_mode: None,
+        },
+        status: ThreadStatus::Running,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&lead).await.unwrap();
+    Setup {
+        hub,
+        machine: m.id,
+        lead,
+        rx,
+        _dir: dir,
+    }
+}
+
+async fn tool(s: &Setup, action: &str, input: Value) -> anyhow::Result<Value> {
+    corra_hub::tools::call(&s.hub, s.machine, s.lead.id, "", action, input).await
+}
+
+fn text_of(input: Vec<InputPart>) -> Option<String> {
+    input.into_iter().find_map(|p| {
+        if let InputPart::Text { text } = p {
+            Some(text)
+        } else {
+            None
+        }
+    })
+}
+
+async fn next_for(
+    rx: &mut mpsc::UnboundedReceiver<HubMsg>,
+    thread: ThreadId,
+    wait: Duration,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(left, rx.recv()).await.ok()??;
+        if let HubMsg::Prompt { spec, input, .. } = msg
+            && spec.thread == thread
+        {
+            return text_of(input);
+        }
+    }
+}
+
+async fn finish_turn(
+    hub: &HubRef,
+    thread: ThreadId,
+    turn: &str,
+    reply: &str,
+    outcome: TurnOutcome,
+) {
+    for event in [
+        Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Event::ItemCompleted {
+            turn: turn.into(),
+            item: Item {
+                id: format!("{turn}-msg"),
+                parent: None,
+                body: ItemBody::AgentMessage { text: reply.into() },
+            },
+        },
+        Event::TurnCompleted {
+            turn: turn.into(),
+            outcome,
+            error: (outcome == TurnOutcome::Failed).then(|| {
+                r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into()
+            }),
+            usage: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    ] {
+        hub.append(thread, None, now_ms(), event).await.unwrap();
+    }
+}
+
+fn started(v: &Value) -> Vec<ThreadId> {
+    v["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["thread"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+
+fn answer(body: &RunnerRequest, keep_dirty: bool) -> Value {
+    if let RunnerRequest::WorktreeAdd { name, .. } = body {
+        return json!({ "path": format!("/home/me/worktrees/{name}"), "repos": [] });
+    }
+    if let RunnerRequest::WorktreeRemove { .. } = body {
+        return if keep_dirty {
+            json!({ "removed": [], "kept": [{ "repo": "app", "reason": "contains modified or untracked files" }], "branches_deleted": [] })
+        } else {
+            json!({ "removed": ["app"], "kept": [], "branches_deleted": [] })
+        };
+    }
+    json!(null)
+}
+
+fn fake_runner(s: &mut Setup) -> mpsc::UnboundedReceiver<HubMsg> {
+    let (seen_tx, seen) = mpsc::unbounded_channel::<HubMsg>();
+    let (hub, machine) = (s.hub.clone(), s.machine);
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = &msg {
+                hub.resolve_pending(machine, *id, Ok(answer(body, false)));
+            }
+            if seen_tx.send(msg).is_err() {
+                return;
+            }
+        }
+    });
+    seen
+}
+
+#[tokio::test]
+async fn threads_started_together_wake_their_starter_once_with_every_reply() {
+    let mut s = setup().await;
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "under_me": true, "threads": [
+            { "prompt": "Review the parser" },
+            { "prompt": "Check the docs", "agent": "antigravity", "effort": "low" }
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (out["wake"].as_str(), out["under_me"].as_bool()),
+        (Some("all"), Some(true))
+    );
+    let [review, docs] = started(&out)[..] else {
+        panic!("{out}")
+    };
+
+    let r = s.hub.db().thread(review).await.unwrap().unwrap();
+    assert_eq!((r.started_by, r.nested), (Some(s.lead.id), true));
+    assert_eq!(r.cwd, "~/projects/app", "it shares the starter's folder");
+    assert_eq!(r.settings.model.as_deref(), Some("opus"));
+    let d = s.hub.db().thread(docs).await.unwrap().unwrap();
+    assert_eq!(d.agent, AgentKind::Antigravity);
+    assert_eq!(d.settings.model, None);
+    assert_eq!(d.settings.effort.as_deref(), Some("low"));
+    assert_eq!(
+        next_for(&mut s.rx, review, Duration::from_secs(3))
+            .await
+            .as_deref(),
+        Some("Review the parser")
+    );
+
+    finish_turn(
+        &s.hub,
+        review,
+        "t1",
+        "The parser looks right.",
+        TurnOutcome::Completed,
+    )
+    .await;
+    assert_eq!(
+        next_for(&mut s.rx, s.lead.id, Duration::from_millis(300)).await,
+        None
+    );
+    finish_turn(
+        &s.hub,
+        docs,
+        "t1",
+        "Two docs pages are stale.",
+        TurnOutcome::Completed,
+    )
+    .await;
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        woke.starts_with("[corra] All 2 threads you started together have ended:"),
+        "{woke}"
+    );
+    for part in [
+        r.title.as_str(),
+        "The parser looks right.",
+        "Two docs pages are stale.",
+    ] {
+        assert!(woke.contains(part), "{part} missing from {woke}");
+    }
+    assert_eq!(
+        next_for(&mut s.rx, s.lead.id, Duration::from_millis(300)).await,
+        None
+    );
+    after_the_batch(&mut s, review, docs, &d.title).await;
+}
+
+async fn after_the_batch(s: &mut Setup, review: ThreadId, docs: ThreadId, title: &str) {
+    tool(
+        s,
+        "threads.send",
+        json!({ "thread": docs.to_string(), "message": "Fix them" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next_for(&mut s.rx, docs, Duration::from_secs(3))
+            .await
+            .as_deref(),
+        Some("Fix them")
+    );
+    finish_turn(
+        &s.hub,
+        docs,
+        "t2",
+        "Fixed both pages.",
+        TurnOutcome::Completed,
+    )
+    .await;
+    let again = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        again.starts_with(&format!(
+            "[corra] The thread \"{title}\" in app ({docs}) finished its turn."
+        )),
+        "{again}"
+    );
+    assert!(again.contains("Fixed both pages."), "{again}");
+
+    tool(s, "threads.settle", json!({ "thread": review.to_string() }))
+        .await
+        .unwrap();
+    finish_turn(&s.hub, review, "t2", "late", TurnOutcome::Completed).await;
+    assert_eq!(
+        next_for(&mut s.rx, s.lead.id, Duration::from_millis(300)).await,
+        None,
+        "a settled thread still woke its starter"
+    );
+}
+
+#[tokio::test]
+async fn an_error_wakes_a_batch_early_and_each_wakes_per_thread() {
+    let mut s = setup().await;
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "threads": [{ "prompt": "one" }, { "prompt": "two" }, { "prompt": "three" }] }),
+    )
+    .await
+    .unwrap();
+    let [a, b, c] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    finish_turn(&s.hub, b, "t1", "", TurnOutcome::Failed).await;
+    let early = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(
+        early.contains(&b.to_string())
+            && early.contains(
+                "stopped with an error: Anthropic is overloaded right now (529). Try again in a minute. The agent's error: API Error: 529"
+            )
+            && early.contains("overloaded_error"),
+        "{early}"
+    );
+    assert!(early.contains("still working"), "{early}");
+    s.hub
+        .tell_follower_text(a, "couldn't start: the machine is offline")
+        .await;
+    let second = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(second.contains("couldn't start"), "{second}");
+    finish_turn(&s.hub, c, "t1", "done", TurnOutcome::Completed).await;
+    let all = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(all.starts_with("[corra] All 3 threads"), "{all}");
+
+    let each = tool(
+        &s,
+        "threads.start",
+        json!({ "wake": "each", "threads": [{ "prompt": "four" }, { "prompt": "five" }] }),
+    )
+    .await
+    .unwrap();
+    for (n, t) in started(&each).into_iter().enumerate() {
+        let reply = format!("reply {n}");
+        finish_turn(&s.hub, t, "t1", &reply, TurnOutcome::Completed).await;
+        let heard = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert!(
+            heard.contains(&t.to_string()) && heard.contains(&reply),
+            "{heard}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_worktree_thread_gets_its_own_folder_and_branch_and_deleting_removes_it() {
+    let mut s = setup().await;
+    let mut seen = fake_runner(&mut s);
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "Add the endpoint", "workspace": "worktree", "under_me": true }),
+    )
+    .await
+    .unwrap();
+    let [api] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    let short = &api.simple().to_string()[24..];
+    let mut asked = None;
+    let mut spec = None;
+    while asked.is_none() || spec.is_none() {
+        match tokio::time::timeout(Duration::from_secs(3), seen.recv()).await {
+            Ok(Some(HubMsg::Request {
+                body: RunnerRequest::WorktreeAdd { cwd, name, branch },
+                ..
+            })) => asked = Some((cwd, name, branch)),
+            Ok(Some(HubMsg::Prompt { spec: s, .. })) if s.thread == api => spec = Some(s),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => panic!("the worktree thread never started"),
+        }
+    }
+    let (cwd, name, branch) = asked.unwrap();
+    assert_eq!((cwd.as_str(), name.as_str()), ("~/projects/app", short));
+    assert_eq!(branch, format!("corra/{short}"));
+    let path = format!("/home/me/worktrees/{short}");
+    let t = s.hub.db().thread(api).await.unwrap().unwrap();
+    assert_eq!(t.cwd, path);
+    assert_eq!(
+        t.worktree,
+        Some(Worktree {
+            path: path.clone(),
+            branch: branch.clone()
+        })
+    );
+    assert_eq!(spec.unwrap().cwd, path);
+    assert_eq!(out["threads"][0]["branch"], branch.as_str());
+
+    let elsewhere = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "x", "workspace": "worktree", "on": "nowhere" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        elsewhere.to_string().contains("no machine is named"),
+        "{elsewhere}"
+    );
+
+    s.hub
+        .change_thread(
+            api,
+            corra_hub::hub::ThreadChange {
+                hidden: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    s.hub.delete_thread(api).await.unwrap();
+    let mut removed = vec![];
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
+        if let HubMsg::Request {
+            body:
+                RunnerRequest::WorktreeRemove {
+                    cwd,
+                    dest,
+                    delete_branch,
+                    force,
+                    ..
+                },
+            ..
+        } = msg
+        {
+            removed.push((cwd, dest, delete_branch, force));
+        }
+    }
+    assert_eq!(
+        removed,
+        [("~/projects/app".to_string(), path, false, false)]
+    );
+}
+
+#[tokio::test]
+async fn a_nested_thread_cant_nest_threads_under_itself() {
+    let s = setup().await;
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "x", "under_me": true }),
+    )
+    .await
+    .unwrap();
+    let [a] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    let call =
+        |input: Value| corra_hub::tools::call(&s.hub, s.machine, a, "", "threads.start", input);
+    let err = call(json!({ "prompt": "y", "under_me": true }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("can't nest threads under itself"),
+        "{err}"
+    );
+    let plain = call(json!({ "prompt": "y" })).await.unwrap();
+    let [b] = started(&plain)[..] else {
+        panic!("{plain}")
+    };
+    let b = s.hub.db().thread(b).await.unwrap().unwrap();
+    assert_eq!((b.started_by, b.nested), (Some(a), false));
+}
+
+async fn compact(hub: &HubRef, thread: ThreadId) {
+    corra_hub::schedule::quiet_turn(hub, thread);
+    for event in [
+        Event::TurnStarted {
+            turn: "c1".into(),
+            input: vec![InputPart::Text {
+                text: corra_hub::schedule::COMPACT.into(),
+            }],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+        Event::ItemCompleted {
+            turn: "c1".into(),
+            item: Item {
+                id: "c1-msg".into(),
+                parent: None,
+                body: ItemBody::AgentMessage {
+                    text: "Compacted summary".into(),
+                },
+            },
+        },
+        Event::TurnCompleted {
+            turn: "c1".into(),
+            outcome: TurnOutcome::Completed,
+            error: None,
+            usage: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    ] {
+        hub.append(thread, None, now_ms(), event).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_hubs_compaction_of_an_idle_thread_doesnt_wake_its_starter() {
+    let mut s = setup().await;
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "threads": [{ "prompt": "One" }, { "prompt": "Two" }] }),
+    )
+    .await
+    .unwrap();
+    let [a, b] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
+    finish_turn(&s.hub, b, "t1", "B is done.", TurnOutcome::Completed).await;
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(woke.starts_with("[corra] All 2 threads"), "{woke}");
+
+    compact(&s.hub, a).await;
+    assert_eq!(
+        next_for(&mut s.rx, s.lead.id, Duration::from_millis(400)).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn threads_that_end_before_the_last_one_has_started_wake_their_starter_once() {
+    let mut s = setup().await;
+    let (hub, machine, lead_id) = (s.hub.clone(), s.machine, s.lead.id);
+    let (lead_tx, mut lead) = mpsc::unbounded_channel::<String>();
+    let mut rx = std::mem::replace(&mut s.rx, mpsc::unbounded_channel().1);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::Request { id, body } = &msg {
+                hub.resolve_pending(machine, *id, Ok(answer(body, false)));
+            }
+            let HubMsg::Prompt { spec, input, .. } = msg else {
+                continue;
+            };
+            if spec.thread == lead_id {
+                if lead_tx.send(text_of(input).unwrap_or_default()).is_err() {
+                    return;
+                }
+            } else {
+                finish_turn(
+                    &hub,
+                    spec.thread,
+                    "t1",
+                    "Done fast.",
+                    TurnOutcome::Completed,
+                )
+                .await;
+            }
+        }
+    });
+
+    tool(
+        &s,
+        "threads.start",
+        json!({ "workspace": "worktree", "threads": [{ "prompt": "One" }, { "prompt": "Two" }] }),
+    )
+    .await
+    .unwrap();
+    let mut said = vec![];
+    while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(1500), lead.recv()).await {
+        said.push(m);
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(said[0].starts_with("[corra] All 2 threads"), "{said:#?}");
+}
+
+async fn trash(hub: &HubRef, thread: ThreadId) {
+    hub.change_thread(
+        thread,
+        corra_hub::hub::ThreadChange {
+            hidden: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn deleting_a_thread_stops_and_deletes_the_threads_nested_under_it() {
+    let mut s = setup().await;
+    let mut seen = fake_runner(&mut s);
+    let nested = tool(
+        &s,
+        "threads.start",
+        json!({ "under_me": true, "threads": [
+            { "prompt": "Add the endpoint" },
+            { "prompt": "Check the docs" }
+        ], "workspace": "worktree" }),
+    )
+    .await
+    .unwrap();
+    let [api, docs] = started(&nested)[..] else {
+        panic!("{nested}")
+    };
+    let plain = tool(&s, "threads.start", json!({ "prompt": "Ship it" }))
+        .await
+        .unwrap();
+    let [own] = started(&plain)[..] else {
+        panic!("{plain}")
+    };
+    let mut prompted = HashSet::new();
+    while prompted.len() < 3 {
+        match tokio::time::timeout(Duration::from_secs(3), seen.recv()).await {
+            Ok(Some(HubMsg::Prompt { spec, .. })) => {
+                prompted.insert(spec.thread);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => panic!("the threads never started"),
+        }
+    }
+    finish_turn(&s.hub, docs, "t1", "Docs are fine.", TurnOutcome::Completed).await;
+
+    trash(&s.hub, s.lead.id).await;
+    let mut apps = s.hub.subscribe();
+    corra_hub::calls::exec_call(
+        &s.hub,
+        corra_proto::app::AppCall::DeleteThread { thread: s.lead.id },
+    )
+    .await
+    .unwrap();
+
+    let mut stopped = vec![];
+    let mut cleaned = HashSet::new();
+    let mut removed = 0;
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
+        if let HubMsg::Stop { thread } = msg {
+            stopped.push(thread);
+        } else if let HubMsg::CleanupUploads { thread } = msg {
+            cleaned.insert(thread);
+        } else if let HubMsg::Request {
+            body:
+                RunnerRequest::WorktreeRemove {
+                    force: false,
+                    delete_branch: false,
+                    ..
+                },
+            ..
+        } = msg
+        {
+            removed += 1;
+        }
+    }
+    assert!(
+        stopped.contains(&api) && stopped.contains(&docs),
+        "{stopped:?}"
+    );
+    assert_eq!(removed, 2, "a nested thread's worktree was left behind");
+    assert_eq!(
+        cleaned,
+        [api, docs, s.lead.id].into_iter().collect::<HashSet<_>>()
+    );
+    for t in [api, docs, s.lead.id] {
+        assert!(
+            s.hub.db().thread(t).await.unwrap().is_none(),
+            "{t} is still there"
+        );
+    }
+    assert!(
+        s.hub.db().thread(own).await.unwrap().is_some(),
+        "a thread it started but didn't nest was deleted with it"
+    );
+    let mut gone = HashSet::new();
+    while let Ok(m) = apps.try_recv() {
+        if let corra_hub::hub::Outbound::All(corra_proto::app::HubToApp::ThreadRemoved { thread }) =
+            &*m
+        {
+            gone.insert(*thread);
+        }
+    }
+    assert_eq!(
+        gone,
+        [api, docs, s.lead.id].into_iter().collect::<HashSet<_>>()
+    );
+}
+
+#[tokio::test]
+async fn a_thread_on_an_offline_machine_still_deletes_with_its_nested_threads() {
+    let mut s = setup().await;
+    let _seen = fake_runner(&mut s);
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "Add the endpoint", "workspace": "worktree", "under_me": true }),
+    )
+    .await
+    .unwrap();
+    let [api] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    s.hub.detach_runner(s.machine);
+    trash(&s.hub, s.lead.id).await;
+    tokio::time::timeout(Duration::from_secs(2), s.hub.delete_thread(s.lead.id))
+        .await
+        .expect("deleting waited on the offline machine")
+        .unwrap();
+    assert!(s.hub.db().thread(api).await.unwrap().is_none());
+    assert!(s.hub.db().thread(s.lead.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_project_removes_its_worktrees_reminders_and_fresh_machines() {
+    let mut s = setup().await;
+    let mut seen = fake_runner(&mut s);
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "Add the endpoint", "workspace": "worktree", "under_me": true }),
+    )
+    .await
+    .unwrap();
+    let [api] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    let path = s.hub.db().thread(api).await.unwrap().unwrap().cwd;
+    corra_hub::reminders::schedule(
+        &s.hub,
+        s.lead.id,
+        now_ms() + 60 * 60 * 1000,
+        "Check on the others",
+        now_ms(),
+    )
+    .await
+    .unwrap();
+    let fresh = s
+        .hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "fresh".into(),
+            provider: "retiredcloud".into(),
+            project: Some(s.lead.project),
+            size: "4x8".into(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: Some("box-9".into()),
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let solo = Thread {
+        id: new_id(),
+        title: "solo".into(),
+        machine: Some(fresh),
+        status: ThreadStatus::Idle,
+        ..s.lead.clone()
+    };
+    s.hub.db().insert_thread(&solo).await.unwrap();
+    s.hub
+        .set_ephemeral(
+            fresh,
+            &corra_hub::hub::EphemeralMachine {
+                thread: solo.id,
+                expires_at: now_ms() + 60 * 60 * 1000,
+            },
+        )
+        .await
+        .unwrap();
+
+    corra_hub::calls::exec_call(
+        &s.hub,
+        corra_proto::app::AppCall::DeleteProject {
+            project: s.lead.project,
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut removed = vec![];
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(300), seen.recv()).await {
+        if let HubMsg::Request {
+            body: RunnerRequest::WorktreeRemove { dest, .. },
+            ..
+        } = msg
+        {
+            removed.push(dest);
+        }
+    }
+    assert_eq!(
+        removed,
+        [path],
+        "the nested thread's worktree was left behind"
+    );
+    assert!(
+        corra_hub::reminders::all(&s.hub).await.unwrap().is_empty(),
+        "the lead's reminder outlived its project"
+    );
+    assert!(
+        !s.hub.is_ephemeral(fresh).await,
+        "the fresh machine is still held"
+    );
+    assert_eq!(
+        s.hub.db().machine(fresh).await.unwrap().unwrap().status,
+        MachineStatus::Destroyed
+    );
+    for t in [api, solo.id, s.lead.id] {
+        assert!(
+            s.hub.db().thread(t).await.unwrap().is_none(),
+            "{t} is still there"
+        );
+    }
+}
+
+async fn reopen(
+    dir: &std::path::Path,
+    machine: MachineId,
+) -> (HubRef, mpsc::UnboundedReceiver<HubMsg>) {
+    let hub = corra_hub::build(corra_hub::Options {
+        data: dir.to_path_buf(),
+        public_url: "http://127.0.0.1:1".into(),
+        dev_no_auth: true,
+        storage: None,
+    })
+    .await
+    .unwrap()
+    .state
+    .hub;
+    let (tx, rx) = mpsc::unbounded_channel();
+    hub.attach_runner(machine, tx, Default::default()).await;
+    for p in hub.db().projects().await.unwrap() {
+        hub.mark_prepared(machine, p.id);
+    }
+    (hub, rx)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finish_held_for_subagents_wakes_the_batch_after_a_hub_restart() {
+    let mut s = setup().await;
+    let out = tool(
+        &s,
+        "threads.start",
+        json!({ "wake": "all", "threads": [{ "prompt": "One" }] }),
+    )
+    .await
+    .unwrap();
+    let [a] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    s.hub.set_live_status(a, json!({ "working": 1 })).await;
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
+    assert_eq!(
+        next_for(&mut s.rx, s.lead.id, Duration::from_secs(30)).await,
+        None,
+        "woke while a subagent still ran"
+    );
+    s.hub.begin_shutdown();
+
+    let (_hub, mut rx) = reopen(s._dir.path(), s.machine).await;
+    let woke = next_for(&mut rx, s.lead.id, Duration::from_secs(300))
+        .await
+        .expect("the held finish was lost in the restart");
+    assert!(
+        woke.contains(&format!("({a}) finished its turn.")),
+        "{woke}"
+    );
+    assert!(woke.contains("A is done."), "{woke}");
+    assert_eq!(
+        next_for(&mut rx, s.lead.id, Duration::from_secs(300)).await,
+        None,
+        "woke twice"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finish_held_across_a_restart_waits_for_subagents_the_runner_still_reports() {
+    let s = setup().await;
+    let out = tool(&s, "threads.start", json!({ "prompt": "One" }))
+        .await
+        .unwrap();
+    let [a] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    s.hub.set_live_status(a, json!({ "working": 1 })).await;
+    finish_turn(&s.hub, a, "t1", "A is done.", TurnOutcome::Completed).await;
+    s.hub.begin_shutdown();
+
+    let (hub, mut rx) = reopen(s._dir.path(), s.machine).await;
+    hub.restore_background(&[corra_proto::runner::RunningThread {
+        thread: a,
+        last_seq: 0,
+        status: ThreadStatus::Idle,
+        agents: Some(1),
+        commands: None,
+    }])
+    .await;
+    assert_eq!(
+        next_for(&mut rx, s.lead.id, Duration::from_secs(300)).await,
+        None,
+        "woke while the runner said a subagent still ran"
+    );
+    hub.set_live_status(a, json!({ "working": 0 })).await;
+    let woke = next_for(&mut rx, s.lead.id, Duration::from_secs(60))
+        .await
+        .expect("never woke once the subagent finished");
+    assert!(woke.contains("A is done."), "{woke}");
+}
+
+#[tokio::test]
+async fn only_the_starter_tells_the_user_its_threads_have_finished() {
+    let s = setup().await;
+    let mut apps = s.hub.subscribe();
+    let mut quiet = vec![];
+    for wake in ["each", "all"] {
+        let out = tool(
+            &s,
+            "threads.start",
+            json!({ "prompt": "One", "wake": wake }),
+        )
+        .await
+        .unwrap();
+        quiet.extend(started(&out));
+    }
+    let loud = tool(
+        &s,
+        "threads.start",
+        json!({ "prompt": "One", "wake": "never" }),
+    )
+    .await
+    .unwrap();
+    let [loud] = started(&loud)[..] else {
+        panic!("{loud}")
+    };
+    for t in quiet.iter().chain([&loud, &s.lead.id]) {
+        finish_turn(&s.hub, *t, "t1", "Done.", TurnOutcome::Completed).await;
+    }
+    let mut told = HashSet::new();
+    while let Ok(m) = apps.try_recv() {
+        if let corra_hub::hub::Outbound::Notice(corra_proto::app::HubToApp::Notify { notice }) = &*m
+        {
+            told.insert(notice["thread"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    assert_eq!(
+        told,
+        [loud.to_string(), s.lead.id.to_string()]
+            .into_iter()
+            .collect::<HashSet<_>>()
+    );
+}
+
+async fn two_started(s: &mut Setup) -> (ThreadId, ThreadId) {
+    let out = tool(
+        s,
+        "threads.start",
+        json!({ "threads": [{ "prompt": "Review the parser" }, { "prompt": "Check the docs" }] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["wake"].as_str(), Some("all"));
+    let [review, docs] = started(&out)[..] else {
+        panic!("{out}")
+    };
+    finish_turn(&s.hub, review, "t1", "Looks right.", TurnOutcome::Completed).await;
+    (review, docs)
+}
+
+#[tokio::test]
+async fn deleting_the_last_working_thread_of_a_batch_still_wakes_its_starter() {
+    let mut s = setup().await;
+    let (_, docs) = two_started(&mut s).await;
+    trash(&s.hub, docs).await;
+    s.hub.delete_thread(docs).await.unwrap();
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .expect("the starter never heard");
+    assert!(
+        woke.starts_with("[corra] All 2 threads you started together have ended:")
+            && woke.contains("was deleted"),
+        "{woke}"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_that_fails_leaves_the_thread_counted_until_it_ends() {
+    let mut s = setup().await;
+    let (_, docs) = two_started(&mut s).await;
+    s.hub
+        .append(
+            docs,
+            None,
+            now_ms(),
+            Event::TurnStarted {
+                turn: "t1".into(),
+                input: vec![],
+                settings: AgentSettings::default(),
+                cause: None,
+            },
+        )
+        .await
+        .unwrap();
+    let place = |machine: Option<MachineId>| {
+        s.hub.db().modify_thread(docs, move |t| {
+            t.machine = machine;
+            true
+        })
+    };
+    place(None).await.unwrap();
+    tool(&s, "threads.stop", json!({ "thread": docs.to_string() }))
+        .await
+        .unwrap_err();
+    place(Some(s.machine)).await.unwrap();
+    for event in [
+        Event::ItemCompleted {
+            turn: "t1".into(),
+            item: Item {
+                id: "t1-msg".into(),
+                parent: None,
+                body: ItemBody::AgentMessage {
+                    text: "Two pages are stale.".into(),
+                },
+            },
+        },
+        Event::TurnCompleted {
+            turn: "t1".into(),
+            outcome: TurnOutcome::Completed,
+            error: None,
+            usage: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    ] {
+        s.hub.append(docs, None, now_ms(), event).await.unwrap();
+    }
+    let woke = next_for(&mut s.rx, s.lead.id, Duration::from_secs(3))
+        .await
+        .expect("the starter never heard");
+    assert!(
+        woke.starts_with("[corra] All 2 threads you started together have ended:")
+            && woke.contains("Two pages are stale."),
+        "{woke}"
+    );
+}

@@ -6,12 +6,13 @@ fn ev(v: Value) -> Event {
     serde_json::from_value(v).unwrap()
 }
 
-fn thread(hub: &HubRef, turns: usize) -> ThreadId {
+async fn thread(hub: &HubRef, turns: usize) -> ThreadId {
     let p = hub
         .create_project(NewProject {
             name: format!("p{turns}"),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -32,26 +33,29 @@ fn thread(hub: &HubRef, turns: usize) -> ThreadId {
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&t).unwrap();
-    let add = |e: Value| hub.append(t.id, None, 1, ev(e)).unwrap();
-    add(json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus" }));
+    hub.db().insert_thread(&t).await.unwrap();
+    let add = async |e: Value| hub.append(t.id, None, 1, ev(e)).await.unwrap();
+    add(
+        json!({ "kind": "session", "session_id": "s", "cwd": "~", "model": "opus", "tools": [], "slash_commands": [], "models": [], "efforts": [], "modes": [] }),
+    ).await;
     for i in 1..=turns {
         let turn = format!("t{i}");
         add(
             json!({ "kind": "turn_started", "turn": turn, "settings": {}, "input": [{ "type": "text", "text": format!("ask {i}") }] }),
-        );
+        ).await;
         for k in 0..3 {
             add(
                 json!({ "kind": "item_completed", "turn": turn, "item": { "id": format!("{turn}-{k}"), "type": "agent_message", "text": "step" } }),
-            );
+            ).await;
         }
-        add(json!({ "kind": "turn_completed", "turn": turn, "outcome": "completed" }));
+        add(json!({ "kind": "turn_completed", "turn": turn, "outcome": "completed" })).await;
     }
     add(
         json!({ "kind": "item_completed", "turn": "t2", "item": { "id": "late", "type": "agent_message", "text": "a background agent of turn 2 finished" } }),
-    );
+    ).await;
     t.id
 }
 
@@ -72,15 +76,16 @@ async fn a_long_thread_opens_on_its_last_turns_and_pages_back_to_its_first() {
         data: dir.path().into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
-    let id = thread(&hub, 20);
-    let all = hub.db.events_after(id, 0, 100_000).unwrap();
+    let id = thread(&hub, 20).await;
+    let all = hub.db().events_after(id, 0, 100_000).await.unwrap();
 
-    let w = hub.history_before(id, i64::MAX, 4).unwrap();
+    let w = hub.history_before(id, i64::MAX, 4).await.unwrap();
     assert!(w.earlier);
     assert!(
         matches!(&w.events[0].event, Event::Session { model: Some(m), .. } if m == "opus"),
@@ -93,7 +98,7 @@ async fn a_long_thread_opens_on_its_last_turns_and_pages_back_to_its_first() {
     let mut from = w.from_seq;
     let mut pages = 0;
     loop {
-        let h = hub.history_before(id, from, 6).unwrap();
+        let h = hub.history_before(id, from, 6).await.unwrap();
         pages += 1;
         assert!(h.events.iter().all(|e| e.seq < from));
         seen.extend(h.events.iter().map(|e| e.seq));
@@ -115,11 +120,12 @@ async fn a_short_thread_is_sent_whole() {
         data: dir.path().into(),
         public_url: "http://x".into(),
         dev_no_auth: true,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
-    let id = thread(&hub, 4);
-    assert!(!hub.history_before(id, i64::MAX, 4).unwrap().earlier);
+    let id = thread(&hub, 4).await;
+    assert!(!hub.history_before(id, i64::MAX, 4).await.unwrap().earlier);
 }

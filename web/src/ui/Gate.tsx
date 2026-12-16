@@ -1,31 +1,29 @@
 import { Match, Show, Switch, createSignal, onMount } from 'solid-js'
 import { hubOrigin, pairDevice, signInWithKey } from '../lib/auth'
-import { desktop, localConnected } from '../lib/desktop'
-import { Btn, inputClass } from './bits'
+import { desktop } from '../lib/bridge'
+import { localConnected } from '../lib/state'
+import { Btn, inputClass } from './controls'
+import { go, route } from '../lib/nav'
+import { useAction } from '../lib/action'
 
 function codeFromHash() {
-  return location.hash.match(/^#\/pair\/([A-Za-z0-9-]+)/)?.[1] ?? ''
+  const r = route()
+  return r.kind === 'pair' ? r.code : ''
 }
 
 export function Gate(props: { onDone: () => void; onOffline?: () => void; onChangeHub?: () => void }) {
   const [mode, setMode] = createSignal<'key' | 'pair'>(codeFromHash() ? 'pair' : 'key')
   const [key, setKey] = createSignal('')
   const [code, setCode] = createSignal(codeFromHash())
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
-  const run = (f: () => Promise<unknown>) => async () => {
-    setBusy(true)
-    setError('')
-    try {
+  const act = useAction()
+  const busy = act.busy
+  const error = act.error
+  const run = (f: () => Promise<unknown>) => () =>
+    act.run(async () => {
       await f()
-      if (location.hash.startsWith('#/pair/')) location.hash = '#/'
+      if (route().kind === 'pair') go({ kind: 'home' })
       props.onDone()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
   const pair = run(() => pairDevice(code()))
   const signIn = run(() => signInWithKey(key()))
   onMount(() => {
@@ -37,7 +35,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
         <div class="mb-6 flex items-center justify-between">
           <div class="flex items-center gap-2.5">
             <img src="/favicon.svg" alt="" class="size-7" />
-            <span class="text-[16px] font-semibold tracking-tight">corra</span>
+            <span class="text-[16px] font-semibold tracking-tight">Corra</span>
           </div>
           <Show when={desktop() && props.onChangeHub}>
             <button

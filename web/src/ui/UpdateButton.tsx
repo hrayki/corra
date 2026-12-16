@@ -4,13 +4,16 @@ import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import RefreshCw from 'lucide-solid/icons/refresh-cw'
 import Check from 'lucide-solid/icons/check'
-import { call, state } from '../lib/store'
-import type { HubVersion } from '../proto/HubVersion'
+import { call } from '../lib/transport'
+import { state } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { versionName } from '../lib/hubversion'
-import { desktop, desktopUpdate, desktopUpdateReady } from '../lib/desktop'
-import { Btn, escapeCloses } from './bits'
+import { desktop } from '../lib/bridge'
+import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
+import { Btn } from './controls'
+import { escapeCloses } from '../lib/keymap'
 import { SwitchConfirm, going, switchHub } from './HubSwitch'
+import { errorText } from '../lib/action'
 
 export function UpdateButton() {
   const [open, setOpen] = createSignal(false)
@@ -44,14 +47,13 @@ export function UpdateButton() {
     setCurrent(false)
     try {
       const [hubRes, deskRes] = await Promise.allSettled([
-        state.hubUpdate !== null ? call<HubVersion>({ op: 'hub_version', check: true }) : Promise.resolve(null),
+        state.hubUpdate !== null ? call({ op: 'hub_version', check: true }) : Promise.resolve(null),
         desk() ? desk()!.updates.check() : Promise.resolve(null),
       ])
       const hubVal = hubRes.status === 'fulfilled' ? hubRes.value : null
       const deskVal = deskRes.status === 'fulfilled' ? deskRes.value : null
-      const hubErr = hubRes.status === 'rejected' ? (hubRes.reason as Error).message : hubVal?.check_error ? hubVal.check_error : undefined
-      const deskErr =
-        deskRes.status === 'rejected' ? (deskRes.reason as Error).message : deskVal?.status === 'error' ? deskVal.error : undefined
+      const hubErr = hubRes.status === 'rejected' ? errorText(hubRes.reason) : hubVal?.check_error ? hubVal.check_error : undefined
+      const deskErr = deskRes.status === 'rejected' ? errorText(deskRes.reason) : deskVal?.status === 'error' ? deskVal.error : undefined
       const anyUpdate = !!hubVal?.update || desktopUpdateReady(deskVal)
       if (anyUpdate) {
         setFound(true)
@@ -94,7 +96,7 @@ export function UpdateButton() {
       const next = await d.updates.install()
       if (next.status === 'error' && next.error) failed(next.error)
     } catch (e) {
-      failed((e as Error).message)
+      failed(errorText(e))
     } finally {
       setDesktopBusy(false)
     }
@@ -110,18 +112,14 @@ export function UpdateButton() {
       const next = await desk()!.updates.install()
       if (next.status === 'error' && next.error) failed(next.error)
     } catch (e) {
-      failed((e as Error).message)
+      failed(errorText(e))
     } finally {
       setDesktopBusy(false)
     }
   }
 
-  const close = () => {
-    setOpen(false)
-    document.removeEventListener('keydown', onKey)
-  }
-  const onKey = escapeCloses(close)
-  onCleanup(() => document.removeEventListener('keydown', onKey))
+  const close = () => setOpen(false)
+  escapeCloses(open, close)
   const toggle = () => {
     if (open()) return close()
     setError('')
@@ -129,7 +127,6 @@ export function UpdateButton() {
     const r = btn.getBoundingClientRect()
     setPos({ x: r.left, y: r.top, h: r.height })
     setOpen(true)
-    document.addEventListener('keydown', onKey)
   }
   createEffect(() => {
     if (found() && updateCount() > 0 && btn) {
@@ -211,7 +208,7 @@ export function UpdateButton() {
             style={style()}
             class="z-50 rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
           >
-            <div class="text-[11.5px] font-medium tracking-wide text-faint uppercase">
+            <div class="text-[11.5px] font-medium text-faint">
               {updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}
             </div>
 

@@ -10,9 +10,12 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use corra_proto::now_ms;
+use corra_proto::reply::{DeviceForm, SignInMethod, SignedIn};
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
+use crate::db::Readable;
 use crate::hub::{HubRef, Outbound, hash_token, new_token};
 
 const COOKIE: &str = "corra_session";
@@ -87,7 +90,7 @@ fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
-pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Result<()> {
+pub async fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Result<()> {
     let from_env = std::env::var("CORRA_ACCESS_KEY")
         .ok()
         .map(|k| k.trim().to_string())
@@ -124,114 +127,185 @@ pub fn load_access_key(hub: &HubRef, auth: &Auth, data: &std::path::Path) -> Res
         }
     };
     let hash = hash_token(&key);
-    if hub.db.kv_get("access_key")?.as_deref() != Some(hash.as_str()) {
-        for k in hub.db.kv_keys("session:")? {
-            let _ = hub.db.kv_delete(&k);
-        }
-        for k in hub.db.kv_keys("push:")? {
-            let _ = hub.db.kv_delete(&k);
-        }
-        hub.db.kv_set("access_key", &hash)?;
+    let known: Option<String> = hub
+        .db()
+        .read(move |c| c.query_row("SELECT access_key FROM hub", [], |r| r.get(0)))
+        .await?;
+    if known.as_deref() != Some(hash.as_str()) {
+        let saved = hash.clone();
+        hub.db()
+            .write(move |c| {
+                c.execute("DELETE FROM sessions", [])?;
+                c.execute("UPDATE hub SET access_key = ?1", [&saved])
+            })
+            .await?;
         tracing::info!("the access key is new, so every earlier sign-in was signed out");
     }
     *auth.key_hash.lock().unwrap() = Some(hash);
     Ok(())
 }
 
-pub fn session_valid(hub: &HubRef, token: &str) -> bool {
-    let key = format!("session:{}", hash_token(token));
-    match hub.db.kv_get(&key) {
-        Ok(Some(v)) => {
-            let v: Value = serde_json::from_str(&v).unwrap_or_default();
-            v["expires"].as_i64().unwrap_or(0) > now_ms()
-        }
-        _ => false,
-    }
+#[derive(Clone)]
+struct Session {
+    id: String,
+    kind: String,
+    method: String,
+    name: String,
+    browser: Option<String>,
+    os: Option<String>,
+    form: Option<String>,
+    created_at: i64,
+    used_at: Option<i64>,
+    expires_at: i64,
 }
 
-pub fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Value> {
-    let mut out = vec![];
-    for key in hub.db.kv_keys("session:")? {
-        let Some(v) = hub.db.kv_get(&key)? else {
-            continue;
-        };
-        let v: Value = serde_json::from_str(&v).unwrap_or_default();
-        let id = key.trim_start_matches("session:");
-        if v["expires"].as_i64().unwrap_or(0) <= now_ms() {
-            let _ = hub.db.kv_delete(&key);
-            let _ = crate::notify::unsubscribe(hub, id);
-            continue;
-        }
-        let d = describe_session(&v);
-        out.push(json!({
-            "id": id,
-            "current": current == Some(id),
-            "push": crate::notify::subscribed(hub, id),
-            "method": d.method,
-            "title": d.title,
-            "form": d.form,
-            "created": v["created"],
-            "used": v["used"],
-            "expires": v["expires"],
-        }));
-    }
-    out.sort_by_key(|v| {
-        (
-            !v["current"].as_bool().unwrap_or(false),
-            -v["created"].as_i64().unwrap_or(0),
-        )
-    });
-    Ok(json!(out))
+fn row_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        method: r.get(2)?,
+        name: r.get(3)?,
+        browser: r.get(4)?,
+        os: r.get(5)?,
+        form: r.get(6)?,
+        created_at: r.get(7)?,
+        used_at: r.get(8)?,
+        expires_at: r.get(9)?,
+    })
 }
 
-pub fn session_exists(hub: &HubRef, id: &str) -> bool {
-    matches!(hub.db.kv_get(&format!("session:{id}")), Ok(Some(_)))
+pub async fn session_valid(hub: &HubRef, token: &str) -> bool {
+    let id = hash_token(token);
+    hub.db()
+        .read(move |c| {
+            c.query_row(
+                "SELECT expires_at > ?2 FROM sessions WHERE id = ?1",
+                params![id, now_ms()],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+pub async fn list_sessions(hub: &HubRef, current: Option<&str>) -> Result<Vec<SignedIn>> {
+    let now = now_ms();
+    let sessions: Vec<Session> = hub.db().write(move |c| {
+        c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
+        c.prepare("SELECT id, kind, method, name, browser, os, form, created_at, used_at, expires_at FROM sessions")?
+            .query_map([], row_session)?
+            .readable("the sign-ins")
+    }).await?;
+    let pushed = crate::notify::subscribed_sessions(hub.db()).await?;
+    let mut out: Vec<SignedIn> = sessions
+        .iter()
+        .map(|s| {
+            let d = describe_session(s);
+            SignedIn {
+                id: s.id.clone(),
+                current: current == Some(s.id.as_str()),
+                push: pushed.contains(&s.id),
+                method: d.method,
+                title: d.title,
+                form: d.form,
+                created: s.created_at,
+                used: s.used_at,
+                expires: s.expires_at,
+            }
+        })
+        .collect();
+    out.sort_by_key(|v| (!v.current, -v.created));
+    Ok(out)
+}
+
+pub async fn session_exists(hub: &HubRef, id: &str) -> bool {
+    let id = id.to_owned();
+    hub.db()
+        .read(move |c| {
+            c.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
+                .optional()
+        })
+        .await
+        .is_ok_and(|found| found.is_some())
 }
 
 pub fn touch_session(hub: &HubRef, id: &str) {
-    let key = format!("session:{id}");
-    let Ok(Some(v)) = hub.db.kv_get(&key) else {
-        return;
-    };
-    let Ok(mut v) = serde_json::from_str::<Value>(&v) else {
-        return;
-    };
-    v["used"] = json!(now_ms());
-    let _ = hub.db.kv_set(&key, &v.to_string());
+    let id = id.to_owned();
+    let db = hub.db().clone();
+    tokio::spawn(async move {
+        let now = now_ms();
+        if let Err(e) = db
+            .write(move |c| {
+                c.execute(
+                    "UPDATE sessions SET used_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )
+            })
+            .await
+        {
+            tracing::warn!("couldn't note a sign-in's last use: {e:#}");
+        }
+    });
 }
 
-fn end_session(hub: &HubRef, id: &str) -> Result<()> {
-    let _ = crate::notify::unsubscribe(hub, id);
-    hub.db.kv_delete(&format!("session:{id}"))?;
-    hub.publish(Outbound::SignedOut(id.to_string()));
+async fn end_session(hub: &HubRef, id: &str) -> Result<()> {
+    let id = id.to_owned();
+    hub.db()
+        .write({
+            let id = id.clone();
+            move |c| c.execute("DELETE FROM sessions WHERE id = ?1", [id])
+        })
+        .await?;
+    hub.publish(Outbound::SignedOut(id));
     Ok(())
 }
 
-pub fn revoke_session(hub: &HubRef, id: &str) -> Result<()> {
+pub async fn revoke_session(hub: &HubRef, id: &str) -> Result<()> {
     if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         anyhow::bail!("no such session");
     }
-    end_session(hub, id)
+    end_session(hub, id).await
 }
 
-pub fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
+async fn insert_session(db: &crate::db::Db, s: &Session) -> Result<()> {
+    let s = s.to_owned();
+    db.write(move |c| {
+        c.execute(
+            "INSERT INTO sessions (id, kind, method, name, browser, os, form, created_at, used_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                s.id, s.kind, s.method, s.name, s.browser, s.os, s.form, s.created_at, s.used_at,
+                s.expires_at
+            ],
+        )
+        .map(|_| ())
+    }).await
+}
+
+pub async fn create_device_session(db: &crate::db::Db, name: &str) -> Result<String> {
     let token = new_token("cs");
-    let expires = now_ms() + SESSION_DAYS * 86_400_000;
-    db.kv_set(
-        &format!("session:{}", hash_token(&token)),
-        &json!({
-            "kind": "device",
-            "method": "cli",
-            "name": name,
-            "created": now_ms(),
-            "expires": expires,
-        })
-        .to_string(),
-    )?;
+    insert_session(
+        db,
+        &Session {
+            id: hash_token(&token),
+            kind: "device".into(),
+            method: "cli".into(),
+            name: name.to_string(),
+            browser: None,
+            os: None,
+            form: None,
+            created_at: now_ms(),
+            used_at: None,
+            expires_at: now_ms() + SESSION_DAYS * 86_400_000,
+        },
+    )
+    .await?;
     Ok(token)
 }
 
-fn create_session(
+async fn create_session(
     hub: &HubRef,
     kind: &str,
     method: &str,
@@ -244,126 +318,55 @@ fn create_session(
         .filter(|c| !c.is_control())
         .take(80)
         .collect();
-    let device = ua.map(parse_ua).unwrap_or_default();
+    let device = ua.map(crate::ua::parse_ua).unwrap_or_default();
     let token = new_token("cs");
-    let expires = now_ms() + SESSION_DAYS * 86_400_000;
-    hub.db.kv_set(
-        &format!("session:{}", hash_token(&token)),
-        &json!({
-            "kind": kind,
-            "method": method,
-            "name": name,
-            "browser": device.browser,
-            "os": device.os,
-            "form": device.form,
-            "created": now_ms(),
-            "expires": expires,
-        })
-        .to_string(),
-    )?;
+    insert_session(
+        hub.db(),
+        &Session {
+            id: hash_token(&token),
+            kind: kind.to_string(),
+            method: method.to_string(),
+            name,
+            browser: device.browser.map(String::from),
+            os: device.os.map(String::from),
+            form: device.form.map(String::from),
+            created_at: now_ms(),
+            used_at: None,
+            expires_at: now_ms() + SESSION_DAYS * 86_400_000,
+        },
+    )
+    .await?;
     Ok(token)
 }
 
-#[derive(Default, Debug, PartialEq)]
-pub struct UaDevice {
-    pub browser: Option<&'static str>,
-    pub os: Option<&'static str>,
-    pub form: Option<&'static str>,
+struct SessionLook {
+    method: SignInMethod,
+    title: String,
+    form: Option<DeviceForm>,
 }
 
-pub fn parse_ua(ua: &str) -> UaDevice {
-    let has = |s: &str| ua.contains(s);
-    let full = has("Chrome/") || has("Firefox/") || has("Safari/") || has("Mobile");
-    let (os, form) = if has("iPhone") || has("iPod") {
-        (Some("iPhone"), Some("phone"))
-    } else if has("iPad") {
-        (Some("iPad"), Some("tablet"))
-    } else if has("Android") {
-        let tablet = full && !has("Mobile");
-        (
-            Some("Android"),
-            Some(if tablet { "tablet" } else { "phone" }),
-        )
-    } else if has("CrOS") {
-        (Some("ChromeOS"), Some("desktop"))
-    } else if has("Windows") {
-        (Some("Windows"), Some("desktop"))
-    } else if has("Macintosh") || has("Mac OS X") {
-        (Some("macOS"), Some("desktop"))
-    } else if has("Linux") || has("X11") {
-        (Some("Linux"), Some("desktop"))
-    } else {
-        (None, None)
+fn describe_session(s: &Session) -> SessionLook {
+    let text = |v: &Option<String>| v.clone().filter(|x| !x.is_empty());
+    let method = match s.method.as_str() {
+        "key" => SignInMethod::Key,
+        "pair" => SignInMethod::Pair,
+        _ => SignInMethod::Cli,
     };
-    let ios = matches!(os, Some("iPhone" | "iPad"));
-    let browser = if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
-        Some("Edge")
-    } else if has("OPR/") || has("OPiOS/") {
-        Some("Opera")
-    } else if has("SamsungBrowser/") {
-        Some("Samsung Internet")
-    } else if has("Firefox/") || has("FxiOS/") {
-        Some("Firefox")
-    } else if has("CriOS/") || has("Chrome/") || has("Chromium/") {
-        Some("Chrome")
-    } else if has("Safari/") || (ios && has("AppleWebKit/")) {
-        Some("Safari")
-    } else {
-        None
+    let (browser, os) = (text(&s.browser), text(&s.os));
+    let name = Some(s.name.clone()).filter(|n| !n.is_empty());
+    let title = match (name, &browser, &os) {
+        (Some(name), ..) if s.kind == "device" => name,
+        (_, Some(b), Some(o)) => format!("{b} on {o}"),
+        (_, None, Some(o)) => o.clone(),
+        (_, Some(b), None) => b.clone(),
+        (_, None, None) if method == SignInMethod::Key => "A browser".into(),
+        (_, None, None) => "A device".into(),
     };
-    UaDevice { browser, os, form }
-}
-
-pub struct SessionLook {
-    pub method: &'static str,
-    pub title: String,
-    pub form: Option<String>,
-}
-
-pub fn describe_session(v: &Value) -> SessionLook {
-    let s = |k: &str| v[k].as_str().filter(|x| !x.is_empty()).map(str::to_string);
-    let name = s("name").unwrap_or_default();
-    let raw_ua = name.starts_with("Mozilla/");
-    let method = match v["method"].as_str() {
-        Some("key") => "key",
-        Some("pair") => "pair",
-        Some("cli") => "cli",
-        _ if v["kind"] == "browser" => "key",
-        _ if raw_ua => "pair",
-        _ => "cli",
-    };
-    let (mut browser, mut os, mut form) = (s("browser"), s("os"), s("form"));
-    if browser.is_none() && os.is_none() {
-        if raw_ua {
-            let d = parse_ua(&name);
-            browser = d.browser.map(String::from);
-            os = d.os.map(String::from);
-            form = d.form.map(String::from);
-        } else if v["kind"] == "browser"
-            && let Some((b, o)) = name.split_once(" on ")
-        {
-            browser = Some(b.to_string()).filter(|b| b != "a browser");
-            os = match o {
-                "unknown system" => None,
-                "Mac OS" => Some("macOS".into()),
-                o => Some(o.to_string()),
-            };
-            form = os.as_deref().map(|o| {
-                match o {
-                    "iPhone" | "Android" => "phone",
-                    _ => "desktop",
-                }
-                .to_string()
-            });
-        }
-    }
-    let title = match (&browser, &os) {
-        _ if v["kind"] == "device" && !raw_ua && !name.is_empty() => name.clone(),
-        (Some(b), Some(o)) => format!("{b} on {o}"),
-        (None, Some(o)) => o.clone(),
-        (Some(b), None) => b.clone(),
-        (None, None) if method == "key" => "A browser".into(),
-        (None, None) => "A device".into(),
+    let form = match s.form.as_deref() {
+        Some("phone") => Some(DeviceForm::Phone),
+        Some("tablet") => Some(DeviceForm::Tablet),
+        Some("desktop") => Some(DeviceForm::Desktop),
+        _ => None,
     };
     SessionLook {
         method,
@@ -382,17 +385,19 @@ fn session_cookie(auth: &Auth, token: String) -> Cookie<'static> {
         .build()
 }
 
-pub fn request_authorized(
+pub async fn request_authorized(
     hub: &HubRef,
     auth: &Auth,
     jar: &CookieJar,
     headers: &HeaderMap,
     query_token: Option<&str>,
 ) -> bool {
-    request_session(hub, auth, jar, headers, query_token).is_some()
+    request_session(hub, auth, jar, headers, query_token)
+        .await
+        .is_some()
 }
 
-pub fn request_session(
+pub async fn request_session(
     hub: &HubRef,
     auth: &Auth,
     jar: &CookieJar,
@@ -403,11 +408,16 @@ pub fn request_session(
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    let found = [jar.get(COOKIE).map(|c| c.value()), bearer, query_token]
+    let mut found = None;
+    for t in [jar.get(COOKIE).map(|c| c.value()), bearer, query_token]
         .into_iter()
         .flatten()
-        .find(|t| session_valid(hub, t))
-        .map(hash_token);
+    {
+        if session_valid(hub, t).await {
+            found = Some(hash_token(t));
+            break;
+        }
+    }
     match found {
         Some(s) => Some(s),
         None if auth.dev_no_auth => Some("dev".into()),
@@ -424,7 +434,7 @@ pub struct AppState {
 
 pub async fn state(State(s): State<AppState>, jar: CookieJar, headers: HeaderMap) -> Response {
     Json(json!({
-        "signed_in": request_authorized(&s.hub, &s.auth, &jar, &headers, None),
+        "signed_in": request_authorized(&s.hub, &s.auth, &jar, &headers, None).await,
     }))
     .into_response()
 }
@@ -455,12 +465,12 @@ pub async fn key_login(
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
     if let Some(name) = body.device {
         let name: String = name.chars().take(60).collect();
-        return match create_session(&s.hub, "device", "key", &name, ua) {
+        return match create_session(&s.hub, "device", "key", &name, ua).await {
             Ok(t) => Json(json!({ "token": t })).into_response(),
             Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
     }
-    match create_session(&s.hub, "browser", "key", "", ua) {
+    match create_session(&s.hub, "browser", "key", "", ua).await {
         Ok(t) => (
             jar.add(session_cookie(&s.auth, t)),
             Json(json!({ "ok": true })),
@@ -480,8 +490,8 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar, headers: HeaderMa
         .flatten()
     {
         let id = hash_token(token);
-        if session_exists(&s.hub, &id) {
-            let _ = end_session(&s.hub, &id);
+        if session_exists(&s.hub, &id).await {
+            let _ = end_session(&s.hub, &id).await;
         }
     }
     (
@@ -492,7 +502,7 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar, headers: HeaderMa
 }
 
 pub async fn pair_start(State(s): State<AppState>, jar: CookieJar, headers: HeaderMap) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return err(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
     use rand::RngExt;
@@ -535,7 +545,7 @@ pub async fn pair_finish(
         );
     }
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
-    match create_session(&s.hub, "device", "pair", "", ua) {
+    match create_session(&s.hub, "device", "pair", "", ua).await {
         Ok(t) => Json(json!({ "token": t })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
@@ -553,7 +563,7 @@ pub async fn pair_machine_start(
     headers: HeaderMap,
     body: Option<Json<MachinePairStart>>,
 ) -> Response {
-    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None) {
+    if !request_authorized(&s.hub, &s.auth, &jar, &headers, None).await {
         return err(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
     let name = body.and_then(|Json(b)| b.name);
@@ -561,7 +571,7 @@ pub async fn pair_machine_start(
     Json(json!({
         "code": code,
         "expires_in": expires_in,
-        "hub_url": s.hub.providers.hub_url,
+        "hub_url": s.hub.providers().hub_url,
     }))
     .into_response()
 }
@@ -583,12 +593,16 @@ pub async fn pair_machine_finish(
     if s.auth.locked_out(&client) {
         return too_many();
     }
-    match s.hub.consume_machine_pairing_code(&body.code, body.name) {
+    match s
+        .hub
+        .consume_machine_pairing_code(&body.code, body.name)
+        .await
+    {
         Ok(Some((m, token))) => Json(json!({
             "machine_id": m.id,
             "name": m.name,
             "token": token,
-            "hub_url": s.hub.providers.hub_url,
+            "hub_url": s.hub.providers().hub_url,
         }))
         .into_response(),
         Ok(None) => {
@@ -599,120 +613,5 @@ pub async fn pair_machine_finish(
             )
         }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn look(
-        ua: &str,
-    ) -> (
-        Option<&'static str>,
-        Option<&'static str>,
-        Option<&'static str>,
-    ) {
-        let d = parse_ua(ua);
-        (d.browser, d.os, d.form)
-    }
-
-    #[test]
-    fn real_user_agents_name_their_browser_and_system() {
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            (Some("Chrome"), Some("Linux"), Some("desktop"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
-            ),
-            (Some("Safari"), Some("iPhone"), Some("phone"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1"
-            ),
-            (Some("Chrome"), Some("iPhone"), Some("phone"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
-            ),
-            (Some("Safari"), Some("iPhone"), Some("phone"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            ),
-            (Some("Chrome"), Some("Android"), Some("phone"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            (Some("Chrome"), Some("Android"), Some("tablet"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (Linux; Android 14; SAMSUNG SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36"
-            ),
-            (Some("Samsung Internet"), Some("Android"), Some("phone"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
-            ),
-            (Some("Safari"), Some("macOS"), Some("desktop"))
-        );
-        assert_eq!(
-            look(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
-            ),
-            (Some("Edge"), Some("Windows"), Some("desktop"))
-        );
-        assert_eq!(
-            look("Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"),
-            (Some("Firefox"), Some("Linux"), Some("desktop"))
-        );
-        assert_eq!(look("curl/8.5.0"), (None, None, None));
-    }
-
-    #[test]
-    fn sessions_from_before_the_method_was_stored_still_read() {
-        let old = |v: Value| {
-            let d = describe_session(&v);
-            (d.method, d.title, d.form)
-        };
-        assert_eq!(
-            old(json!({ "kind": "browser", "name": "Chrome on Linux" })),
-            ("key", "Chrome on Linux".into(), Some("desktop".into()))
-        );
-        assert_eq!(
-            old(json!({ "kind": "browser", "name": "Safari on Mac OS" })),
-            ("key", "Safari on macOS".into(), Some("desktop".into()))
-        );
-        assert_eq!(
-            old(json!({ "kind": "browser", "name": "a browser on unknown system" })),
-            ("key", "A browser".into(), None)
-        );
-        assert_eq!(
-            old(
-                json!({ "kind": "device", "name": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Apple" })
-            ),
-            ("pair", "iPhone".into(), Some("phone".into()))
-        );
-        assert_eq!(
-            old(
-                json!({ "kind": "device", "name": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML" })
-            ),
-            ("pair", "Android".into(), Some("phone".into()))
-        );
-        assert_eq!(
-            old(json!({ "kind": "device", "name": "pixel" })),
-            ("cli", "pixel".into(), None)
-        );
     }
 }

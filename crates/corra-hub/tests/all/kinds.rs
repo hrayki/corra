@@ -4,7 +4,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{Hub, HubRef, NewProject};
-use corra_hub::providers::{CreateRequest, Description, Kind, Provider, ProviderStatus, Size};
+use corra_hub::providers::{
+    CreateRequest, Description, Kind, Limits, Provider, ProviderStatus, Size,
+};
 use corra_proto::*;
 
 #[derive(Default)]
@@ -29,22 +31,24 @@ impl Provider for Fake {
                     name: "big",
                     label: "Big",
                     about: "",
-                    sizes: &[(2, 4), (4, 8), (8, 64)],
-                    limits: None,
+                    limits: Some(Limits {
+                        cpus: &[2, 4, 8],
+                        memory_gb: &[4, 8, 64],
+                    }),
                     sleeps: "",
                     max_hours: None,
-                    kvm: true,
                 }
                 .into(),
                 Kind {
                     name: "small",
                     label: "Small",
                     about: "",
-                    sizes: &[(2, 4), (4, 8)],
-                    limits: None,
+                    limits: Some(Limits {
+                        cpus: &[2, 4],
+                        memory_gb: &[4, 8],
+                    }),
                     sleeps: "",
                     max_hours: None,
-                    kvm: false,
                 }
                 .into(),
             ],
@@ -79,23 +83,24 @@ impl Provider for Fake {
     }
 }
 
-fn setup(dir: &std::path::Path) -> (HubRef, Arc<Fake>) {
-    setup_with(dir, Fake::default())
+async fn setup(dir: &std::path::Path) -> (HubRef, Arc<Fake>) {
+    setup_with(dir, Fake::default()).await
 }
 
-fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
+async fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
     let hub = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap()
     .state
     .hub;
     let fake = Arc::new(fake);
-    hub.providers.add(fake.clone());
-    hub.providers
+    hub.providers().add(fake.clone());
+    hub.providers()
         .set_status_every(std::time::Duration::from_millis(50));
     (hub, fake)
 }
@@ -103,7 +108,7 @@ fn setup_with(dir: &std::path::Path, fake: Fake) -> (HubRef, Arc<Fake>) {
 #[tokio::test]
 async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path());
+    let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -111,6 +116,7 @@ async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
             size: Some("8x64".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(p.kind.as_deref(), Some("big"));
     assert_eq!(p.size, "8x64");
@@ -140,18 +146,19 @@ async fn a_project_gets_a_kind_and_a_size_the_kind_offers() {
 #[tokio::test]
 async fn a_machine_asleep_as_another_kind_is_not_woken() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, fake) = setup(dir.path());
+    let (hub, fake) = setup(dir.path()).await;
     let p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("fake".into()),
-            kind: Some("small".into()),
+            kind: Some("big".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     for kind in [None, Some("big")] {
         let m = hub
-            .db
+            .db()
             .insert_machine(NewMachine {
                 name: format!("old-{kind:?}"),
                 provider: "fake".into(),
@@ -162,30 +169,37 @@ async fn a_machine_asleep_as_another_kind_is_not_woken() {
                 status: MachineStatus::Asleep,
                 kind: kind.map(String::from),
             })
+            .await
             .unwrap();
-        hub.db.set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+        hub.db()
+            .set_machine_sleep_ref(m.id, Some("snap"))
+            .await
+            .unwrap();
+        open_thread(&hub, p.id, m.id).await;
     }
-    let _ = hub.providers.start_for_project(&hub, &p).await;
+    let p = to_small(&hub, p.id).await;
+    let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["create small"]);
 
     let mut p = p;
     hub.place_project(&mut p, None, Some("big".into()), None)
         .unwrap();
     fake.calls.lock().unwrap().clear();
-    let _ = hub.providers.start_for_project(&hub, &p).await;
+    let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["wake snap big 4x8"]);
 }
 
 #[tokio::test]
 async fn modal_refuses_a_size_it_does_not_offer() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path());
+    let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(p.size, "4x8");
     for bad in ["6x12", "4x128", "64x8", "0x8", "lots", "4"] {
@@ -209,6 +223,7 @@ async fn modal_refuses_a_size_it_does_not_offer() {
             size: Some("3x3".into()),
             ..Default::default()
         })
+        .await
         .is_err()
     );
 }
@@ -216,19 +231,27 @@ async fn modal_refuses_a_size_it_does_not_offer() {
 #[tokio::test]
 async fn an_old_modal_project_gets_its_whole_size_as_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, _) = setup(dir.path());
+    let (hub, _) = setup(dir.path()).await;
     let mut p = hub
         .create_project(NewProject {
             name: "old".into(),
             provider: Some("modal".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     p.kind = None;
     p.size = "4x8".into();
-    hub.db.update_project(&p).unwrap();
-    let p = hub.db.project(p.id).unwrap().unwrap();
-    let kind = hub.providers.kind_name(&p.provider, p.kind.as_deref());
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+    let p = hub.db().project(p.id).await.unwrap().unwrap();
+    let kind = hub.providers().kind_name(&p.provider, p.kind.as_deref());
     assert_eq!(kind, "vm");
     let req = CreateRequest {
         name: "m".into(),
@@ -267,7 +290,8 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             shares: true,
             ..Default::default()
         },
-    );
+    )
+    .await;
     let mut p = hub
         .create_project(NewProject {
             name: "p".into(),
@@ -275,9 +299,10 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             kind: Some("big".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let m = hub
-        .db
+        .db()
         .insert_machine(NewMachine {
             name: "m".into(),
             provider: "fake".into(),
@@ -288,27 +313,187 @@ async fn a_kind_and_size_change_reach_the_same_disk_at_its_next_wake() {
             status: MachineStatus::Asleep,
             kind: Some("big".into()),
         })
+        .await
         .unwrap();
-    hub.db.set_machine_sleep_ref(m.id, Some("snap")).unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("snap"))
+        .await
+        .unwrap();
     p.default_machine = Some(m.id);
-    hub.db.update_project(&p).unwrap();
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
 
     hub.place_project(&mut p, None, Some("small".into()), Some("2x4".into()))
         .unwrap();
-    hub.db.update_project(&p).unwrap();
+    let row = p.clone();
+    hub.db()
+        .change_project(p.id, move |p| {
+            *p = row;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     assert_eq!(p.default_machine, Some(m.id));
-    corra_hub::lifecycle::retire_moved(&hub, p.id);
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(
-        hub.db.machine(m.id).unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    corra_hub::lifecycle::retire_replaced(&hub, p.id).await;
+    let (h, id) = (&hub, m.id);
+    crate::until(&hub, "the replaced machine sleeping", move || async move {
+        h.db().machine(id).await.unwrap().unwrap().status == MachineStatus::Asleep
+    })
+    .await;
 
-    let _ = hub.providers.start_for_project(&hub, &p).await;
+    let _ = hub.providers().start_for_project(&hub, &p).await;
     assert_eq!(*fake.calls.lock().unwrap(), ["wake snap small 2x4"]);
-    let after = hub.db.machine(m.id).unwrap().unwrap();
+    let after = hub.db().machine(m.id).await.unwrap().unwrap();
     assert_eq!(
         (after.kind.as_deref(), after.size.as_str()),
         (Some("small"), "2x4")
     );
+}
+
+async fn old_machine(hub: &HubRef, p: ProjectId, name: &str) -> MachineId {
+    let m = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: name.into(),
+            provider: "fake".into(),
+            project: Some(p),
+            size: "4x8".into(),
+            token_hash: format!("h-{name}"),
+            provider_ref: None,
+            status: MachineStatus::Asleep,
+            kind: Some("big".into()),
+        })
+        .await
+        .unwrap();
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some(&format!("snap-{name}")))
+        .await
+        .unwrap();
+    m.id
+}
+
+async fn open_thread(hub: &HubRef, p: ProjectId, m: MachineId) -> Thread {
+    let id = new_id();
+    let t = Thread {
+        id,
+        project: p,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m),
+        session_id: Some(format!("s-{id}")),
+        cwd: "~/projects/p/api".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+async fn to_small(hub: &HubRef, p: ProjectId) -> Project {
+    hub.change_project(
+        p,
+        corra_hub::hub::ProjectChange {
+            kind: Some("small".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn status_of(hub: &HubRef, m: MachineId) -> MachineStatus {
+    hub.db().machine(m).await.unwrap().unwrap().status
+}
+
+#[tokio::test]
+async fn an_old_kind_machine_stays_for_its_open_threads_and_goes_once_they_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake) = setup(dir.path()).await;
+    let p = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some("fake".into()),
+            kind: Some("big".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut apps = hub.subscribe();
+    let spare = old_machine(&hub, p.id, "spare").await;
+    let old = old_machine(&hub, p.id, "old").await;
+    let t = open_thread(&hub, p.id, old).await;
+    let p = to_small(&hub, p.id).await;
+
+    while status_of(&hub, spare).await != MachineStatus::Destroyed {
+        tokio::time::timeout(std::time::Duration::from_secs(3), apps.recv())
+            .await
+            .expect("the unused old machine was never retired")
+            .unwrap();
+    }
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Asleep);
+    assert_eq!(hub.approve(Some(old), &p).await.unwrap().machines, [old]);
+    assert!(!hub.approve(None, &p).await.unwrap().machines.contains(&old));
+
+    hub.send(
+        t.id,
+        vec![InputPart::Text {
+            text: "go on".into(),
+        }],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(
+        hub.db().thread(t.id).await.unwrap().unwrap().status,
+        ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Waiting
+    ) || !fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.starts_with("wake"))
+    {
+        let left = deadline - tokio::time::Instant::now();
+        tokio::time::timeout(left, apps.recv())
+            .await
+            .expect("the message never ended")
+            .unwrap();
+    }
+    assert_eq!(
+        fake.calls.lock().unwrap().first().map(String::as_str),
+        Some("wake snap-old big 4x8")
+    );
+
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_ne!(status_of(&hub, old).await, MachineStatus::Destroyed);
+    hub.change_thread(
+        t.id,
+        corra_hub::hub::ThreadChange {
+            settled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    corra_hub::lifecycle::sweep(&hub).await.unwrap();
+    assert_eq!(status_of(&hub, old).await, MachineStatus::Destroyed);
 }

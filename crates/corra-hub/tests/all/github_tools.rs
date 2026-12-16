@@ -47,6 +47,20 @@ async fn pull() -> Json<Value> {
     }))
 }
 
+async fn issue(Path(n): Path<u64>) -> Json<Value> {
+    let mut i = json!({
+        "number": n,
+        "state": "open",
+        "title": if n == 7 { "Add the thing" } else { "It breaks" },
+        "body": "What happens",
+        "user": { "login": "author" },
+    });
+    if n == 7 {
+        i["pull_request"] = json!({ "url": "https://api.github.com/repos/o/r/pulls/7" });
+    }
+    Json(i)
+}
+
 async fn check_runs() -> Json<Value> {
     Json(json!({ "check_runs": [] }))
 }
@@ -97,7 +111,8 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         .route("/repos/o/r/pulls/7", get(pull))
         .route("/repos/o/r/pulls/7/reviews", get(reviews))
         .route("/repos/o/r/pulls/7/comments", get(review_comments))
-        .route("/repos/o/r/issues/7/comments", get(issue_comments))
+        .route("/repos/o/r/issues/{n}", get(issue))
+        .route("/repos/o/r/issues/{n}/comments", get(issue_comments))
         .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
         .with_state(reruns.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -109,12 +124,13 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         data: dir.path().to_path_buf(),
         public_url: "http://127.0.0.1:1".into(),
         dev_no_auth: false,
-        checkpoints: corra_hub::db::Checkpoints::Sqlite,
+        storage: None,
     })
+    .await
     .unwrap();
     let hub = built.state.hub.clone();
-    *hub.github_api.lock().unwrap() = format!("http://{addr}");
-    hub.secrets.set("github.token", "fake").unwrap();
+    hub.set_github_api(format!("http://{addr}"));
+    crate::sign_in_to_github(&hub, "fake").await;
     let p = hub
         .create_project(corra_hub::hub::NewProject {
             name: "p".into(),
@@ -122,6 +138,7 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
             provider: Some("existing".into()),
             ..Default::default()
         })
+        .await
         .unwrap();
     let t = Thread {
         id: new_id(),
@@ -137,14 +154,15 @@ async fn setup() -> (tempfile::TempDir, HubRef, Reruns, Thread) {
         last_reply_seq: 0,
         seen_seq: 0,
         created_at: 0,
-        updated_at: 0,
+        updated_at: now_ms(),
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
         started_by: None,
-        worker: None,
+        nested: false,
+        worktree: None,
     };
-    hub.db.insert_thread(&t).unwrap();
+    hub.db().insert_thread(&t).await.unwrap();
     (dir, hub, reruns, t)
 }
 
@@ -198,7 +216,7 @@ async fn a_rerun_github_refuses_reports_why() {
 #[tokio::test]
 async fn a_pull_request_shows_inline_review_comments_beside_reviews_and_comments() {
     let (_dir, hub, _reruns, t) = setup().await;
-    let pr = call(&hub, &t, "github.pr.view", json!({ "number": 7 }))
+    let pr = call(&hub, &t, "github.view", json!({ "number": 7 }))
         .await
         .unwrap();
     assert_eq!(pr["title"], "Add the thing");
@@ -212,4 +230,19 @@ async fn a_pull_request_shows_inline_review_comments_beside_reviews_and_comments
             { "id": 12, "by": "author", "path": "src/lib.rs", "line": 10, "body": "Fixed.", "in_reply_to_id": 11 }
         ])
     );
+}
+
+#[tokio::test]
+async fn viewing_a_number_shows_an_issue_as_an_issue_and_a_pull_request_with_its_reviews() {
+    let (_dir, hub, _reruns, t) = setup().await;
+    let issue = call(&hub, &t, "github.view", json!({ "number": 8 }))
+        .await
+        .unwrap();
+    assert_eq!(issue["title"], "It breaks");
+    assert_eq!(issue["comments"][0]["by"], "watcher");
+    assert!(issue.get("reviews").is_none());
+    let pr = call(&hub, &t, "github.view", json!({ "number": "#7" }))
+        .await
+        .unwrap();
+    assert_eq!(pr["head_sha"], "a".repeat(40));
 }

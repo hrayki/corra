@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { NotificationCenter } from "../src/main/notifications.ts";
-import type { DesktopNotifyPayload } from "../src/shared/types.ts";
+import type { NotifyPayload } from "../src/shared/bridge.ts";
 
 test("the main window and pop-outs passing on the same notice show it once", () => {
   let clock = 1_000_000;
@@ -13,12 +13,8 @@ test("the main window and pop-outs passing on the same notice show it once", () 
     },
     () => clock,
   );
-  const away = {
-    windowFocused: false,
-    activeThreadId: null,
-    onClick: () => {},
-  };
-  const done: DesktopNotifyPayload = {
+  const away = { onScreen: null, onClick: () => {} };
+  const done: NotifyPayload = {
     threadId: "t1",
     title: "Fix the login",
     body: "I fixed the login in auth.rs.",
@@ -51,8 +47,8 @@ test("a notice the system couldn't show isn't counted as shown", () => {
     shown++;
     return true;
   });
-  const ctx = { windowFocused: false, activeThreadId: null, onClick: () => {} };
-  const p: DesktopNotifyPayload = {
+  const ctx = { onScreen: null, onClick: () => {} };
+  const p: NotifyPayload = {
     threadId: "t1",
     title: "A thread",
     body: "Finished",

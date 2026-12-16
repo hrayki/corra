@@ -1,17 +1,18 @@
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
+use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::db::{Readable, uuid};
 use crate::hub::{Hub, HubRef};
 
-const PREFIX: &str = "reminder:";
 const MAX_PER_THREAD: usize = 20;
 const MIN_DELAY_MS: i64 = 10 * 1000;
 const MAX_DELAY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MAX_MESSAGE_CHARS: usize = 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reminder {
     pub id: String,
     pub thread: ThreadId,
@@ -20,43 +21,69 @@ pub struct Reminder {
     pub created_at: i64,
 }
 
-fn key(thread: ThreadId, id: &str) -> String {
-    format!("{PREFIX}{thread}:{id}")
+const COLUMNS: &str = "SELECT id, thread, at, message, created_at FROM reminders";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Reminder> {
+    Ok(Reminder {
+        id: r.get(0)?,
+        thread: uuid(r.get(1)?),
+        at: r.get(2)?,
+        message: r.get(3)?,
+        created_at: r.get(4)?,
+    })
 }
 
-pub fn list(hub: &Hub, thread: ThreadId) -> Result<Vec<Reminder>> {
-    let prefix = format!("{PREFIX}{thread}:");
-    let mut out = Vec::new();
-    for k in hub.db.kv_keys(&prefix)? {
-        if let Some(raw) = hub.db.kv_get(&k)?
-            && let Ok(r) = serde_json::from_str::<Reminder>(&raw)
-        {
-            out.push(r);
-        }
-    }
-    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
-    Ok(out)
+pub async fn list(hub: &Hub, thread: ThreadId) -> Result<Vec<Reminder>> {
+    hub.db()
+        .read(move |c| {
+            c.prepare(&format!("{COLUMNS} WHERE thread = ?1 ORDER BY at, id"))?
+                .query_map([thread.to_string()], row)?
+                .readable("the reminders")
+        })
+        .await
 }
 
-pub fn all(hub: &Hub) -> Result<Vec<Reminder>> {
-    let mut out = Vec::new();
-    for k in hub.db.kv_keys(PREFIX)? {
-        if let Some(raw) = hub.db.kv_get(&k)?
-            && let Ok(r) = serde_json::from_str::<Reminder>(&raw)
-        {
-            out.push(r);
-        }
-    }
-    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
-    Ok(out)
+pub async fn all(hub: &Hub) -> Result<Vec<Reminder>> {
+    hub.db()
+        .read(move |c| {
+            c.prepare(&format!("{COLUMNS} ORDER BY at, id"))?
+                .query_map([], row)?
+                .readable("the reminders")
+        })
+        .await
 }
 
-pub fn publish(hub: &Hub, thread: ThreadId) {
-    let items = list(hub, thread).unwrap_or_default();
-    hub.set_live_status(thread, json!({ "reminders": items }));
+async fn due(hub: &Hub, now: i64) -> Result<Vec<Reminder>> {
+    hub.db()
+        .read(move |c| {
+            c.prepare(&format!("{COLUMNS} WHERE at <= ?1 ORDER BY at, id"))?
+                .query_map([now], row)?
+                .readable("the reminders")
+        })
+        .await
 }
 
-pub fn schedule(hub: &Hub, thread: ThreadId, at: i64, message: &str, now: i64) -> Result<Reminder> {
+async fn remove(hub: &Hub, id: &str) -> Result<bool> {
+    let id = id.to_owned();
+    hub.db()
+        .write(move |c| c.execute("DELETE FROM reminders WHERE id = ?1", [id]))
+        .await
+        .map(|n| n > 0)
+}
+
+pub async fn publish(hub: &Hub, thread: ThreadId) {
+    let items = list(hub, thread).await.unwrap_or_default();
+    hub.set_live_status(thread, json!({ "reminders": items }))
+        .await;
+}
+
+pub async fn schedule(
+    hub: &Hub,
+    thread: ThreadId,
+    at: i64,
+    message: &str,
+    now: i64,
+) -> Result<Reminder> {
     let message = message.trim();
     if message.is_empty() {
         bail!("message is required");
@@ -70,7 +97,7 @@ pub fn schedule(hub: &Hub, thread: ThreadId, at: i64, message: &str, now: i64) -
     if at > now + MAX_DELAY_MS {
         bail!("reminder cannot be more than 30 days in the future");
     }
-    if list(hub, thread)?.len() >= MAX_PER_THREAD {
+    if list(hub, thread).await?.len() >= MAX_PER_THREAD {
         bail!("at most {MAX_PER_THREAD} pending reminders per thread");
     }
     let reminder = Reminder {
@@ -80,15 +107,25 @@ pub fn schedule(hub: &Hub, thread: ThreadId, at: i64, message: &str, now: i64) -
         message: message.to_string(),
         created_at: now,
     };
-    hub.db.kv_set(
-        &key(thread, &reminder.id),
-        &serde_json::to_string(&reminder)?,
-    )?;
-    publish(hub, thread);
+    let row = reminder.clone();
+    hub.db().write(move |c| {
+        let reminder = row;
+        c.execute(
+            "INSERT INTO reminders (id, thread, at, message, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                reminder.id,
+                thread.to_string(),
+                reminder.at,
+                reminder.message,
+                reminder.created_at
+            ],
+        )
+    }).await?;
+    publish(hub, thread).await;
     Ok(reminder)
 }
 
-pub fn set_from_input(hub: &Hub, thread: ThreadId, input: &Value) -> Result<Value> {
+pub async fn set_from_input(hub: &Hub, thread: ThreadId, input: &Value) -> Result<Value> {
     let message = input["message"]
         .as_str()
         .ok_or_else(|| anyhow!("message is required"))?;
@@ -116,7 +153,7 @@ pub fn set_from_input(hub: &Hub, thread: ThreadId, input: &Value) -> Result<Valu
             anyhow!("at must be an RFC 3339 timestamp, like 2026-12-06T15:30:00Z")
         })?,
     };
-    let r = schedule(hub, thread, target, message, now)?;
+    let r = schedule(hub, thread, target, message, now).await?;
     Ok(json!({
         "id": r.id,
         "at": r.at,
@@ -125,48 +162,72 @@ pub fn set_from_input(hub: &Hub, thread: ThreadId, input: &Value) -> Result<Valu
     }))
 }
 
-pub fn cancel(hub: &Hub, thread: ThreadId, id: &str) -> Result<bool> {
-    let id = id.trim();
+pub async fn cancel(hub: &Hub, thread: ThreadId, id: &str) -> Result<bool> {
+    let id = id.trim().to_string();
     if id.is_empty() {
         bail!("id is required");
     }
-    let k = key(thread, id);
-    let existed = hub.db.kv_get(&k)?.is_some();
+    let existed = hub
+        .db()
+        .write(move |c| {
+            c.execute(
+                "DELETE FROM reminders WHERE thread = ?1 AND id = ?2",
+                params![thread.to_string(), id],
+            )
+        })
+        .await?
+        > 0;
     if existed {
-        hub.db.kv_delete(&k)?;
-        publish(hub, thread);
+        publish(hub, thread).await;
     }
     Ok(existed)
 }
 
-pub fn clear_thread(hub: &Hub, thread: ThreadId) {
-    let prefix = format!("{PREFIX}{thread}:");
-    let Ok(keys) = hub.db.kv_keys(&prefix) else {
-        return;
+pub async fn clear_thread(hub: &Hub, thread: ThreadId) {
+    match hub
+        .db()
+        .write(move |c| {
+            c.execute(
+                "DELETE FROM reminders WHERE thread = ?1",
+                [thread.to_string()],
+            )
+        })
+        .await
+    {
+        Ok(0) => {}
+        Ok(_) => publish(hub, thread).await,
+        Err(e) => tracing::warn!(%thread, "couldn't clear the thread's reminders: {e:#}"),
+    }
+}
+
+async fn take(hub: &Hub, r: &Reminder) -> Option<Thread> {
+    let removed = match hub.db().thread(r.thread).await {
+        Ok(t) => remove(hub, &r.id)
+            .await
+            .map(|gone| gone.then_some(t).flatten()),
+        Err(e) => Err(e),
     };
-    if keys.is_empty() {
-        return;
+    match removed {
+        Ok(t) => {
+            publish(hub, r.thread).await;
+            t.filter(|t| t.hidden_at.is_none())
+        }
+        Err(e) => {
+            tracing::warn!(thread = %r.thread, reminder = %r.id, "couldn't take a due reminder off the list, so it waits for the next check: {e:#}");
+            None
+        }
     }
-    for k in keys {
-        let _ = hub.db.kv_delete(&k);
-    }
-    publish(hub, thread);
 }
 
 pub async fn fire_due(hub: &HubRef, now: i64) -> Result<usize> {
-    let due: Vec<Reminder> = all(hub)?.into_iter().filter(|r| r.at <= now).collect();
+    let due = due(hub, now).await?;
     let mut fired = 0;
     for r in due {
-        let _ = hub.db.kv_delete(&key(r.thread, &r.id));
-        publish(hub, r.thread);
-        let Ok(Some(t)) = hub.db.thread(r.thread) else {
+        let Some(t) = take(hub, &r).await else {
             continue;
         };
-        if t.hidden_at.is_some() {
-            continue;
-        }
         let text = format!("[corra] Reminder: {}", r.message);
-        let queue = hub.busy(r.thread) || t.status == ThreadStatus::Waiting;
+        let queue = hub.busy(r.thread).await || t.status == ThreadStatus::Waiting;
         tracing::info!(thread = %r.thread, reminder = %r.id, queue, "firing scheduled reminder");
         match hub
             .send(r.thread, vec![InputPart::Text { text }], None, queue)

@@ -3,14 +3,26 @@ import Laptop from 'lucide-solid/icons/laptop'
 import MonitorSmartphone from 'lucide-solid/icons/monitor-smartphone'
 import Server from 'lucide-solid/icons/server'
 import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
-import { call, openHubSetup, state, thisComputer, thisComputerName, updateSettings } from '../../lib/store'
+import { call } from '../../lib/transport'
+import { localConnected, state, thisComputer, thisComputerName } from '../../lib/state'
+import { openHubSetup } from '../../lib/connect'
+import { updateSettings } from '../../lib/hub'
 import { createPairingCode } from '../../lib/machines'
-import { desktop, desktopUpdate, desktopUpdateReady, localConnected } from '../../lib/desktop'
+import { desktop } from '../../lib/bridge'
+import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
 import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
 import { versionName } from '../../lib/hubversion'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
-import { Btn, inputClass } from '../bits'
-import { Card, DaysField, Dot, IconBox, InlineConfirm, Page, Problem, Row, Section, Segmented, Toggle, type Tone } from './shared'
+import { Btn, inputClass } from '../controls'
+import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
+import { DaysField } from './shared'
+import { Dot } from '../status'
+import { InlineConfirm, Segmented, Toggle } from '../controls'
+import type { Tone } from '../../lib/status'
+import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
+import type { NotifyKinds } from '../../proto/NotifyKinds'
+import type { Compaction } from '../../proto/Compaction'
+import { useAction, type Action } from '../../lib/action'
 
 export function GeneralPage() {
   const hubUp = () => state.conn === 'open'
@@ -45,7 +57,7 @@ function Theme() {
   )
 }
 
-const KINDS = [
+const KINDS: { key: keyof NotifyKinds; label: string }[] = [
   { key: 'needs', label: 'Needs you' },
   { key: 'done', label: 'Finishes' },
   { key: 'failed', label: 'Fails' },
@@ -53,28 +65,12 @@ const KINDS = [
 
 function Notifications() {
   const [push, { refetch: recheck }] = createResource<PushState>(() => pushState())
-  const [busy, setBusy] = createSignal(false)
-  const [note, setNote] = createSignal('')
-  const kinds = () => (state.settings.notify ?? {}) as Record<string, boolean>
-  const setKind = async (k: string, on: boolean) => {
-    setNote('')
-    try {
-      await updateSettings({ notify: { ...kinds(), [k]: on } })
-    } catch (e) {
-      setNote((e as Error).message)
-    }
-  }
+  const { run, busy, error: note } = useAction()
+  const kinds = (): NotifyKinds => state.settings?.notify ?? { needs: true, done: true, failed: true }
+  const setKind = (k: keyof NotifyKinds, on: boolean) => run(() => updateSettings({ notify: { ...kinds(), [k]: on } }))
   const act = async (f: () => Promise<unknown>) => {
-    setBusy(true)
-    setNote('')
-    try {
-      await f()
-    } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-      await recheck()
-    }
+    await run(f)
+    await recheck()
   }
   const on = () => push() === 'on' || push() === 'open'
   const stuck = () => push() === 'blocked' || push() === 'unsupported'
@@ -91,44 +87,60 @@ function Notifications() {
     }
   }
   return (
-    <Section title="Notifications" note={reason() || undefined}>
+    <Section title="Notifications">
       <Card>
-        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-[13px]">
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <For each={KINDS}>
-              {(k) => (
-                <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
-                  <input
-                    type="checkbox"
-                    class="size-3.5 accent-[var(--accent)]"
-                    checked={kinds()[k.key] ?? true}
-                    onChange={(e) => void setKind(k.key, e.currentTarget.checked)}
-                  />
-                  {k.label}
-                </label>
-              )}
-            </For>
-          </div>
-          <div class="flex shrink-0 items-center gap-2 max-sm:ml-auto">
-            <Show when={push() === 'desktop' || on()}>
-              <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
-                Send a test
-              </Btn>
-            </Show>
-            <Show when={push() !== 'desktop'}>
-              <Toggle
-                label="Notifications in this browser"
-                on={on()}
-                disabled={busy() || !push() || stuck()}
-                onChange={(v) => void act(v ? turnOn : turnOff)}
-              />
-            </Show>
-          </div>
-        </div>
+        <Row title={push() === 'desktop' ? 'This app' : 'This browser'} detail={reason() || undefined}>
+          <Show when={push() === 'desktop' || on()}>
+            <Btn small kind="ghost" disabled={busy()} onClick={() => void act(() => call({ op: 'push_test' }))}>
+              Send a test
+            </Btn>
+          </Show>
+          <Show when={push() !== 'desktop'}>
+            <Toggle
+              label="Notifications in this browser"
+              on={on()}
+              disabled={busy() || !push() || stuck()}
+              onChange={(v) => void act(v ? turnOn : turnOff)}
+            />
+          </Show>
+        </Row>
+        <Row title="When a thread">
+          <For each={KINDS}>
+            {(k) => (
+              <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
+                <input
+                  type="checkbox"
+                  class="size-3.5 accent-[var(--accent)]"
+                  checked={kinds()[k.key]}
+                  onChange={(e) => void setKind(k.key, e.currentTarget.checked)}
+                />
+                {k.label}
+              </label>
+            )}
+          </For>
+        </Row>
       </Card>
       <Problem text={note()} />
     </Section>
   )
+}
+
+function harnessNames(pick: (c: Compaction) => boolean, last: 'and' | 'or'): string {
+  const list = state.harnesses.filter((h) => pick(h.compaction)).map((h) => h.name)
+  return list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} ${last} ${list[list.length - 1]}`
+}
+
+function autoCompactDetail(): string {
+  const custom = harnessNames((c) => c.auto_window, 'and')
+  const off = harnessNames((c) => c.auto_off, 'and')
+  return custom && off
+    ? `Compacts a long thread on its own. Custom applies to ${custom}, Off to ${off}.`
+    : 'Compacts a long thread on its own.'
+}
+
+function idleDetail(): string {
+  const which = harnessNames((c) => !!c.command && !!c.cache_minutes, 'or')
+  return `Sends /compact to a ${which ? `${which} ` : ''}thread just before its prompt cache expires, while the summary is cheap.`
 }
 
 function Threads() {
@@ -143,7 +155,7 @@ function Threads() {
           <span class="text-mute">after</span>
           <DaysField
             label="Auto-settle idle threads after days"
-            saved={String(state.settings.auto_settle_days ?? '3')}
+            saved={state.settings?.auto_settle_days ?? null}
             invalid="A whole number of days, or blank to never auto-settle."
             save={(v) => updateSettings({ auto_settle_days: v })}
             onError={setError}
@@ -184,32 +196,26 @@ function parseWindowTokens(raw: string): number | null {
 type CompactMode = 'auto' | 'custom' | 'off'
 
 function AutoCompact(props: { onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
   const [draft, setDraft] = createSignal<string | null>(null)
   const parsed = (): { mode: CompactMode; tokens: number } => {
-    const v = state.settings.auto_compact_window
-    if (v === 'off' || v === 'never' || v === false) return { mode: 'off', tokens: 400_000 }
-    if (typeof v === 'number' && v >= 100_000) return { mode: 'custom', tokens: v }
-    if (typeof v === 'string') {
-      const n = parseWindowTokens(v)
-      if (n !== null) return { mode: 'custom', tokens: n }
-    }
-    return { mode: 'auto', tokens: 400_000 }
+    const v = state.settings?.auto_compact_window ?? 'auto'
+    if (v === 'off') return { mode: 'off', tokens: 400_000 }
+    if (v === 'auto') return { mode: 'auto', tokens: 400_000 }
+    return { mode: 'custom', tokens: v.tokens }
   }
   const mode = () => parsed().mode
   const tokens = () => parsed().tokens
   const shown = () => draft() ?? tokens().toLocaleString('en-US')
-  const setValue = async (v: string | number) => {
-    props.onError('')
-    try {
+  const setValue = async (v: AutoCompactSetting) => {
+    return run(async () => {
       await updateSettings({ auto_compact_window: v })
       setDraft(null)
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   const setMode = (next: CompactMode) => {
     if (next === mode()) return
-    void setValue(next === 'custom' ? tokens() : next)
+    void setValue(next === 'custom' ? { tokens: tokens() } : next)
   }
   const commit = () => {
     const d = draft()
@@ -220,7 +226,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
       return
     }
     if (n === tokens()) setDraft(null)
-    else void setValue(n)
+    else void setValue({ tokens: n })
   }
   const options: { value: CompactMode; label: string }[] = [
     { value: 'auto', label: 'Auto' },
@@ -229,7 +235,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
   ]
   return (
     <>
-      <Row title="Auto-compact" detail="Compacts a long thread on its own.">
+      <Row title="Auto-compact" detail={autoCompactDetail()}>
         <Segmented label="Auto-compact" value={mode()} options={options} onChange={setMode} />
       </Row>
       <Show when={mode() === 'custom'}>
@@ -246,7 +252,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
                     'border-line bg-raised text-mute hover:border-faint hover:text-ink': tokens() !== p.value || draft() !== null,
                   }}
                   aria-pressed={tokens() === p.value && draft() === null}
-                  onClick={() => void setValue(p.value)}
+                  onClick={() => void setValue({ tokens: p.value })}
                 >
                   {p.label}
                 </button>
@@ -272,17 +278,15 @@ function AutoCompact(props: { onError: (e: string) => void }) {
 }
 
 function CompactIdle(props: { onError: (e: string) => void }) {
+  const { run } = useAction(props.onError)
   const [over, setOver] = createSignal<string | null>(null)
-  const enabled = () => state.settings.compact_idle !== 'never' && state.settings.compact_idle !== false
-  const saved = () => Number(state.settings.compact_over ?? 200000)
+  const enabled = () => state.settings?.compact_idle !== false
+  const saved = () => state.settings?.compact_over ?? 200000
   const shown = () => over() ?? saved().toLocaleString('en-US')
   const setEnabled = async (on: boolean) => {
-    props.onError('')
-    try {
-      await updateSettings({ compact_idle: on ? 'before' : 'never' })
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    return run(async () => {
+      await updateSettings({ compact_idle: on })
+    })
   }
   const commit = async () => {
     const d = over()
@@ -292,20 +296,17 @@ function CompactIdle(props: { onError: (e: string) => void }) {
       props.onError('A number of tokens, like 200000.')
       return
     }
-    props.onError('')
     if (Number(v) === saved()) {
       setOver(null)
       return
     }
-    try {
-      await updateSettings({ compact_over: v })
+    return run(async () => {
+      await updateSettings({ compact_over: Number(v) })
       setOver(null)
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   return (
-    <Row title="Compact idle threads" detail="Sends /compact just before the prompt cache expires, while the summary is cheap.">
+    <Row title="Compact idle threads" detail={idleDetail()}>
       <span class="text-mute" classList={{ 'opacity-40': !enabled() }}>
         over
       </span>
@@ -328,14 +329,12 @@ function CompactIdle(props: { onError: (e: string) => void }) {
 }
 
 function AutoResume(props: { onError: (e: string) => void }) {
-  const on = () => state.settings.auto_resume !== false
+  const { run } = useAction(props.onError)
+  const on = () => state.settings?.auto_resume !== false
   const set = async (v: boolean) => {
-    props.onError('')
-    try {
+    return run(async () => {
       await updateSettings({ auto_resume: v })
-    } catch (e) {
-      props.onError((e as Error).message)
-    }
+    })
   }
   return (
     <Row title="Auto-resume after usage limit" detail="Continues a thread a minute after its usage limit resets.">
@@ -374,27 +373,21 @@ function DesktopApp() {
   const [activeHub] = createResource(() => d.hubs.active().catch(() => null))
   const [info] = createResource(() => d.info().catch(() => null))
   const [runner, { refetch: refetchRunner }] = createResource(() => d.runner.status().catch(() => null))
-  const [runnerBusy, setRunnerBusy] = createSignal(false)
-  const [checking, setChecking] = createSignal(false)
-  const [installing, setInstalling] = createSignal(false)
   const [error, setError] = createSignal('')
+  const runnerAct = useAction(setError)
+  const pairing = useAction(setError)
+  const checking = useAction(setError)
+  const installing = useAction(setError)
+  const runnerBusy = runnerAct.busy
 
-  const runnerAction = async (f: () => Promise<unknown>) => {
-    setRunnerBusy(true)
-    setError('')
-    try {
+  const runnerAction = (f: () => Promise<unknown>) =>
+    runnerAct.run(async () => {
       await f()
       await refetchRunner()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setRunnerBusy(false)
-    }
-  }
+    })
 
-  const [pairing, setPairing] = createSignal(false)
   const row = (): RunnerRow => {
-    if (pairing()) return { kind: 'pairing' }
+    if (pairing.busy()) return { kind: 'pairing' }
     if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
     const link = thisComputer()
     if (link.kind === 'paired') return { kind: 'paired' }
@@ -406,10 +399,8 @@ function DesktopApp() {
 
   const pair = async () => {
     const hub = activeHub()
-    if (!hub || pairing()) return
-    setPairing(true)
-    setError('')
-    try {
+    if (!hub || pairing.busy()) return
+    await pairing.run(async () => {
       const name = thisComputerName()
       const { code } = await createPairingCode(name)
       await d.runner.pair({ hubUrl: hub.url, code, name })
@@ -417,29 +408,17 @@ function DesktopApp() {
       while (thisComputer().kind !== 'paired' && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 250))
       }
-      if (thisComputer().kind !== 'paired') {
-        setError("Paired, but the runner hasn't reached the hub yet. It keeps trying in the background.")
-      }
       await refetchRunner()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setPairing(false)
-    }
+      if (thisComputer().kind !== 'paired')
+        throw new Error("Paired, but the runner hasn't reached the hub yet. It keeps trying in the background.")
+    })
   }
 
-  const updateAction = async (busy: (b: boolean) => void, f: () => Promise<{ status: string; error?: string | null }>) => {
-    busy(true)
-    setError('')
-    try {
+  const updateAction = (act: Action, f: () => Promise<{ status: string; error?: string | null }>) =>
+    act.run(async () => {
       const next = await f()
-      if (next.status === 'error' && next.error) setError(next.error)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      busy(false)
-    }
-  }
+      if (next.status === 'error' && next.error) throw new Error(next.error)
+    })
 
   const updateState = () => desktopUpdate()
   const versionRaw = () => info()?.version ?? updateState()?.currentVersion ?? ''
@@ -456,7 +435,7 @@ function DesktopApp() {
       case 'verifying':
         return { tone: 'accent', text: 'Checking the release signature…' }
       case 'restarting':
-        return { tone: 'accent', text: 'Restarting corra…' }
+        return { tone: 'accent', text: 'Restarting Corra…' }
       case 'up_to_date':
         return { tone: 'ok', text: 'Up to date' }
       case 'error':
@@ -467,7 +446,7 @@ function DesktopApp() {
   }
   const updateBusy = () => {
     const s = updateState()?.status
-    return installing() || s === 'downloading' || s === 'verifying' || s === 'restarting'
+    return installing.busy() || s === 'downloading' || s === 'verifying' || s === 'restarting'
   }
 
   return (
@@ -501,7 +480,7 @@ function DesktopApp() {
         >
           <Switch>
             <Match when={row().kind === 'stopped'}>
-              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.startLocal())}>
+              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
                 {runnerBusy() ? 'Starting…' : 'Start'}
               </Btn>
             </Match>
@@ -563,13 +542,13 @@ function DesktopApp() {
             when={updateState()?.status === 'available'}
             fallback={
               <Show when={!updateBusy()}>
-                <Btn small kind="ghost" disabled={checking()} onClick={() => void updateAction(setChecking, () => d.updates.check())}>
-                  {checking() ? 'Checking…' : 'Check now'}
+                <Btn small kind="ghost" disabled={checking.busy()} onClick={() => void updateAction(checking, () => d.updates.check())}>
+                  {checking.busy() ? 'Checking…' : 'Check now'}
                 </Btn>
               </Show>
             }
           >
-            <Btn small kind="primary" disabled={installing()} onClick={() => void updateAction(setInstalling, () => d.updates.install())}>
+            <Btn small kind="primary" disabled={installing.busy()} onClick={() => void updateAction(installing, () => d.updates.install())}>
               Update
             </Btn>
           </Show>

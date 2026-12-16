@@ -1,8 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { imageBlob, percent, sentOf, startUpload, uploadLabel, type Outgoing } from '../src/lib/upload.ts'
+import { imageType, percent, sentOf, startUpload, uploadLabel, type Outgoing } from '../src/lib/upload.ts'
 
-const item = (size: number, image: boolean): Outgoing => ({ name: 'x', blob: new Blob([new Uint8Array(size)]), image })
+const item = (size: number, image: boolean): Outgoing => ({
+  name: 'x',
+  blob: new Blob([new Uint8Array(size)]),
+  media_type: image ? 'image/png' : undefined,
+})
 
 test('progress counts every file finished before the one in flight', () => {
   const s = startUpload([item(100, true), item(300, true), item(600, false)])
@@ -27,11 +31,12 @@ test('empty files finish at 100% instead of dividing by zero', () => {
   assert.equal(percent(sentOf(s, 1, 0)), 100)
 })
 
-test('a pasted image becomes the same bytes with a matching name', async () => {
-  const png = imageBlob('image/png', 'iVBORw0K', 2)
-  assert.equal(png.name, 'image-2.png')
-  assert.equal(png.blob.type, 'image/png')
-  assert.deepEqual([...new Uint8Array(await png.blob.arrayBuffer())], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
-  assert.equal(imageBlob('image/jpeg', '', 1).name, 'image-1.jpg')
-  assert.equal(imageBlob('image/svg+xml', '', 1).name, 'image-1.svg')
+test('a photo goes as an image even when the browser names no type for it', () => {
+  assert.equal(imageType({ name: 'IMG_0001.HEIC', type: '' }), 'image/heic')
+  assert.equal(imageType({ name: 'scan.tif', type: '' }), 'image/tiff')
+  assert.equal(imageType({ name: 'shot.png', type: 'image/png' }), 'image/png')
+  assert.equal(imageType({ name: 'pasted', type: 'image/jpeg' }), 'image/jpeg')
+  assert.equal(imageType({ name: 'logo.svg', type: 'image/svg+xml' }), null)
+  assert.equal(imageType({ name: 'notes.txt', type: 'text/plain' }), null)
+  assert.equal(imageType({ name: 'data.png', type: 'application/octet-stream' }), null)
 })
