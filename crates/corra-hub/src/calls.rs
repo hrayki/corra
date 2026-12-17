@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
-use corra_proto::app::{AppCall, Found, HubSettings, UsageReport};
+use corra_proto::app::{AppCall, Found, HubSettings, SkillDetails, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -245,6 +245,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::SetSettings { .. } => to(set_settings(hub, c), |r| r.set_settings),
         c @ AppCall::SetPick { .. } => to(set_pick(hub, c), |r| r.set_pick),
         c @ AppCall::SetSkill { .. } => to(set_skill(hub, c), |r| r.set_skill),
+        c @ AppCall::GetSkill { .. } => to(get_skill(hub, c), |r| r.get_skill),
         c @ AppCall::DeleteSkill { .. } => to(delete_skill(hub, c), |r| r.delete_skill),
         AppCall::RefreshUsage { agent } => {
             to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
@@ -982,6 +983,13 @@ async fn set_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {
         return Err(misrouted());
     };
     hub.set_skill(&name, files).await
+}
+
+async fn get_skill(hub: &HubRef, call: AppCall) -> Result<SkillDetails> {
+    let AppCall::GetSkill { name } = call else {
+        return Err(misrouted());
+    };
+    hub.skill(&name).await
 }
 
 async fn delete_skill(hub: &HubRef, call: AppCall) -> Result<HubSettings> {

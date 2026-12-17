@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
-use corra_proto::app::{HubSettings, HubToApp, SkillFile};
+use corra_proto::app::{HubSettings, HubToApp, SkillDetails, SkillFile, SkillFileDetails};
 use corra_proto::reply::ProjectRuntime;
 use corra_proto::runner::{MachineSetup, RunnerRequest, Skill, SkillFileRef};
 use corra_proto::*;
@@ -182,6 +182,26 @@ impl Hub {
         self.publish_settings(&settings);
         self.reapply_skills(None).await;
         Ok(settings)
+    }
+
+    pub async fn skill(&self, name: &str) -> Result<SkillDetails> {
+        let name = name.trim();
+        if !self.settings().agents.skills.iter().any(|s| s.name == name) {
+            bail!("no skill is named {name}");
+        }
+        let files = self.db.skill_file_contents(name).await?;
+        Ok(SkillDetails {
+            name: name.to_string(),
+            files: files
+                .into_iter()
+                .map(|f| SkillFileDetails {
+                    size: f.data.len() as u64,
+                    path: f.path,
+                    executable: f.executable,
+                    data: base64::engine::general_purpose::STANDARD.encode(f.data),
+                })
+                .collect(),
+        })
     }
 
     pub async fn delete_skill(self: &Arc<Self>, name: &str) -> Result<HubSettings> {

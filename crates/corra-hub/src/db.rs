@@ -24,6 +24,12 @@ pub struct NewSkillFile {
     pub data: Vec<u8>,
 }
 
+pub struct StoredSkillContent {
+    pub path: String,
+    pub executable: bool,
+    pub data: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct Db {
     pool: Arc<Pool>,
@@ -85,16 +91,45 @@ fn link_blobs(
 
 fn skill_list(c: &Connection) -> rusqlite::Result<Vec<SkillInfo>> {
     c.prepare(
-        "SELECT skill, COUNT(*), SUM(length(data)) FROM skill_files GROUP BY skill ORDER BY skill",
+        "SELECT s.skill, COUNT(*), SUM(length(s.data)), (SELECT f.data FROM skill_files f WHERE f.skill = s.skill AND f.path = 'SKILL.md' LIMIT 1) FROM skill_files s GROUP BY s.skill ORDER BY s.skill",
     )?
     .query_map([], |r| {
+        let skill: Option<Vec<u8>> = r.get(3)?;
         Ok(SkillInfo {
             name: r.get(0)?,
+            description: skill.as_deref().and_then(skill_description),
             files: r.get(1)?,
             bytes: r.get::<_, i64>(2)? as u64,
         })
     })?
     .collect()
+}
+
+fn skill_description(data: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(data).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        let Some(rest) = line.strip_prefix("description:") else {
+            continue;
+        };
+        let value = rest.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(value)
+            .trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> String {
@@ -461,6 +496,24 @@ impl Db {
                 })?
                 .collect()
         }).await
+    }
+
+    pub async fn skill_file_contents(&self, skill: &str) -> Result<Vec<StoredSkillContent>> {
+        let skill = skill.to_string();
+        self.read(move |c| {
+            c.prepare(
+                "SELECT path, executable, data FROM skill_files WHERE skill = ?1 ORDER BY path",
+            )?
+            .query_map([skill], |r| {
+                Ok(StoredSkillContent {
+                    path: r.get(0)?,
+                    executable: r.get(1)?,
+                    data: r.get(2)?,
+                })
+            })?
+            .collect()
+        })
+        .await
     }
 
     pub async fn skill_file_data(&self, sha256: &str) -> Result<Option<Vec<u8>>> {

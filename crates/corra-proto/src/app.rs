@@ -187,6 +187,9 @@ pub enum AppCall {
         name: String,
         files: Vec<SkillFile>,
     },
+    GetSkill {
+        name: String,
+    },
     DeleteSkill {
         name: String,
     },
@@ -498,6 +501,7 @@ pub struct SharedAgentSettings {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct SkillInfo {
     pub name: String,
+    pub description: Option<String>,
     pub files: u32,
     pub bytes: u64,
 }
@@ -510,6 +514,24 @@ pub struct SkillFile {
     pub data: String,
     #[serde(default)]
     pub executable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillDetails {
+    pub name: String,
+    pub files: Vec<SkillFileDetails>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SkillFileDetails {
+    pub path: String,
+    pub size: u64,
+    pub executable: bool,
+    pub data: String,
 }
 
 impl Default for HubSettings {

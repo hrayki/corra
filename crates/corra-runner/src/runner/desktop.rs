@@ -287,7 +287,9 @@ impl Runner {
             AppCall::ForkThread { .. } | AppCall::RewindThread { .. } | AppCall::DbStats => None,
             AppCall::HubVersion { .. } | AppCall::SwitchHub { .. } | AppCall::Sessions => None,
             AppCall::RevokeSession { .. } | AppCall::SetSettings { .. } => None,
-            AppCall::SetSkill { .. } | AppCall::DeleteSkill { .. } => None,
+            AppCall::SetSkill { .. } | AppCall::GetSkill { .. } | AppCall::DeleteSkill { .. } => {
+                None
+            }
             AppCall::SetPick { .. } | AppCall::RefreshUsage { .. } => None,
             AppCall::UsageStats { .. } | AppCall::Unqueue { .. } | AppCall::MarkSeen { .. } => None,
             AppCall::MarkUnread { .. } | AppCall::SetResume { .. } => None,
