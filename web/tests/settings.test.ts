@@ -134,3 +134,74 @@ test('the desktop app card stays on the Hub page when the hub is offline', async
     assert.equal(await page.getByRole('heading', { name: 'General' }).count(), 0)
   })
 })
+
+async function machinesPage() {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  await page.goto(`${base}tests/settings/index.html#/settings/machines`)
+  await page.getByRole('heading', { name: 'Machines', exact: true }).waitFor({ timeout: 5000 })
+  return { context, page }
+}
+
+test('a project row shows its machine state and its actions', async () => {
+  const { context, page } = await machinesPage()
+  try {
+    const projects = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Projects/ }) })
+    const alpha = projects
+      .locator('div.flex.flex-wrap.px-4')
+      .filter({ has: page.getByRole('link', { name: 'alpha', exact: true }) })
+      .first()
+    await alpha.getByText('Asleep', { exact: true }).waitFor({ timeout: 2000 })
+    await alpha.getByText(/Modal · corra-alpha-1/).waitFor({ timeout: 2000 })
+    await alpha.getByRole('link', { name: 'alpha', exact: true }).waitFor({ timeout: 1000 })
+    await alpha.getByRole('link', { name: 'Settings', exact: true }).waitFor({ timeout: 1000 })
+    await alpha.getByRole('button', { name: 'Wake', exact: true }).waitFor({ timeout: 1000 })
+    await alpha.getByRole('button', { name: 'Update runner', exact: true }).waitFor({ timeout: 1000 })
+    await alpha.getByRole('button', { name: 'Delete machine', exact: true }).waitFor({ timeout: 1000 })
+    const beta = projects
+      .locator('div.flex.flex-wrap.px-4')
+      .filter({ has: page.getByRole('link', { name: 'beta', exact: true }) })
+      .first()
+    await beta.getByText('Awake', { exact: true }).waitFor({ timeout: 2000 })
+    await beta.getByRole('button', { name: 'Sleep now', exact: true }).waitFor({ timeout: 1000 })
+    await beta.getByRole('button', { name: 'Delete machine', exact: true }).waitFor({ timeout: 1000 })
+  } finally {
+    await context.close()
+  }
+})
+
+test('paired computers have their own section and settings', async () => {
+  const { context, page } = await machinesPage()
+  try {
+    const paired = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Paired computers/ }) })
+    await paired.waitFor({ timeout: 2000 })
+    const laptop = paired.locator('div.flex.flex-wrap.px-4').filter({ hasText: 'my-laptop' }).first()
+    await laptop.getByText('Awake', { exact: true }).waitFor({ timeout: 2000 })
+    await laptop.getByRole('button', { name: 'Update runner', exact: true }).waitFor({ timeout: 1000 })
+    await laptop.getByRole('button', { name: 'Remove', exact: true }).waitFor({ timeout: 1000 })
+    await laptop.getByRole('button', { name: 'Options', exact: true }).click()
+    await paired.getByRole('switch', { name: "Use the hub's agent logins", exact: true }).waitFor({ timeout: 1000 })
+    await paired.getByRole('switch', { name: "Apply Corra's setup on this computer", exact: true }).waitFor({ timeout: 1000 })
+    await paired.getByRole('button', { name: 'Pair a computer', exact: true }).click()
+    await paired.getByText('ABCD-2345', { exact: true }).waitFor({ timeout: 2000 })
+    await paired.getByText(/corra-runner pair --hub/).waitFor({ timeout: 2000 })
+  } finally {
+    await context.close()
+  }
+})
+
+test('machines without a project and temporary machines stay listed', async () => {
+  const { context, page } = await machinesPage()
+  try {
+    const other = page.locator('section').filter({ has: page.getByRole('heading', { name: /^Other machines/ }) })
+    await other.waitFor({ timeout: 2000 })
+    const temp = other.locator('div.flex.flex-wrap.px-4').filter({ hasText: 'corra-alpha-tmp' }).first()
+    await temp.getByText('Temporary', { exact: true }).waitFor({ timeout: 2000 })
+    await temp.getByRole('button', { name: 'Delete', exact: true }).waitFor({ timeout: 1000 })
+    const orphan = other.locator('div.flex.flex-wrap.px-4').filter({ hasText: 'orphan-vm' }).first()
+    await orphan.getByText(/Modal/).waitFor({ timeout: 2000 })
+    await orphan.getByRole('button', { name: 'Delete', exact: true }).waitFor({ timeout: 1000 })
+  } finally {
+    await context.close()
+  }
+})

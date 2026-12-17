@@ -176,6 +176,17 @@ export function DaysField(props: {
 
 export const code = 'font-mono text-[12px] whitespace-nowrap'
 
+export function LinkBtn(props: { href: string; children: JSX.Element }) {
+  return (
+    <a
+      href={props.href}
+      class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint"
+    >
+      {props.children}
+    </a>
+  )
+}
+
 export function ExtLink(props: { href: string; label: string }) {
   return (
     <a
