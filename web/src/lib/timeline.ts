@@ -158,6 +158,16 @@ function findItem(t: TurnView, id: string): ItemView | undefined {
   return undefined
 }
 
+function moveItemToEnd(t: TurnView, id: string) {
+  for (let i = t.entries.length - 1; i >= 0; i--) {
+    const e = t.entries[i]
+    if (e.type === 'item' && e.item.id === id) {
+      if (i !== t.entries.length - 1) t.entries.push(...t.entries.splice(i, 1))
+      return
+    }
+  }
+}
+
 function lastTurn(v: ThreadView): TurnView | undefined {
   return v.turns[v.turns.length - 1]
 }
@@ -202,6 +212,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
           existing.ended ??= e.ts
           existing.live = undefined
           existing.liveInput = undefined
+          if (body.type === 'agent_message' || body.type === 'reasoning') moveItemToEnd(t, id)
         }
       } else {
         if (body.type === 'user_message' && id === `${t.id}:input` && t.input.length > 0) break
@@ -284,6 +295,7 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
   if (!t) return
   let it = findItem(t, item)
   if (!it) {
+    if (d.type !== 'tool_input' && !d.text) return
     const body: ItemBody =
       d.type === 'reasoning'
         ? { type: 'reasoning', text: '' }
@@ -295,7 +307,11 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
   }
   if (it.done) return
   if (d.type === 'tool_input') it.liveInput = (it.liveInput ?? '') + d.json
-  else it.live = (it.live ?? '') + d.text
+  else {
+    if (!d.text) return
+    it.live = (it.live ?? '') + d.text
+    moveItemToEnd(t, item)
+  }
 }
 
 export function patchItemDetail(v: ThreadView, itemId: string, body: ItemBody): boolean {

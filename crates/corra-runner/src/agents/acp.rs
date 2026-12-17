@@ -490,6 +490,12 @@ enum Inject {
     SystemPrompt,
 }
 
+struct Slot {
+    id: String,
+    text: String,
+    message_id: Option<String>,
+}
+
 struct State {
     session: String,
     settings: AgentSettings,
@@ -501,8 +507,8 @@ struct State {
     steers: HashMap<u64, String>,
     stop: Option<String>,
     failed: Option<String>,
-    text: Option<(String, String)>,
-    thought: Option<(String, String)>,
+    text: Option<Slot>,
+    thought: Option<Slot>,
     n: u64,
     tools: HashMap<String, Tool>,
     asks: Asks<Ask>,

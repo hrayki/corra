@@ -2,7 +2,7 @@ use anyhow::Result;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Acp, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
+use super::{Acp, Slot, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
 use crate::agents::SessionCtx;
 use crate::agents::session;
 
@@ -74,8 +74,19 @@ pub(super) fn rearm_wake(st: &mut State) {
 }
 
 pub(super) fn close_text(ctx: &SessionCtx, st: &mut State) {
-    close_slot(ctx, st, false);
     close_slot(ctx, st, true);
+    close_slot(ctx, st, false);
+}
+
+pub(super) fn close_for_step(ctx: &SessionCtx, st: &mut State) {
+    close_slot(ctx, st, true);
+    if st
+        .text
+        .as_ref()
+        .is_some_and(|slot| slot.message_id.is_none())
+    {
+        close_slot(ctx, st, false);
+    }
 }
 
 pub(super) fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
@@ -87,7 +98,7 @@ pub(super) fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
     } else {
         &mut st.text
     };
-    let Some((id, text)) = slot.take() else {
+    let Some(Slot { id, text, .. }) = slot.take() else {
         return;
     };
     if !thought {

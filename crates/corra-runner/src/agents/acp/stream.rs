@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 
 use super::children::{adopt, child_state, close_child_text};
 use super::tools::{Tool, output_text, tool_input, tool_view};
-use super::turn::{close_slot, close_text, current, rearm_wake, show_todos};
-use super::{AcpAgent, State, announce};
+use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
+use super::{AcpAgent, Slot, State, announce};
 use crate::agents::SessionCtx;
 
 fn add_session_cost(st: &mut State, u: &Value) {
@@ -27,7 +27,10 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         "tool_call" | "tool_call_update" if is_step_call(st, u) => on_steps(ctx, st, u),
         "tool_call" => on_tool_call(ctx, st, u),
         "tool_call_update" => on_tool_update(ctx, st, u),
-        "plan" => show_todos(ctx, st, plan_todos(u)),
+        "plan" => {
+            close_for_step(ctx, st);
+            show_todos(ctx, st, plan_todos(u));
+        }
         "usage_update" => {
             st.saw_usage = true;
             st.reply_open = false;
@@ -75,10 +78,35 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
 }
 
 fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
-    let Some(text) = u["content"]["text"].as_str() else {
+    let Some(text) = u["content"]["text"].as_str().filter(|t| !t.is_empty()) else {
         return;
     };
-    close_slot(ctx, st, !thought);
+    let message = u["messageId"].as_str().map(String::from);
+    if thought {
+        if st
+            .text
+            .as_ref()
+            .is_some_and(|slot| slot.message_id.is_none())
+        {
+            close_slot(ctx, st, false);
+        }
+        if st
+            .thought
+            .as_ref()
+            .is_some_and(|slot| slot.message_id != message)
+        {
+            close_slot(ctx, st, true);
+        }
+    } else {
+        close_slot(ctx, st, true);
+        if st
+            .text
+            .as_ref()
+            .is_some_and(|slot| slot.message_id != message)
+        {
+            close_slot(ctx, st, false);
+        }
+    }
     let turn = current(ctx, st);
     let mark = if thought { "r" } else { "m" };
     let slot = if thought {
@@ -86,18 +114,25 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
     } else {
         &mut st.text
     };
-    let (id, acc) = slot.get_or_insert_with(|| {
+    let open = slot.get_or_insert_with(|| {
         st.n += 1;
-        (format!("{turn}:{mark}{}", st.n), String::new())
+        Slot {
+            id: format!("{turn}:{mark}{}", st.n),
+            text: String::new(),
+            message_id: message,
+        }
     });
-    acc.push_str(text);
-    let text = text.to_string();
+    open.text.push_str(text);
     let delta = if thought {
-        Delta::Reasoning { text }
+        Delta::Reasoning {
+            text: text.to_string(),
+        }
     } else {
-        Delta::Text { text }
+        Delta::Text {
+            text: text.to_string(),
+        }
     };
-    ctx.out.delta(turn, id.clone(), None, delta);
+    ctx.out.delta(turn, open.id.clone(), None, delta);
 }
 
 fn is_step_call(st: &State, u: &Value) -> bool {
@@ -110,7 +145,7 @@ fn is_step_call(st: &State, u: &Value) -> bool {
 fn on_steps(ctx: &SessionCtx, st: &mut State, u: &Value) {
     let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
     if let Some(steps) = u["rawInput"]["steps"].as_array() {
-        close_text(ctx, st);
+        close_for_step(ctx, st);
         let todos = steps
             .iter()
             .map(|e| Todo {
@@ -162,7 +197,7 @@ fn on_tool_call(ctx: &SessionCtx, st: &mut State, u: &Value) {
     let Some(id) = u["toolCallId"].as_str() else {
         return;
     };
-    close_text(ctx, st);
+    close_for_step(ctx, st);
     st.last_reply = None;
     let turn = current(ctx, st);
     let kind = u["kind"].as_str().unwrap_or("").to_string();

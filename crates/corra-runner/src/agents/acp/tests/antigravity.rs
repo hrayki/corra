@@ -62,6 +62,72 @@ async fn steps_show_as_the_todo_list_and_not_as_a_tool() {
 }
 
 #[tokio::test]
+async fn a_reply_that_continues_after_steps_stays_one_message_last() {
+    let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let p = agy.expect("session/prompt").await;
+    agy.update(json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": { "type": "text", "text": "" } })).await;
+    agy.update(json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": { "type": "text", "text": "Let me " } })).await;
+    agy.update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Check the tree." } })).await;
+    agy.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "in_progress", "rawInput": { "command": "ls" } })).await;
+    agy.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{ "type": "content", "content": { "type": "text", "text": "a.txt" } }] })).await;
+    agy.update(json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": { "type": "text", "text": "check it." } })).await;
+    agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, ended).await;
+    let evs = events(&out);
+    let done = completed(&evs);
+    let texts: Vec<&str> = done
+        .iter()
+        .filter_map(|i| {
+            if let ItemBody::AgentMessage { text } = &i.body {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(texts, ["Let me check it."]);
+    let order: Vec<&str> = done
+        .iter()
+        .filter_map(|i| {
+            if matches!(&i.body, ItemBody::Reasoning { .. }) {
+                Some("thought")
+            } else if matches!(&i.body, ItemBody::ToolCall { .. }) {
+                Some("tool")
+            } else if matches!(&i.body, ItemBody::AgentMessage { .. }) {
+                Some("text")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(order, ["thought", "tool", "text"]);
+    let text_deltas: Vec<(&str, &str)> = out
+        .iter()
+        .filter_map(|o| {
+            if let AgentOut::Delta {
+                item,
+                delta: Delta::Text { text },
+                ..
+            } = o
+            {
+                Some((item.as_str(), text.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(text_deltas.len(), 2);
+    assert!(text_deltas.iter().all(|(id, _)| *id == text_deltas[0].0));
+    assert_eq!(
+        text_deltas.iter().map(|(_, t)| *t).collect::<String>(),
+        "Let me check it."
+    );
+    let last = done.last().expect("no completed items");
+    assert!(matches!(last.body, ItemBody::AgentMessage { .. }));
+}
+
+#[tokio::test]
 async fn a_quota_warning_fails_the_turn_with_its_reset_and_the_turn_keeps_its_tokens() {
     let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
     open(&mut agy).await;
