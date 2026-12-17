@@ -61,6 +61,11 @@ const holdCtrl = (page: Page) =>
 
 const loadProject = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('add-project')))
 
+const fire = (page: Page, event: string, id: string) =>
+  page.evaluate(([name, thread]) => window.dispatchEvent(new CustomEvent(name, { detail: thread })), [event, id])
+
+const nestedUnder = (page: Page, href: string) => page.locator(`aside a[href="${href}"]`).evaluate((a) => a.classList.contains('pl-7'))
+
 const numbered = (page: Page) =>
   page.locator('nav a[href^="#/t/"]').evaluateAll((links) =>
     links.flatMap((a) => {
@@ -91,6 +96,78 @@ test('holding Ctrl numbers the threads 1 to 9 across the whole sidebar after ano
       rows.map((r) => r.num),
       ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
     )
+  } finally {
+    await context.close()
+  }
+})
+
+test('a settled child of an open parent shows in Settled and an open child of a settled parent shows among open threads', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html`)
+    await page.locator('nav a[href="#/t/open-parent"]').waitFor()
+    assert.deepEqual(await page.locator('nav a[href^="#/t/"]').evaluateAll((links) => links.map((a) => a.getAttribute('href'))), [
+      '#/t/plain-open',
+      '#/t/open-under-settled',
+      '#/t/open-parent',
+    ])
+    assert.equal(await nestedUnder(page, '#/t/open-under-settled'), false)
+    const openToggle = page.locator('nav button[title="1 thread under this one: 1 failed"]')
+    await openToggle.waitFor()
+    assert.equal(await openToggle.getAttribute('aria-label'), 'Show 1 thread under this one')
+    assert.equal(await openToggle.locator('.bg-bad').count(), 1)
+    assert.equal(await openToggle.locator('.bg-warn').count(), 0)
+    await holdCtrl(page)
+    await page.locator('nav a[href="#/t/open-parent"] kbd').waitFor()
+    assert.deepEqual(
+      (await numbered(page)).map((r) => r.num),
+      ['1', '2', '3'],
+    )
+    const settled = page.locator('aside button', { hasText: 'Settled' })
+    await settled.waitFor()
+    assert.equal((await settled.locator('.num').textContent())?.trim(), '2')
+    await settled.click()
+    await page.locator('aside a[href="#/t/settled-child"]').waitFor()
+    assert.equal(await nestedUnder(page, '#/t/settled-child'), false)
+    await page.locator('aside a[href="#/t/settled-parent"]').waitFor()
+    const settledToggle = page.locator('aside button[title="1 thread under this one: 1 finished"]')
+    await settledToggle.waitFor()
+    assert.equal(await settledToggle.locator('.bg-warn').count(), 0)
+    assert.equal(await settledToggle.locator('[class*="bg-faint"]').count(), 1)
+    assert.equal(await page.locator('aside a[href="#/t/settled-under-settled"]').count(), 0)
+    await settledToggle.click()
+    await page.locator('aside a[href="#/t/settled-under-settled"]').waitFor()
+    assert.equal(await nestedUnder(page, '#/t/settled-under-settled'), true)
+    assert.equal(await page.locator('nav a[href="#/t/settled-child"]').count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('settling a nested child moves it to Settled and reopening it nests it under its open parent again', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/sidebar/nesting.html`)
+    const openToggle = page.locator('nav button[title="1 thread under this one: 1 failed"]')
+    await openToggle.waitFor()
+    await fire(page, 'settle-thread', 'open-child')
+    await openToggle.waitFor({ state: 'detached' })
+    const settled = page.locator('aside button', { hasText: 'Settled' })
+    assert.equal((await settled.locator('.num').textContent())?.trim(), '3')
+    await settled.click()
+    const childRow = page.locator('aside a[href="#/t/open-child"]')
+    await childRow.waitFor()
+    assert.equal(await nestedUnder(page, '#/t/open-child'), false)
+    await fire(page, 'reopen-thread', 'open-child')
+    await childRow.waitFor({ state: 'detached' })
+    assert.equal((await settled.locator('.num').textContent())?.trim(), '2')
+    await openToggle.waitFor()
+    assert.equal(await page.locator('aside a[href="#/t/open-child"]').count(), 0)
+    await openToggle.click()
+    await page.locator('nav a[href="#/t/open-child"]').waitFor()
+    assert.equal(await nestedUnder(page, '#/t/open-child'), true)
   } finally {
     await context.close()
   }

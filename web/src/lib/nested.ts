@@ -4,12 +4,14 @@ import { mostUrgent, working, type Shown } from './status.ts'
 const byAge = (a: Thread, b: Thread) => a.created_at - b.created_at || a.id.localeCompare(b.id)
 
 export function nestUnder(list: Thread[]) {
-  const ids = new Set(list.map((t) => t.id))
+  const byId = new Map(list.map((t) => [t.id, t]))
   const children = new Map<string, Thread[]>()
   const nested = new Set<string>()
   for (const t of list) {
     const parent = t.nested ? t.started_by : undefined
-    if (!parent || !ids.has(parent) || parent === t.id) continue
+    if (!parent || parent === t.id) continue
+    const p = byId.get(parent)
+    if (!p || !!p.settled_at !== !!t.settled_at) continue
     const kids = children.get(parent)
     if (kids) kids.push(t)
     else children.set(parent, [t])
