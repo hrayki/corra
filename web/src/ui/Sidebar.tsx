@@ -130,10 +130,10 @@ export function Sidebar() {
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
   const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
-  const family = (t: Thread, place?: string, n?: number) => (
-    <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={n} />}>
+  const family = (t: Thread, place?: string) => (
+    <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={num(t)} />}>
       <div class="relative border-t border-line/60 first:border-t-0">
-        <Row t={t} active={current() === t.id} project={place} num={n} aside />
+        <Row t={t} active={current() === t.id} project={place} num={num(t)} aside />
         <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
       </div>
       <Show when={nestShown(t)}>
@@ -193,7 +193,7 @@ export function Sidebar() {
       >
         <Show when={pinned().length}>
           <Block title="Pinned" side={<Pin size={13} class="text-faint" />}>
-            <For each={pinned()}>{(t) => family(t, threadPlace(t), num(t))}</For>
+            <For each={pinned()}>{(t) => family(t, threadPlace(t))}</For>
           </Block>
         </Show>
         <For each={groupKeys()}>
@@ -223,7 +223,7 @@ export function Sidebar() {
                 side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g().name} />}</Show>}
               >
                 <Show when={open()}>
-                  <For each={listed()}>{(t) => family(t, ownFolder(t), num(t))}</For>
+                  <For each={listed()}>{(t) => family(t, ownFolder(t))}</For>
                   <Show when={hidden() > 0 || more()[g().foldKey]}>
                     <button
                       class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"

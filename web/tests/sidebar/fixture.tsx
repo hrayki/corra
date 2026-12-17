@@ -47,3 +47,12 @@ setState({
 })
 
 render(() => <Sidebar />, document.getElementById('root')!)
+
+window.addEventListener('add-project', () => {
+  const p = project(7)
+  setState('projects', p.id, p)
+  for (const n of [1, 2, 3]) {
+    const t = thread(7, n)
+    setState('threads', t.id, t)
+  }
+})
