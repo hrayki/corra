@@ -12,29 +12,42 @@ import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import { renderSVG } from 'uqr'
 import { call } from '../../lib/transport'
-import { state } from '../../lib/state'
+import { localConnected, state, thisComputer } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
+import { openHubSetup } from '../../lib/connect'
+import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
 import { agoText, bytes } from '../../lib/format'
 import { runningLine, versionName, when } from '../../lib/hubversion'
+import { desktop } from '../../lib/bridge'
+import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
 import type { DeviceForm } from '../../proto/DeviceForm'
 import type { SignInMethod } from '../../proto/SignInMethod'
 import type { SignedIn } from '../../proto/SignedIn'
+import type { Tone } from '../../lib/status'
 import { Btn } from '../controls'
 import { SwitchConfirm, going } from '../HubSwitch'
 import { AddRow, InlineConfirm } from '../controls'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { DaysField } from './shared'
 import { Dot } from '../status'
-import { errorText, useAction } from '../../lib/action'
+import { errorText, useAction, type Action } from '../../lib/action'
 
 export function HubPage() {
+  const hubUp = () => state.conn === 'open'
   return (
     <Page title="Hub">
-      <Version />
-      <Devices />
-      <Data />
-      <Trash />
+      <Show when={hubUp()}>
+        <Version />
+      </Show>
+      <Show when={desktop()}>
+        <DesktopApp />
+      </Show>
+      <Show when={hubUp()}>
+        <Devices />
+        <Data />
+        <Trash />
+      </Show>
     </Page>
   )
 }
@@ -110,7 +123,7 @@ function Version() {
   }
   return (
     <Section
-      title="Version"
+      title="Hub version"
       note={managed() ? "From Corra's releases on GitHub. A version that doesn't start is rolled back automatically." : undefined}
     >
       <Card>
@@ -414,6 +427,224 @@ function Trash() {
             </Row>
           )}
         </For>
+      </Card>
+      <Problem text={error()} />
+    </Section>
+  )
+}
+
+type RunnerRow =
+  | { kind: 'stopped'; installed: boolean }
+  | { kind: 'pairing' }
+  | { kind: 'running' }
+  | { kind: 'paired' }
+  | { kind: 'unpaired' }
+  | { kind: 'elsewhere'; hub: string }
+
+function runnerStatus(r: RunnerRow): { tone: Tone; text: string } {
+  switch (r.kind) {
+    case 'stopped':
+      return { tone: 'off', text: r.installed ? 'Stopped' : 'Not running' }
+    case 'pairing':
+      return { tone: 'off', text: 'Pairing with this hub…' }
+    case 'running':
+      return { tone: 'ok', text: 'Running on this computer' }
+    case 'paired':
+      return { tone: 'ok', text: 'Running · paired with this hub' }
+    case 'unpaired':
+      return { tone: 'warn', text: 'Running offline · not paired with this hub' }
+    case 'elsewhere':
+      return { tone: 'warn', text: `Running · paired with ${r.hub}` }
+  }
+}
+
+function DesktopApp() {
+  const d = desktop()!
+  const [activeHub] = createResource(() => d.hubs.active().catch(() => null))
+  const [info] = createResource(() => d.info().catch(() => null))
+  const [runner, { refetch: refetchRunner }] = createResource(() => d.runner.status().catch(() => null))
+  const [error, setError] = createSignal('')
+  const runnerAct = useAction(setError)
+  const pairing = useAction(setError)
+  const checking = useAction(setError)
+  const installing = useAction(setError)
+  const runnerBusy = runnerAct.busy
+
+  const runnerAction = (f: () => Promise<unknown>) =>
+    runnerAct.run(async () => {
+      await f()
+      await refetchRunner()
+    })
+
+  const row = (): RunnerRow => {
+    if (pairing.busy() || autoPairing()) return { kind: 'pairing' }
+    if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
+    const link = thisComputer()
+    if (link.kind === 'paired') return { kind: 'paired' }
+    if (!activeHub() || state.conn !== 'open') return { kind: 'running' }
+    if (link.kind === 'unpaired') return { kind: 'unpaired' }
+    if (link.kind === 'elsewhere') return { kind: 'elsewhere', hub: link.hub }
+    return { kind: 'running' }
+  }
+
+  const pair = async () => {
+    const hub = activeHub()
+    if (!hub || pairing.busy()) return
+    await pairing.run(async () => {
+      try {
+        await pairThisComputer(d, hub.url)
+      } finally {
+        await refetchRunner()
+      }
+    })
+  }
+
+  const runnerProblems = () => [runner()?.problem, autoPairError()].filter((p): p is string => !!p)
+
+  const updateAction = (act: Action, f: () => Promise<{ status: string; error?: string | null }>) =>
+    act.run(async () => {
+      const next = await f()
+      if (next.status === 'error' && next.error) throw new Error(next.error)
+    })
+
+  const updateState = () => desktopUpdate()
+  const versionRaw = () => info()?.version ?? updateState()?.currentVersion ?? ''
+  const versionParts = () => versionName(versionRaw())
+  const updateStatus = (): { tone: Tone; text: string } => {
+    const u = updateState()
+    switch (u?.status) {
+      case 'checking':
+        return { tone: 'off', text: 'Checking for updates…' }
+      case 'available':
+        return { tone: 'accent', text: `Update available · ${versionName(u.availableVersion ?? '').when ?? u.availableVersion ?? ''}` }
+      case 'downloading':
+        return { tone: 'accent', text: `Downloading the update… ${u.progressPct ?? 0}%` }
+      case 'verifying':
+        return { tone: 'accent', text: 'Checking the release signature…' }
+      case 'restarting':
+        return { tone: 'accent', text: 'Restarting Corra…' }
+      case 'up_to_date':
+        return { tone: 'ok', text: 'Up to date' }
+      case 'error':
+        return { tone: 'bad', text: u.error || "Couldn't check for updates" }
+      default:
+        return { tone: 'off', text: "Hasn't checked for updates yet" }
+    }
+  }
+  const updateBusy = () => {
+    const s = updateState()?.status
+    return installing.busy() || s === 'downloading' || s === 'verifying' || s === 'restarting'
+  }
+
+  return (
+    <Section title="Desktop app">
+      <Card>
+        <Row
+          icon={
+            <IconBox>
+              <Server size={16} />
+            </IconBox>
+          }
+          title="Hub"
+          detail={
+            <Show when={activeHub()} fallback="Not connected to a hub">
+              {(h) => <span class="font-mono text-[12px]">{h().url}</span>}
+            </Show>
+          }
+        >
+          <Btn small onClick={() => openHubSetup()}>
+            Change hub
+          </Btn>
+        </Row>
+        <Row
+          icon={
+            <IconBox>
+              <Laptop size={16} />
+            </IconBox>
+          }
+          title="Local runner"
+          detail={
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <Dot {...runnerStatus(row())} />
+              <For each={runnerProblems()}>{(p) => <span class="break-words text-bad">{p}</span>}</For>
+            </div>
+          }
+        >
+          <Switch>
+            <Match when={row().kind === 'stopped'}>
+              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.start())}>
+                {runnerBusy() ? 'Starting…' : 'Start'}
+              </Btn>
+            </Match>
+            <Match when={row().kind === 'unpaired' || row().kind === 'pairing'}>
+              <Btn
+                small
+                kind="primary"
+                disabled={row().kind === 'pairing'}
+                title="Connect this computer to the hub so its threads show on your other devices"
+                onClick={() => void pair()}
+              >
+                {row().kind === 'pairing' ? 'Pairing…' : 'Pair this computer'}
+              </Btn>
+            </Match>
+            <Match when={row().kind === 'elsewhere'}>
+              <InlineConfirm label="Pair with this hub" kind="plain" confirmLabel="Move it here" onConfirm={pair} />
+            </Match>
+            <Match when={runner()?.installed}>
+              <Btn small disabled={runnerBusy()} onClick={() => void runnerAction(() => d.runner.restart())}>
+                {runnerBusy() ? 'Restarting…' : 'Restart'}
+              </Btn>
+            </Match>
+          </Switch>
+        </Row>
+        <Row
+          icon={
+            <Show
+              when={desktopUpdateReady(updateState())}
+              fallback={
+                <IconBox>
+                  <MonitorSmartphone size={16} />
+                </IconBox>
+              }
+            >
+              <IconBox tone="accent">
+                <CircleArrowUp size={16} />
+              </IconBox>
+            </Show>
+          }
+          title={
+            <>
+              App version
+              <Show
+                when={versionParts().when}
+                fallback={<span class="font-mono text-[12px] font-normal text-mute">{versionRaw() || '…'}</span>}
+              >
+                {(w) => (
+                  <span class="inline-flex min-w-0 items-baseline gap-1.5 font-normal" title={versionRaw()}>
+                    <span class="truncate text-[13px] text-mute">{w()}</span>
+                    <span class="shrink-0 font-mono text-[11.5px] text-faint">{versionParts().id}</span>
+                  </span>
+                )}
+              </Show>
+            </>
+          }
+          detail={<Dot {...updateStatus()} />}
+        >
+          <Show
+            when={updateState()?.status === 'available'}
+            fallback={
+              <Show when={!updateBusy()}>
+                <Btn small kind="ghost" disabled={checking.busy()} onClick={() => void updateAction(checking, () => d.updates.check())}>
+                  {checking.busy() ? 'Checking…' : 'Check now'}
+                </Btn>
+              </Show>
+            }
+          >
+            <Btn small kind="primary" disabled={installing.busy()} onClick={() => void updateAction(installing, () => d.updates.install())}>
+              Update
+            </Btn>
+          </Show>
+        </Row>
       </Card>
       <Problem text={error()} />
     </Section>

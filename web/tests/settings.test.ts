@@ -1,9 +1,10 @@
 import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -48,7 +49,88 @@ test('the hub settings show while the hub is still working out its version', asy
     await page.goto(`${base}tests/settings/index.html#/settings/hub`)
     await page.getByRole('heading', { name: /^Devices/ }).waitFor({ timeout: 5000 })
     await page.getByRole('link', { name: 'General' }).waitFor({ timeout: 1000 })
+    assert.equal(await page.getByRole('heading', { name: 'Desktop app' }).count(), 0)
   } finally {
     await context.close()
   }
+})
+
+const installDesktopBridge = () => {
+  const listen = () => () => {}
+  window.corraDesktop = {
+    info: async () => ({ version: '2026.12.17-120000-abcdef0', platform: 'linux' }),
+    hubs: {
+      list: async () => [],
+      active: async () => ({ id: 'hub-1', name: 'Test hub', url: 'https://hub.test' }),
+      add: async () => ({ id: 'hub-1', name: 'Test hub', url: 'https://hub.test' }),
+      switch: async () => ({ id: 'hub-1', name: 'Test hub', url: 'https://hub.test' }),
+      remove: async () => true,
+    },
+    local: {
+      connected: async () => false,
+      call: () => Promise.reject(new Error('no local runner in this test')),
+      onMessage: listen,
+      onConnected: listen,
+    },
+    runner: {
+      status: async () => ({ installed: true, running: false, socketReachable: false }),
+      pair: async () => ({ machineId: 'm1', name: 'laptop', hubUrl: 'https://hub.test', service: false }),
+      start: async () => {},
+      restart: async () => {},
+      claimAutoPair: async () => false,
+      autoPairFailed: async () => false,
+    },
+    updates: {
+      state: async () => ({ status: 'idle', currentVersion: '2026.12.17-120000-abcdef0' }),
+      check: async () => ({ status: 'up_to_date', currentVersion: '2026.12.17-120000-abcdef0' }),
+      install: async () => ({ status: 'up_to_date', currentVersion: '2026.12.17-120000-abcdef0' }),
+      onState: listen,
+    },
+    windows: {
+      popOutThread: async () => false,
+      setActiveThread: async () => false,
+      notify: async () => false,
+      setTrayStats: async () => false,
+    },
+    onNavigate: listen,
+  }
+}
+
+async function withDesktopPage(run: (page: Page) => Promise<void>) {
+  const context = await browser.newContext()
+  await context.addInitScript(installDesktopBridge)
+  const page = await context.newPage()
+  try {
+    await run(page)
+  } finally {
+    await context.close()
+  }
+}
+
+test('the desktop app card is on the Hub page and not on General', async () => {
+  await withDesktopPage(async (page) => {
+    await page.goto(`${base}tests/settings/index.html#/settings/general`)
+    await page.getByRole('heading', { name: 'Appearance' }).waitFor({ timeout: 5000 })
+    assert.equal(await page.getByRole('heading', { name: 'Desktop app' }).count(), 0)
+    await page.goto(`${base}tests/settings/index.html#/settings/hub`)
+    await page.getByRole('heading', { name: 'Desktop app' }).waitFor({ timeout: 5000 })
+    await page.getByRole('heading', { name: 'Hub version' }).waitFor({ timeout: 5000 })
+    await page.getByText('https://hub.test').waitFor({ timeout: 5000 })
+    await page.getByText('Local runner').waitFor({ timeout: 5000 })
+    await page.getByText('App version').waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Change hub' }).waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Check now' }).waitFor({ timeout: 5000 })
+  })
+})
+
+test('the desktop app card stays on the Hub page when the hub is offline', async () => {
+  await withDesktopPage(async (page) => {
+    await page.goto(`${base}tests/settings/index.html?offline=1#/settings/hub`)
+    await page.getByRole('heading', { name: 'Hub', exact: true }).waitFor({ timeout: 5000 })
+    await page.getByRole('heading', { name: 'Desktop app' }).waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Change hub' }).waitFor({ timeout: 5000 })
+    await page.getByRole('button', { name: 'Restart' }).waitFor({ timeout: 5000 })
+    assert.equal(await page.getByRole('heading', { name: 'Hub version' }).count(), 0)
+    assert.equal(await page.getByRole('heading', { name: 'General' }).count(), 0)
+  })
 })

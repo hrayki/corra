@@ -14,6 +14,7 @@ import { MachinesPage } from './settings/MachinesPage'
 import { HubPage } from './settings/HubPage'
 import { href } from '../lib/route'
 import { prefs } from '../lib/prefs'
+import { desktop } from '../lib/bridge'
 
 type PageKey = 'general' | 'agents' | 'keys' | 'machines' | 'hub'
 
@@ -33,7 +34,7 @@ export function Settings() {
       { key: 'agents', label: 'Agents', icon: Bot, show: hubUp() },
       { key: 'keys', label: 'Keys', icon: KeyRound, show: hubUp() },
       { key: 'machines', label: 'Machines', icon: Cpu, show: true },
-      { key: 'hub', label: 'Hub', icon: Server, show: hubUp(), dot: !!state.hubUpdate?.version },
+      { key: 'hub', label: 'Hub', icon: Server, show: hubUp() || !!desktop(), dot: !!state.hubUpdate?.version },
     ]
     return all.filter((p) => p.show)
   })

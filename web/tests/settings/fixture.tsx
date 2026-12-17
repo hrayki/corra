@@ -6,7 +6,22 @@ import { setState } from '../../src/lib/state'
 
 const Settings = lazy(() => import('../../src/ui/Settings').then((m) => ({ default: m.Settings })))
 
-setState({ hubLoaded: true, conn: 'open' })
+const offline = new URLSearchParams(location.search).has('offline')
+
+setState({
+  hubLoaded: !offline,
+  hubFailed: offline,
+  offline,
+  conn: offline ? 'closed' : 'open',
+  local: {
+    connected: offline,
+    unsynced: 0,
+    hubUrl: offline ? 'https://hub.test' : '',
+    machine: null,
+    project: null,
+    threads: {},
+  },
+})
 
 render(
   () => (
