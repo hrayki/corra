@@ -17,6 +17,18 @@ export type MenuItem =
   | 'col'
   | { heading: string }
 
+type Box = { x: number; y: number; w: number; h: number }
+
+const boxOf = (el: Element): Box => {
+  const r = el.getBoundingClientRect()
+  return { x: r.left, y: r.top, w: r.width, h: r.height }
+}
+
+const moved = (el: Element, at: Box) => {
+  const r = el.getBoundingClientRect()
+  return r.left !== at.x || r.top !== at.y || r.width !== at.w || r.height !== at.h
+}
+
 export function Menu(props: {
   items: MenuItem[]
   align?: 'start' | 'end'
@@ -26,10 +38,23 @@ export function Menu(props: {
   children: JSX.Element
 }) {
   const [open, setOpen] = createSignal(false)
-  const [pos, setPos] = createSignal<{ x: number; y: number; w: number; h: number }>({ x: 0, y: 0, w: 0, h: 0 })
+  const [pos, setPos] = createSignal<Box>({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
   const close = () => setOpen(false)
   escapeCloses(open, close)
+  createEffect(() => {
+    if (!open()) return
+    const at = pos()
+    const onScroll = () => {
+      if (moved(btn, at)) close()
+    }
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', onScroll, true)
+    onCleanup(() => {
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', onScroll, true)
+    })
+  })
   const columns = () => {
     const out: Exclude<MenuItem, 'col'>[][] = [[]]
     for (const it of props.items) {
@@ -40,8 +65,7 @@ export function Menu(props: {
   }
   const toggle = () => {
     if (open()) return close()
-    const r = btn.getBoundingClientRect()
-    setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
+    setPos(boxOf(btn))
     setOpen(true)
   }
   const style = (): JSX.CSSProperties => {
@@ -142,23 +166,28 @@ export function Menu(props: {
   )
 }
 
-const [ctx, setCtx] = createSignal<{ x: number; y: number; items: MenuItem[] } | null>(null)
+const [ctx, setCtx] = createSignal<{ x: number; y: number; items: MenuItem[]; anchor: Element | null; box: Box | null } | null>(null)
 
 export function openContextMenu(e: MouseEvent, items: MenuItem[]) {
   e.preventDefault()
-  setCtx({ x: e.clientX, y: e.clientY, items })
+  const anchor = e.target instanceof Element ? e.target : null
+  setCtx({ x: e.clientX, y: e.clientY, items, anchor, box: anchor ? boxOf(anchor) : null })
 }
 
 export function ContextMenuHost() {
   const close = () => setCtx(null)
   escapeCloses(ctx, close)
   createEffect(() => {
-    if (!ctx()) return
+    const c = ctx()
+    if (!c) return
+    const onScroll = () => {
+      if (!c.anchor || !c.anchor.isConnected || !c.box || moved(c.anchor, c.box)) close()
+    }
     window.addEventListener('resize', close)
-    window.addEventListener('scroll', close, true)
+    window.addEventListener('scroll', onScroll, true)
     onCleanup(() => {
       window.removeEventListener('resize', close)
-      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('scroll', onScroll, true)
     })
   })
   return (
