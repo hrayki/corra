@@ -1,14 +1,10 @@
-import { For, Match, Show, Switch, createEffect, createSignal, onMount, type JSX } from 'solid-js'
+import { Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
-import FolderUp from 'lucide-solid/icons/folder-up'
-import Sparkles from 'lucide-solid/icons/sparkles'
-import { call } from '../../lib/transport'
-import { state, setState } from '../../lib/state'
+import { state } from '../../lib/state'
 import { chatgpt, finishChatgpt, updateSettings } from '../../lib/hub'
 import { now } from '../../lib/now'
 import { useAction } from '../../lib/action'
-import { MAX_BYTES, MAX_TOTAL_BYTES, readSkills, type SkillUpload } from '../../lib/skills'
 import type { AgentKind } from '../../proto/AgentKind'
 import type { ChatgptSignIn } from '../../proto/ChatgptSignIn'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
@@ -23,6 +19,7 @@ import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { TextBox } from '../SetupFields'
 import { ExtLink, KeyRow, code, hasSecret } from './shared'
+import { Skills } from './Skills'
 
 const NONE: SharedAgentSettings = {
   rules: '',
@@ -83,96 +80,6 @@ function Rules() {
       <Problem text={error()} />
     </Section>
   )
-}
-
-function Skills() {
-  const { run, busy, error, fail } = useAction()
-  let picker: HTMLInputElement | undefined
-  onMount(() => {
-    if (picker) picker.webkitdirectory = true
-  })
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return
-    let skills: SkillUpload[]
-    try {
-      skills = await readSkills(Array.from(files))
-    } catch (e) {
-      fail(e instanceof Error ? e.message : String(e))
-      return
-    }
-    await run(async () => {
-      for (const s of skills) {
-        const next = await call({ op: 'set_skill', name: s.name, files: s.files })
-        setState('settings', next)
-      }
-    })
-  }
-  const remove = (name: string) =>
-    run(async () => {
-      setState('settings', await call({ op: 'delete_skill', name }))
-    })
-  const used = () => shared().skills.reduce((n, s) => n + s.bytes, 0)
-  const note = () => {
-    const files = reaching('skills', 'files')
-    return files
-      ? `${files.text} ${files.one ? 'reads' : 'read'} skills only from a folder in the home folder, so Corra links them there.`
-      : undefined
-  }
-  return (
-    <Section
-      title="Skills"
-      hint={`Folders with a SKILL.md that agents load when a task needs them, up to ${size(MAX_BYTES)} each and ${size(MAX_TOTAL_BYTES)} together. ${size(used())} used.`}
-      note={note()}
-    >
-      <Card>
-        <For each={shared().skills}>
-          {(s) => (
-            <Row
-              icon={
-                <IconBox>
-                  <Sparkles size={15} />
-                </IconBox>
-              }
-              title={<span class="truncate font-mono text-[13px]">{s.name}</span>}
-              detail={`${s.files} ${s.files === 1 ? 'file' : 'files'} · ${size(s.bytes)}`}
-            >
-              <InlineConfirm
-                label="Remove"
-                kind="danger-ghost"
-                confirmLabel="Remove"
-                danger
-                disabled={busy()}
-                onConfirm={() => remove(s.name)}
-              />
-            </Row>
-          )}
-        </For>
-        <label class="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink max-md:min-h-12">
-          <FolderUp size={15} />
-          {busy() ? 'Adding…' : shared().skills.length ? 'Add or replace a skill folder' : 'Add a skill folder'}
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            class="sr-only"
-            disabled={busy()}
-            onChange={(e) => {
-              const input = e.currentTarget
-              void upload(input.files).finally(() => (input.value = ''))
-            }}
-          />
-        </label>
-      </Card>
-      <Problem text={error()} />
-    </Section>
-  )
-}
-
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  const mb = bytes / (1024 * 1024)
-  return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`
 }
 
 function GitIdentity() {

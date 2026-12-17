@@ -1,4 +1,4 @@
 interface Window {
-  calls: { op: string; project?: string; png?: string }[]
+  iconCalls: { op: string; project?: string; png?: string }[]
   icons: string[]
 }

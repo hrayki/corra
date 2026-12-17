@@ -68,8 +68,8 @@ test('choosing an icon shows it in the sidebar and project page, and it can be r
       '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#d9480f"/></svg>',
     )
     await page.getByLabel('Choose icon image').setInputFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: svg })
-    await page.waitForFunction(() => window.calls.some((c) => c.op === 'set_project_icon'))
-    const firstCalls = await page.evaluate(() => window.calls)
+    await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'set_project_icon'))
+    const firstCalls = await page.evaluate(() => window.iconCalls)
     const first = firstCalls.find((c) => c.op === 'set_project_icon')
     assert.ok(first?.png)
     assert.ok(!first.png.includes('<svg'))
@@ -89,12 +89,12 @@ test('choosing an icon shows it in the sidebar and project page, and it can be r
       '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="80"><rect width="40" height="80" fill="#2b8a3e"/></svg>',
     )
     await page.getByLabel('Choose icon image').setInputFiles({ name: 'green.svg', mimeType: 'image/svg+xml', buffer: green })
-    await page.waitForFunction(() => window.calls.filter((c) => c.op === 'set_project_icon').length === 2)
+    await page.waitForFunction(() => window.iconCalls.filter((c) => c.op === 'set_project_icon').length === 2)
     await page.waitForFunction(() => document.querySelector('aside img[src^="/blob/"]')?.getAttribute('src')?.includes('2'.repeat(64)))
     assert.match((await sidebarIcon.getAttribute('src')) ?? '', /^\/blob\/2{64}\?type=image%2Fpng$/)
 
     await page.getByRole('button', { name: 'Remove' }).click()
-    await page.waitForFunction(() => window.calls.some((c) => c.op === 'remove_project_icon'))
+    await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'remove_project_icon'))
     await page.locator('aside img[src^="/blob/"]').waitFor({ state: 'detached' })
     await page.locator('main h1 img[src^="/blob/"]').waitFor({ state: 'detached' })
     assert.equal(await page.getByRole('button', { name: 'Remove' }).count(), 0)
@@ -113,7 +113,7 @@ test('an icon file over 2 MB is rejected before it is read', async () => {
       .getByLabel('Choose icon image')
       .setInputFiles({ name: 'huge.png', mimeType: 'image/png', buffer: Buffer.alloc(2 * 1024 * 1024 + 1) })
     await page.getByText('Choose an image under 2 MB.').waitFor()
-    const calls = await page.evaluate(() => window.calls.filter((c) => c.op === 'set_project_icon'))
+    const calls = await page.evaluate(() => window.iconCalls.filter((c) => c.op === 'set_project_icon'))
     assert.equal(calls.length, 0)
   } finally {
     await context.close()

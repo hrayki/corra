@@ -4,11 +4,11 @@ import { setState, state } from '../../src/lib/state'
 import type { AppCall } from '../../src/proto/AppCall'
 import type { Project } from '../../src/proto/Project'
 
-window.calls = []
+window.iconCalls = []
 window.icons = []
 
 export function call(c: AppCall): Promise<unknown> {
-  window.calls.push(c)
+  window.iconCalls.push(c)
   switch (c.op) {
     case 'list_env':
       return Promise.resolve([])
