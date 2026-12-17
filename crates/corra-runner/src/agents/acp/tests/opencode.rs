@@ -266,6 +266,71 @@ async fn opencode_names_its_thread_and_its_placeholder_name_is_not_passed_on() {
     assert_eq!(titles, ["Fix the build"]);
 }
 
+#[tokio::test]
+async fn a_stale_tool_update_after_a_failed_turn_does_not_start_an_empty_turn() {
+    let (mut oc, mut rx, cmd) = launch(&Opencode, corra_server(), |_| {});
+    open_opencode(&mut oc, opencode_session()).await;
+    let first = oc.expect("session/prompt").await;
+    oc.send(up(json!({"sessionUpdate":"tool_call","toolCallId":"old_tool","name":"shell","title":"shell","kind":"execute","status":"pending","rawInput":{"command":"echo hi"}}))).await;
+    oc.send(json!({
+        "jsonrpc": "2.0",
+        "id": first["id"],
+        "error": { "code": -32603, "message": "Internal error: Failed to execute statement" }
+    }))
+    .await;
+    let done = drain(&mut rx, ended).await;
+    let first_events = events(&done);
+    assert!(first_events.iter().any(|e| matches!(
+        e,
+        Event::TurnCompleted {
+            outcome: TurnOutcome::Failed,
+            ..
+        }
+    )));
+
+    for status in ["in_progress", "completed", "completed"] {
+        oc.send(up(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"old_tool","status":status}),
+        ))
+        .await;
+    }
+    oc.send(up(
+        json!({"sessionUpdate":"session_info_update","title":"still here"}),
+    ))
+    .await;
+    let stray = drain(&mut rx, |o| matches!(o, AgentOut::Title(_))).await;
+    assert!(
+        events(&stray)
+            .iter()
+            .all(|e| !matches!(e, Event::TurnStarted { .. })),
+        "a stale tool update started a turn: {stray:#?}"
+    );
+    cmd.send(SessionCmd::Send {
+        input: vec![InputPart::Text {
+            text: "again".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let second = oc.expect("session/prompt").await;
+    assert_eq!(second["params"]["prompt"][0]["text"], "again");
+    oc.answer(&second, json!({ "stopReason": "end_turn" }))
+        .await;
+    let out = drain(&mut rx, ended).await;
+    let evs = events(&out);
+    let turns: Vec<&Event> = evs
+        .iter()
+        .copied()
+        .filter(|e| matches!(e, Event::TurnStarted { .. }))
+        .collect();
+    assert_eq!(turns.len(), 1, "{turns:#?}");
+    assert!(matches!(
+        turns[0],
+        Event::TurnStarted { input, cause: None, .. }
+            if matches!(&input[..], [InputPart::Text { text }] if text == "again")
+    ));
+}
+
 fn turn_cost(out: &[AgentOut]) -> (Option<f64>, Option<u64>) {
     events(out)
         .into_iter()

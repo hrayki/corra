@@ -285,6 +285,9 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
     let Some(id) = u["toolCallId"].as_str() else {
         return;
     };
+    if !st.tools.contains_key(id) {
+        return;
+    }
     let turn = current(ctx, st);
     let agent = st.agent;
     let Some(t) = st.tools.get_mut(id) else {
