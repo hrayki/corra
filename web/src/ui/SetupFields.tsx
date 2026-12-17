@@ -35,7 +35,7 @@ export function NamesInput(props: {
               type="button"
               aria-label={`Remove ${n}`}
               disabled={props.disabled}
-              class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+              class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
               onClick={() => props.onChange(props.names.filter((x) => x !== n))}
             >
               <X size={12} />

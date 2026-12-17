@@ -9,7 +9,7 @@ import {
   shell,
   type WebContents,
 } from "electron";
-import type { Events } from "../shared/bridge.ts";
+import type { Events, OmarchyTheme } from "../shared/bridge.ts";
 import type { ConfigStore } from "./config.ts";
 import { hubPartition } from "./config.ts";
 import {
@@ -36,6 +36,11 @@ export function registerCorraAppScheme(): void {
   ]);
 }
 
+export type WindowManagerOptions = {
+  currentTheme?: () => OmarchyTheme | null;
+  onFocus?: () => void;
+};
+
 export class WindowManager {
   private mainWindow: BrowserWindow | null = null;
   private popouts = new Map<string, BrowserWindow>();
@@ -45,6 +50,8 @@ export class WindowManager {
   private readonly preloadPath: string;
   private readonly canHide: () => boolean;
   private readonly localDirs: () => LocalDirs | null;
+  private readonly currentTheme: () => OmarchyTheme | null;
+  private readonly onFocus: () => void;
   private readonly registeredPartitions = new Set<string>();
 
   constructor(
@@ -52,11 +59,14 @@ export class WindowManager {
     preloadPath: string,
     canHide: () => boolean,
     localDirs: () => LocalDirs | null,
+    options: WindowManagerOptions = {},
   ) {
     this.config = config;
     this.preloadPath = preloadPath;
     this.canHide = canHide;
     this.localDirs = localDirs;
+    this.currentTheme = options.currentTheme ?? (() => null);
+    this.onFocus = options.onFocus ?? (() => {});
   }
 
   markQuitting(): void {
@@ -75,6 +85,7 @@ export class WindowManager {
   private track(win: BrowserWindow): void {
     const id = win.webContents.id;
     win.on("closed", () => this.shown.delete(id));
+    win.on("focus", () => this.onFocus());
   }
 
   private packagedWebDir(): string {
@@ -101,6 +112,8 @@ export class WindowManager {
   }
 
   private windowBackground(): string {
+    const background = this.currentTheme()?.colors.background;
+    if (background) return background;
     return nativeTheme.shouldUseDarkColors ? "#121211" : "#fcfcfb";
   }
 

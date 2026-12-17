@@ -92,7 +92,7 @@ export function UploadBar(props: { progress: UploadState; waking?: string | null
         </span>
         <button
           type="button"
-          class="-my-1 shrink-0 rounded px-1.5 py-1 text-mute hover:text-ink max-md:-my-3 max-md:py-3"
+          class="-my-1 shrink-0 rounded-sm px-1.5 py-1 text-mute hover:text-ink max-md:-my-3 max-md:py-3"
           onClick={() => props.onCancel()}
         >
           Cancel

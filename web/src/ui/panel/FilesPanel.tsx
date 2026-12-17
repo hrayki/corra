@@ -236,7 +236,7 @@ function Crumbs(props: { path: string; onReveal: (dir: string) => void }) {
                 }
               >
                 <button
-                  class="rounded px-1 py-0.5 text-mute hover:bg-ink/5 hover:text-ink"
+                  class="rounded-sm px-1 py-0.5 text-mute hover:bg-ink/5 hover:text-ink"
                   title={`Show ${parts()
                     .slice(0, i() + 1)
                     .join('/')} in the files`}
@@ -311,7 +311,7 @@ function Node(props: { thread: string; e: DirEntry; path: string; depth: number;
           name={props.e.dir ? `${props.e.name}.zip` : props.e.name}
           label={props.e.dir ? `Download ${props.e.name}.zip` : `Download ${props.e.name}`}
           size={12}
-          class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-70"
+          class="mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-faint opacity-0 transition-opacity hover:bg-ink/5 hover:text-ink group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-70"
         />
       </div>
       <Show when={props.e.dir && expanded()}>

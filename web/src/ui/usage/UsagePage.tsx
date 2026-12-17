@@ -120,9 +120,9 @@ function Skeleton() {
   return (
     <div aria-busy="true" aria-label="Loading usage" class="space-y-9">
       <div>
-        <div class="h-[18px] w-32 rounded bg-ink/[0.05]" />
+        <div class="h-[18px] w-32 rounded-sm bg-ink/[0.05]" />
         <div class="mt-1 h-12 w-44 rounded-lg bg-ink/[0.06]" />
-        <div class="mt-2 h-4 w-72 max-w-full rounded bg-ink/[0.05]" />
+        <div class="mt-2 h-4 w-72 max-w-full rounded-sm bg-ink/[0.05]" />
         <div class="mt-5 h-[60px] rounded-lg bg-ink/[0.04]" />
       </div>
       <div class="h-[250px] rounded-xl bg-ink/[0.04]" />

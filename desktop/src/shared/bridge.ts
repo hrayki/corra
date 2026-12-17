@@ -50,6 +50,14 @@ export type TrayStats = {
   waitingThreads: { id: string; title: string }[];
 };
 
+export type OmarchyTheme = {
+  name: string;
+  mode: "light" | "dark";
+  colors: Record<string, string>;
+  font?: string;
+  rounding?: number;
+};
+
 export type NotifyPayload = {
   threadId: string;
   title: string;
@@ -79,6 +87,7 @@ export type Invokes = {
   "corra:windows:active-thread": (threadId: string | null) => boolean;
   "corra:windows:notify": (payload: NotifyPayload) => boolean;
   "corra:windows:tray-stats": (stats: TrayStats) => boolean;
+  "corra:omarchy:theme": () => OmarchyTheme | null;
 };
 
 export type Events = {
@@ -86,6 +95,7 @@ export type Events = {
   "corra:local:connected": boolean;
   "corra:updates:state": UpdateState;
   "corra:navigate": string;
+  "corra:omarchy:theme": OmarchyTheme | null;
 };
 
 type Invoke<C extends keyof Invokes> = (
@@ -130,6 +140,10 @@ export type CorraDesktopApi = {
     setActiveThread: Invoke<"corra:windows:active-thread">;
     notify: Invoke<"corra:windows:notify">;
     setTrayStats: Invoke<"corra:windows:tray-stats">;
+  };
+  omarchy: {
+    theme: Invoke<"corra:omarchy:theme">;
+    onTheme: Listen<"corra:omarchy:theme">;
   };
   onNavigate: Listen<"corra:navigate">;
 };

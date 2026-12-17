@@ -14,7 +14,7 @@ import { unread } from '../lib/seen'
 import { shownStatus, statusWord, type Shown } from '../lib/status'
 import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
-import { choice, setChoice, type ThemeChoice } from '../lib/theme'
+import { choice, pickTheme, setChoice, theme, themes, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
 import { ProjectIcon } from './icons'
 import type { Project } from '../proto/Project'
@@ -84,15 +84,28 @@ export function CommandPalette() {
       {
         id: 'act:theme',
         section: 'Actions',
-        label: 'Cycle theme',
+        label: 'Next theme',
+        hint: theme().name,
+        icon: 'theme',
+        run: () => {
+          const all = themes()
+          pickTheme(all[(all.findIndex((t) => t.id === theme().id) + 1) % all.length].id)
+        },
+      },
+    ]
+    if (theme().modes.length > 1) {
+      actions.push({
+        id: 'act:mode',
+        section: 'Actions',
+        label: 'Cycle light and dark',
         hint: choice(),
         icon: 'theme',
         run: () => {
           const order: ThemeChoice[] = ['auto', 'light', 'dark']
           setChoice(order[(order.indexOf(choice()) + 1) % order.length])
         },
-      },
-    ]
+      })
+    }
     for (const a of actions) if (matches(a.label, a.hint)) out.push(a)
 
     const cur = route().kind === 'thread' ? (route() as { id: string }).id : undefined
@@ -208,7 +221,7 @@ export function CommandPalette() {
                   setSelected(0)
                 }}
               />
-              <kbd class="rounded border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint">Esc</kbd>
+              <kbd class="rounded-sm border border-line px-1.5 py-0.5 font-mono text-[11px] text-faint">Esc</kbd>
             </label>
             <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
               <For each={entries()} fallback={<div class="px-3 py-6 text-center text-[13px] text-faint">Nothing matches.</div>}>

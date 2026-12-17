@@ -350,7 +350,7 @@ export function NewThread(props: { project?: string }) {
                                 type="button"
                                 aria-label="Parent folder"
                                 onClick={() => setBrowsePath(parent())}
-                                class="flex items-center gap-1 rounded px-1.5 py-0.5 text-mute hover:bg-ink/[0.06] hover:text-ink"
+                                class="flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-mute hover:bg-ink/[0.06] hover:text-ink"
                               >
                                 <CornerLeftUp size={12} />
                                 Up
@@ -392,7 +392,7 @@ export function NewThread(props: { project?: string }) {
                                       <Folder size={13} class="shrink-0 text-mute" />
                                       <span class="truncate">{entry.name}</span>
                                       <Show when={entry.git}>
-                                        <span class="rounded bg-ink/[0.06] px-1 text-[10.5px] text-faint">git</span>
+                                        <span class="rounded-sm bg-ink/[0.06] px-1 text-[10.5px] text-faint">git</span>
                                       </Show>
                                     </button>
                                     <button
@@ -401,7 +401,7 @@ export function NewThread(props: { project?: string }) {
                                         setFolder(entry.path)
                                         setBrowsing(false)
                                       }}
-                                      class="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink"
+                                      class="shrink-0 rounded-sm px-1.5 py-0.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink"
                                     >
                                       Pick
                                     </button>

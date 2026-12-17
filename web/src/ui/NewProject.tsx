@@ -174,7 +174,7 @@ export function NewProject() {
                           <span class="min-w-0 truncate">{r}</span>
                           <button
                             aria-label={`Remove ${r}`}
-                            class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                            class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                             onClick={() => setRepos(repos().filter((x) => x !== r))}
                           >
                             <X size={12} />
@@ -244,7 +244,7 @@ export function NewProject() {
                         </Show>
                         <button
                           aria-label={`Remove ${savedEnv(k)?.label ?? k}`}
-                          class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                          class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                           onClick={() => setEnv(env().filter((x) => x !== k))}
                         >
                           <X size={12} />

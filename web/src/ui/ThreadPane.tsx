@@ -436,10 +436,10 @@ export function ThreadPane(props: { id: string }) {
                       <ProviderIcon provider={m().provider} mono size={12} />
                       {paired(m().provider) ? m().name : machineLook(m()).word}
                       <Show when={m().ephemeral}>
-                        <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
+                        <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
                       </Show>
                       <Show when={removed()}>
-                        <span class="rounded bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
+                        <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
                           {machineLook(m()).word.toLowerCase()}
                         </span>
                       </Show>
@@ -578,9 +578,9 @@ export function ThreadPane(props: { id: string }) {
                     <div class="h-10 w-56 rounded-2xl rounded-br-md bg-panel pulse" />
                   </div>
                   <div class="space-y-2.5">
-                    <div class="h-3.5 w-32 rounded bg-ink/[0.06] pulse" />
-                    <div class="h-4 w-5/6 rounded bg-ink/[0.05] pulse" />
-                    <div class="h-4 w-2/3 rounded bg-ink/[0.05] pulse" />
+                    <div class="h-3.5 w-32 rounded-sm bg-ink/[0.06] pulse" />
+                    <div class="h-4 w-5/6 rounded-sm bg-ink/[0.05] pulse" />
+                    <div class="h-4 w-2/3 rounded-sm bg-ink/[0.05] pulse" />
                   </div>
                 </div>
               </Show>

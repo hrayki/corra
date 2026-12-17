@@ -248,7 +248,7 @@ export function ProjectIcon(props: { project?: Project; size?: number; class?: s
           width={size()}
           height={size()}
           draggable={false}
-          class={`shrink-0 rounded-[4px] object-contain ${props.class ?? ''}`}
+          class={`shrink-0 rounded-sm object-contain ${props.class ?? ''}`}
           style={{ width: `${size()}px`, height: `${size()}px` }}
         />
       )}

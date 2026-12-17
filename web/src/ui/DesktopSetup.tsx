@@ -160,7 +160,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
                       <div class="flex items-center gap-1.5 text-[13px] font-medium text-ink">
                         <span class="truncate">{h.name}</span>
                         <Show when={h.id === activeId()}>
-                          <span class="rounded bg-ink/[0.07] px-1.5 py-px text-[10.5px] font-medium text-mute">Current</span>
+                          <span class="rounded-sm bg-ink/[0.07] px-1.5 py-px text-[10.5px] font-medium text-mute">Current</span>
                         </Show>
                       </div>
                       <div class="truncate font-mono text-[11.5px] text-mute">{h.url}</div>

@@ -181,7 +181,7 @@ export function Sidebar() {
             aria-label="Open quick switcher"
             title={`Quick switcher (${keyLabel('mod+k')})`}
             onClick={() => setPaletteOpen(true)}
-            class="shrink-0 rounded border border-line/80 bg-raised/70 px-1.5 py-px font-mono text-[11px] text-faint hover:border-faint hover:text-ink max-md:hidden"
+            class="shrink-0 rounded-sm border border-line/80 bg-raised/70 px-1.5 py-px font-mono text-[11px] text-faint hover:border-faint hover:text-ink max-md:hidden"
           >
             {keyLabel('mod+k')}
           </button>
@@ -517,7 +517,7 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
           fallback={<span class="num ml-auto shrink-0 text-[12px] text-mute">{ago(props.t.updated_at)}</span>}
         >
           <kbd
-            class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
+            class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
             title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}
           >
             <Show when={hints() === 'ctrl' && jumpNeedsShift()}>

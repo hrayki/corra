@@ -6,6 +6,7 @@ import { ConfigStore } from "./config.ts";
 import { handle, send } from "./ipc.ts";
 import { LocalSocketClient, socketReachable } from "./localSocket.ts";
 import { NotificationCenter } from "./notifications.ts";
+import { OmarchyWatcher, omarchyFolders } from "./omarchy.ts";
 import {
   ensureRunner,
   pairRunner,
@@ -78,11 +79,22 @@ const tray = new DesktopTray({
     app.quit();
   },
 });
+const omarchy = new OmarchyWatcher({
+  folders: omarchyFolders(),
+  delayMs: 250,
+  onTheme: (theme) => windows.broadcast("corra:omarchy:theme", theme),
+});
 const windows = new WindowManager(
   config,
   preloadPath,
   () => tray.present(),
   () => localDirs,
+  {
+    currentTheme: () => omarchy.latest(),
+    onFocus: () => {
+      void omarchy.refresh();
+    },
+  },
 );
 const updater = new DesktopUpdater({
   currentVersion,
@@ -210,6 +222,8 @@ function registerIpc(): void {
     tray.updateStats({ ...stats, localConnected: localConnected() });
     return true;
   });
+
+  handle("corra:omarchy:theme", () => omarchy.current());
 }
 
 async function checkRunner(): Promise<void> {
@@ -256,6 +270,7 @@ if (gotLock) {
     windows.markQuitting();
     localSocket?.stop();
     tray.destroy();
+    omarchy.stop();
   });
   app.on("activate", () => {
     windows.showOrFocus();
@@ -271,6 +286,7 @@ if (gotLock) {
       .catch((e) => console.warn("couldn't start the local runner", e));
     tray.init(windows.appIconPath());
     hubsChanged(false);
+    void omarchy.start();
     const initial = parseCliTrigger(process.argv);
     windows.createMain(initial.kind === "navigate" ? initial.hash : undefined);
     if (currentVersion !== "dev" || process.env.CORRA_CHECK_UPDATES === "1") {

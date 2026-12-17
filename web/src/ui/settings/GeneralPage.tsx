@@ -2,7 +2,7 @@ import { For, Show, createResource, createSignal } from 'solid-js'
 import { call } from '../../lib/transport'
 import { state } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
-import { choice, setChoice, type ThemeChoice } from '../../lib/theme'
+import { ThemePicker } from './ThemePicker'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import { Btn, inputClass } from '../controls'
 import { Card, Page, Problem, Row, Section } from '../kit'
@@ -19,7 +19,7 @@ export function GeneralPage() {
     <Page title="General">
       <Section title="Appearance">
         <Card>
-          <Theme />
+          <ThemePicker />
         </Card>
       </Section>
       <Show when={hubUp()}>
@@ -27,19 +27,6 @@ export function GeneralPage() {
         <Threads />
       </Show>
     </Page>
-  )
-}
-
-function Theme() {
-  const options: { value: ThemeChoice; label: string }[] = [
-    { value: 'auto', label: 'Auto' },
-    { value: 'light', label: 'Light' },
-    { value: 'dark', label: 'Dark' },
-  ]
-  return (
-    <Row title="Theme">
-      <Segmented label="Theme" value={choice()} options={options} onChange={setChoice} />
-    </Row>
   )
 }
 

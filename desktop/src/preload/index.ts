@@ -52,6 +52,10 @@ const api: CorraDesktopApi = {
     notify: invoke("corra:windows:notify"),
     setTrayStats: invoke("corra:windows:tray-stats"),
   },
+  omarchy: {
+    theme: invoke("corra:omarchy:theme"),
+    onTheme: listen("corra:omarchy:theme"),
+  },
   onNavigate: listen("corra:navigate"),
 };
 

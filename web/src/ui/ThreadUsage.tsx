@@ -56,7 +56,7 @@ export function ThreadUsage(props: { thread: string }) {
       <button
         ref={btn}
         type="button"
-        class="num -mx-1 shrink-0 rounded px-1 hover:bg-ink/5 hover:text-ink"
+        class="num -mx-1 shrink-0 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
         classList={{ 'bg-ink/5 text-ink': open() }}
         aria-haspopup="dialog"
         aria-expanded={open()}

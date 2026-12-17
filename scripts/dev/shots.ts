@@ -10,19 +10,21 @@ const die = (text) => {
   process.exit(2);
 };
 const usage = () =>
-  die(`usage: scripts/shots [--app URL] [--key-file FILE] [--wait MS] [--full] [--no-reset] ROUTE...
+  die(`usage: scripts/shots [--app URL] [--key-file FILE] [--wait MS] [--full] [--no-reset] [--theme ID] ROUTE...
   ROUTE is an app route like '#/', 'settings', 't/THREAD_ID' or 'project/PROJECT_ID', or a whole URL
   --app       the app to open; defaults to the dev hub's app (scripts/dev-hub up)
   --key-file  a file holding the hub's access key, for a hub that needs signing in
   --wait      how long each page settles before its screenshot, default 2000
   --full      make the window tall enough that nothing scrolls, so the shot holds every pane whole
-  --no-reset  don't put the dev hub's seeded machines back before each page`);
+  --no-reset  don't put the dev hub's seeded machines back before each page
+  --theme     show the pages in this theme, by its folder name in web/src/themes/`);
 
 let app = null;
 let keyFile = null;
 let wait = 2000;
 let reset = true;
 let full = false;
+let theme = null;
 const routes = [];
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
@@ -32,6 +34,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--wait") wait = Number(argv[++i]);
   else if (a === "--no-reset") reset = false;
   else if (a === "--full") full = true;
+  else if (a === "--theme") theme = argv[++i];
   else if (a === "-h" || a === "--help" || a.startsWith("--")) usage();
   else routes.push(a);
 }
@@ -39,6 +42,7 @@ if (
   !routes.length ||
   app === undefined ||
   keyFile === undefined ||
+  theme === undefined ||
   !(wait >= 0)
 )
   usage();
@@ -222,6 +226,11 @@ for (const [i, r] of routes.entries()) {
         deviceScaleFactor: size.mobile ? 2 : 1,
         storageState,
       });
+      if (theme)
+        await ctx.addInitScript(
+          (id) => localStorage.setItem("corra:theme-name", id),
+          theme,
+        );
       const page = await ctx.newPage();
       const found = [];
       page.on("pageerror", (e) =>

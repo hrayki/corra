@@ -405,7 +405,7 @@ export function ProjectPage(props: { id: string }) {
                           aria-label={`Remove ${r.github ?? r.name}`}
                           title="Remove repo"
                           disabled={busy()}
-                          class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                          class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                           onClick={() => void run(() => call({ op: 'remove_repo', project: props.id, name: r.name }))}
                         >
                           <X size={12} />
@@ -566,7 +566,7 @@ export function ProjectPage(props: { id: string }) {
                           </Show>
                           <button
                             aria-label={`Remove ${saved()?.label ?? k}`}
-                            class="flex size-5 shrink-0 items-center justify-center rounded text-faint hover:text-ink"
+                            class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                             onClick={() => void update({ env: p()!.env.filter((x) => x !== k) })}
                           >
                             <X size={12} />
@@ -655,7 +655,7 @@ export function ProjectPage(props: { id: string }) {
                       <div class="flex flex-wrap items-center gap-1.5">
                         <span class="text-mute">Tools:</span>
                         <For each={info().tools}>
-                          {(t) => <span class="rounded bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[11.5px]">{t}</span>}
+                          {(t) => <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[11.5px]">{t}</span>}
                         </For>
                       </div>
                     </div>

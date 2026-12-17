@@ -312,12 +312,12 @@ function HubActionCard(props: { action: string; input: unknown; sending: boolean
             </Show>
             <Show when={head && base}>
               <span class="inline-flex items-center gap-1 font-mono">
-                <span class="rounded bg-ink/[0.06] px-1.5 py-0.5 text-ink">{head}</span>
+                <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-ink">{head}</span>
                 <span>→</span>
-                <span class="rounded bg-ink/[0.06] px-1.5 py-0.5 text-ink">{base}</span>
+                <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-ink">{base}</span>
               </span>
             </Show>
-            <span class="rounded bg-ink/[0.06] px-1.5 py-0.5">{method}</span>
+            <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5">{method}</span>
             <Show when={sha}>
               <span class="font-mono text-faint">{sha}</span>
             </Show>

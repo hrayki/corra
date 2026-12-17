@@ -92,6 +92,7 @@ const installDesktopBridge = () => {
       notify: async () => false,
       setTrayStats: async () => false,
     },
+    omarchy: { theme: async () => null, onTheme: listen },
     onNavigate: listen,
   }
 }

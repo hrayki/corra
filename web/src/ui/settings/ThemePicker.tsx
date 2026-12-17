@@ -1,0 +1,66 @@
+import { For, Show } from 'solid-js'
+import { Row } from '../kit'
+import { Segmented } from '../controls'
+import { choice, mode, pickTheme, setChoice, theme, themeDetail, themes, themeTokens, type Theme, type ThemeChoice } from '../../lib/theme'
+
+const MODES: { value: ThemeChoice; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
+export function ThemePicker() {
+  return (
+    <>
+      <div class="px-4 py-3">
+        <div class="mb-3 text-[13.5px] font-medium">Theme</div>
+        <div role="radiogroup" aria-label="Theme" class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3">
+          <For each={themes()}>{(t) => <Swatch theme={t} />}</For>
+        </div>
+      </div>
+      <Show when={theme().modes.length > 1}>
+        <Row title="Mode">
+          <Segmented label="Mode" value={choice()} options={MODES} onChange={setChoice} />
+        </Row>
+      </Show>
+    </>
+  )
+}
+
+function Swatch(props: { theme: Theme }) {
+  const on = () => theme().id === props.theme.id
+  const shown = () => (props.theme.modes.includes(mode()) ? mode() : props.theme.modes[0])
+  return (
+    <button type="button" role="radio" aria-checked={on()} class="group min-w-0 text-left" onClick={() => pickTheme(props.theme.id)}>
+      <div
+        class="rounded-lg p-0.5 ring-1 transition-shadow"
+        classList={{ 'ring-line group-hover:ring-faint': !on(), 'ring-2 ring-accent': on() }}
+      >
+        <div
+          data-theme-name={props.theme.id}
+          data-theme={shown()}
+          style={themeTokens(props.theme)}
+          class="flex h-[4.5rem] overflow-hidden rounded-md"
+        >
+          <div class="flex w-[34%] flex-col gap-1.5 p-2" style={{ background: 'var(--panel)', 'border-right': '1px solid var(--line)' }}>
+            <span class="h-1 w-4/5 rounded-full" style={{ background: 'var(--ink)', opacity: 0.55 }} />
+            <span class="h-1 w-3/5 rounded-full" style={{ background: 'var(--faint)' }} />
+            <span class="h-1 w-2/3 rounded-full" style={{ background: 'var(--faint)' }} />
+          </div>
+          <div class="flex flex-1 flex-col gap-1.5 p-2" style={{ background: 'var(--bg)' }}>
+            <span class="h-1 w-11/12 rounded-full" style={{ background: 'var(--ink)' }} />
+            <span class="h-1 w-3/4 rounded-full" style={{ background: 'var(--mute)' }} />
+            <span class="mt-auto flex items-center gap-1">
+              <span class="h-2.5 w-7 rounded-full" style={{ background: 'var(--accent)' }} />
+              <span class="h-2.5 flex-1 rounded-full" style={{ background: 'var(--raised)', border: '1px solid var(--line)' }} />
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="mt-1.5 truncate px-0.5 text-[12.5px]" classList={{ 'font-medium text-ink': on(), 'text-mute': !on() }}>
+        {props.theme.name}
+        <Show when={themeDetail(props.theme)}>{(d) => <span class="text-faint"> · {d()}</span>}</Show>
+      </div>
+    </button>
+  )
+}

@@ -1,5 +1,6 @@
 import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
+import type { OmarchyTheme } from '../../../desktop/src/shared/bridge.ts'
 
 const PREFIX = 'corra:'
 
@@ -100,14 +101,24 @@ const isThreadPlace = (v: unknown) =>
   isObject(v) && (v.bottom === true || (typeof v.anchor === 'string' && typeof v.offset === 'number' && Number.isFinite(v.offset)))
 const isThreadPlaces = (v: unknown) => isObject(v) && Object.values(v).every(isThreadPlace)
 
-export const THEMES = ['auto', 'light', 'dark'] as const
-export type ThemeChoice = (typeof THEMES)[number]
+export const MODES = ['auto', 'light', 'dark'] as const
+export type ThemeChoice = (typeof MODES)[number]
+const isOmarchy = (v: unknown) =>
+  isObject(v) &&
+  typeof v.name === 'string' &&
+  (v.mode === 'light' || v.mode === 'dark') &&
+  isObject(v.colors) &&
+  Object.values(v.colors).every((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/.test(c)) &&
+  (v.font === undefined || typeof v.font === 'string') &&
+  (v.rounding === undefined || (typeof v.rounding === 'number' && Number.isFinite(v.rounding)))
 export const PANEL_TABS = ['diff', 'files', 'terminal', 'threads'] as const
 export type PanelTab = (typeof PANEL_TABS)[number]
 
 export const prefs = {
   token: (hub: string) => optional(hub ? `token:${hub}` : 'token'),
-  theme: pref<ThemeChoice>('theme', oneOf(THEMES), 'auto', text),
+  theme: pref<ThemeChoice>('theme', oneOf(MODES), 'auto', text),
+  themeName: pref('theme-name', text, '', text),
+  omarchy: pref<OmarchyTheme | null>('omarchy', json(isOmarchy), null, JSON.stringify),
   draft: (key: string) => pref('draft:' + key, text, '', text),
   draftImages: pref<[string, SavedImage[]][]>('draft-images', json(isSavedImages), [], JSON.stringify, 'session'),
   sidebarWidth: (min: number, max: number, fallback: number) => pref('sidebar-width', number(min, max), fallback, String),
