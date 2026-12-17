@@ -66,7 +66,6 @@ function isCacheable(m: StateMessage): boolean {
     case 'hub_update':
     case 'github_auth':
     case 'chatgpt_auth':
-    case 'claude_auth':
     case 'queue':
     case 'not_sent':
       return false

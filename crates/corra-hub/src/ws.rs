@@ -203,12 +203,11 @@ pub struct Client {
     pub device: crate::notify::Device,
 }
 
-struct Connected(HubRef, u64, String);
+struct Connected(HubRef, u64);
 
 impl Drop for Connected {
     fn drop(&mut self) {
         crate::notify::disconnected(&self.0, self.1);
-        self.0.app_left(&self.2);
     }
 }
 
@@ -393,8 +392,7 @@ async fn app_loop(
         device,
     });
     crate::notify::connected(&hub, client.id, client.device.clone());
-    hub.app_joined(&client.session);
-    let _connected = Connected(hub.clone(), client.id, client.session.clone());
+    let _connected = Connected(hub.clone(), client.id);
     let (sink, mut stream) = socket.split();
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<Message>();
     let (data_tx, data_rx) = mpsc::unbounded_channel::<Message>();
@@ -604,11 +602,6 @@ async fn handle_app_call(
 ) -> Result<Value> {
     Ok(match call {
         AppCall::Ping => reply((), |r| r.ping)?,
-        AppCall::ClaudeSignIn => reply(
-            crate::calls::claude_call(hub, AppCall::ClaudeSignIn, Some(client.session.clone()))
-                .await?,
-            |r| r.claude_sign_in,
-        )?,
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
             reply((), |r| r.presence)?

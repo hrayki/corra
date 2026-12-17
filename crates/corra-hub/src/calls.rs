@@ -230,10 +230,6 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::ChatgptFinishSignIn { .. }
         | AppCall::ChatgptCancelSignIn
         | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
-        c @ (AppCall::ClaudeAuth
-        | AppCall::ClaudeSignIn
-        | AppCall::ClaudeFinishSignIn { .. }
-        | AppCall::ClaudeCancelSignIn) => to(claude_call(hub, c, None), |r| r.claude_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
         AppCall::DbStats => to(async { Ok(db_stats(hub).await) }, |r| r.db_stats),
         c @ AppCall::HubVersion { .. } => to(hub_version(hub, c), |r| r.hub_version),
@@ -275,23 +271,6 @@ async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
         chatgpt.cancel().await;
     }
     Ok(chatgpt.status().await)
-}
-
-pub async fn claude_call(
-    hub: &HubRef,
-    call: AppCall,
-    owner: Option<String>,
-) -> Result<ClaudeSignIn> {
-    if let AppCall::ClaudeFinishSignIn { code } = &call {
-        return hub.finish_claude_sign_in(code).await;
-    }
-    if matches!(call, AppCall::ClaudeSignIn) {
-        return hub.start_claude_sign_in(owner).await;
-    }
-    if matches!(call, AppCall::ClaudeCancelSignIn) {
-        return Ok(hub.cancel_claude_sign_in());
-    }
-    Ok(hub.claude_sign_in_status())
 }
 
 async fn runtime_info(hub: &HubRef, call: AppCall) -> Result<ProjectRuntime> {

@@ -36,13 +36,8 @@ export function KeyRow(props: {
   unsetText?: string
   indent?: boolean
   inset?: boolean
-  open?: boolean
-  onOpen?: (open: boolean) => void
-  extra?: JSX.Element
 }) {
-  const [own, setOwn] = createSignal(false)
-  const open = () => props.open ?? own()
-  const setOpen = (v: boolean) => (props.onOpen ? props.onOpen(v) : setOwn(v))
+  const [open, setOpen] = createSignal(false)
   const [value, setValue] = createSignal('')
   const { run, error, fail: setError } = useAction()
   const saved = () => hasSecret(props.name)
@@ -89,7 +84,6 @@ export function KeyRow(props: {
         <Show when={!props.icon}>
           <Dot tone={saved() ? 'ok' : 'off'} text={status()} />
         </Show>
-        {props.extra}
         <Btn small kind={open() ? 'ghost' : 'plain'} class={props.icon ? 'min-w-[4.5rem]' : 'ml-2 min-w-[4.5rem]'} onClick={toggle}>
           {open() ? 'Cancel' : saved() ? 'Replace' : 'Add'}
         </Btn>

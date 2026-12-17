@@ -383,16 +383,6 @@ pub enum RunnerRequest {
         #[serde(default)]
         env: Vec<(String, String)>,
     },
-    ClaudeSetupToken {
-        id: String,
-    },
-    ClaudeSetupTokenCode {
-        id: String,
-        code: String,
-    },
-    ClaudeSetupTokenStop {
-        id: String,
-    },
     AgentSignIn {
         id: String,
         agent: AgentKind,

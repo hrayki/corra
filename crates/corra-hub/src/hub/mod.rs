@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use axum::http::HeaderMap;
 use corra_proto::app::HubToApp;
-use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -135,7 +134,6 @@ pub struct Hub {
     project_stages: Mutex<HashMap<ProjectId, String>>,
     machine_log: machine_log::MachineLogs,
     downloads: crate::downloads::Downloads,
-    claude_sign_in: crate::claude_sign_in::ClaudeSignIns,
     uploads: crate::uploads::Uploads,
     machine_pairing: Mutex<HashMap<String, MachinePairingCode>>,
     shutdown: watch::Sender<bool>,
@@ -251,7 +249,6 @@ impl Hub {
             project_stages: Mutex::new(HashMap::new()),
             machine_log: machine_log::MachineLogs::default(),
             downloads: crate::downloads::Downloads::default(),
-            claude_sign_in: crate::claude_sign_in::ClaudeSignIns::default(),
             uploads: crate::uploads::Uploads::default(),
             machine_pairing: Mutex::new(HashMap::new()),
             shutdown,
@@ -1146,179 +1143,6 @@ impl Hub {
         self.chatgpt.point_at(issuer, api);
     }
 
-    pub fn claude_sign_in_status(&self) -> ClaudeSignIn {
-        self.claude_sign_in.view()
-    }
-
-    fn show_claude_sign_in(&self, view: ClaudeSignIn) -> ClaudeSignIn {
-        self.publish(Outbound::All(HubToApp::ClaudeAuth { auth: view.clone() }));
-        view
-    }
-
-    fn advance_claude_sign_in(&self, id: &str, view: ClaudeSignIn) {
-        if self.claude_sign_in.advance(id, &view) {
-            self.show_claude_sign_in(view);
-        }
-    }
-
-    pub async fn start_claude_sign_in(
-        self: &Arc<Self>,
-        owner: Option<String>,
-    ) -> Result<ClaudeSignIn> {
-        use crate::claude_sign_in::{Candidate, Pick, Unavailable, can_run, choose};
-        self.end_claude_sign_in(None, None);
-        let mut found = Vec::new();
-        for machine in self.db.machines().await?.into_iter().filter(can_run) {
-            let awake = self.runner_connected(machine.id) && !self.going_to_sleep(machine.id);
-            found.push(Candidate {
-                awake,
-                current: if awake {
-                    !self.runner_behind(machine.id)
-                } else {
-                    machine.info.as_ref().is_some_and(|i| i.api() == RUNNER_API)
-                },
-                cloud: self.makes_machine(machine.id).await,
-                machine,
-            });
-        }
-        let (machine, asleep) = match choose(found) {
-            Ok(Pick::Ready(m)) => (m, false),
-            Ok(Pick::Wake(m)) => (m, true),
-            Err(why) => {
-                if let Unavailable::Updating { machine, .. } = &why {
-                    self.nudge_update(*machine);
-                }
-                let view = self.claude_sign_in.failed(why.to_string());
-                return Ok(self.show_claude_sign_in(view));
-            }
-        };
-        let id = new_id().to_string();
-        let (view, replaced) = self.claude_sign_in.begin(&id, machine.id, asleep, owner);
-        if let Some(old) = replaced {
-            self.stop_claude_sign_in(old);
-        }
-        tokio::spawn(self.clone().watch_claude_sign_in(id.clone(), machine.id));
-        let task = tokio::spawn(
-            self.clone()
-                .open_claude_sign_in(id.clone(), machine, asleep),
-        );
-        self.claude_sign_in.runs_in(&id, task.abort_handle());
-        Ok(self.show_claude_sign_in(view))
-    }
-
-    async fn watch_claude_sign_in(self: Arc<Self>, id: String, machine: MachineId) {
-        use crate::claude_sign_in::{KEEP_AWAKE, LIFETIME, TIMED_OUT};
-        let started = tokio::time::Instant::now();
-        while self.claude_sign_in.current(&id) {
-            if started.elapsed() >= LIFETIME || self.claude_sign_in.abandoned(&id) {
-                self.end_claude_sign_in(Some(&id), Some(TIMED_OUT));
-                return;
-            }
-            self.touch_machine(machine);
-            tokio::time::sleep(KEEP_AWAKE).await;
-        }
-    }
-
-    async fn open_claude_sign_in(self: Arc<Self>, id: String, m: Machine, asleep: bool) {
-        let got = async {
-            let project = m.project;
-            if asleep {
-                let project =
-                    project.ok_or_else(|| anyhow::anyhow!("{} belongs to no project", m.name))?;
-                let p = self
-                    .db
-                    .project(project)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("{}'s project is gone", m.name))?;
-                self.providers.wake_own(&self, &p, &m).await?;
-                self.advance_claude_sign_in(&id, ClaudeSignIn::Starting { machine: m.id });
-            }
-            if let Some(project) = project.filter(|_| self.runner_behind(m.id)) {
-                let wait = crate::claude_sign_in::UPDATE_WAIT;
-                tokio::time::timeout(wait, self.current_runner(m.id, project))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("its runner didn't update in time"))??;
-            }
-            let v = self
-                .runner_request_timeout(
-                    m.id,
-                    RunnerRequest::ClaudeSetupToken { id: id.clone() },
-                    crate::claude_sign_in::URL_WAIT,
-                )
-                .await?;
-            v["url"]
-                .as_str()
-                .map(String::from)
-                .ok_or_else(|| anyhow::anyhow!("Claude Code didn't give a sign-in link"))
-        }
-        .await;
-        let view = match got {
-            Ok(url) => ClaudeSignIn::Waiting { machine: m.id, url },
-            Err(e) => ClaudeSignIn::Idle {
-                error: Some(format!("Couldn't start the sign-in on {}: {e:#}", m.name)),
-            },
-        };
-        self.advance_claude_sign_in(&id, view);
-    }
-
-    pub async fn finish_claude_sign_in(self: &Arc<Self>, code: &str) -> Result<ClaudeSignIn> {
-        let Some((id, machine)) = self.claude_sign_in.waiting() else {
-            anyhow::bail!("No Claude sign-in is waiting for a code. Start it again.");
-        };
-        if code.trim().is_empty() {
-            anyhow::bail!("Paste the code Claude shows after you sign in.");
-        }
-        self.advance_claude_sign_in(&id, ClaudeSignIn::Finishing { machine });
-        let saved = async {
-            let v = self
-                .runner_request_timeout(
-                    machine,
-                    RunnerRequest::ClaudeSetupTokenCode {
-                        id: id.clone(),
-                        code: code.trim().to_string(),
-                    },
-                    crate::claude_sign_in::TOKEN_WAIT,
-                )
-                .await?;
-            let token = v["token"]
-                .as_str()
-                .filter(|t| t.starts_with("sk-ant-"))
-                .ok_or_else(|| anyhow::anyhow!("Claude Code didn't give a token"))?;
-            if !self.claude_sign_in.current(&id) {
-                return Ok(());
-            }
-            self.set_credential(crate::claude_sign_in::TOKEN, token)
-                .await
-        }
-        .await;
-        let error = saved.err().map(|e| format!("{e:#}"));
-        self.advance_claude_sign_in(&id, ClaudeSignIn::Idle { error });
-        Ok(self.claude_sign_in.view())
-    }
-
-    pub fn cancel_claude_sign_in(self: &Arc<Self>) -> ClaudeSignIn {
-        self.end_claude_sign_in(None, None);
-        self.claude_sign_in.view()
-    }
-
-    fn end_claude_sign_in(self: &Arc<Self>, id: Option<&str>, error: Option<&str>) {
-        if let Some(ended) = self.claude_sign_in.end(id, error) {
-            self.show_claude_sign_in(self.claude_sign_in.view());
-            self.stop_claude_sign_in(ended);
-        }
-    }
-
-    fn stop_claude_sign_in(self: &Arc<Self>, ended: crate::claude_sign_in::Ended) {
-        let hub = self.clone();
-        tokio::spawn(async move {
-            let stop = RunnerRequest::ClaudeSetupTokenStop { id: ended.id };
-            let wait = crate::claude_sign_in::STOP_WAIT;
-            if let Err(e) = hub.runner_request_timeout(ended.machine, stop, wait).await {
-                tracing::debug!("couldn't stop the Claude sign-in on its machine: {e:#}");
-            }
-        });
-    }
-
     pub fn app_used(&self) {
         self.app_used
             .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
@@ -1326,14 +1150,6 @@ impl Hub {
 
     pub(crate) fn app_in_use(&self) -> bool {
         now_ms() - self.app_used.load(std::sync::atomic::Ordering::Relaxed) < APP_IN_USE_MS
-    }
-
-    pub fn app_joined(&self, app: &str) {
-        self.claude_sign_in.joined(app);
-    }
-
-    pub fn app_left(&self, app: &str) {
-        self.claude_sign_in.left(app);
     }
 
     pub async fn note_sent(&self, thread: ThreadId) {

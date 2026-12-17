@@ -1,7 +1,6 @@
 pub mod agent_token;
 pub mod agents;
 pub mod calls;
-mod claude_setup;
 mod cleanup;
 pub mod files;
 pub mod gh;

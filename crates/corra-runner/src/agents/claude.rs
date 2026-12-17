@@ -305,7 +305,7 @@ fn spawn_claude(
     Ok(Proc { io, next_req: 0 })
 }
 
-pub(crate) fn claude_bin() -> String {
+fn claude_bin() -> String {
     if let Ok(b) = std::env::var("CORRA_CLAUDE_BIN") {
         return b;
     }

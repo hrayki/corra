@@ -4,9 +4,8 @@ use ts_rs::TS;
 
 use crate::app::{Found, HubSettings, UsageReport};
 use crate::{
-    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, ClaudeSignIn, EnvSecret, GithubSignIn,
-    HubVersion, MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread,
-    ThreadId,
+    AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, GithubSignIn, HubVersion,
+    MachineId, Project, ProjectId, ProviderInfo, Queued, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -386,10 +385,6 @@ pub struct AppReplies {
     pub chatgpt_finish_sign_in: ChatgptSignIn,
     pub chatgpt_cancel_sign_in: ChatgptSignIn,
     pub chatgpt_sign_out: ChatgptSignIn,
-    pub claude_auth: ClaudeSignIn,
-    pub claude_sign_in: ClaudeSignIn,
-    pub claude_finish_sign_in: ClaudeSignIn,
-    pub claude_cancel_sign_in: ClaudeSignIn,
     pub list_providers: Vec<ProviderInfo>,
     pub presence: (),
     pub push_key: PushKey,

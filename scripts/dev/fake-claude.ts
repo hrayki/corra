@@ -75,53 +75,6 @@ if (flags.has("--version") || flags.has("-v")) {
   process.exit(0);
 }
 
-async function setupToken() {
-  const words = (col, text, sgr = "") =>
-    text
-      .split(" ")
-      .map((w, i, all) => {
-        const at = col + all.slice(0, i).join(" ").length + (i ? 1 : 0);
-        return `\x1b[${at}G${i === 0 ? sgr : ""}${w}`;
-      })
-      .join("");
-  const grey = (t) => `\x1b[38;5;246m${t}\x1b[39m`;
-  const url = `https://claude.ai/oauth/authorize?${randomUUID().replace(/-/g, "")}${randomUUID().slice(0, 12)}`;
-  const nl = "\r\n";
-  process.stdout.write(
-    "\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h" +
-      `\x1b[38;5;174mWelcome\x1b[9Gto\x1b[12GClaude\x1b[19GCode\x1b[24G${grey(`v${VERSION.split(" ")[0]}`)}${nl}${nl}` +
-      `${words(2, "This will guide you through long-lived (1-year) auth token setup for your", "\x1b[1m")}\x1b[22m${nl}` +
-      `${words(2, "Claude account. Claude subscription required.", "\x1b[1m")}\x1b[22m${nl}${nl}` +
-      `${words(2, "Browser didn't open? Use the URL below to sign in")}\x1b[52G${grey("(c\x1b[55Gto\x1b[58Gcopy)")}${nl}${nl}` +
-      `\x1b]8;id=${process.pid}i1;${url}\x07${grey(url)}\x1b]8;;\x07${nl}${nl}` +
-      `${words(2, "Paste code here if prompted")}${nl}` +
-      `\x1b[2G${grey(">")}\x1b[4G\x1b[7m \x1b[27m${nl}\x1b[3C\x1b[1A`,
-  );
-  const lines = createInterface({ input: process.stdin });
-  const code = await new Promise((resolve) => {
-    lines.once("line", resolve);
-    lines.once("close", () => resolve(""));
-  });
-  lines.close();
-  if (!String(code).trim() || /^bad\b/i.test(String(code).trim())) {
-    process.stdout.write(
-      `${nl}\x1b[2G\x1b[31mOAuth error: invalid_grant\x1b[39m${nl}`,
-    );
-    process.exit(1);
-  }
-  const token = `sk-ant-oat01-${Buffer.from(randomUUID() + randomUUID() + randomUUID()).toString("base64url")}`;
-  process.stdout.write(
-    `${nl}\x1b[2G\x1b[32m\u2713\x1b[39m\x1b[4G${words(4, "Long-lived authentication token created").slice("\x1b[4G".length)}${nl}${nl}` +
-      `${words(2, "Your OAuth token (valid for 1 year):")}${nl}${nl}` +
-      `\x1b[2G${token}${nl}${nl}` +
-      `${words(2, "Store this token securely. You won't be able to see it again.")}${nl}${nl}` +
-      `${words(2, "Use this token by setting: export CLAUDE_CODE_OAUTH_TOKEN=<token>")}${nl}`,
-  );
-  process.exit(0);
-}
-
-if (positional[0] === "setup-token") await setupToken();
-
 const STEP_MS = Number(process.env.FAKE_STEP_MS || 3000);
 const AGENT_MS = Number(process.env.FAKE_AGENT_MS || 20000);
 const MODEL = "claude-opus-5-5";

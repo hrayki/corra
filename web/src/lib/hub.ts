@@ -17,14 +17,6 @@ export async function finishChatgpt(url: string) {
   setState('chatgpt', await call({ op: 'chatgpt_finish_sign_in', url }))
 }
 
-export async function claude(op: 'claude_auth' | 'claude_sign_in' | 'claude_cancel_sign_in') {
-  setState('claude', await call({ op }))
-}
-
-export async function finishClaude(code: string) {
-  setState('claude', await call({ op: 'claude_finish_sign_in', code }))
-}
-
 export async function refreshUsage(agent?: AgentKind) {
   const list = await call({ op: 'refresh_usage', ...(agent ? { agent } : {}) })
   batch(() => {
