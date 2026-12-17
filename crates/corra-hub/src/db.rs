@@ -231,6 +231,7 @@ pub enum Checkpoints {
 }
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const WAL_LIMIT: i64 = 16 << 20;
 
 struct Pool {
     path: std::path::PathBuf,
@@ -246,6 +247,7 @@ fn connect(path: &Path, checkpoints: Checkpoints, host: Host) -> Result<Connecti
     conn.busy_timeout(WAIT)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "cache_size", -((host.page_cache() >> 10) as i64))?;
+    conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
     if checkpoints == Checkpoints::Litestream {
         conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     }
