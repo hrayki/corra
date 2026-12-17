@@ -15,7 +15,7 @@ import { InputBox, SendButton, SettingsPickers, UploadBar, cancelUpload, outgoin
 import { rememberedChoices } from './Pickers'
 import { fitPick } from '../lib/choices'
 import { UploadCancelled } from '../lib/upload'
-import { AgentIcon, ProviderIcon } from './icons'
+import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'
 import { providerLabel, providerOf } from '../lib/catalog'
@@ -169,7 +169,11 @@ export function NewThread(props: { project?: string }) {
   const projectItems = createMemo<MenuItem[]>(() => {
     const items: MenuItem[] = projects().map((p) => ({
       label: p.name,
-      icon: <ProviderIcon provider={p.provider} mono size={14} />,
+      icon: (
+        <Show when={p.icon} fallback={<ProviderIcon provider={p.provider} mono size={14} />}>
+          <ProjectIcon project={p} size={14} />
+        </Show>
+      ),
       checked: project()?.id === p.id,
       onSelect: () => setName(p.name),
     }))
@@ -251,6 +255,7 @@ export function NewThread(props: { project?: string }) {
             <div class="mb-3 flex items-center gap-2">
               <Menu label="Project" items={projectItems()} class={pill}>
                 <span class="text-mute max-md:hidden">Project</span>
+                <ProjectIcon project={project()} size={16} />
                 <span class="max-w-40 truncate font-medium">{project()?.name ?? ''}</span>
                 <ChevronDown size={13} class="text-faint" />
               </Menu>

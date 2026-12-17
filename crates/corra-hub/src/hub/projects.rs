@@ -73,6 +73,7 @@ impl Hub {
         let mut p = Project {
             id: new_id(),
             name,
+            icon: None,
             repos,
             default_machine: machine,
             computer: machine.filter(|_| n.computer),
@@ -599,7 +600,8 @@ impl Hub {
     }
 
     pub async fn delete_project(self: &Arc<Self>, project: ProjectId) -> Result<()> {
-        let _ = self
+        let _icons = self.project_icons.lock().await;
+        let before = self
             .db
             .project(project)
             .await?
@@ -612,9 +614,57 @@ impl Hub {
         crate::lifecycle::reset_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);
         self.db.delete_project(project).await?;
+        if let Some(icon) = before.icon {
+            self.release_icon(icon).await;
+        }
         self.publish(Outbound::All(HubToApp::ProjectRemoved { project }));
         self.github_recheck().await;
         Ok(())
+    }
+
+    pub async fn set_project_icon(&self, project: ProjectId, png: Vec<u8>) -> Result<Project> {
+        let _icons = self.project_icons.lock().await;
+        check_project_icon(&png)?;
+        let before = self
+            .db
+            .project(project)
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        let sha = self.put_blob(png).await?;
+        let new_sha = sha.clone();
+        let (p, _) = self
+            .db
+            .change_project(project, move |p| {
+                p.icon = Some(new_sha);
+                Ok(Some(()))
+            })
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        self.publish_project(&p);
+        if let Some(old) = before.icon.filter(|old| old != &sha) {
+            self.release_icon(old).await;
+        }
+        Ok(p)
+    }
+
+    pub async fn remove_project_icon(&self, project: ProjectId) -> Result<Project> {
+        let _icons = self.project_icons.lock().await;
+        let (p, old) = self
+            .db
+            .change_project(project, |p| Ok(Some(p.icon.take())))
+            .await?
+            .ok_or_else(|| anyhow!("no such project"))?;
+        self.publish_project(&p);
+        if let Some(old) = old {
+            self.release_icon(old).await;
+        }
+        Ok(p)
+    }
+
+    async fn release_icon(&self, sha: String) {
+        if let Err(e) = self.release_blob(sha).await {
+            tracing::warn!("couldn't delete an old project icon: {e:#}");
+        }
     }
 }
 
@@ -821,6 +871,24 @@ impl Hub {
         hub.save_project_setup_log(p.id, &entry).await;
         Ok(entry)
     }
+}
+
+pub const MAX_PROJECT_ICON_BYTES: usize = 2 << 20;
+
+fn check_project_icon(png: &[u8]) -> Result<()> {
+    if png.len() > MAX_PROJECT_ICON_BYTES {
+        bail!("a project icon is at most 2 MB");
+    }
+    const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if png.len() < 24 || &png[..8] != SIGNATURE || &png[12..16] != b"IHDR" {
+        bail!("a project icon must be a PNG image");
+    }
+    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+    if (width, height) != (128, 128) {
+        bail!("a project icon must be 128 by 128 pixels");
+    }
+    Ok(())
 }
 
 const MAX_SKILL_FILES: usize = 500;

@@ -58,24 +58,28 @@ async fn fixture_project(hub: &HubRef) -> Project {
     )
     .await
     .unwrap();
-    hub.create_project(NewProject {
-        name: "fixture".into(),
-        repos: vec!["o/r".into()],
-        provider: Some("modal".into()),
-        kind: Some("vm".into()),
-        size: Some("4x8".into()),
-        rules: "Run the checks before pushing.".into(),
-        tools: vec!["node@22".into(), "go@latest".into()],
-        packages: vec!["ffmpeg".into()],
-        script: "cargo fetch\n".into(),
-        env: vec!["FOO".into()],
-        permission_mode: Some("acceptEdits".into()),
-        allow_main: true,
-        trusted: true,
-        ..Default::default()
-    })
-    .await
-    .unwrap()
+    let p = hub
+        .create_project(NewProject {
+            name: "fixture".into(),
+            repos: vec!["o/r".into()],
+            provider: Some("modal".into()),
+            kind: Some("vm".into()),
+            size: Some("4x8".into()),
+            rules: "Run the checks before pushing.".into(),
+            tools: vec!["node@22".into(), "go@latest".into()],
+            packages: vec!["ffmpeg".into()],
+            script: "cargo fetch\n".into(),
+            env: vec!["FOO".into()],
+            permission_mode: Some("acceptEdits".into()),
+            allow_main: true,
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    hub.set_project_icon(p.id, crate::icon_png([0xd9, 0x48, 0x0f, 0xff]))
+        .await
+        .unwrap()
 }
 
 async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine) {

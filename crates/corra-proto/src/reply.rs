@@ -336,6 +336,8 @@ pub struct AppReplies {
     pub delete_project: (),
     pub wake_project: Woken,
     pub sleep_project: (),
+    pub set_project_icon: Project,
+    pub remove_project_icon: Project,
     pub rerun_setup: SetupLog,
     pub project_setup_log: ProjectRuntime,
     pub reset_machine: (),

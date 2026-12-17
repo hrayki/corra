@@ -104,12 +104,29 @@ impl Hub {
         let sha = sha256.to_string();
         if !self
             .db
-            .read(move |c| blobs::used_by_events(c, &sha))
+            .read(move |c| blobs::used_by_images(c, &sha))
             .await?
         {
             return Ok(None);
         }
         self.store.open(sha256).await.map(Some)
+    }
+
+    pub(crate) async fn release_blob(&self, sha256: String) -> Result<()> {
+        if !crate::blobs::is_sha256(&sha256) {
+            return Ok(());
+        }
+        let _claim = self.sending.claim_when_free(&sha256).await;
+        let removing = sha256.clone();
+        if !self
+            .db
+            .write(move |c| blobs::delete_if_unused(c, &removing))
+            .await?
+        {
+            return Ok(());
+        }
+        self.store.remove(&sha256).await?;
+        self.db.write(move |c| blobs::forget(c, &sha256)).await
     }
 
     pub(crate) async fn have_blob(&self, sha256: &str, size: u64) -> Result<bool> {

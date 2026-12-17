@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, watch};
 
 pub use approvals::Approval;
 pub use blobs::{IMAGE_BLOB_BYTES, Refused};
+pub use projects::MAX_PROJECT_ICON_BYTES;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
@@ -132,6 +133,7 @@ pub struct Hub {
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     project_stages: Mutex<HashMap<ProjectId, String>>,
+    project_icons: tokio::sync::Mutex<()>,
     machine_log: machine_log::MachineLogs,
     downloads: crate::downloads::Downloads,
     uploads: crate::uploads::Uploads,
@@ -247,6 +249,7 @@ impl Hub {
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
             project_stages: Mutex::new(HashMap::new()),
+            project_icons: tokio::sync::Mutex::new(()),
             machine_log: machine_log::MachineLogs::default(),
             downloads: crate::downloads::Downloads::default(),
             uploads: crate::uploads::Uploads::default(),

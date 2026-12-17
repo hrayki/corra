@@ -12,7 +12,7 @@ import { toneText } from '../lib/status'
 import { LimitPicker, MainAndTagsPicker, PlaceAndKindPicker, formPill, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { RepoPicker } from './RepoPicker'
-import { ProviderIcon } from './icons'
+import { ProjectIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
 import { useAction } from '../lib/action'
@@ -30,7 +30,9 @@ function ProjectCard(props: { p: Project }) {
       href={href({ kind: 'project', id: props.p.id })}
       class="flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-raised px-3 py-2.5 hover:border-faint max-md:py-3"
     >
-      <ProviderIcon provider={props.p.provider} size={16} class="shrink-0 text-mute" />
+      <Show when={props.p.icon} fallback={<ProviderIcon provider={props.p.provider} size={16} class="shrink-0 text-mute" />}>
+        <ProjectIcon project={props.p} size={24} />
+      </Show>
       <span class="min-w-0 flex-1">
         <span class="block truncate text-[13.5px] font-medium">{props.p.name}</span>
         <span class="block text-[12px] text-mute">

@@ -106,6 +106,13 @@ pub enum AppCall {
     SleepProject {
         project: ProjectId,
     },
+    SetProjectIcon {
+        project: ProjectId,
+        png: String,
+    },
+    RemoveProjectIcon {
+        project: ProjectId,
+    },
     RerunSetup {
         project: ProjectId,
     },

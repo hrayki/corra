@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
+use base64::Engine;
 use corra_proto::app::{AppCall, Found, HubSettings, UsageReport};
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
@@ -169,6 +170,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::DeleteProject { .. } => to(delete_project(hub, call), |r| r.delete_project),
         c @ AppCall::WakeProject { .. } => to(wake_project(hub, c), |r| r.wake_project),
         call @ AppCall::SleepProject { .. } => to(sleep_project(hub, call), |r| r.sleep_project),
+        c @ AppCall::SetProjectIcon { .. } => to(set_project_icon(hub, c), |r| r.set_project_icon),
+        c @ AppCall::RemoveProjectIcon { .. } => {
+            to(remove_project_icon(hub, c), |r| r.remove_project_icon)
+        }
         c @ AppCall::RerunSetup { .. } => to(rerun_setup(hub, c), |r| r.rerun_setup),
         c @ AppCall::ProjectSetupLog { .. } => to(runtime_info(hub, c), |r| r.project_setup_log),
         call @ AppCall::ResetMachine { .. } => to(reset_machine(hub, call), |r| r.reset_machine),
@@ -401,6 +406,26 @@ async fn wake_project(hub: &HubRef, call: AppCall) -> Result<Woken> {
         let m = hub.wake_project(project).await?;
         Woken { machine: m }
     })
+}
+
+async fn set_project_icon(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::SetProjectIcon { project, png } = call else {
+        return Err(misrouted());
+    };
+    if png.len() > crate::hub::MAX_PROJECT_ICON_BYTES.div_ceil(3) * 4 {
+        bail!("a project icon is at most 2 MB");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png.as_bytes())
+        .map_err(|_| anyhow!("the project icon didn't arrive whole"))?;
+    hub.set_project_icon(project, bytes).await
+}
+
+async fn remove_project_icon(hub: &HubRef, call: AppCall) -> Result<Project> {
+    let AppCall::RemoveProjectIcon { project } = call else {
+        return Err(misrouted());
+    };
+    hub.remove_project_icon(project).await
 }
 
 async fn sleep_project(hub: &HubRef, call: AppCall) -> Result<()> {

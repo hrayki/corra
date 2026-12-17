@@ -7,6 +7,7 @@ import Moon from 'lucide-solid/icons/moon'
 import RotateCw from 'lucide-solid/icons/rotate-cw'
 import Plus from 'lucide-solid/icons/plus'
 import KeyRound from 'lucide-solid/icons/key-round'
+import ImageUp from 'lucide-solid/icons/image-up'
 import X from 'lucide-solid/icons/x'
 import { backgroundOn, state, synced } from '../lib/state'
 import { call } from '../lib/transport'
@@ -16,7 +17,7 @@ import { kindOf, providerLabel, providerOf } from '../lib/catalog'
 import { RepoPicker } from './RepoPicker'
 import { Btn } from './controls'
 import { Menu } from './menus'
-import { ProviderIcon } from './icons'
+import { ProjectIcon, ProviderIcon } from './icons'
 import { InlineConfirm } from './controls'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
 import { isAwake, machineLook, projectMachine, seenAgo } from '../lib/machines'
@@ -27,7 +28,8 @@ import { LimitPicker, MainAndTagsPicker, projectPlaces } from './ProjectForm'
 import { NamesInput, SETUP_HINTS, TextBox } from './SetupFields'
 import { href } from '../lib/route'
 import { go } from '../lib/nav'
-import { useAction } from '../lib/action'
+import { errorText, useAction } from '../lib/action'
+import { projectIconPng } from '../lib/projectIcon'
 import type { CallOf } from '../lib/reply'
 
 export function ProjectPage(props: { id: string }) {
@@ -37,14 +39,26 @@ export function ProjectPage(props: { id: string }) {
     () => call({ op: 'project_setup_log', project: props.id }).catch(() => undefined),
   )
   const { run, busy, error } = useAction()
+  const iconAction = useAction()
   const [confirming, setConfirming] = createSignal<'reset' | 'manager' | 'delete' | null>(null)
   const [logOpen, setLogOpen] = createSignal(false)
+  let iconInput: HTMLInputElement | undefined
 
   const send = async (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => {
     await call({ op: 'update_project', project: props.id, ...fields })
     void refetchRuntime()
   }
   const update = (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => run(() => send(fields))
+  const changeIcon = async (file: File) => {
+    let png: string
+    try {
+      png = await projectIconPng(file)
+    } catch (e) {
+      iconAction.fail(errorText(e))
+      return
+    }
+    await iconAction.run(() => call({ op: 'set_project_icon', project: props.id, png }))
+  }
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
@@ -111,7 +125,10 @@ export function ProjectPage(props: { id: string }) {
             >
               <ArrowLeft size={18} />
             </a>
-            <h1 class="min-w-0 truncate text-[20px] font-semibold tracking-tight">{p()!.name}</h1>
+            <h1 class="flex min-w-0 items-center gap-1.5 text-[20px] font-semibold tracking-tight">
+              <ProjectIcon project={p()} size={20} class="rounded-md" />
+              <span class="truncate">{p()!.name}</span>
+            </h1>
             <Show when={p()!.trusted}>
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[12px] font-medium text-warn"
@@ -331,6 +348,51 @@ export function ProjectPage(props: { id: string }) {
 
           <h2 class="mt-7 mb-2 px-1 text-[13px] font-semibold">Settings</h2>
           <div class="overflow-hidden rounded-xl border border-line bg-raised">
+            <div class={row}>
+              <span class={label}>Icon</span>
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Show when={p()!.icon}>
+                    <span class="flex size-10 shrink-0 items-center justify-center rounded-lg border border-line bg-panel">
+                      <ProjectIcon project={p()} size={32} />
+                    </span>
+                  </Show>
+                  <input
+                    ref={iconInput}
+                    type="file"
+                    class="sr-only"
+                    aria-label="Choose icon image"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
+                    disabled={iconAction.busy() || busy()}
+                    onChange={(e) => {
+                      const input = e.currentTarget
+                      const file = input.files?.[0]
+                      input.value = ''
+                      if (file) void changeIcon(file)
+                    }}
+                  />
+                  <button type="button" class={smallBtn} disabled={iconAction.busy() || busy()} onClick={() => iconInput?.click()}>
+                    <ImageUp size={13} />
+                    {iconAction.busy() ? 'Saving…' : p()!.icon ? 'Replace' : 'Choose image'}
+                  </button>
+                  <Show when={p()!.icon}>
+                    <button
+                      type="button"
+                      class="h-7 rounded-lg px-2 text-[13px] text-mute hover:bg-ink/5 hover:text-ink disabled:opacity-40"
+                      disabled={iconAction.busy() || busy()}
+                      onClick={() => void iconAction.run(() => call({ op: 'remove_project_icon', project: props.id }))}
+                    >
+                      Remove
+                    </button>
+                  </Show>
+                </div>
+                <p class={help}>PNG, JPEG, WebP or SVG, up to 2 MB. Saved as a 128 × 128 PNG.</p>
+                <Show when={iconAction.error()}>
+                  <p class="mt-1.5 text-[12.5px] text-bad">{iconAction.error()}</p>
+                </Show>
+              </div>
+            </div>
+
             <div class={row}>
               <span class={label}>Repos</span>
               <div>

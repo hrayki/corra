@@ -11,7 +11,7 @@ import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
 import type { Project } from '../../proto/Project'
 import { Btn, AddRow, InlineConfirm, Toggle } from '../controls'
-import { ProviderIcon } from '../icons'
+import { ProjectIcon, ProviderIcon } from '../icons'
 import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { href } from '../../lib/route'
@@ -115,7 +115,9 @@ function ProjectRow(props: { p: Project; onError: (e: string) => void }) {
       wide
       icon={
         <IconBox>
-          <ProviderIcon provider={p().provider} size={16} />
+          <Show when={p().icon} fallback={<ProviderIcon provider={p().provider} size={16} />}>
+            <ProjectIcon project={p()} size={24} />
+          </Show>
         </IconBox>
       }
       title={
@@ -420,7 +422,11 @@ function MachineRow(props: { m: Machine; onError: (e: string) => void }) {
               {(p) => (
                 <>
                   {' · '}
-                  <a href={href({ kind: 'project', id: p().id })} class="underline-offset-2 hover:text-ink hover:underline">
+                  <a
+                    href={href({ kind: 'project', id: p().id })}
+                    class="inline-flex items-center gap-1 underline-offset-2 hover:text-ink hover:underline"
+                  >
+                    <ProjectIcon project={p()} size={13} />
                     {p().name}
                   </a>
                 </>

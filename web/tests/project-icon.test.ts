@@ -1,0 +1,121 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { createServer } from 'vite'
+import { chromium } from 'playwright'
+import type { ViteDevServer } from 'vite'
+import type { Browser } from 'playwright'
+
+const web = path.resolve(import.meta.dirname, '..')
+const src = path.join(web, 'src')
+const fakeTransport = path.join(web, 'tests', 'project-icon', 'transport.ts')
+let server: ViteDevServer
+let browser: Browser
+let base: string
+
+const photo = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+before(async () => {
+  server = await createServer({
+    root: web,
+    configFile: path.join(web, 'vite.config.ts'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'project-icon'),
+    logLevel: 'error',
+    server: { port: 0, strictPort: false, hmr: false },
+    plugins: [
+      {
+        name: 'project-icon-hub',
+        enforce: 'pre',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url?.startsWith('/blob/')) {
+              res.statusCode = 200
+              res.setHeader('content-type', 'image/png')
+              res.end(Buffer.from(photo, 'base64'))
+              return
+            }
+            next()
+          })
+        },
+        resolveId: (source, importer) => (/(^|\/)transport$/.test(source) && importer?.startsWith(src) ? fakeTransport : null),
+      },
+    ],
+  })
+  await server.listen()
+  base = server.resolvedUrls!.local[0]
+  try {
+    browser = await chromium.launch()
+  } catch (e) {
+    throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
+  }
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+test('choosing an icon shows it in the sidebar and project page, and it can be replaced and removed', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    assert.equal(await page.locator('aside img[src^="/blob/"]').count(), 0)
+    assert.equal(await page.locator('main h1 img[src^="/blob/"]').count(), 0)
+
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#d9480f"/></svg>',
+    )
+    await page.getByLabel('Choose icon image').setInputFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: svg })
+    await page.waitForFunction(() => window.calls.some((c) => c.op === 'set_project_icon'))
+    const firstCalls = await page.evaluate(() => window.calls)
+    const first = firstCalls.find((c) => c.op === 'set_project_icon')
+    assert.ok(first?.png)
+    assert.ok(!first.png.includes('<svg'))
+    const png = Buffer.from(first.png, 'base64')
+    assert.deepEqual(png.subarray(0, 8), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    assert.equal(png.readUInt32BE(16), 128)
+    assert.equal(png.readUInt32BE(20), 128)
+
+    const sidebarIcon = page.locator('aside img[src^="/blob/"]')
+    await sidebarIcon.waitFor()
+    assert.match((await sidebarIcon.getAttribute('src')) ?? '', /^\/blob\/1{64}\?type=image%2Fpng$/)
+    const pageIcon = page.locator('main h1 img[src^="/blob/"]')
+    await pageIcon.waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Replace' }).count(), 1)
+
+    const green = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="80"><rect width="40" height="80" fill="#2b8a3e"/></svg>',
+    )
+    await page.getByLabel('Choose icon image').setInputFiles({ name: 'green.svg', mimeType: 'image/svg+xml', buffer: green })
+    await page.waitForFunction(() => window.calls.filter((c) => c.op === 'set_project_icon').length === 2)
+    await page.waitForFunction(() => document.querySelector('aside img[src^="/blob/"]')?.getAttribute('src')?.includes('2'.repeat(64)))
+    assert.match((await sidebarIcon.getAttribute('src')) ?? '', /^\/blob\/2{64}\?type=image%2Fpng$/)
+
+    await page.getByRole('button', { name: 'Remove' }).click()
+    await page.waitForFunction(() => window.calls.some((c) => c.op === 'remove_project_icon'))
+    await page.locator('aside img[src^="/blob/"]').waitFor({ state: 'detached' })
+    await page.locator('main h1 img[src^="/blob/"]').waitFor({ state: 'detached' })
+    assert.equal(await page.getByRole('button', { name: 'Remove' }).count(), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('an icon file over 2 MB is rejected before it is read', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+    await page.locator('aside').getByText('project one').waitFor()
+    await page
+      .getByLabel('Choose icon image')
+      .setInputFiles({ name: 'huge.png', mimeType: 'image/png', buffer: Buffer.alloc(2 * 1024 * 1024 + 1) })
+    await page.getByText('Choose an image under 2 MB.').waitFor()
+    const calls = await page.evaluate(() => window.calls.filter((c) => c.op === 'set_project_icon'))
+    assert.equal(calls.length, 0)
+  } finally {
+    await context.close()
+  }
+})

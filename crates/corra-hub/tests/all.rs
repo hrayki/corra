@@ -78,6 +78,51 @@ pub(crate) fn seed_default_branch(data: &std::path::Path, repo: &str, branch: &s
         .unwrap();
 }
 
+pub(crate) fn icon_png(rgba: [u8; 4]) -> Vec<u8> {
+    use std::io::Write as _;
+    fn crc32(parts: &[&[u8]]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for bytes in parts {
+            for &b in *bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&[kind, data]).to_be_bytes());
+    }
+    let mut raw = Vec::with_capacity(128 * (1 + 128 * 4));
+    for y in 0..128i32 {
+        raw.push(0);
+        for x in 0..128i32 {
+            if (x - 64).abs() < 36 && (y - 64).abs() < 36 {
+                raw.extend_from_slice(&rgba);
+            } else {
+                raw.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&raw).unwrap();
+    let idat = encoder.finish().unwrap();
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&128u32.to_be_bytes());
+    ihdr.extend_from_slice(&128u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &idat);
+    chunk(&mut out, b"IEND", b"");
+    out
+}
+
 mod all {
     mod antigravity;
     mod approvals;
@@ -97,6 +142,7 @@ mod all {
     mod github_signin;
     mod github_tools;
     mod history;
+    mod icons;
     mod import;
     mod kinds;
     mod lease;

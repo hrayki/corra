@@ -16,6 +16,8 @@ import { ago } from '../lib/format'
 import { toggleSidebar } from '../lib/layout'
 import { choice, setChoice, type ThemeChoice } from '../lib/theme'
 import { StatusMark } from './status'
+import { ProjectIcon } from './icons'
+import type { Project } from '../proto/Project'
 import { escapeCloses, keyLabel } from '../lib/keymap'
 
 type PaletteEntry = {
@@ -25,6 +27,7 @@ type PaletteEntry = {
   hint?: string
   status?: Shown
   icon?: 'new' | 'project-new' | 'project' | 'settings' | 'sidebar' | 'theme'
+  project?: Project
   run: () => void
 }
 
@@ -121,6 +124,7 @@ export function CommandPalette() {
         label: p.name,
         hint: p.repos.length ? p.repos.map((r) => r.name).join(', ') : 'Project settings',
         icon: 'project',
+        project: p,
         run: () => go({ kind: 'project', id: p.id }),
       })
     }
@@ -159,6 +163,7 @@ export function CommandPalette() {
 
   const renderIcon = (e: PaletteEntry) => {
     if (e.status) return <StatusMark status={e.status} />
+    if (e.project?.icon) return <ProjectIcon project={e.project} size={14} />
     switch (e.icon) {
       case 'new':
         return <SquarePen size={14} class="shrink-0 text-mute" />

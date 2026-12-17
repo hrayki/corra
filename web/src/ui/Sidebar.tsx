@@ -17,7 +17,7 @@ import { pushToast } from '../lib/toast'
 import { setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
-import { AgentIcon, ProviderIcon } from './icons'
+import { AgentIcon, ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { openContextMenu } from './menus'
 import { UsageMeter } from './UsagePopover'
@@ -212,6 +212,7 @@ export function Sidebar() {
             return (
               <Block
                 title={g().name}
+                icon={<ProjectIcon project={p()} size={16} />}
                 folded={!open()}
                 activeCollapsed={onProjectPage() || (!open() && g().hasCurrent)}
                 count={open() ? undefined : g().open.length}
@@ -345,6 +346,7 @@ function MachineTag(props: { m: Machine; showStatus?: boolean }) {
 
 function Block(props: {
   title: string
+  icon?: JSX.Element
   side?: JSX.Element
   folded?: boolean
   activeCollapsed?: boolean
@@ -373,6 +375,7 @@ function Block(props: {
   )
   const heading = () => (
     <>
+      {props.icon}
       <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
       <Show when={props.trusted}>
         <span class="flex shrink-0 text-warn" title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra">

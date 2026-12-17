@@ -531,10 +531,11 @@ impl Db {
         let p = p.clone();
         self.write(move |c| {
             c.execute(
-                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"),
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
                 params![
                     p.id.to_string(),
                     p.name,
+                    p.icon,
                     json(&p.repos),
                     p.default_machine.map(|m| m.to_string()),
                     p.provider,
@@ -577,7 +578,7 @@ impl Db {
                 return Ok(None);
             };
             c.execute(
-                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16 WHERE id = ?1",
+                "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, tools = ?14, packages = ?15, script = ?16, icon = ?17 WHERE id = ?1",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -594,7 +595,8 @@ impl Db {
                     p.kind,
                     json(&p.tools),
                     json(&p.packages),
-                    p.script
+                    p.script,
+                    p.icon
                 ],
             )?;
             anyhow::Ok(Some((p, out)))
@@ -1790,7 +1792,7 @@ fn record_usage(
     }
 }
 
-const PROJECT_COLUMNS: &str = "id, name, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
+const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
 
 const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch FROM threads";
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines";
@@ -1799,22 +1801,23 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
     Ok(Project {
         id: uuid(r.get(0)?),
         name: r.get(1)?,
-        repos: parse(r.get(2)?),
-        default_machine: opt_uuid(r.get(3)?),
-        provider: r.get(4)?,
-        size: r.get(5)?,
-        settings: parse(r.get(6)?),
-        path: r.get(8)?,
-        rules: r.get(9)?,
-        tools: parse(r.get(14)?),
-        packages: parse(r.get(15)?),
-        script: r.get(16)?,
-        computer: opt_uuid(r.get(17)?),
-        env: parse(r.get(10)?),
-        allow_main: r.get(11)?,
-        trusted: r.get(12)?,
-        kind: r.get(13)?,
-        created_at: r.get(7)?,
+        icon: r.get(2)?,
+        repos: parse(r.get(3)?),
+        default_machine: opt_uuid(r.get(4)?),
+        provider: r.get(5)?,
+        size: r.get(6)?,
+        settings: parse(r.get(7)?),
+        path: r.get(9)?,
+        rules: r.get(10)?,
+        tools: parse(r.get(15)?),
+        packages: parse(r.get(16)?),
+        script: r.get(17)?,
+        computer: opt_uuid(r.get(18)?),
+        env: parse(r.get(11)?),
+        allow_main: r.get(12)?,
+        trusted: r.get(13)?,
+        kind: r.get(14)?,
+        created_at: r.get(8)?,
     })
 }
 

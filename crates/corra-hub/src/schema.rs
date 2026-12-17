@@ -160,6 +160,7 @@ const MIGRATIONS: &[Migration] = &[
     queue_waits_for_computers,
     tool_calls_by_thread,
     shrink_due,
+    project_icons,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1560,6 +1561,11 @@ fn tool_calls_by_thread(tx: &Transaction) -> Result<()> {
 
 fn shrink_due(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE hub ADD COLUMN shrink_due_since INTEGER;")?;
+    Ok(())
+}
+
+fn project_icons(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE projects ADD COLUMN icon TEXT;")?;
     Ok(())
 }
 

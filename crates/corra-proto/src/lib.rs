@@ -616,6 +616,9 @@ pub struct AgentPick {
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub icon: Option<String>,
     pub repos: Vec<Repo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

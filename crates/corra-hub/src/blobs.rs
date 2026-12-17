@@ -416,7 +416,7 @@ fn unreferenced(sha: &str) -> String {
         )
     };
     format!(
-        "NOT EXISTS (SELECT 1 FROM event_blobs WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM session_chunks WHERE blob = {sha}) AND {} AND {}",
+        "NOT EXISTS (SELECT 1 FROM event_blobs WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM session_chunks WHERE blob = {sha}) AND NOT EXISTS (SELECT 1 FROM projects WHERE icon = {sha}) AND {} AND {}",
         waiting("queue"),
         waiting("deliveries")
     )
@@ -516,10 +516,19 @@ pub fn forget(c: &Connection, sha256: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn used_by_events(c: &Connection, sha256: &str) -> rusqlite::Result<bool> {
+pub fn used_by_images(c: &Connection, sha256: &str) -> rusqlite::Result<bool> {
     c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM event_blobs WHERE blob = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM event_blobs WHERE blob = ?1) OR EXISTS (SELECT 1 FROM projects WHERE icon = ?1)",
         [sha256],
         |r| r.get(0),
     )
+}
+
+pub fn delete_if_unused(c: &Connection, sha256: &str) -> rusqlite::Result<bool> {
+    let unused = unreferenced("?1");
+    c.execute(
+        &format!("UPDATE blobs SET deleting = 1 WHERE sha256 = ?1 AND {unused}"),
+        [sha256],
+    )
+    .map(|n| n > 0)
 }

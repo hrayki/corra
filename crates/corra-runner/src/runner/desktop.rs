@@ -143,6 +143,7 @@ impl Runner {
         Project {
             id: self.log.store().project_id(),
             name: machine.name.clone(),
+            icon: None,
             repos: vec![],
             default_machine: Some(machine.id),
             computer: Some(machine.id),
@@ -277,6 +278,7 @@ impl Runner {
             AppCall::CreateProject { .. } | AppCall::AddRepo { .. } => None,
             AppCall::RemoveRepo { .. } | AppCall::DeleteProject { .. } => None,
             AppCall::WakeProject { .. } | AppCall::SleepProject { .. } => None,
+            AppCall::SetProjectIcon { .. } | AppCall::RemoveProjectIcon { .. } => None,
             AppCall::RerunSetup { .. } | AppCall::ProjectSetupLog { .. } => None,
             AppCall::ResetMachine { .. } | AppCall::ListRepos => None,
             AppCall::ListEnv | AppCall::SetEnv { .. } | AppCall::DeleteEnv { .. } => None,
