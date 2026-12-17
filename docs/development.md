@@ -1,7 +1,7 @@
 # Working on Corra
 
-`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, deslop-please, Node, pnpm, shellcheck and actionlint,
-at the versions CI uses. You also need Go for the Modal helper and Python 3.11 or newer for `scripts/guard`. Turn on the
+`mise install` sets up Rust, Zig, cargo-zigbuild, cargo-nextest, deslop-please, Go, Node, pnpm, shellcheck and
+actionlint, at the versions CI uses. You also need Python 3.11 or newer for `scripts/guard`. Turn on the
 git hooks once per clone with `git config core.hooksPath .githooks`. pre-commit checks what's staged without changing
 files: Rust and Go formatting; for `web/` or `desktop/`, Prettier on the staged files, the app's types and its guard;
 and `scripts/check scripts` when `scripts/`, `.githooks/`, `.github/` or `mise.toml` change. pre-push runs
