@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use super::requests::RequestId;
 use super::{Hub, Outbound};
-use crate::db::{from_json, json, uuid};
+use corra_core::{from_json, json, uuid};
 
 const FINISH_AFTER_AGENTS: Duration = Duration::from_secs(15);
 const HELD_AFTER_RESTART: Duration = Duration::from_secs(60);

@@ -8,8 +8,8 @@ use p256::SecretKey;
 use rusqlite::params;
 use serde_json::{Value, json};
 
-use crate::db::Readable;
 use crate::hub::{Hub, Outbound};
+use corra_core::Readable;
 
 const LOOKING_FOR: Duration = Duration::from_secs(150);
 const BODY_CHARS: usize = 160;

@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::runner::Session;
 use super::{Delivery, Hub, Outbound, title_from};
-use crate::db::{Readable, from_json, json, opt_uuid, uuid};
+use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
 mod landing;
 mod titles;

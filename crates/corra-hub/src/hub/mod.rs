@@ -33,8 +33,9 @@ pub(crate) use runner::tell;
 pub(crate) use threads::Landing;
 pub use threads::{Approved, Cwd, Fresh, NewThread};
 
-use crate::db::{Db, MachineAuth, Readable};
+use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
+use corra_core::Readable;
 
 pub enum Outbound {
     All(HubToApp),
@@ -738,7 +739,7 @@ impl Hub {
                     .query_map([], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
-                            crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                            corra_core::from_json::<AgentSettings>(1, r.get(1)?)?,
                         ))
                     })?
                     .readable("the agents' last picks")
@@ -781,7 +782,7 @@ impl Hub {
             settings.merge(&change);
             c.execute(
                 "INSERT INTO agent_picks (agent, settings) VALUES (?1, ?2) ON CONFLICT(agent) DO UPDATE SET settings = excluded.settings",
-                rusqlite::params![agent.as_str(), crate::db::json(&settings)],
+                rusqlite::params![agent.as_str(), corra_core::json(&settings)],
             )
         }).await?;
         let picks = self.picks().await;
@@ -830,19 +831,19 @@ impl Hub {
                 c,
                 "status = 'destroyed' AND id IN (SELECT machine FROM threads)",
             )?;
-            let threads = crate::db::select_threads(c)?;
+            let threads = corra_core::threads::select_threads(c)?;
             let picks = c
                 .prepare_cached("SELECT agent, settings FROM agent_picks ORDER BY agent")?
                 .query_map([], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        crate::db::from_json::<AgentSettings>(1, r.get(1)?)?,
+                        corra_core::from_json::<AgentSettings>(1, r.get(1)?)?,
                     ))
                 })?
                 .readable("the agents' last picks")?;
             let sent = c
                 .prepare_cached("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
-                .query_map([], |r| Ok((crate::db::uuid(r.get(0)?), r.get(1)?)))?
+                .query_map([], |r| Ok((corra_core::uuid(r.get(0)?), r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((projects, machines, removed, threads, picks, sent))
         });
@@ -1179,7 +1180,7 @@ impl Hub {
                 c.prepare("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
                     .query_map([], |r| {
                         Ok(HubToApp::Sent {
-                            thread: crate::db::uuid(r.get(0)?),
+                            thread: corra_core::uuid(r.get(0)?),
                             at: r.get(1)?,
                         })
                     })?

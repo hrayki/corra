@@ -18,6 +18,7 @@ axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 clap = { version = "4.6.8", features = ["derive", "env"] }
+corra-core = { path = "crates/corra-core" }
 corra-host = { path = "crates/corra-host" }
 corra-proto = { path = "crates/corra-proto" }
 corra-sign = { path = "crates/corra-sign" }

@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
+use corra_core::{json, opt_uuid, parse, uuid};
 use corra_host::Host;
 use corra_proto::app::{AutoCompact, HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
 use corra_proto::*;
@@ -70,8 +71,6 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
     )?)
 }
 
-const COMPACT_TURN: &str = "COALESCE(json_array_length(data, '$.input') = 1 AND (trim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)) = ?2 OR substr(ltrim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)), 1, length(?2) + 1) IN (?2 || ' ', ?2 || char(9), ?2 || char(10))), 0)";
-
 fn link_blobs(
     tx: &rusqlite::Transaction,
     thread: ThreadId,
@@ -132,54 +131,6 @@ fn skill_description(data: &[u8]) -> Option<String> {
     None
 }
 
-pub(crate) fn json<T: serde::Serialize>(v: &T) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "null".into())
-}
-
-fn parse<T: serde::de::DeserializeOwned + Default>(s: Option<String>) -> T {
-    s.and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
-pub(crate) fn from_json<T: serde::de::DeserializeOwned>(
-    column: usize,
-    s: String,
-) -> rusqlite::Result<T> {
-    serde_json::from_str(&s).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
-    })
-}
-
-pub(crate) trait Readable<T> {
-    fn readable(self, what: &str) -> rusqlite::Result<Vec<T>>;
-}
-
-impl<T, I: Iterator<Item = rusqlite::Result<T>>> Readable<T> for I {
-    fn readable(self, what: &str) -> rusqlite::Result<Vec<T>> {
-        let mut out = Vec::new();
-        for row in self {
-            match row {
-                Ok(v) => out.push(v),
-                Err(
-                    e @ (rusqlite::Error::FromSqlConversionFailure(..)
-                    | rusqlite::Error::InvalidColumnType(..)
-                    | rusqlite::Error::IntegralValueOutOfRange(..)),
-                ) => tracing::warn!("skipped a row of {what} that can't be read: {e}"),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(out)
-    }
-}
-
-pub(crate) fn uuid(s: String) -> uuid::Uuid {
-    s.parse().unwrap_or_default()
-}
-
-pub(crate) fn opt_uuid(s: Option<String>) -> Option<uuid::Uuid> {
-    s.and_then(|s| s.parse().ok())
-}
-
 pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
     use MachineStatus::{Asleep, Connected, Creating, Destroyed, Destroying, Failed, Offline};
     match to {
@@ -193,48 +144,6 @@ pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
             Creating, Connected, Offline, Asleep, Failed, Destroying, Destroyed,
         ],
     }
-}
-
-fn write_thread(c: &Connection, t: &Thread) -> rusqlite::Result<()> {
-    c.execute(
-        "UPDATE threads SET title = ?2, machine = ?3, session_id = ?4, cwd = ?5, settings = ?6, status = ?7, updated_at = ?8, pinned_at = ?9, settled_at = ?10, hidden_at = ?11 WHERE id = ?1",
-        params![
-            t.id.to_string(),
-            t.title,
-            t.machine.map(|m| m.to_string()),
-            t.session_id,
-            t.cwd,
-            json(&t.settings),
-            t.status.as_str(),
-            t.updated_at,
-            t.pinned_at,
-            t.settled_at,
-            t.hidden_at
-        ],
-    )
-    .map(|_| ())
-}
-
-fn changed_thread<T>(
-    c: &Connection,
-    id: ThreadId,
-    change: impl FnOnce(&mut Thread) -> Option<T>,
-) -> rusqlite::Result<Option<(Thread, T)>> {
-    let Some(mut t) = c
-        .query_row(
-            &format!("{THREAD_SELECT} WHERE id = ?1"),
-            [id.to_string()],
-            row_thread,
-        )
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    let Some(out) = change(&mut t) else {
-        return Ok(None);
-    };
-    write_thread(c, &t)?;
-    Ok(Some((t, out)))
 }
 
 pub struct NewMachine {
@@ -1020,66 +929,29 @@ impl Db {
     }
 
     pub async fn threads(&self) -> Result<Vec<Thread>> {
-        self.read(select_threads).await
+        self.read(corra_core::threads::select_threads).await
     }
 
     pub async fn thread(&self, id: ThreadId) -> Result<Option<Thread>> {
-        self.read(move |c| {
-            c.query_row(
-                &format!("{THREAD_SELECT} WHERE id = ?1"),
-                [id.to_string()],
-                row_thread,
-            )
-            .optional()
-        })
-        .await
+        self.read(move |c| corra_core::threads::thread(c, id)).await
     }
 
     pub async fn threads_on_machine(&self, machine: MachineId) -> Result<Vec<Thread>> {
-        self.read(move |c| {
-            let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE machine = ?1"))?;
-            st.query_map([machine.to_string()], row_thread)?.collect()
-        })
-        .await
+        self.read(move |c| corra_core::threads::threads_on_machine(c, machine))
+            .await
     }
 
     pub async fn threads_in_project(&self, project: ProjectId) -> Result<Vec<Thread>> {
-        self.read(move |c| {
-            let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE project = ?1"))?;
-            st.query_map([project.to_string()], row_thread)?.collect()
-        })
-        .await
+        self.read(move |c| corra_core::threads::threads_in_project(c, project))
+            .await
     }
 
     pub async fn insert_thread(&self, t: &Thread) -> Result<()> {
         let t = t.clone();
         let agent = t.agent;
-        let added = self.write(move |c| {
-            c.execute(
-                "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at, pinned_at, hidden_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
-                params![
-                    t.id.to_string(),
-                    t.project.to_string(),
-                    t.title,
-                    t.agent.as_str(),
-                    t.machine.map(|m| m.to_string()),
-                    t.session_id,
-                    t.cwd,
-                    json(&t.settings),
-                    t.status.as_str(),
-                    t.last_seq,
-                    t.created_at,
-                    t.updated_at,
-                    t.started_by.map(|s| s.to_string()),
-                    t.nested,
-                    t.worktree.as_ref().map(|w| w.path.clone()),
-                    t.worktree.as_ref().map(|w| w.branch.clone()),
-                    t.settled_at,
-                    t.pinned_at,
-                    t.hidden_at,
-                ],
-            )
-        }).await?;
+        let added = self
+            .write(move |c| corra_core::threads::insert_thread(c, &t))
+            .await?;
         if added == 0 {
             anyhow::bail!(
                 "another thread already carries on this {} session",
@@ -1090,77 +962,28 @@ impl Db {
     }
 
     pub async fn set_started_by(&self, thread: ThreadId, parent: ThreadId) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET started_by = ?2 WHERE id = ?1",
-                params![thread.to_string(), parent.to_string()],
-            )
-            .map(|_| ())
-        })
-        .await
+        self.write(move |c| corra_core::threads::set_started_by(c, thread, parent))
+            .await
     }
 
     pub async fn follower(&self, thread: ThreadId) -> Result<Option<ThreadId>> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT follower FROM threads WHERE id = ?1",
-                [thread.to_string()],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map(|o| opt_uuid(o.flatten()))
-        })
-        .await
+        self.read(move |c| corra_core::threads::follower(c, thread))
+            .await
     }
 
     pub async fn set_follower(&self, thread: ThreadId, follower: Option<ThreadId>) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET follower = ?2 WHERE id = ?1",
-                params![thread.to_string(), follower.map(|f| f.to_string())],
-            )
-            .map(|_| ())
-        })
-        .await
+        self.write(move |c| corra_core::threads::set_follower(c, thread, follower))
+            .await
     }
 
     pub async fn unfollow(&self, thread: ThreadId, follower: ThreadId) -> Result<bool> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET follower = NULL WHERE id = ?1 AND follower = ?2",
-                params![thread.to_string(), follower.to_string()],
-            )
-            .map(|n| n > 0)
-        })
-        .await
+        self.write(move |c| corra_core::threads::unfollow(c, thread, follower))
+            .await
     }
 
     pub async fn follow(&self, thread: ThreadId, follower: ThreadId) -> Result<bool> {
-        self.write(move |c| -> rusqlite::Result<_> {
-            let looped: bool = c.query_row(
-                "WITH RECURSIVE up(id, n) AS (
-                   SELECT ?2, 0
-                   UNION ALL
-                   SELECT t.follower, up.n + 1 FROM threads t JOIN up ON t.id = up.id
-                   WHERE t.follower IS NOT NULL AND up.n < 64
-                   UNION ALL
-                   SELECT w.waiter, up.n + 1 FROM waits w JOIN up ON w.thread = up.id
-                   WHERE up.n < 64
-                 )
-                 SELECT EXISTS (SELECT 1 FROM up WHERE id = ?1)",
-                params![thread.to_string(), follower.to_string()],
-                |r| r.get(0),
-            )?;
-            if looped {
-                return Ok(false);
-            }
-            c.execute(
-                "UPDATE threads SET follower = ?2 WHERE id = ?1",
-                params![thread.to_string(), follower.to_string()],
-            )?;
-            Ok(true)
-        })
-        .await
+        self.write(move |c| corra_core::threads::follow(c, thread, follower))
+            .await
     }
 
     pub async fn modify_thread(
@@ -1168,10 +991,8 @@ impl Db {
         id: ThreadId,
         change: impl FnOnce(&mut Thread) -> bool + Send + 'static,
     ) -> Result<Option<Thread>> {
-        Ok(self
-            .change_thread(id, move |t| change(t).then_some(()))
-            .await?
-            .map(|(t, ())| t))
+        self.write(move |c| corra_core::threads::modify_thread(c, id, change))
+            .await
     }
 
     pub async fn change_thread<T: Send + 'static>(
@@ -1179,7 +1000,8 @@ impl Db {
         id: ThreadId,
         change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
     ) -> Result<Option<(Thread, T)>> {
-        self.write(move |c| changed_thread(c, id, change)).await
+        self.write(move |c| corra_core::threads::change_thread(c, id, change))
+            .await
     }
 
     pub async fn rehome_thread<T: Send + 'static>(
@@ -1187,30 +1009,13 @@ impl Db {
         id: ThreadId,
         change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
     ) -> Result<Option<(Thread, T)>> {
-        self.write(move |c| -> rusqlite::Result<_> {
-            let changed = changed_thread(c, id, change)?;
-            if changed.is_some() {
-                c.execute(
-                    "UPDATE threads SET runner_seq = 0 WHERE id = ?1",
-                    [id.to_string()],
-                )?;
-            }
-            Ok(changed)
-        })
-        .await
+        self.write(move |c| corra_core::threads::rehome_thread(c, id, change))
+            .await
     }
 
     pub async fn runner_seq(&self, thread: ThreadId) -> Result<i64> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT runner_seq FROM threads WHERE id = ?1",
-                [thread.to_string()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map(|o| o.unwrap_or(0))
-        })
-        .await
+        self.read(move |c| corra_core::threads::runner_seq(c, thread))
+            .await
     }
 
     pub async fn append_event(
@@ -1222,42 +1027,20 @@ impl Db {
     ) -> Result<Option<StoredEvent>> {
         let mut event = event.clone();
         self.write(move |tx| {
-        let (last_seq, last_runner, agent): (i64, i64, String) = match tx
-            .query_row(
-                "SELECT last_seq, runner_seq, agent FROM threads WHERE id = ?1",
-                [thread.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-        {
-            Some(v) => v,
-            None => return Ok(None),
-        };
-        if let Some(rs) = runner_seq
-            && rs <= last_runner
-        {
-            return Ok(None);
-        }
-        let seq = last_seq + 1;
-        let kind = serde_json::to_value(&event)?
-            .get("kind")
-            .and_then(|k| k.as_str())
-            .unwrap_or("")
-            .to_string();
-        tx.execute(
-            "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![thread.to_string(), seq, ts, kind, json(&event)],
-        )?;
-        link_blobs(tx, thread, seq, &event)?;
-        let agent = AgentKind::parse(&agent).unwrap_or(AgentKind::Claude);
-        hold_images(tx, thread, agent, &event)?;
-        tx.execute(
-            "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
-            params![thread.to_string(), seq, runner_seq, now_ms()],
-        )?;
-        record_usage(tx, thread, seq, ts, &event);
-        event.explain(agent);
-        anyhow::Ok(Some(StoredEvent { seq, ts, event }))
+            let Some(appended) =
+                corra_core::events::append_event(tx, thread, runner_seq, ts, &event)?
+            else {
+                return Ok(None);
+            };
+            link_blobs(tx, thread, appended.seq, &event)?;
+            hold_images(tx, thread, appended.agent, &event)?;
+            record_usage(tx, thread, appended.seq, ts, &event);
+            event.explain(appended.agent);
+            anyhow::Ok(Some(StoredEvent {
+                seq: appended.seq,
+                ts,
+                event,
+            }))
         })
         .await
     }
@@ -1268,90 +1051,44 @@ impl Db {
         events: Vec<StoredEvent>,
     ) -> Result<Vec<StoredEvent>> {
         self.write(move |tx| {
-        let last: i64 = tx
-            .query_row(
-                "SELECT last_seq FROM threads WHERE id = ?1",
-                [thread.to_string()],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let mut fresh = vec![];
-        let mut max = last;
-        for e in events {
-            if e.seq != max + 1 {
-                continue;
+            let imported = corra_core::events::insert_imported_events(tx, thread, events)?;
+            let mut fresh = Vec::with_capacity(imported.len());
+            for item in imported {
+                if item.inserted {
+                    link_blobs(tx, thread, item.stored.seq, &item.stored.event)?;
+                }
+                record_usage(
+                    tx,
+                    thread,
+                    item.stored.seq,
+                    item.stored.ts,
+                    &item.stored.event,
+                );
+                fresh.push(item.stored);
             }
-            let kind = serde_json::to_value(&e.event)?
-                .get("kind")
-                .and_then(|k| k.as_str())
-                .unwrap_or("")
-                .to_string();
-            if tx.execute(
-                "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
-            )? == 1
-            {
-                link_blobs(tx, thread, e.seq, &e.event)?;
-            }
-            record_usage(tx, thread, e.seq, e.ts, &e.event);
-            max = e.seq;
-            fresh.push(e.clone());
-        }
-        if max > last {
-            tx.execute(
-                "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
-                params![thread.to_string(), max],
-            )?;
-        }
-        anyhow::Ok(fresh)
+            anyhow::Ok(fresh)
         })
         .await
     }
 
     pub async fn delete_events_after(&self, thread: ThreadId, seq: i64) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
-                "DELETE FROM events WHERE thread = ?1 AND seq > ?2",
-                params![thread.to_string(), seq],
-            )?;
-            c.execute(
-                "UPDATE threads SET last_seq = MIN(last_seq, ?2), last_reply_seq = MIN(last_reply_seq, ?2), seen_seq = MIN(seen_seq, ?2) WHERE id = ?1",
-                params![thread.to_string(), seq],
-            )
-            .map(|_| ())
-        }).await
+        self.write(move |c| corra_core::events::delete_events_after(c, thread, seq))
+            .await
     }
 
     pub async fn note_reply(&self, thread: ThreadId, seq: i64) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET last_reply_seq = MAX(last_reply_seq, ?2) WHERE id = ?1",
-                params![thread.to_string(), seq],
-            )
-            .map(|_| ())
-        })
-        .await
+        self.write(move |c| corra_core::threads::note_reply(c, thread, seq))
+            .await
     }
 
     pub async fn mark_seen(&self, thread: ThreadId, seq: i64) -> Result<bool> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET seen_seq = MIN(?2, last_seq) WHERE id = ?1 AND seen_seq < MIN(?2, last_seq)",
-                params![thread.to_string(), seq],
-            )
-            .map(|n| n > 0)
-        }).await
+        self.write(move |c| corra_core::threads::mark_seen(c, thread, seq))
+            .await
     }
 
     pub async fn mark_unread(&self, thread: ThreadId) -> Result<bool> {
-        self.write(move |c| {
-            c.execute(
-                "UPDATE threads SET seen_seq = last_reply_seq - 1 WHERE id = ?1 AND last_reply_seq > 0 AND seen_seq >= last_reply_seq",
-                [thread.to_string()],
-            )
-            .map(|n| n > 0)
-        }).await
+        self.write(move |c| corra_core::threads::mark_unread(c, thread))
+            .await
     }
 
     pub async fn held_images(&self, thread: ThreadId) -> Result<images::HeldImages> {
@@ -1417,59 +1154,33 @@ impl Db {
         thread: ThreadId,
         events: Vec<(i64, String, Event)>,
     ) -> Result<usize> {
-        self.write(move |tx| {
-            let mut changed = 0;
-            for (seq, was, event) in &events {
-                if tx.execute(
-                    "UPDATE events SET data = ?4 WHERE thread = ?1 AND seq = ?2 AND data = ?3",
-                    params![thread.to_string(), seq, was, json(event)],
-                )? == 1
-                {
-                    link_blobs(tx, thread, *seq, event)?;
-                    changed += 1;
-                }
+        self.write(move |tx| -> rusqlite::Result<_> {
+            let changed = corra_core::events::replace_events(tx, thread, &events)?;
+            for &i in &changed {
+                let (seq, _, event) = &events[i];
+                link_blobs(tx, thread, *seq, event)?;
             }
-            Ok::<_, rusqlite::Error>(changed)
+            Ok(changed.len())
         })
         .await
     }
 
     pub async fn copy_events(&self, from: ThreadId, to: ThreadId, up_to: i64) -> Result<i64> {
         self.write(move |c| -> rusqlite::Result<_> {
-            c.execute(
-                "INSERT INTO events(thread, seq, ts, kind, data) SELECT ?2, seq, ts, kind, data FROM events WHERE thread = ?1 AND seq <= ?3",
-                params![from.to_string(), to.to_string(), up_to],
-            )?;
-            c.execute(
-                "INSERT INTO event_blobs(thread, seq, blob) SELECT ?2, seq, blob FROM event_blobs WHERE thread = ?1 AND seq <= ?3",
-                params![from.to_string(), to.to_string(), up_to],
-            )?;
+            let n = corra_core::events::copy_events(c, from, to, up_to)?;
             recount_held_images(c, to, Default::default())?;
-            let n: i64 = c.query_row("SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1", [to.to_string()], |r| r.get(0))?;
-            c.execute("UPDATE threads SET last_seq = ?2 WHERE id = ?1", params![to.to_string(), n])?;
             Ok(n)
-        }).await
-    }
-
-    pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {
-        self.write(move |c| {
-            c.execute("DELETE FROM threads WHERE id = ?1", [thread.to_string()])
-                .map(|_| ())
         })
         .await
     }
 
+    pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {
+        self.write(move |c| corra_core::threads::delete_thread(c, thread))
+            .await
+    }
+
     pub async fn events_tail(&self, thread: ThreadId, limit: i64) -> Result<Vec<StoredEvent>> {
-        let last: i64 = self
-            .read(move |c| {
-                c.query_row(
-                    "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread = ?1",
-                    [thread.to_string()],
-                    |r| r.get(0),
-                )
-            })
-            .await?;
-        self.events_after(thread, (last - limit).max(0), limit)
+        self.read(move |c| corra_core::events::tail(c, thread, limit))
             .await
     }
 
@@ -1479,18 +1190,13 @@ impl Db {
         after: i64,
         limit: i64,
     ) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
-            (thread.to_string(), after, limit),
-        )
-        .await
+        self.read(move |c| corra_core::events::events_after(c, thread, after, limit))
+            .await
     }
 
     pub async fn turn_marks(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'turn_completed') ORDER BY seq",
-            (thread.to_string(),),
-        ).await
+        self.read(move |c| corra_core::events::turn_marks(c, thread))
+            .await
     }
 
     pub async fn turn_starts_before(
@@ -1499,23 +1205,13 @@ impl Db {
         before: i64,
         n: i64,
     ) -> Result<Vec<i64>> {
-        self.read(move |c| {
-            let mut st = c.prepare(
-                "SELECT seq FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
-            )?;
-            st.query_map(params![thread.to_string(), before, n], |r| r.get(0))?
-                .collect()
-        }).await
+        self.read(move |c| corra_core::events::turn_starts_before(c, thread, before, n))
+            .await
     }
 
     pub async fn turns_between(&self, thread: ThreadId, from: i64, before: i64) -> Result<i64> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq >= ?2 AND seq < ?3",
-                params![thread.to_string(), from, before],
-                |r| r.get(0),
-            )
-        }).await
+        self.read(move |c| corra_core::events::turns_between(c, thread, from, before))
+            .await
     }
 
     pub async fn turn_start(
@@ -1525,24 +1221,13 @@ impl Db {
         at_most: i64,
     ) -> Result<Option<i64>> {
         let turn = turn.to_string();
-        self.read(move |c| {
-            c.query_row(
-                "SELECT seq FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq <= ?2 AND json_extract(data, '$.turn') = ?3 ORDER BY seq DESC LIMIT 1",
-                params![thread.to_string(), at_most, turn],
-                |r| r.get(0),
-            )
-            .optional()
-        }).await
+        self.read(move |c| corra_core::events::turn_start(c, thread, &turn, at_most))
+            .await
     }
 
     pub async fn event_at(&self, thread: ThreadId, seq: i64) -> Result<Option<StoredEvent>> {
-        Ok(self
-            .stored_events(
-                "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq = ?2",
-                (thread.to_string(), seq),
-            )
-            .await?
-            .pop())
+        self.read(move |c| corra_core::events::event_at(c, thread, seq))
+            .await
     }
 
     pub async fn messages_between(
@@ -1551,10 +1236,8 @@ impl Db {
         after: i64,
         upto: i64,
     ) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind IN ('turn_started', 'item_completed') AND seq > ?2 AND seq <= ?3 AND (kind = 'turn_started' OR (json_extract(data, '$.item.type') IN ('user_message', 'agent_message') AND json_extract(data, '$.item.parent') IS NULL)) ORDER BY seq",
-            (thread.to_string(), after, upto),
-        ).await
+        self.read(move |c| corra_core::events::messages_between(c, thread, after, upto))
+            .await
     }
 
     pub async fn events_between(
@@ -1563,10 +1246,8 @@ impl Db {
         from: i64,
         to: i64,
     ) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events WHERE thread = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
-            (thread.to_string(), from, to),
-        ).await
+        self.read(move |c| corra_core::events::events_between(c, thread, from, to))
+            .await
     }
 
     pub async fn last_of_kind_before(
@@ -1575,12 +1256,9 @@ impl Db {
         kind: &str,
         before: i64,
     ) -> Result<Option<StoredEvent>> {
-        Ok(self
-            .stored_events(
-                "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1",
-                (thread.to_string(), kind.to_string(), before),
-            ).await?
-            .pop())
+        let kind = kind.to_string();
+        self.read(move |c| corra_core::events::last_of_kind_before(c, thread, &kind, before))
+            .await
     }
 
     pub async fn compact_turn(
@@ -1590,16 +1268,8 @@ impl Db {
         turn: &str,
     ) -> Result<bool> {
         let turn = turn.to_string();
-        self.read(move |c| {
-            c.query_row(
-                &format!("SELECT {COMPACT_TURN} FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND json_extract(data, '$.turn') = ?3 ORDER BY seq DESC LIMIT 1"),
-                params![thread.to_string(), command, turn],
-                |r| r.get(0),
-            )
-            .optional()
-            .map(|found| found.unwrap_or(false))
-        })
-        .await
+        self.read(move |c| corra_core::events::compact_turn(c, thread, command, &turn))
+            .await
     }
 
     pub async fn turn_back(
@@ -1608,43 +1278,13 @@ impl Db {
         skip: Option<String>,
         back: i64,
     ) -> Result<(i64, Option<(StoredEvent, i64)>)> {
-        self.read(move |c| {
-            let id = thread.to_string();
-            let count: i64 = c.query_row(
-                &format!("SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT {COMPACT_TURN}"),
-                params![id, skip],
-                |r| r.get(0),
-            )?;
-            let start = c.query_row(
-                &format!("SELECT seq, ts, data FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND NOT {COMPACT_TURN} ORDER BY seq DESC LIMIT 1 OFFSET ?3"),
-                params![id, skip, back - 1],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
-            ).optional()?;
-            let Some((seq, ts, data)) = start else {
-                return Ok((count, None));
-            };
-            let end: Option<i64> = c.query_row(
-                "SELECT MIN(seq) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' AND seq > ?2",
-                params![id, seq],
-                |r| r.get(0),
-            )?;
-            let event = serde_json::from_str(&data).unwrap_or(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: "unreadable event".into(),
-            });
-            Ok::<_, rusqlite::Error>((count, Some((StoredEvent { seq, ts, event }, end.unwrap_or(i64::MAX)))))
-        })
-        .await
+        self.read(move |c| corra_core::events::turn_back(c, thread, skip, back))
+            .await
     }
 
     pub async fn steps_between(&self, thread: ThreadId, after: i64, before: i64) -> Result<i64> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call')",
-                params![thread.to_string(), after, before],
-                |r| r.get(0),
-            )
-        }).await
+        self.read(move |c| corra_core::events::steps_between(c, thread, after, before))
+            .await
     }
 
     pub async fn step_page(
@@ -1655,10 +1295,8 @@ impl Db {
         skip: i64,
         take: i64,
     ) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, json_remove(data, '$.item.output', '$.item.subagent'), (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') IN ('agent_message', 'tool_call') ORDER BY seq LIMIT ?5 OFFSET ?4",
-            (thread.to_string(), after, before, skip, take),
-        ).await
+        self.read(move |c| corra_core::events::step_page(c, thread, after, before, skip, take))
+            .await
     }
 
     pub async fn last_message_between(
@@ -1667,14 +1305,8 @@ impl Db {
         after: i64,
         before: i64,
     ) -> Result<Option<String>> {
-        self.read(move |c| {
-            c.query_row(
-                "SELECT json_extract(data, '$.item.text') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'item_completed' AND seq > ?2 AND seq < ?3 AND json_extract(data, '$.item.parent') IS NULL AND json_extract(data, '$.item.type') = 'agent_message' ORDER BY seq DESC LIMIT 1",
-                params![thread.to_string(), after, before],
-                |r| r.get(0),
-            )
-            .optional()
-        }).await
+        self.read(move |c| corra_core::events::last_message_between(c, thread, after, before))
+            .await
     }
 
     pub async fn turn_end(
@@ -1683,27 +1315,19 @@ impl Db {
         after: i64,
         turn: &str,
     ) -> Result<Option<StoredEvent>> {
-        Ok(self
-            .stored_events(
-                "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > ?2 AND json_extract(data, '$.turn') = ?3 ORDER BY seq LIMIT 1",
-                (thread.to_string(), after, turn.to_string()),
-            )
-            .await?
-            .pop())
+        let turn = turn.to_string();
+        self.read(move |c| corra_core::events::turn_end(c, thread, after, &turn))
+            .await
     }
 
     pub async fn last_turns_started(&self, thread: ThreadId, n: i64) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started' ORDER BY seq DESC LIMIT ?2",
-            (thread.to_string(), n),
-        ).await
+        self.read(move |c| corra_core::events::last_turns_started(c, thread, n))
+            .await
     }
 
     pub async fn open_requests(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
-        self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') NOT IN (SELECT json_extract(data, '$.id') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') IS NOT NULL) ORDER BY seq",
-            (thread.to_string(),),
-        ).await
+        self.read(move |c| corra_core::events::open_requests(c, thread))
+            .await
     }
 
     pub async fn request_resolution(
@@ -1711,33 +1335,14 @@ impl Db {
         thread: ThreadId,
         id: &str,
     ) -> Result<Option<RequestResponse>> {
-        let found = self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') = ?2 ORDER BY seq LIMIT 1",
-            (thread.to_string(), id.to_string()),
-        ).await?;
-        Ok(found.into_iter().find_map(|e| match e.event {
-            Event::RequestResolved { response, .. } => Some(response),
-            _ => None,
-        }))
+        let id = id.to_string();
+        self.read(move |c| corra_core::events::request_resolution(c, thread, &id))
+            .await
     }
 
     pub async fn open_turn(&self, thread: ThreadId) -> Result<Option<String>> {
-        let Some(Event::TurnStarted { turn, .. }) = self
-            .last_turns_started(thread, 1)
-            .await?
-            .pop()
-            .map(|e| e.event)
-        else {
-            return Ok(None);
-        };
-        let ended = self.stored_events(
-            "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_completed' AND seq > (SELECT MAX(seq) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'turn_started') ORDER BY seq",
-            (thread.to_string(),),
-        ).await?;
-        Ok((!ended
-            .iter()
-            .any(|e| matches!(&e.event, Event::TurnCompleted { turn: t, .. } if *t == turn)))
-        .then_some(turn))
+        self.read(move |c| corra_core::events::open_turn(c, thread))
+            .await
     }
 
     pub async fn note_resume(&self, agent: AgentKind, thread: ThreadId, at: i64) -> Result<()> {
@@ -1782,47 +1387,8 @@ impl Db {
     }
 
     pub async fn last_outcome(&self, thread: ThreadId) -> Result<Option<TurnOutcome>> {
-        Ok(
-            match self
-                .last_of_kind_before(thread, "turn_completed", i64::MAX)
-                .await?
-                .map(|e| e.event)
-            {
-                Some(Event::TurnCompleted { outcome, .. }) => Some(outcome),
-                _ => None,
-            },
-        )
-    }
-
-    async fn stored_events(
-        &self,
-        sql: &'static str,
-        p: impl rusqlite::Params + Send + 'static,
-    ) -> Result<Vec<StoredEvent>> {
-        self.read(move |c| {
-            let mut st = c.prepare(sql)?;
-            st.query_map(p, |r| {
-                let agent = AgentKind::parse(&r.get::<_, String>(3)?);
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    agent,
-                ))
-            })?
-            .map(|row| {
-                row.map(|(seq, ts, data, agent)| {
-                    let mut event = serde_json::from_str(&data).unwrap_or(Event::Notice {
-                        level: NoticeLevel::Warning,
-                        text: "unreadable event".into(),
-                    });
-                    event.explain(agent.unwrap_or(AgentKind::Claude));
-                    StoredEvent { seq, ts, event }
-                })
-            })
-            .collect()
-        })
-        .await
+        self.read(move |c| corra_core::events::last_outcome(c, thread))
+            .await
     }
 }
 
@@ -1847,7 +1413,6 @@ fn record_usage(
 
 const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, tools, packages, script, computer";
 
-const THREAD_SELECT: &str = "SELECT id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch FROM threads";
 const MACHINE_SELECT: &str = "SELECT id, name, provider, status, project, size, info, created_at, last_seen, kind, fresh_for IS NOT NULL, expires_at, use_hub_logins, apply_setup FROM machines";
 
 fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
@@ -1896,34 +1461,6 @@ fn row_machine(r: &rusqlite::Row) -> rusqlite::Result<Machine> {
     })
 }
 
-fn row_thread(r: &rusqlite::Row) -> rusqlite::Result<Thread> {
-    Ok(Thread {
-        id: uuid(r.get(0)?),
-        project: uuid(r.get(1)?),
-        title: r.get(2)?,
-        agent: AgentKind::parse(&r.get::<_, String>(3)?).unwrap_or(AgentKind::Claude),
-        machine: opt_uuid(r.get(4)?),
-        session_id: r.get(5)?,
-        cwd: r.get(6)?,
-        settings: parse(r.get(7)?),
-        status: ThreadStatus::parse(&r.get::<_, String>(8)?),
-        last_seq: r.get(9)?,
-        last_reply_seq: r.get(16)?,
-        seen_seq: r.get(17)?,
-        created_at: r.get(10)?,
-        updated_at: r.get(11)?,
-        pinned_at: r.get(12)?,
-        settled_at: r.get(13)?,
-        hidden_at: r.get(14)?,
-        started_by: opt_uuid(r.get(15)?),
-        nested: r.get(18)?,
-        worktree: match (r.get(19)?, r.get(20)?) {
-            (Some(path), Some(branch)) => Some(Worktree { path, branch }),
-            _ => None,
-        },
-    })
-}
-
 fn select_all<T>(
     c: &Connection,
     sql: &str,
@@ -1940,11 +1477,6 @@ pub(crate) fn select_projects(c: &Connection) -> rusqlite::Result<Vec<Project>> 
 pub(crate) fn select_machines(c: &Connection, filter: &str) -> rusqlite::Result<Vec<Machine>> {
     let sql = format!("{MACHINE_SELECT} WHERE {filter} ORDER BY created_at");
     select_all(c, &sql, row_machine)
-}
-
-pub(crate) fn select_threads(c: &Connection) -> rusqlite::Result<Vec<Thread>> {
-    let sql = format!("{THREAD_SELECT} ORDER BY updated_at DESC");
-    select_all(c, &sql, row_thread)
 }
 
 #[cfg(test)]

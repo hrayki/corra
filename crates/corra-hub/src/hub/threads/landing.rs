@@ -5,8 +5,8 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde::{Deserialize, Serialize};
 
-use crate::db::uuid;
 use crate::hub::{Hub, input_text};
+use corra_core::uuid;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Approved {

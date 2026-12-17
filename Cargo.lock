@@ -576,6 +576,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "corra-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "corra-proto",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "corra-host"
 version = "0.1.0"
 dependencies = [
@@ -596,6 +609,7 @@ dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
  "clap",
+ "corra-core",
  "corra-host",
  "corra-proto",
  "corra-sign",

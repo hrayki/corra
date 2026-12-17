@@ -3,7 +3,7 @@ use corra_proto::*;
 use rusqlite::OptionalExtension;
 
 use super::Hub;
-use crate::db::Readable;
+use corra_core::Readable;
 
 struct Meta {
     label: String,
