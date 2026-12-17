@@ -61,18 +61,24 @@ def install(name, version, dest):
 
 
 def main():
-    if not sys.argv[1:] or any(name not in RELEASES for name in sys.argv[1:]):
-        sys.exit(f"usage: scripts/ci-tools {' '.join(RELEASES)}")
+    args = sys.argv[1:]
+    pins_only = args == ["--pins"]
+    if not pins_only and (not args or any(name not in RELEASES for name in args)):
+        sys.exit(f"usage: scripts/ci-tools {' '.join(RELEASES)} ... or --pins")
     pinned = pins()
-    dest = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "ci-tools"
-    paths = [install(name, pinned[name], dest) for name in sys.argv[1:]]
-    if "GITHUB_PATH" in os.environ:
-        with open(os.environ["GITHUB_PATH"], "a") as f:
-            f.writelines(f"{p}\n" for p in paths)
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.writelines(f"{name}={version}\n" for name, version in pinned.items())
-    for name in sys.argv[1:]:
+    if pins_only:
+        for name, version in pinned.items():
+            print(f"{name} {version}")
+        return
+    dest = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "ci-tools"
+    paths = [install(name, pinned[name], dest) for name in args]
+    if "GITHUB_PATH" in os.environ:
+        with open(os.environ["GITHUB_PATH"], "a") as f:
+            f.writelines(f"{p}\n" for p in paths)
+    for name in args:
         print(f"{name} {pinned[name]}")
 
 
