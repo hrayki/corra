@@ -1,0 +1,153 @@
+import '../../src/index.css'
+import { Match, Switch, createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import { ThreadPane } from '../../src/ui/ThreadPane'
+import { setState } from '../../src/lib/state'
+import { buildView } from '../../src/lib/timeline'
+import type { Project } from '../../src/proto/Project'
+import type { StoredEvent } from '../../src/proto/StoredEvent'
+import type { Thread } from '../../src/proto/Thread'
+
+declare global {
+  interface Window {
+    threadFixture: {
+      open(id: string): void
+      addTurn(id: string, n: number): void
+      lengthenAsk(id: string, n: number): void
+      unloadBefore(id: string, turn: string): void
+    }
+  }
+}
+
+let serial = 0
+const next = () => ({ seq: ++serial, ts: 1_700_000_000_000 + serial * 1000 })
+
+function turnEvents(id: string, n: number): StoredEvent[] {
+  const turn = `${id}-t${n}`
+  return [
+    {
+      ...next(),
+      kind: 'turn_started',
+      turn,
+      input: [{ type: 'text', text: `Ask ${id} ${n}` }],
+      settings: {},
+    },
+    {
+      ...next(),
+      kind: 'item_completed',
+      turn,
+      item: {
+        id: `${turn}-m`,
+        type: 'agent_message',
+        text: `Reply ${id} ${n}\n\n${'Context for this turn. '.repeat(10)}`,
+      },
+    },
+    { ...next(), kind: 'turn_completed', turn, outcome: 'completed' },
+  ]
+}
+
+const events: Record<string, StoredEvent[]> = {
+  a: Array.from({ length: 12 }, (_, i) => turnEvents('a', i + 1)).flat(),
+  b: Array.from({ length: 8 }, (_, i) => turnEvents('b', i + 1)).flat(),
+}
+
+const project: Project = {
+  id: 'p',
+  name: 'project',
+  repos: [],
+  provider: 'modal',
+  size: '',
+  settings: {},
+  rules: '',
+  tools: [],
+  packages: [],
+  script: '',
+  env: [],
+  allow_main: false,
+  trusted: false,
+  created_at: 0,
+}
+
+const makeThread = (id: string): Thread => ({
+  id,
+  project: 'p',
+  title: `Thread ${id}`,
+  agent: 'claude',
+  cwd: '~',
+  settings: {},
+  status: 'idle',
+  last_seq: 0,
+  last_reply_seq: 0,
+  seen_seq: 0,
+  created_at: 0,
+  updated_at: 0,
+  nested: false,
+})
+
+function publish(id: string) {
+  const list = events[id]
+  setState('views', id, buildView(list, false))
+  setState('threads', id, 'last_seq', list.at(-1)?.seq ?? 0)
+  setState('earlier', id, null)
+}
+
+setState({
+  hubLoaded: true,
+  conn: 'none',
+  projects: { p: project },
+  threads: { a: makeThread('a'), b: makeThread('b') },
+  views: {},
+  earlier: {},
+})
+for (const id of Object.keys(events)) publish(id)
+
+const initial = () => {
+  const match = /^#\/t\/(.+)$/.exec(location.hash)
+  return match && events[match[1]] ? match[1] : 'a'
+}
+const [open, setOpen] = createSignal(initial())
+
+window.threadFixture = {
+  open(id) {
+    history.replaceState(null, '', `#/t/${id}`)
+    setOpen(id)
+  },
+  addTurn(id, n) {
+    events[id].push(...turnEvents(id, n))
+    publish(id)
+  },
+  lengthenAsk(id, n) {
+    const started = events[id].find((e) => e.kind === 'turn_started' && e.turn === `${id}-t${n}`)
+    if (started?.kind !== 'turn_started') return
+    started.input = [{ type: 'text', text: `Ask ${id} ${n}\n\n${'A longer question. '.repeat(60)}` }]
+    publish(id)
+  },
+  unloadBefore(id, turn) {
+    const at = events[id].findIndex((e) => e.kind === 'turn_started' && e.turn === turn)
+    if (at < 0) return
+    events[id] = events[id].slice(at)
+    publish(id)
+  },
+}
+
+function Fixture() {
+  const show = (id: string) => {
+    history.replaceState(null, '', `#/t/${id}`)
+    setOpen(id)
+  }
+  return (
+    <div class="flex h-[640px] w-[760px] flex-col">
+      <div class="flex shrink-0 gap-2 p-1">
+        <button onClick={() => show('a')}>Open a</button>
+        <button onClick={() => show('b')}>Open b</button>
+      </div>
+      <Switch>
+        <Match when={open()} keyed>
+          {(id) => <ThreadPane id={id} />}
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+
+render(() => <Fixture />, document.getElementById('root')!)

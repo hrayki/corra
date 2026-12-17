@@ -1,0 +1,167 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { createServer } from 'vite'
+import { chromium } from 'playwright'
+import type { ViteDevServer } from 'vite'
+import type { Browser, Page } from 'playwright'
+
+const web = path.resolve(import.meta.dirname, '..')
+let server: ViteDevServer
+let browser: Browser
+let base: string
+
+before(async () => {
+  server = await createServer({
+    root: web,
+    configFile: path.join(web, 'vite.config.ts'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'thread-scroll'),
+    logLevel: 'error',
+    server: { port: 0, strictPort: false, hmr: false },
+  })
+  await server.listen()
+  base = server.resolvedUrls!.local[0]
+  try {
+    browser = await chromium.launch()
+  } catch (e) {
+    throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
+  }
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+async function withPage(run: (page: Page) => Promise<void>) {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/thread-scroll/index.html`)
+    await page.getByRole('heading', { name: 'Thread a' }).waitFor()
+    await page.getByText('Reply a 1', { exact: true }).waitFor()
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.overflow-y-auto')
+      return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 2
+    })
+    await run(page)
+  } finally {
+    await context.close()
+  }
+}
+
+async function openThread(page: Page, id: 'a' | 'b') {
+  await page.getByRole('button', { name: `Open ${id}` }).click()
+  await page.getByRole('heading', { name: `Thread ${id}` }).waitFor()
+}
+
+async function messageTop(page: Page, text: string) {
+  const message = page.getByText(text, { exact: true })
+  await message.waitFor()
+  return message.evaluate((el) => {
+    const scroller = el.closest('.overflow-y-auto')
+    if (!scroller) throw new Error('message is outside the timeline scroller')
+    return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+  })
+}
+
+async function scrollMessageTo(page: Page, text: string, offset: number) {
+  const message = page.getByText(text, { exact: true })
+  await message.waitFor()
+  await message.evaluate(
+    (el, offset) =>
+      new Promise<void>((resolve) => {
+        const scroller = el.closest('.overflow-y-auto')
+        if (!scroller) throw new Error('message is outside the timeline scroller')
+        const current = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+        scroller.addEventListener('scroll', () => resolve(), { once: true })
+        scroller.scrollTop += current - offset
+      }),
+    offset,
+  )
+}
+
+async function fromBottom(page: Page) {
+  return page
+    .locator('.overflow-y-auto')
+    .first()
+    .evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+}
+
+test('a thread reopens at the message you were reading even when new output arrived while away', () =>
+  withPage(async (page) => {
+    await scrollMessageTo(page, 'Reply a 4', 40)
+    const before = await messageTop(page, 'Reply a 4')
+    assert.ok(before > 30 && before < 50)
+
+    await openThread(page, 'b')
+    await page.evaluate(() => window.threadFixture.addTurn('a', 99))
+    await openThread(page, 'a')
+    await page.getByText('Reply a 99', { exact: true }).waitFor({ state: 'attached' })
+
+    const after = await messageTop(page, 'Reply a 4')
+    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
+    assert.ok((await fromBottom(page)) > 100, 'the timeline should not be stuck to the bottom')
+  }))
+
+test('a thread left at the bottom reopens at the bottom with new output that arrived while away', () =>
+  withPage(async (page) => {
+    await page
+      .locator('.overflow-y-auto')
+      .first()
+      .evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.overflow-y-auto')
+      return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 2
+    })
+
+    await openThread(page, 'b')
+    await page.evaluate(() => window.threadFixture.addTurn('a', 99))
+    await openThread(page, 'a')
+    await page.getByText('Reply a 99', { exact: true }).waitFor()
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.overflow-y-auto')
+      return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 2
+    })
+    assert.ok((await fromBottom(page)) < 2)
+  }))
+
+test('a reload keeps a thread where you were reading', () =>
+  withPage(async (page) => {
+    await scrollMessageTo(page, 'Reply a 5', 60)
+    const before = await messageTop(page, 'Reply a 5')
+    assert.ok(before > 50 && before < 70)
+
+    await page.reload()
+    await page.getByRole('heading', { name: 'Thread a' }).waitFor()
+    await page.getByText('Reply a 5', { exact: true }).waitFor()
+    const after = await messageTop(page, 'Reply a 5')
+    assert.ok(Math.abs(after - before) <= 2, `reply a 5 moved from ${before} to ${after}`)
+  }))
+
+test('a remembered message that is no longer loaded opens at the top of what is loaded', () =>
+  withPage(async (page) => {
+    await scrollMessageTo(page, 'Reply a 2', 50)
+    await openThread(page, 'b')
+    await page.evaluate(() => window.threadFixture.unloadBefore('a', 'a-t8'))
+    await openThread(page, 'a')
+    await page.getByText('Reply a 8', { exact: true }).waitFor()
+    const top = await messageTop(page, 'Ask a 8')
+    assert.ok(top >= 0 && top < 120, `the oldest loaded message should be near the top, got ${top}`)
+    assert.ok((await fromBottom(page)) > 100, 'the timeline should not jump to the bottom')
+  }))
+
+test('a thread reopens at the message you were reading when something above it in its turn grew', () =>
+  withPage(async (page) => {
+    await scrollMessageTo(page, 'Reply a 4', -20)
+    const before = await messageTop(page, 'Reply a 4')
+    assert.ok(before > -30 && before < -10)
+
+    await openThread(page, 'b')
+    await page.evaluate(() => window.threadFixture.lengthenAsk('a', 4))
+    await openThread(page, 'a')
+    await page.getByText('A longer question.', { exact: false }).first().waitFor({ state: 'attached' })
+
+    const after = await messageTop(page, 'Reply a 4')
+    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
+  }))

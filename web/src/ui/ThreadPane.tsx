@@ -36,8 +36,17 @@ import { ThreadUsage } from './ThreadUsage'
 import { statusTone, statusWord, toneText } from '../lib/status'
 import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
+import { prefs, type ThreadPlace } from '../lib/prefs'
 
 const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
+
+function rememberPlace(thread: string, place: ThreadPlace) {
+  const all = { ...prefs.threadPlaces.get() }
+  delete all[thread]
+  all[thread] = place
+  for (const k of Object.keys(all).slice(0, -50)) delete all[k]
+  prefs.threadPlaces.set(all)
+}
 
 function repeatsError(turns: TurnView[], i: number) {
   const t = turns[i]
@@ -101,6 +110,11 @@ export function ThreadPane(props: { id: string }) {
   let scroller!: HTMLDivElement
   const [stick, setStick] = createSignal(true)
   let byHand = 0
+  let pending: { anchor: string; offset: number } | null = null
+  let restoreFrame = 0
+  let lastTop = 0
+  let saveTimer: number | undefined
+  let latest: { id: string; place: ThreadPlace } | null = null
   const touched = () => (byHand = Date.now())
   const fromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
   const toBottom = () => {
@@ -161,7 +175,7 @@ export function ThreadPane(props: { id: string }) {
   }
   const [fetching, setFetching] = createSignal(false)
   const earlier = () => (state.earlier[props.id] ?? null) !== null
-  const nearTop = () => !!scroller && !stick() && scroller.scrollTop < 800
+  const nearTop = () => !!scroller && !pending && !stick() && scroller.scrollTop < 800
   const more = async () => {
     if (!earlier() || fetching()) return
     setFetching(true)
@@ -177,9 +191,69 @@ export function ThreadPane(props: { id: string }) {
       })
     }
   }
+  const flush = () => {
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+    if (latest) rememberPlace(latest.id, latest.place)
+    latest = null
+  }
+  const remember = () => {
+    if (pending || !scroller) return
+    let place: ThreadPlace | undefined
+    if (fromBottom() < 8) place = { bottom: true }
+    else {
+      const top = scroller.getBoundingClientRect().top
+      const below = (e: HTMLElement) => e.getBoundingClientRect().bottom > top && e.offsetHeight > 0
+      const turn = [...scroller.querySelectorAll<HTMLElement>('[data-turn]')].find(below)
+      const el = (turn && [...turn.querySelectorAll<HTMLElement>('[data-find]')].find(below)) ?? turn
+      const anchor = el?.dataset.find ?? el?.dataset.turn
+      if (el && anchor) place = { anchor, offset: el.getBoundingClientRect().top - top }
+    }
+    if (!place) return
+    latest = { id: props.id, place }
+    saveTimer ??= window.setTimeout(flush, 200)
+  }
+  const scheduleRestore = () => {
+    cancelAnimationFrame(restoreFrame)
+    if (!pending || !scroller || !view()) return
+    const { anchor, offset } = pending
+    let tries = 0
+    let steady = 0
+    const step = () => {
+      const key = CSS.escape(anchor)
+      const el = scroller.querySelector<HTMLElement>(`[data-find="${key}"], [data-turn="${key}"]`)
+      tries++
+      if (!el) {
+        if (tries < 3) {
+          restoreFrame = requestAnimationFrame(step)
+          return
+        }
+        scroller.scrollTop = 0
+        pending = null
+        checkAsk()
+        return
+      }
+      const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset
+      if (Math.abs(delta) > 0.5) {
+        scroller.scrollTop += delta
+        steady = 0
+      } else steady++
+      if (steady < 2 && tries < 12) {
+        restoreFrame = requestAnimationFrame(step)
+        return
+      }
+      pending = null
+      checkAsk()
+    }
+    step()
+  }
   const onScroll = () => {
+    if (pending) return
+    const top = scroller.scrollTop
     if (fromBottom() < 8) setStick(true)
-    else if (Date.now() - byHand < 400) setStick(false)
+    else if (Date.now() - byHand < 400 || top < lastTop) setStick(false)
+    lastTop = top
+    remember()
     if (nearTop()) void more()
     checkAsk()
   }
@@ -189,15 +263,40 @@ export function ThreadPane(props: { id: string }) {
       () => requestAnimationFrame(() => nearTop() && void more()),
     ),
   )
+  let shown = ''
   createEffect(
     on(
-      () => props.id,
-      () => {
-        setStick(true)
-        requestAnimationFrame(toBottom)
+      () => [props.id, view()?.lastSeq ?? -1, view()?.turns.length ?? -1] as const,
+      ([id]) => {
+        if (shown !== id) {
+          flush()
+          shown = id
+          cancelAnimationFrame(restoreFrame)
+          pending = null
+          lastTop = scroller?.scrollTop ?? 0
+          const saved = prefs.threadPlaces.get()[id]
+          if (saved && !('bottom' in saved)) {
+            setStick(false)
+            pending = saved
+          } else {
+            setStick(true)
+            requestAnimationFrame(toBottom)
+          }
+        }
+        if (pending) scheduleRestore()
       },
     ),
   )
+  const flushHidden = () => document.visibilityState === 'hidden' && flush()
+  window.addEventListener('pagehide', flush)
+  document.addEventListener('visibilitychange', flushHidden)
+  onCleanup(() => {
+    window.removeEventListener('pagehide', flush)
+    document.removeEventListener('visibilitychange', flushHidden)
+    cancelAnimationFrame(restoreFrame)
+    if (scroller?.isConnected) remember()
+    flush()
+  })
   const contentKey = createMemo(() => {
     const v = view()
     if (!v) return 0

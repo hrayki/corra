@@ -95,6 +95,11 @@ const isSavedImages = (v: unknown) =>
       ),
   )
 
+export type ThreadPlace = { bottom: true } | { anchor: string; offset: number }
+const isThreadPlace = (v: unknown) =>
+  isObject(v) && (v.bottom === true || (typeof v.anchor === 'string' && typeof v.offset === 'number' && Number.isFinite(v.offset)))
+const isThreadPlaces = (v: unknown) => isObject(v) && Object.values(v).every(isThreadPlace)
+
 export const THEMES = ['auto', 'light', 'dark'] as const
 export type ThemeChoice = (typeof THEMES)[number]
 export const PANEL_TABS = ['diff', 'files', 'terminal', 'threads'] as const
@@ -125,5 +130,6 @@ export const prefs = {
   lastFolder: (project: string) => optional(`last-folder:${project}`),
   choices: (agent: AgentKind) => pref<Remembered>(`choices:${agent}`, json(isRemembered), {}, JSON.stringify),
   terminal: (thread: string) => optional(`terminal:${thread}`, 'session'),
+  threadPlaces: pref<Record<string, ThreadPlace>>('thread-places', json(isThreadPlaces), {}, JSON.stringify),
   reloadedAt: pref('reloaded-at', number(0, Number.MAX_SAFE_INTEGER), 0, String, 'session'),
 }
