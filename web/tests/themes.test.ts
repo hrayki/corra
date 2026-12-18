@@ -175,6 +175,53 @@ const colours = (page: Page) =>
     [...SURFACES, ...STATUS, '--ink', '--mute', '--selection', ...REGION_COLOURS],
   )
 
+const swatchColours = (page: Page) =>
+  page.evaluate(() => {
+    const checked = document.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
+    const swatch = checked?.querySelector<HTMLElement>('[data-swatch]')
+    if (!swatch) throw new Error('the picked theme has no swatch')
+    const css = getComputedStyle(document.documentElement)
+    const probe = document.createElement('span')
+    document.body.append(probe)
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+    const rgba = (color: string) => {
+      probe.style.color = ''
+      probe.style.color = color
+      ctx.clearRect(0, 0, 1, 1)
+      ctx.fillStyle = getComputedStyle(probe).color
+      ctx.fillRect(0, 0, 1, 1)
+      return [...ctx.getImageData(0, 0, 1, 1).data]
+    }
+    const part = (name: string) => {
+      const el = swatch.querySelector<HTMLElement>(`[data-swatch-${name}]`)
+      if (!el) throw new Error(`the swatch has no ${name}`)
+      return getComputedStyle(el)
+    }
+    const drawn = {
+      bg: rgba(part('bg').backgroundColor),
+      panel: rgba(part('panel').backgroundColor),
+      raised: rgba(part('raised').backgroundColor),
+      line: rgba(part('raised').borderTopColor),
+      ink: rgba(part('ink').backgroundColor),
+      mute: rgba(part('mute').backgroundColor),
+      faint: rgba(part('faint').backgroundColor),
+      accent: rgba(part('accent').backgroundColor),
+    }
+    const set = {
+      bg: rgba(css.getPropertyValue('--bg').trim()),
+      panel: rgba(css.getPropertyValue('--panel').trim()),
+      raised: rgba(css.getPropertyValue('--raised').trim()),
+      line: rgba(css.getPropertyValue('--line').trim()),
+      ink: rgba(css.getPropertyValue('--ink').trim()),
+      mute: rgba(css.getPropertyValue('--mute').trim()),
+      faint: rgba(css.getPropertyValue('--faint').trim()),
+      accent: rgba(css.getPropertyValue('--accent').trim()),
+    }
+    const panelLine = rgba(part('panel').borderRightColor)
+    probe.remove()
+    return { drawn, set, panelLine }
+  })
+
 const hex = (c: number[]) =>
   '#' +
   c
@@ -263,9 +310,11 @@ test('every theme keeps its text, status colours and selected text readable in e
     assert.ok(themes.includes('Corra'), `the picker doesn't list Corra: ${themes.join(', ')}`)
     for (const theme of themes) {
       await page.getByRole('radio', { name: theme, exact: true }).click()
+      const id = await page.evaluate(() => document.documentElement.dataset.themeName!)
       const mode = page.getByRole('group', { name: 'Mode' })
       for (const pick of (await mode.count()) ? ['Light', 'Dark'] : [null]) {
         if (pick) await mode.getByRole('button', { name: pick }).click()
+        await page.evaluate((id) => window.themeFixture.load(id), id)
         const { name, mode: shown, read, wallpaper } = await colours(page)
         const where = `${name} ${shown}`
         if (pick) assert.equal(shown, pick.toLowerCase())
@@ -279,6 +328,38 @@ test('every theme keeps its text, status colours and selected text readable in e
         const selected = hex(over(read['--selection'], read['--bg']))
         assert.ok(contrast(hex(read['--ink']), selected) >= 3, `${where}: selected text is hard to read`)
         readable(where, read, wallpaper)
+      }
+    }
+  } finally {
+    await context.close()
+  }
+})
+
+test('every theme swatch draws the colours its stylesheet sets', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/themes/index.html`)
+    await page.getByRole('radio', { name: 'Corra' }).waitFor()
+    const themes = (await page.getByRole('radio').allInnerTexts()).map((t) => t.trim())
+    for (const theme of themes) {
+      await page.getByRole('radio', { name: theme, exact: true }).click()
+      const id = await page.evaluate(() => document.documentElement.dataset.themeName!)
+      const mode = page.getByRole('group', { name: 'Mode' })
+      for (const pick of (await mode.count()) ? ['Light', 'Dark'] : [null]) {
+        if (pick) await mode.getByRole('button', { name: pick }).click()
+        const shown = await page.evaluate(() => document.documentElement.dataset.theme!)
+        await page.waitForFunction(
+          (want) => document.documentElement.dataset.themeName === want.id && document.documentElement.dataset.theme === want.mode,
+          { id, mode: shown },
+        )
+        await page.evaluate((id) => window.themeFixture.load(id), id)
+        const { drawn, set, panelLine } = await swatchColours(page)
+        const where = `${theme} ${shown}`
+        for (const key of Object.keys(set) as (keyof typeof set)[]) {
+          assert.deepEqual(drawn[key], set[key], `${where}: swatch ${key} differs from --${key}`)
+        }
+        assert.deepEqual(panelLine, set.line, `${where}: swatch panel border differs from --line`)
       }
     }
   } finally {

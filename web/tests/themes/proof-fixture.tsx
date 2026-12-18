@@ -1,6 +1,4 @@
 import '../../src/index.css'
-import './proof/values.css'
-import './proof/theme.css'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
 import { ThreadPane } from '../../src/ui/ThreadPane'
@@ -156,4 +154,6 @@ function Fixture() {
   )
 }
 
-render(() => <Fixture />, document.getElementById('root')!)
+void Promise.all([import('./proof/values.css'), import('./proof/theme.css')]).then(() =>
+  render(() => <Fixture />, document.getElementById('root')!),
+)

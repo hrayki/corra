@@ -2,9 +2,9 @@ import { createSignal } from 'solid-js'
 import { prefs, type ThemeChoice } from './prefs'
 import { desktop } from './bridge'
 import { omarchyName, omarchyTokens, type OmarchyTheme } from './omarchy'
-import { THEMES, loadThemeStyles, type Theme, type ThemeMode } from '../themes'
+import { THEMES, loadThemeStyles, type SwatchColours, type Theme, type ThemeMode } from '../themes'
 
-export type { Theme, ThemeChoice, ThemeMode }
+export type { SwatchColours, Theme, ThemeChoice, ThemeMode }
 
 export const OMARCHY = 'omarchy'
 
@@ -19,9 +19,23 @@ const [look, setLook] = createSignal(0)
 
 export { choice, current as theme, mode, look, omarchy }
 
+const omarchySwatch = (o: OmarchyTheme): SwatchColours => {
+  const tokens = omarchyTokens(o)
+  return {
+    bg: tokens['--bg'],
+    panel: tokens['--panel'],
+    raised: tokens['--raised'],
+    line: tokens['--line'],
+    ink: tokens['--ink'],
+    mute: tokens['--mute'],
+    faint: tokens['--faint'],
+    accent: tokens['--accent'],
+  }
+}
+
 export const themes = (): Theme[] => {
   const o = omarchy()
-  return o ? [...THEMES, { id: OMARCHY, name: 'Omarchy', modes: [o.mode] }] : [...THEMES]
+  return o ? [...THEMES, { id: OMARCHY, name: 'Omarchy', modes: [o.mode], swatches: { [o.mode]: omarchySwatch(o) } }] : [...THEMES]
 }
 
 export const themeDetail = (t: Theme) => {
@@ -32,6 +46,12 @@ export const themeDetail = (t: Theme) => {
 export const themeTokens = (t: Theme): Record<string, string> => {
   const o = omarchy()
   return t.id === OMARCHY && o ? omarchyTokens(o) : {}
+}
+
+export const themeSwatch = (t: Theme, mode: ThemeMode): SwatchColours => {
+  const swatch = t.swatches[mode] ?? t.swatches[t.modes[0]]
+  if (!swatch) throw new Error(`the ${t.id} theme has no swatch colours`)
+  return swatch
 }
 
 let inline: string[] = []

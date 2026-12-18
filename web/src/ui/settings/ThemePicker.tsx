@@ -1,7 +1,7 @@
 import { For, Show } from 'solid-js'
 import { Row } from '../kit'
 import { Segmented } from '../controls'
-import { choice, mode, pickTheme, setChoice, theme, themeDetail, themes, themeTokens, type Theme, type ThemeChoice } from '../../lib/theme'
+import { choice, mode, pickTheme, setChoice, theme, themeDetail, themes, themeSwatch, type Theme, type ThemeChoice } from '../../lib/theme'
 
 const MODES: { value: ThemeChoice; label: string }[] = [
   { value: 'auto', label: 'Auto' },
@@ -30,6 +30,7 @@ export function ThemePicker() {
 function Swatch(props: { theme: Theme }) {
   const on = () => theme().id === props.theme.id
   const shown = () => (props.theme.modes.includes(mode()) ? mode() : props.theme.modes[0])
+  const colours = () => themeSwatch(props.theme, shown())
   return (
     <button
       data-ui="button"
@@ -43,23 +44,26 @@ function Swatch(props: { theme: Theme }) {
         class="rounded-lg p-0.5 ring-1 transition-shadow"
         classList={{ 'ring-line group-hover:ring-faint': !on(), 'ring-2 ring-accent': on() }}
       >
-        <div
-          data-theme-name={props.theme.id}
-          data-theme={shown()}
-          style={themeTokens(props.theme)}
-          class="flex h-[4.5rem] overflow-hidden rounded-md"
-        >
-          <div class="flex w-[34%] flex-col gap-1.5 p-2" style={{ background: 'var(--panel)', 'border-right': '1px solid var(--line)' }}>
-            <span class="h-1 w-4/5 rounded-full" style={{ background: 'var(--ink)', opacity: 0.55 }} />
-            <span class="h-1 w-3/5 rounded-full" style={{ background: 'var(--faint)' }} />
-            <span class="h-1 w-2/3 rounded-full" style={{ background: 'var(--faint)' }} />
+        <div data-swatch={props.theme.id} class="flex h-[4.5rem] overflow-hidden rounded-md">
+          <div
+            data-swatch-panel
+            class="flex w-[34%] flex-col gap-1.5 p-2"
+            style={{ background: colours().panel, 'border-right': `1px solid ${colours().line}` }}
+          >
+            <span class="h-1 w-4/5 rounded-full" style={{ background: colours().ink, opacity: 0.55 }} />
+            <span data-swatch-faint class="h-1 w-3/5 rounded-full" style={{ background: colours().faint }} />
+            <span class="h-1 w-2/3 rounded-full" style={{ background: colours().faint }} />
           </div>
-          <div class="flex flex-1 flex-col gap-1.5 p-2" style={{ background: 'var(--bg)' }}>
-            <span class="h-1 w-11/12 rounded-full" style={{ background: 'var(--ink)' }} />
-            <span class="h-1 w-3/4 rounded-full" style={{ background: 'var(--mute)' }} />
+          <div data-swatch-bg class="flex flex-1 flex-col gap-1.5 p-2" style={{ background: colours().bg }}>
+            <span data-swatch-ink class="h-1 w-11/12 rounded-full" style={{ background: colours().ink }} />
+            <span data-swatch-mute class="h-1 w-3/4 rounded-full" style={{ background: colours().mute }} />
             <span class="mt-auto flex items-center gap-1">
-              <span class="h-2.5 w-7 rounded-full" style={{ background: 'var(--accent)' }} />
-              <span class="h-2.5 flex-1 rounded-full" style={{ background: 'var(--raised)', border: '1px solid var(--line)' }} />
+              <span data-swatch-accent class="h-2.5 w-7 rounded-full" style={{ background: colours().accent }} />
+              <span
+                data-swatch-raised
+                class="h-2.5 flex-1 rounded-full"
+                style={{ background: colours().raised, border: `1px solid ${colours().line}` }}
+              />
             </span>
           </div>
         </div>
