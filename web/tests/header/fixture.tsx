@@ -1,0 +1,86 @@
+import '../../src/index.css'
+import { Show } from 'solid-js'
+import { render } from 'solid-js/web'
+import { Sidebar } from '../../src/ui/Sidebar'
+import { ThreadPane } from '../../src/ui/ThreadPane'
+import { ContextMenuHost } from '../../src/ui/menus'
+import { RenameDialog } from '../../src/ui/Overlays'
+import { setState } from '../../src/lib/state'
+import { buildView } from '../../src/lib/timeline'
+import { poppedOut, sidebarCollapsed } from '../../src/lib/layout'
+import type { Project } from '../../src/proto/Project'
+import type { StoredEvent } from '../../src/proto/StoredEvent'
+import type { Thread } from '../../src/proto/Thread'
+
+const project: Project = {
+  id: 'p',
+  name: 'project',
+  repos: [],
+  provider: 'modal',
+  size: '',
+  settings: {},
+  rules: '',
+  tools: [],
+  packages: [],
+  script: '',
+  env: [],
+  allow_main: false,
+  trusted: false,
+  created_at: 0,
+}
+
+const thread: Thread = {
+  id: 'a',
+  project: 'p',
+  title: 'Thread a',
+  agent: 'claude',
+  cwd: '~',
+  settings: {},
+  status: 'idle',
+  last_seq: 3,
+  last_reply_seq: 3,
+  seen_seq: 3,
+  created_at: 0,
+  updated_at: 0,
+  nested: false,
+}
+
+const events: StoredEvent[] = [
+  { seq: 1, ts: 1_700_000_001_000, kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'Ask a' }], settings: {} },
+  {
+    seq: 2,
+    ts: 1_700_000_002_000,
+    kind: 'item_completed',
+    turn: 't1',
+    item: { id: 'a-m', type: 'agent_message', text: 'Reply a' },
+  },
+  { seq: 3, ts: 1_700_000_003_000, kind: 'turn_completed', turn: 't1', outcome: 'completed' },
+]
+
+setState({
+  hubLoaded: true,
+  conn: 'none',
+  projects: { p: project },
+  threads: { a: thread },
+  views: { a: buildView(events, false) },
+  earlier: { a: null },
+})
+
+function Fixture() {
+  return (
+    <div class="flex h-screen w-full">
+      <Show when={!poppedOut() && !sidebarCollapsed()}>
+        <div class="h-full w-64 shrink-0 max-md:hidden">
+          <Sidebar />
+        </div>
+      </Show>
+      <main class="flex min-w-0 flex-1 flex-col">
+        <ThreadPane id="a" />
+      </main>
+      <RenameDialog />
+      <ContextMenuHost />
+    </div>
+  )
+}
+
+render(() => <Fixture />, document.getElementById('root')!)

@@ -177,10 +177,15 @@ export class WindowManager {
     });
   }
 
-  private loadTarget(win: BrowserWindow, hash?: string): void {
+  private loadTarget(
+    win: BrowserWindow,
+    hash?: string,
+    popout?: boolean,
+  ): void {
     const target = resolveStartTarget({
       devUrl: process.env.CORRA_DESKTOP_URL,
       hash,
+      popout,
     });
     void win.loadURL(target);
   }
@@ -329,7 +334,7 @@ export class WindowManager {
       if (this.popouts.get(threadId) === win) this.popouts.delete(threadId);
     });
     this.popouts.set(threadId, win);
-    this.loadTarget(win, `#/t/${encodeURIComponent(threadId)}`);
+    this.loadTarget(win, `#/t/${encodeURIComponent(threadId)}`, true);
     return win;
   }
 

@@ -12,6 +12,10 @@ const [collapsed, setCollapsedRaw] = createSignal(prefs.sidebarCollapsed.get())
 export const sidebarWidth = width
 export const sidebarCollapsed = collapsed
 
+export function poppedOut(): boolean {
+  return new URLSearchParams(location.search).has('popout')
+}
+
 export function setSidebarWidth(w: number) {
   const v = Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))
   setWidthRaw(v)

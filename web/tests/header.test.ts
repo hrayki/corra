@@ -1,0 +1,93 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { createServer } from 'vite'
+import { chromium } from 'playwright'
+import type { ViteDevServer } from 'vite'
+import type { Browser, Page } from 'playwright'
+
+const web = path.resolve(import.meta.dirname, '..')
+let server: ViteDevServer
+let browser: Browser
+let base: string
+
+before(async () => {
+  server = await createServer({
+    root: web,
+    configFile: path.join(web, 'vite.config.ts'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'header'),
+    logLevel: 'error',
+    server: { port: 0, strictPort: false, hmr: false },
+  })
+  await server.listen()
+  base = server.resolvedUrls!.local[0]
+  try {
+    browser = await chromium.launch()
+  } catch (e) {
+    throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
+  }
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+const ACTIONS = ['Pin', 'Settle', 'Rename', 'Mark as unread', 'Fork', 'Move to trash']
+
+async function menuLabels(page: Page): Promise<string[]> {
+  const menu = page.getByRole('menu')
+  await menu.waitFor()
+  return menu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.textContent?.replace(/\s+/g, ' ').trim() ?? ''))
+}
+
+function assertActions(labels: string[], findFirst: boolean) {
+  if (findFirst) {
+    assert.match(labels[0] ?? '', /^Find in thread/)
+    labels = labels.slice(1)
+  }
+  for (const action of ACTIONS)
+    assert.ok(
+      labels.some((l) => l.startsWith(action)),
+      `${action} is missing: ${labels.join(', ')}`,
+    )
+}
+
+async function withPage(viewport: { width: number; height: number }, route: string, run: (page: Page) => Promise<void>) {
+  const context = await browser.newContext({ viewport })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/header/index.html${route}`)
+    await page.getByRole('heading', { name: 'Thread a' }).waitFor()
+    await run(page)
+  } finally {
+    await context.close()
+  }
+}
+
+test('without the sidebar the thread actions are in the header on a phone and in a popped-out window', async () => {
+  for (const [viewport, route] of [
+    [{ width: 390, height: 844 }, '#/t/a'],
+    [{ width: 1280, height: 800 }, '?popout=1#/t/a'],
+  ] as const) {
+    await withPage(viewport, route, async (page) => {
+      assert.equal(await page.locator('[data-ui="sidebar"]').first().isVisible(), false)
+      const button = page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' })
+      await button.click()
+      assertActions(await menuLabels(page), true)
+    })
+  }
+})
+
+test('with the sidebar the thread actions open by right-click and move to the header when it is hidden', async () => {
+  await withPage({ width: 1280, height: 800 }, '#/t/a', async (page) => {
+    assert.equal(await page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' }).count(), 0)
+    await page.locator('a[href="#/t/a"]').click({ button: 'right' })
+    assertActions(await menuLabels(page), false)
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Hide the sidebar' }).click()
+    const button = page.locator('[data-ui="header"]').getByRole('button', { name: 'Thread actions' })
+    await button.click()
+    assertActions(await menuLabels(page), true)
+  })
+})

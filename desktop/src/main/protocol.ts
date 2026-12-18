@@ -38,16 +38,18 @@ export function isAllowedExternalUrl(raw: string): boolean {
 export function resolveStartTarget(opts: {
   devUrl?: string;
   hash?: string;
+  popout?: boolean;
 }): string {
   const hash = opts.hash
     ? opts.hash.startsWith("#")
       ? opts.hash
       : `#${opts.hash}`
     : "";
+  const query = opts.popout ? "?popout=1" : "";
   if (opts.devUrl) {
-    return `${opts.devUrl.replace(/\/+$/, "")}/${hash}`;
+    return `${opts.devUrl.replace(/\/+$/, "")}/${query}${hash}`;
   }
-  return `${CORRA_APP_ORIGIN}/${hash}`;
+  return `${CORRA_APP_ORIGIN}/${query}${hash}`;
 }
 
 export function resolveStaticAsset(

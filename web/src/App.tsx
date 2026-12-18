@@ -19,7 +19,7 @@ import './lib/theme'
 import PanelLeftOpen from 'lucide-solid/icons/panel-left-open'
 import SquarePen from 'lucide-solid/icons/square-pen'
 import SettingsIcon from 'lucide-solid/icons/settings'
-import { setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
+import { poppedOut, setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
 
 const rail = 'flex size-8 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 import './lib/typeto'
@@ -105,7 +105,7 @@ function Main() {
           <CommandPalette />
         </LazyPane>
       </Show>
-      <Show when={sidebarCollapsed()}>
+      <Show when={!poppedOut() && sidebarCollapsed()}>
         <div data-ui="sidebar" class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-sidebar-border md:flex">
           <div data-ui="sidebar-wallpaper" aria-hidden="true" />
           <div class="flex flex-col items-center gap-1 py-2.5">
@@ -140,6 +140,7 @@ function Main() {
           'max-md:w-full': r().kind === 'home',
           'md:w-[var(--sidebar)]': true,
           'md:hidden': sidebarCollapsed(),
+          hidden: poppedOut(),
         }}
       >
         <Sidebar />
@@ -173,7 +174,7 @@ function Main() {
           />
         </div>
       </div>
-      <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' }}>
+      <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' && !poppedOut() }}>
         <Show when={offline()}>
           <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">
             <Show when={localActive()} fallback="Reconnecting to the hub…">

@@ -2,17 +2,17 @@ import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup 
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import PanelRight from 'lucide-solid/icons/panel-right'
 import Ellipsis from 'lucide-solid/icons/ellipsis'
-import Search from 'lucide-solid/icons/search'
 import ExternalLink from 'lucide-solid/icons/external-link'
 import GitBranch from 'lucide-solid/icons/git-branch'
 import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
-import { liveStatus, state, synced, threadHarness } from '../lib/state'
+import { liveStatus, state, synced } from '../lib/state'
 import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
-import { lastTab, panel, setPanel } from '../lib/panel'
+import { lastTab, panel, setPanel, windowWidth } from '../lib/panel'
+import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { isAwake, machineLook, machineState, threadMachine, threadPlace } from '../lib/machines'
 import { clock, dayKey, dayLabel, tokens } from '../lib/format'
 import { Composer } from './Composer'
@@ -374,6 +374,7 @@ export function ThreadPane(props: { id: string }) {
       ? [{ label: 'Find in thread', hint: keyLabel('mod+f'), onSelect: find.show }, 'sep', ...threadActions(thread()!, setError)]
       : [],
   )
+  const showActions = () => poppedOut() || sidebarCollapsed() || windowWidth() < 768
 
   const [background, setBackground] = createSignal(false)
   createEffect(() => {
@@ -409,44 +410,46 @@ export function ThreadPane(props: { id: string }) {
                 <span class="min-w-0 shrink! truncate" title={thread()!.cwd}>
                   {threadPlace(thread()!)}
                 </span>
-                <span class="text-faint max-sm:hidden">·</span>
-                <span class="max-sm:hidden">{threadHarness(props.id).name}</span>
-                <span class="text-faint" classList={{ 'max-sm:hidden': awake() }}>
-                  ·
-                </span>
-                <Show
-                  when={machine()}
-                  fallback={
-                    <span class="inline-flex items-center gap-1">
-                      <ProviderIcon provider={project()?.provider ?? ''} mono size={12} />
-                      No machine yet
-                    </span>
-                  }
-                >
-                  {(m) => (
-                    <span
-                      class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
-                      classList={{ 'max-sm:hidden': awake() }}
-                      title={
-                        removed()
-                          ? `${m().name} was removed from Corra`
-                          : m().ephemeral && m().expires_at
-                            ? `${m().name} · temporary machine until ${clock(m().expires_at!)}`
-                            : m().name
-                      }
-                    >
-                      <ProviderIcon provider={m().provider} mono size={12} />
-                      {paired(m().provider) ? m().name : machineLook(m()).word}
-                      <Show when={m().ephemeral}>
-                        <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
-                      </Show>
-                      <Show when={removed()}>
-                        <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
-                          {machineLook(m()).word.toLowerCase()}
+                <Show when={!awake()}>
+                  <Show
+                    when={machine()}
+                    fallback={
+                      <>
+                        <span class="text-faint">·</span>
+                        <span class="inline-flex items-center gap-1">
+                          <ProviderIcon provider={project()?.provider ?? ''} mono size={12} />
+                          No machine yet
                         </span>
-                      </Show>
-                    </span>
-                  )}
+                      </>
+                    }
+                  >
+                    {(m) => (
+                      <>
+                        <span class="text-faint">·</span>
+                        <span
+                          class={`inline-flex items-center gap-1 ${toneText[machineLook(m()).tone]}`}
+                          title={
+                            removed()
+                              ? `${m().name} was removed from Corra`
+                              : m().ephemeral && m().expires_at
+                                ? `${m().name} · temporary machine until ${clock(m().expires_at!)}`
+                                : m().name
+                          }
+                        >
+                          <ProviderIcon provider={m().provider} mono size={12} />
+                          {paired(m().provider) ? m().name : machineLook(m()).word}
+                          <Show when={m().ephemeral}>
+                            <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">temp</span>
+                          </Show>
+                          <Show when={removed()}>
+                            <span class="rounded-sm bg-ink/[0.07] px-1 text-[10.5px] font-medium text-mute">
+                              {machineLook(m()).word.toLowerCase()}
+                            </span>
+                          </Show>
+                        </span>
+                      </>
+                    )}
+                  </Show>
                 </Show>
                 <Show when={branchInfo()}>
                   {(b) => (
@@ -498,10 +501,7 @@ export function ThreadPane(props: { id: string }) {
                 <ThreadUsage thread={props.id} />
               </div>
             </div>
-            <IconBtn label={`Find in thread (${keyLabel('mod+f')})`} class="max-md:hidden" active={find.open()} onClick={find.toggle}>
-              <Search size={16} />
-            </IconBtn>
-            <Show when={desktop()}>
+            <Show when={poppedOut() ? null : desktop()}>
               {(d) => (
                 <IconBtn
                   label="Open thread in a new window"
@@ -514,28 +514,29 @@ export function ThreadPane(props: { id: string }) {
             </Show>
             <button
               data-ui="button"
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:bg-ink/5 hover:text-ink max-md:h-10"
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-mute hover:bg-ink/5 hover:text-ink max-md:h-10"
               classList={{ 'bg-ink/5 text-ink': !!panel() }}
               aria-label="Changes, files and terminal"
               aria-expanded={!!panel()}
-              title={totals().n ? `${totals().n} uncommitted ${totals().n === 1 ? 'file' : 'files'}` : 'Changes, files and terminal'}
+              title="Changes, files and terminal"
               onClick={() => setPanel(panel() ? null : lastTab())}
             >
-              <PanelRight size={16} />
-              <span class="max-sm:hidden">Changes</span>
               <Show when={totals().n > 0}>
                 <span class="num font-mono text-[11.5px] text-ok">+{totals().a}</span>
                 <span class="num font-mono text-[11.5px] text-bad">−{totals().r}</span>
               </Show>
+              <PanelRight size={16} />
             </button>
-            <Menu
-              label="Thread actions"
-              align="end"
-              items={menu()}
-              class="inline-flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
-            >
-              <Ellipsis size={16} />
-            </Menu>
+            <Show when={showActions()}>
+              <Menu
+                label="Thread actions"
+                align="end"
+                items={menu()}
+                class="inline-flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
+              >
+                <Ellipsis size={16} />
+              </Menu>
+            </Show>
           </header>
           <Show when={find.open()}>
             <FindBar find={find} />
