@@ -106,3 +106,27 @@ test('the phone screen is named, shows a focus ring and lets Tab move focus out'
     await context.close()
   }
 })
+
+test('reconnecting the hub does not wake the phone while the panel stays open', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  await context.addInitScript(() => {
+    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/phone/index.html`)
+    await page.getByRole('application').waitFor()
+    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_open'))
+    await page.evaluate(() => {
+      window.phoneCalls.length = 0
+      window.phoneFixture.setConnection(false)
+    })
+    await page.getByText('The phone runs through a hub').waitFor()
+    await page.evaluate(() => window.phoneFixture.setConnection(true))
+    await page.getByRole('application').waitFor()
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
+    assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_open').length), 0)
+  } finally {
+    await context.close()
+  }
+})

@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
+import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
 import { produce } from 'solid-js/store'
 import ChevronLeft from 'lucide-solid/icons/chevron-left'
 import Circle from 'lucide-solid/icons/circle'
@@ -218,17 +218,12 @@ export function PhonePanel() {
     }
   }
 
-  createEffect(
-    on(
-      () => [hubConnected(), enabled()] as const,
-      ([up, on]) => {
-        if (!up || !on) return
-        void call({ op: 'phone_open' })
-          .then((s) => setPhone(s))
-          .catch((e) => setError(errorText(e)))
-      },
-    ),
-  )
+  onMount(() => {
+    if (!hubConnected() || !enabled()) return
+    void call({ op: 'phone_open' })
+      .then((s) => setPhone(s))
+      .catch((e) => setError(errorText(e)))
+  })
   createEffect(
     on(
       () => [status(), phone()?.id] as const,

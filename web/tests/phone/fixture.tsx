@@ -6,6 +6,12 @@ import type { Machine } from '../../src/proto/Machine'
 import type { Thread } from '../../src/proto/Thread'
 import { initialSettings } from './transport'
 
+declare global {
+  interface Window {
+    phoneFixture: { setConnection(open: boolean): void }
+  }
+}
+
 const machine: Machine = {
   id: 'm-phone',
   name: 'corra-phone-7a1c',
@@ -46,6 +52,12 @@ setState({
   threads: { [thread.id]: thread },
   phone: { enabled: true, user: false, machine: machine.id, holder: thread.id },
 })
+
+window.phoneFixture = {
+  setConnection(open) {
+    setState('conn', open ? 'open' : 'closed')
+  },
+}
 
 render(
   () => (
