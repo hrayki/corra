@@ -893,6 +893,39 @@ impl Hub {
         self.touch_machine_at(machine, now_ms());
     }
 
+    pub(crate) async fn touch_welcomed_machine(&self, machine: MachineId) {
+        if !self
+            .db()
+            .phone_machine()
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|phone| phone.id == machine)
+        {
+            self.touch_machine(machine);
+        }
+    }
+
+    pub(crate) fn close_tunnels(&self, pairs: Vec<(String, MachineId, MachineId)>) {
+        for (id, a, b) in pairs {
+            let msg = HubMsg::TunnelClose { id };
+            crate::tunnels::send(self, a, msg.clone());
+            crate::tunnels::send(self, b, msg);
+        }
+    }
+
+    pub(crate) async fn mark_asleep(&self, m: &Machine) {
+        let why = match self.db.move_machine(m.id, MachineStatus::Asleep).await {
+            Ok(true) => {
+                self.close_tunnels(crate::tunnels::tunnels().forget_machine(m.id));
+                return;
+            }
+            Ok(false) => "it was removed meanwhile".to_string(),
+            Err(e) => format!("{e:#}"),
+        };
+        tracing::warn!(machine = %m.name, "couldn't record that the machine is asleep: {why}");
+    }
+
     pub fn touch_machine_at(&self, machine: MachineId, at: i64) {
         self.activity.lock().unwrap().insert(machine, at);
     }

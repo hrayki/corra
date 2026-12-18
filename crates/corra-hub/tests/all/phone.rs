@@ -362,6 +362,10 @@ async fn fixture() -> Fixture {
     }
 }
 
+async fn machine_status(f: &Fixture, id: MachineId) -> MachineStatus {
+    f.hub.db().machine(id).await.unwrap().unwrap().status
+}
+
 async fn start_as(f: &Fixture, machine: MachineId, thread: ThreadId) -> MachineId {
     corra_hub::tools::call(&f.hub, machine, thread, "t1", "phone.start", json!({}))
         .await
@@ -451,10 +455,7 @@ async fn the_phone_sleeps_when_idle_wakes_for_the_panel_and_is_deleted_when_off(
 
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
     assert!(
         f.fake
             .calls
@@ -500,10 +501,7 @@ async fn the_phone_sleeps_when_idle_wakes_for_the_panel_and_is_deleted_when_off(
         .await
         .unwrap();
     assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Destroyed
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Destroyed);
     assert!(!f.hub.runner_attached(phone_id));
     let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
     assert_eq!(
@@ -536,10 +534,7 @@ async fn the_phone_sleeps_when_idle_wakes_for_the_panel_and_is_deleted_when_off(
         .await
         .unwrap();
     assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Destroyed
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Destroyed);
     assert!(!f.hub.runner_attached(phone_id));
     assert!(
         f.fake
@@ -645,8 +640,8 @@ async fn turning_the_phone_off_while_a_start_waits_does_not_create_one() {
     })
     .await;
     release.notify_one();
-    let _ = first.await.unwrap();
-    let _ = second.await;
+    first.await.unwrap().unwrap();
+    assert!(second.await.is_err());
     off.await.unwrap().unwrap();
     assert!(corra_hub::phone::status(&f.hub).await.machine.is_none());
     assert!(
@@ -756,7 +751,7 @@ async fn a_held_phone_never_sleeps_and_its_turn_end_starts_the_idle_clock() {
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
     assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
+        machine_status(&f, phone_id).await,
         MachineStatus::Connected,
         "the phone slept while its holder still had a turn open"
     );
@@ -772,16 +767,13 @@ async fn a_held_phone_never_sleeps_and_its_turn_end_starts_the_idle_clock() {
     assert_eq!(corra_hub::phone::status(&f.hub).await.holder, None);
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
     assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
+        machine_status(&f, phone_id).await,
         MachineStatus::Connected,
         "the idle clock didn't start when the holder's turn ended"
     );
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
 }
 
 #[tokio::test]
@@ -794,19 +786,13 @@ async fn panel_pictures_do_not_keep_the_phone_awake_or_wake_it() {
         .await
         .unwrap();
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
     let err = corra_hub::phone::panel_action(&f.hub, PhoneOp::Shot)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("asleep"), "{err}");
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
 }
 
 #[tokio::test]
@@ -819,10 +805,7 @@ async fn panel_input_counts_as_activity_but_pictures_dont() {
         .await
         .unwrap();
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Connected
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Connected);
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::phone::panel_input(
         &f.hub,
@@ -833,19 +816,13 @@ async fn panel_input_counts_as_activity_but_pictures_dont() {
     .await
     .unwrap();
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Connected
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Connected);
     f.hub.touch_machine_at(phone_id, now_ms() - 2 * 3600 * 1000);
     corra_hub::phone::panel_action(&f.hub, PhoneOp::Shot)
         .await
         .unwrap();
     corra_hub::lifecycle::sweep(&f.hub).await.unwrap();
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Asleep
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Asleep);
 }
 
 #[tokio::test]
@@ -933,10 +910,7 @@ async fn a_failed_stop_reports_the_error_and_keeps_the_holder() {
     assert!(err.contains("refused to sleep"), "{err}");
     let status = corra_hub::phone::status(&f.hub).await;
     assert_eq!(status.holder, Some(f.thread_a));
-    assert_eq!(
-        f.hub.db().machine(phone_id).await.unwrap().unwrap().status,
-        MachineStatus::Connected
-    );
+    assert_eq!(machine_status(&f, phone_id).await, MachineStatus::Connected);
     f.fake.fail_sleep.store(false, Ordering::Relaxed);
     corra_hub::tools::call(
         &f.hub,
@@ -1025,7 +999,7 @@ async fn phone_install_rejects_an_oversized_apk() {
         )
         .await;
         written.send(()).unwrap();
-        let _ = done_rx.await;
+        done_rx.await.ok();
         drop(sock);
     });
     let err = corra_hub::tools::call(
@@ -1083,7 +1057,7 @@ async fn phone_install_rejects_a_zipped_folder_named_apk() {
         )
         .await;
         written.send(()).unwrap();
-        let _ = done_rx.await;
+        done_rx.await.ok();
         drop(sock);
     });
     let err = corra_hub::tools::call(

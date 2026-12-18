@@ -38,7 +38,7 @@ pub struct Tunnels {
     state: Mutex<State>,
 }
 
-fn send(hub: &Hub, machine: MachineId, msg: HubMsg) -> bool {
+pub(crate) fn send(hub: &Hub, machine: MachineId, msg: HubMsg) -> bool {
     match hub.send_runner_pub(machine, msg) {
         Ok(()) => true,
         Err(e) => {
@@ -54,12 +54,6 @@ fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
     }
 }
 
-fn close_both(hub: &Hub, id: &str, pair: Pair) {
-    let msg = HubMsg::TunnelClose { id: id.to_string() };
-    send(hub, pair.source, msg.clone());
-    send(hub, pair.target, msg);
-}
-
 fn other(pair: Pair, machine: MachineId) -> Option<MachineId> {
     if pair.source == machine {
         Some(pair.target)
@@ -73,80 +67,75 @@ fn other(pair: Pair, machine: MachineId) -> Option<MachineId> {
 impl Tunnels {
     pub fn forward(
         &self,
-        hub: &Hub,
         source: MachineId,
         port: u16,
         target: MachineId,
         thread: ThreadId,
-    ) {
-        let removed = {
-            let mut state = self.state.lock().unwrap();
-            state
-                .forwards
-                .insert((source, port), Forward { target, thread });
-            let removed: Vec<(String, Pair)> = state
-                .pairs
-                .iter()
-                .filter(|(_, p)| p.source == source && p.port == port)
-                .map(|(id, p)| (id.clone(), *p))
-                .collect();
-            for (id, _) in &removed {
-                state.pairs.remove(id);
-            }
-            removed
-        };
-        for (id, pair) in removed {
-            close_both(hub, &id, pair);
+    ) -> Vec<(String, MachineId, MachineId)> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .forwards
+            .insert((source, port), Forward { target, thread });
+        let removed: Vec<(String, Pair)> = state
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.source == source && p.port == port)
+            .map(|(id, p)| (id.clone(), *p))
+            .collect();
+        for (id, _) in &removed {
+            state.pairs.remove(id);
         }
+        removed
+            .into_iter()
+            .map(|(id, p)| (id, p.source, p.target))
+            .collect()
     }
 
-    pub fn release_thread(&self, hub: &Hub, thread: ThreadId) {
-        let removed = {
-            let mut state = self.state.lock().unwrap();
-            state.forwards.retain(|_, f| f.thread != thread);
-            let removed: Vec<(String, Pair)> = state
-                .pairs
-                .iter()
-                .filter(|(_, p)| p.thread == thread)
-                .map(|(id, p)| (id.clone(), *p))
-                .collect();
-            for (id, _) in &removed {
-                state.pairs.remove(id);
-            }
-            removed
-        };
-        for (id, pair) in removed {
-            close_both(hub, &id, pair);
+    pub fn release_thread(&self, thread: ThreadId) -> Vec<(String, MachineId, MachineId)> {
+        let mut state = self.state.lock().unwrap();
+        state.forwards.retain(|_, f| f.thread != thread);
+        let removed: Vec<(String, Pair)> = state
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.thread == thread)
+            .map(|(id, p)| (id.clone(), *p))
+            .collect();
+        for (id, _) in &removed {
+            state.pairs.remove(id);
         }
+        removed
+            .into_iter()
+            .map(|(id, p)| (id, p.source, p.target))
+            .collect()
     }
 
-    pub fn reset(&self, hub: &Hub) {
+    pub fn reset(&self) -> Vec<(String, MachineId, MachineId)> {
         let state = std::mem::take(&mut *self.state.lock().unwrap());
-        for (id, pair) in state.pairs {
-            close_both(hub, &id, pair);
-        }
+        state
+            .pairs
+            .into_iter()
+            .map(|(id, p)| (id, p.source, p.target))
+            .collect()
     }
 
-    pub fn forget_machine(&self, hub: &Hub, machine: MachineId) {
-        let removed = {
-            let mut state = self.state.lock().unwrap();
-            state
-                .forwards
-                .retain(|(source, _), f| *source != machine && f.target != machine);
-            let removed: Vec<(String, Pair)> = state
-                .pairs
-                .iter()
-                .filter(|(_, p)| p.source == machine || p.target == machine)
-                .map(|(id, p)| (id.clone(), *p))
-                .collect();
-            for (id, _) in &removed {
-                state.pairs.remove(id);
-            }
-            removed
-        };
-        for (id, pair) in removed {
-            close_both(hub, &id, pair);
+    pub fn forget_machine(&self, machine: MachineId) -> Vec<(String, MachineId, MachineId)> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .forwards
+            .retain(|(source, _), f| *source != machine && f.target != machine);
+        let removed: Vec<(String, Pair)> = state
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.source == machine || p.target == machine)
+            .map(|(id, p)| (id.clone(), *p))
+            .collect();
+        for (id, _) in &removed {
+            state.pairs.remove(id);
         }
+        removed
+            .into_iter()
+            .map(|(id, p)| (id, p.source, p.target))
+            .collect()
     }
 }
 

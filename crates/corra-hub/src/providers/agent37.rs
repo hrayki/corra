@@ -43,6 +43,15 @@ impl Default for Waits {
     }
 }
 
+struct Call<'a> {
+    base: &'a str,
+    sandbox: bool,
+    method: Method,
+    path: &'a str,
+    body: Option<Value>,
+    headers: Vec<(&'static str, String)>,
+}
+
 pub struct Agent37 {
     api: String,
     sandbox: String,
@@ -83,31 +92,22 @@ impl Agent37 {
         }
     }
 
-    async fn call(
-        &self,
-        hub: &Hub,
-        base: &str,
-        sandbox: bool,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-        headers: &[(&str, String)],
-    ) -> Result<Value> {
-        let url = format!("{base}{path}");
+    async fn call(&self, hub: &Hub, request: Call<'_>) -> Result<Value> {
+        let url = format!("{}{}", request.base, request.path);
         let key: String = secret(hub, "agent37.key")
             .await?
             .split_whitespace()
             .collect();
         self.http
             .call(hub.http(), |c| {
-                let mut rb = c.request(method.clone(), &url);
-                rb = if sandbox {
+                let mut rb = c.request(request.method.clone(), &url);
+                rb = if request.sandbox {
                     rb.header("X-Agent37-Key", &key)
                 } else {
                     rb.bearer_auth(&key)
                 };
-                rb = with_body(rb, body.as_ref());
-                for (name, value) in headers {
+                rb = with_body(rb, request.body.as_ref());
+                for (name, value) in &request.headers {
                     rb = rb.header(*name, value);
                 }
                 rb
@@ -122,8 +122,18 @@ impl Agent37 {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        self.call(hub, &self.api, false, method, path, body, &[])
-            .await
+        self.call(
+            hub,
+            Call {
+                base: &self.api,
+                sandbox: false,
+                method,
+                path,
+                body,
+                headers: vec![],
+            },
+        )
+        .await
     }
 
     async fn api_with_headers(
@@ -132,21 +142,33 @@ impl Agent37 {
         method: Method,
         path: &str,
         body: Option<Value>,
-        headers: &[(&str, String)],
+        headers: &[(&'static str, String)],
     ) -> Result<Value> {
-        self.call(hub, &self.api, false, method, path, body, headers)
-            .await
+        self.call(
+            hub,
+            Call {
+                base: &self.api,
+                sandbox: false,
+                method,
+                path,
+                body,
+                headers: headers.to_vec(),
+            },
+        )
+        .await
     }
 
     async fn exec(&self, hub: &Hub, id: &str, body: Value) -> Result<Value> {
         self.call(
             hub,
-            &self.sandbox,
-            true,
-            Method::POST,
-            &format!("/instances/{id}/exec"),
-            Some(body),
-            &[],
+            Call {
+                base: &self.sandbox,
+                sandbox: true,
+                method: Method::POST,
+                path: &format!("/instances/{id}/exec"),
+                body: Some(body),
+                headers: vec![],
+            },
         )
         .await
     }

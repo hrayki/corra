@@ -52,7 +52,7 @@ async fn holder_state(hub: &Hub) -> (Option<ThreadId>, bool) {
         return (Some(thread), false);
     }
     match hub.db().release_stale_phone(thread).await {
-        Ok(true) => crate::tunnels::tunnels().release_thread(hub, thread),
+        Ok(true) => hub.close_tunnels(crate::tunnels::tunnels().release_thread(thread)),
         Ok(false) => {}
         Err(e) => tracing::warn!(%thread, "couldn't release a stale phone holder: {e:#}"),
     }
@@ -87,7 +87,7 @@ async fn publish_status(hub: &Hub) {
 async fn release_holder(hub: &Hub, thread: ThreadId, touch: bool) {
     match hub.db().release_phone(thread).await {
         Ok(true) => {
-            crate::tunnels::tunnels().release_thread(hub, thread);
+            hub.close_tunnels(crate::tunnels::tunnels().release_thread(thread));
             if touch && let Ok(Some(m)) = hub.db().phone_machine().await {
                 hub.touch_machine(m.id);
             }
@@ -124,7 +124,7 @@ async fn acquire(hub: &HubRef, thread: ThreadId) -> Result<()> {
     match hub.db().claim_phone(thread).await? {
         Ok(()) => {
             if let Some(old) = previous.filter(|old| *old != thread) {
-                crate::tunnels::tunnels().release_thread(hub, old);
+                hub.close_tunnels(crate::tunnels::tunnels().release_thread(old));
             }
             publish_status(hub).await;
             Ok(())
@@ -269,7 +269,7 @@ pub async fn down(hub: &HubRef) -> Result<()> {
         )
         .await?;
     }
-    crate::tunnels::tunnels().reset(hub);
+    hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
     }
@@ -291,7 +291,7 @@ pub async fn settings_changed(
         return Ok(());
     }
     let _guard = STARTING.lock().await;
-    crate::tunnels::tunnels().reset(hub);
+    hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
     }
@@ -398,7 +398,7 @@ pub async fn take_over(hub: &HubRef) -> PhoneStatus {
         hub.db().take_over_phone().await
     };
     match result {
-        Ok(()) => crate::tunnels::tunnels().reset(hub),
+        Ok(()) => hub.close_tunnels(crate::tunnels::tunnels().reset()),
         Err(e) => tracing::warn!("couldn't change who holds the phone: {e:#}"),
     }
     let current = status(hub).await;
@@ -665,7 +665,8 @@ async fn act_tool(
         "phone.forward" => {
             let port = port(&input)?;
             act(hub, machine, PhoneOp::Forward { port }).await?;
-            crate::tunnels::tunnels().forward(hub, machine, port, caller, thread);
+            let closed = crate::tunnels::tunnels().forward(machine, port, caller, thread);
+            hub.close_tunnels(closed);
             Ok(json!(format!(
                 "The phone's localhost:{port} now reaches this machine's localhost:{port}."
             )))

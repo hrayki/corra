@@ -477,7 +477,7 @@ async fn sleep_now(
             "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
         );
     }
-    now_asleep(hub, m).await;
+    hub.mark_asleep(m).await;
     if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
         tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
     }
@@ -493,18 +493,6 @@ async fn sleep_now(
     Ok(())
 }
 
-async fn now_asleep(hub: &Hub, m: &Machine) {
-    let why = match hub.db().move_machine(m.id, MachineStatus::Asleep).await {
-        Ok(true) => {
-            crate::tunnels::tunnels().forget_machine(hub, m.id);
-            return;
-        }
-        Ok(false) => "it was removed meanwhile".to_string(),
-        Err(e) => format!("{e:#}"),
-    };
-    tracing::warn!(machine = %m.name, "couldn't record that the machine is asleep: {why}");
-}
-
 pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
     let sleep_ref = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
     if let Some(s) = &sleep_ref {
@@ -516,7 +504,7 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
         {
             tracing::warn!(machine = %m.name, "couldn't delete what was left of a lost machine: {e:#}");
         }
-        now_asleep(hub, m).await;
+        hub.mark_asleep(m).await;
         hub.publish_machine(m.id).await;
         settle_threads(
             hub,
@@ -577,7 +565,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
     hub.db()
         .retire_machine(machine, &hash_token(&new_token("removed")))
         .await?;
-    crate::tunnels::tunnels().forget_machine(hub, machine);
+    hub.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
     if let Err(e) = hub
         .secrets()
         .delete(&crate::keys::machine_token(machine))

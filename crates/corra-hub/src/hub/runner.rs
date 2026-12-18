@@ -963,7 +963,6 @@ impl Hub {
         }
     }
 }
-
 fn working_message(thread: ThreadId, b: &super::Background) -> HubToApp {
     HubToApp::Working {
         thread,
@@ -1288,16 +1287,7 @@ impl Hub {
     async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
         self.computer_back(machine, waited).await;
-        if !self
-            .db()
-            .phone_machine()
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|phone| phone.id == machine)
-        {
-            self.touch_machine(machine);
-        }
+        self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await
             && let Err(e) = self.computer_project(machine).await
@@ -1375,7 +1365,7 @@ impl Hub {
 
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
         self.machine_log.dropped(machine, error);
-        crate::tunnels::tunnels().forget_machine(self, machine);
+        self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
         self.release_runner(machine, conn_id);
         match self.offline_if_gone(machine).await {
             Ok(true) => self.publish_machine(machine).await,

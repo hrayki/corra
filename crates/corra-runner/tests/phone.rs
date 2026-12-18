@@ -167,6 +167,10 @@ async fn a_fake_adb_drives_the_phone_controls() {
     assert!(has("-e shell input keyevent 66"), "{lines:?}");
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the test only expects the first tunnel message to be an open"
+)]
 #[tokio::test]
 async fn a_fake_adb_shoots_installs_and_forwards() {
     let _lock = env_lock().await;
