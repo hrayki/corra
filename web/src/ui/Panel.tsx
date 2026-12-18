@@ -4,6 +4,7 @@ import RotateCw from 'lucide-solid/icons/rotate-cw'
 import FileDiff from 'lucide-solid/icons/file-diff'
 import FolderTree from 'lucide-solid/icons/folder-tree'
 import SquareTerminal from 'lucide-solid/icons/square-terminal'
+import Smartphone from 'lucide-solid/icons/smartphone'
 import Bot from 'lucide-solid/icons/bot'
 import Network from 'lucide-solid/icons/network'
 import { state } from '../lib/state'
@@ -18,6 +19,7 @@ import { LazyPane } from './controls'
 import { startedBy } from '../lib/nested'
 
 const TerminalPanel = lazy(lazyPart(() => import('./Terminal').then((m) => ({ default: m.TerminalPanel }))))
+const PhonePanel = lazy(lazyPart(() => import('./Phone').then((m) => ({ default: m.PhonePanel }))))
 
 export function SidePanel(props: { thread: string }) {
   const started = createMemo(() => startedBy(Object.values(state.threads), props.thread))
@@ -66,6 +68,7 @@ export function SidePanel(props: { thread: string }) {
             icon={<SquareTerminal size={14} />}
             label="Terminal"
           />
+          <Tab active={tab() === 'phone'} onClick={() => setPanel({ kind: 'phone' })} icon={<Smartphone size={14} />} label="Phone" />
           <Show when={tab() === 'agent'}>
             <Tab active onClick={() => {}} icon={<Bot size={14} />} label="Agent" />
           </Show>
@@ -104,6 +107,11 @@ export function SidePanel(props: { thread: string }) {
         <Show when={tab() === 'terminal'}>
           <LazyPane what="the terminal">
             <TerminalPanel thread={props.thread} />
+          </LazyPane>
+        </Show>
+        <Show when={tab() === 'phone'}>
+          <LazyPane what="the phone">
+            <PhonePanel />
           </LazyPane>
         </Show>
         <Show when={panel()?.kind === 'agent' && (panel() as { tool: string }).tool} keyed>

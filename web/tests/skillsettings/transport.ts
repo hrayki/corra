@@ -56,6 +56,8 @@ function settings(): HubSettings {
     compact_over: 200000,
     auto_compact_window: 'auto',
     notify: { needs: true, done: true, failed: true },
+    phone: false,
+    phone_size: '4x8',
     agents: {
       rules: '',
       skills: [...store.entries()]

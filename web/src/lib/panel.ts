@@ -6,6 +6,7 @@ export type Panel =
   | { kind: 'diff'; turn?: string; file?: string }
   | { kind: 'files'; path?: string; line?: number }
   | { kind: 'terminal' }
+  | { kind: 'phone' }
   | { kind: 'agent'; tool: string }
   | { kind: 'threads' }
 

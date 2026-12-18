@@ -9,6 +9,7 @@ import type { HubSettings } from '../proto/HubSettings'
 import type { HubToApp } from '../proto/HubToApp'
 import type { InputPart } from '../proto/InputPart'
 import type { Machine } from '../proto/Machine'
+import type { PhoneStatus } from '../proto/PhoneStatus'
 import type { Project } from '../proto/Project'
 import type { ProviderInfo } from '../proto/ProviderInfo'
 import type { Queued } from '../proto/Queued'
@@ -78,6 +79,7 @@ export type State = {
   picks: Partial<Record<AgentKind, AgentPick>>
   providers: ProviderInfo[]
   harnesses: HarnessInfo[]
+  phone: PhoneStatus | null
   pending: Record<string, Pending[]>
   restore: Record<string, DraftRestore | undefined>
 }
@@ -113,6 +115,7 @@ export function initialState(): State {
     picks: {},
     providers: [],
     harnesses: [],
+    phone: null,
     pending: {},
     restore: {},
   }
@@ -120,7 +123,7 @@ export function initialState(): State {
 
 export type StateMessage = Exclude<
   HubToApp,
-  { t: 'events' | 'window' | 'reset' | 'notify' | 'term_output' | 'term_exit' | 'reply' | 'signed_out' }
+  { t: 'events' | 'window' | 'reset' | 'notify' | 'term_output' | 'term_exit' | 'phone_video' | 'phone_frame' | 'reply' | 'signed_out' }
 >
 
 export function isLocalThread(s: State, id: string): boolean {
@@ -256,6 +259,7 @@ export function reduce(s: State, m: StateMessage) {
       s.providers = m.providers
       setPicks(s, m.picks)
       if (m.harnesses?.length) s.harnesses = m.harnesses
+      if (m.phone !== undefined) s.phone = m.phone
       return
     }
     case 'project':
@@ -310,6 +314,9 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'chatgpt_auth':
       s.chatgpt = m.auth
+      return
+    case 'phone_status':
+      s.phone = m.status
       return
     case 'queue':
       s.queues[m.thread] = m.items

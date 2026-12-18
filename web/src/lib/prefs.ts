@@ -111,7 +111,7 @@ const isOmarchy = (v: unknown) =>
   Object.values(v.colors).every((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/.test(c)) &&
   (v.font === undefined || typeof v.font === 'string') &&
   (v.rounding === undefined || (typeof v.rounding === 'number' && Number.isFinite(v.rounding)))
-export const PANEL_TABS = ['diff', 'files', 'terminal', 'threads'] as const
+export const PANEL_TABS = ['diff', 'files', 'terminal', 'phone', 'threads'] as const
 export type PanelTab = (typeof PANEL_TABS)[number]
 
 export const prefs = {

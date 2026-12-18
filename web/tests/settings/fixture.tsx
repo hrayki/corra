@@ -7,6 +7,7 @@ import type { Machine } from '../../src/proto/Machine'
 import type { Project } from '../../src/proto/Project'
 import type { ProviderInfo } from '../../src/proto/ProviderInfo'
 import type { Thread } from '../../src/proto/Thread'
+import { initialSettings } from './transport'
 
 const Settings = lazy(() => import('../../src/ui/Settings').then((m) => ({ default: m.Settings })))
 
@@ -150,6 +151,7 @@ setState({
   hubFailed: offline,
   offline,
   conn: offline ? 'closed' : 'open',
+  settings: initialSettings(),
   local: {
     connected: offline,
     hubConnected: !offline,

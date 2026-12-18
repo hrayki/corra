@@ -30,6 +30,13 @@ export function listenTerm(term: string, l: TermListener) {
   return () => termListeners.delete(term)
 }
 
+export type PhoneMsg = Extract<HubToApp, { t: 'phone_video' | 'phone_frame' }>
+const phoneListeners = new Set<(m: PhoneMsg) => void>()
+export function listenPhone(f: (m: PhoneMsg) => void) {
+  phoneListeners.add(f)
+  return () => phoneListeners.delete(f)
+}
+
 export function b64bytes(s: string): Uint8Array {
   const bin = atob(s)
   const out = new Uint8Array(bin.length)
@@ -70,6 +77,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'chatgpt_auth':
     case 'queue':
     case 'not_sent':
+    case 'phone_status':
       return false
   }
 }
@@ -151,6 +159,10 @@ function receive(m: HubToApp) {
       return
     case 'term_exit':
       termListeners.get(m.term)?.exit()
+      return
+    case 'phone_video':
+    case 'phone_frame':
+      for (const f of phoneListeners) f(m)
       return
     case 'reply':
     case 'signed_out':

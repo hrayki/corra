@@ -2,13 +2,17 @@ import { For, Show, createResource, createSignal } from 'solid-js'
 import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
+import Smartphone from 'lucide-solid/icons/smartphone'
 import { ThemePicker } from './ThemePicker'
+import { Menu } from '../menus'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
 import { Btn, inputClass } from '../controls'
-import { Card, Page, Problem, Row, Section } from '../kit'
+import { Card, IconBox, Page, Problem, Row, Section } from '../kit'
 import { DaysField } from './shared'
 import { Segmented, Toggle } from '../controls'
 import type { AutoCompact as AutoCompactSetting } from '../../proto/AutoCompact'
+import type { SettingChange } from '../../proto/SettingChange'
 import type { NotifyKinds } from '../../proto/NotifyKinds'
 import type { Compaction } from '../../proto/Compaction'
 import { useAction } from '../../lib/action'
@@ -25,6 +29,7 @@ export function GeneralPage() {
       <Show when={hubUp()}>
         <Notifications />
         <Threads />
+        <Phone />
       </Show>
     </Page>
   )
@@ -317,5 +322,52 @@ function AutoResume(props: { onError: (e: string) => void }) {
     <Row title="Auto-resume after usage limit" detail="Continues a thread a minute after its usage limit resets.">
       <Toggle label="Auto-resume after usage limit" on={on()} onChange={(v) => void set(v)} />
     </Row>
+  )
+}
+
+const PHONE_SIZES = ['2x8', '4x8', '4x16', '4x32', '8x32', '8x64']
+const phoneSizeLabel = (size: string) => {
+  const [cpu, memory] = size.split('x')
+  return `${cpu} CPUs, ${memory} GB`
+}
+
+function Phone() {
+  const { run, busy, error } = useAction()
+  const on = () => state.settings?.phone ?? false
+  const size = () => state.settings?.phone_size ?? '4x8'
+  const set = (change: SettingChange) => run(() => updateSettings(change))
+  return (
+    <Section title="Android phone" hint="One Android 14 phone for the whole hub. Threads get the phone tools while it is on.">
+      <Card>
+        <Row
+          icon={
+            <IconBox>
+              <Smartphone size={16} />
+            </IconBox>
+          }
+          title="Android phone"
+          detail="Turning it off deletes the phone machine and its apps."
+        >
+          <Toggle label="Android phone" on={on()} disabled={busy()} onChange={(v) => void set({ phone: v })} />
+        </Row>
+        <Show when={on()}>
+          <Row title="Size" detail="An Android emulator needs at least 8 GB of memory. 4 CPUs and 8 GB is the default.">
+            <Menu
+              label="The phone's size"
+              class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint"
+              items={PHONE_SIZES.map((s) => ({
+                label: phoneSizeLabel(s),
+                checked: s === size(),
+                onSelect: () => void set({ phone_size: s }),
+              }))}
+            >
+              <span>{phoneSizeLabel(size())}</span>
+              <ChevronDown size={13} class="text-faint" />
+            </Menu>
+          </Row>
+        </Show>
+      </Card>
+      <Problem text={error()} />
+    </Section>
   )
 }

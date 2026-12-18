@@ -1,0 +1,62 @@
+export * from '../../src/lib/transport'
+
+import type { HubSettings } from '../../src/proto/HubSettings.ts'
+import type { PhoneStatus } from '../../src/proto/PhoneStatus.ts'
+
+export type Call = { op: string; action?: { do?: string }; input?: unknown }
+
+declare global {
+  interface Window {
+    phoneCalls: Call[]
+  }
+}
+
+const calls: Call[] = []
+window.phoneCalls = calls
+
+const settings: HubSettings = {
+  retention_days: 30,
+  auto_settle_days: 3,
+  auto_resume: true,
+  compact_idle: true,
+  compact_over: 200000,
+  auto_compact_window: 'auto',
+  notify: { needs: true, done: true, failed: true },
+  phone: true,
+  phone_size: '4x8',
+  agents: {
+    rules: '',
+    skills: [],
+    git_name: '',
+    git_email: '',
+    memory: false,
+    attribution: false,
+    telemetry: false,
+  },
+}
+
+let current: PhoneStatus = { enabled: true, user: false, machine: 'm-phone', holder: 't-phone' }
+
+export function initialSettings(): HubSettings {
+  return settings
+}
+
+export function call(c: Call): Promise<unknown> {
+  calls.push(c)
+  if (c.op === 'phone_open' || c.op === 'phone_status' || c.op === 'phone_close') return Promise.resolve(current)
+  if (c.op === 'phone_take_over') {
+    current = { enabled: true, user: !current.user, machine: 'm-phone' }
+    return Promise.resolve(current)
+  }
+  if (c.op === 'phone') {
+    if (c.action?.do === 'shot')
+      return Promise.resolve({
+        image: { data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=' },
+        width: 360,
+        height: 800,
+      })
+    return Promise.resolve(null)
+  }
+  if (c.op === 'phone_input') return Promise.resolve(null)
+  return Promise.resolve(null)
+}

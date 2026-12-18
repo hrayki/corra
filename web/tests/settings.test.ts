@@ -209,3 +209,30 @@ test('machines without a project and temporary machines stay listed', async () =
     await context.close()
   }
 })
+
+test('the Android phone switch turns the hub phone on and offers its size', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 2400 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/general`)
+    const toggle = page.getByRole('switch', { name: 'Android phone', exact: true })
+    await toggle.waitFor({ timeout: 5000 })
+    assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+    assert.equal(await page.getByRole('button', { name: "The phone's size", exact: true }).count(), 0)
+    await toggle.click()
+    const size = page.getByRole('button', { name: "The phone's size", exact: true })
+    await size.waitFor({ timeout: 2000 })
+    await page.waitForFunction(() =>
+      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { phone?: boolean }).phone === true),
+    )
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+    await size.click()
+    await page.getByRole('menuitem', { name: '4 CPUs, 16 GB', exact: true }).click()
+    await page.waitForFunction(() =>
+      window.settingsCalls.some((c) => c.op === 'set_settings' && (c.settings as { phone_size?: string }).phone_size === '4x16'),
+    )
+    await page.getByText('4 CPUs, 16 GB', { exact: true }).waitFor({ timeout: 2000 })
+  } finally {
+    await context.close()
+  }
+})
