@@ -18,8 +18,14 @@ const MOST: usize = 500;
 const SAID: usize = 8192;
 const CHILD_KEYS: [&str; 3] = ["sessionID", "sessionId", "childID"];
 const MISSING: &str = "Session not found";
+const LOCK_TRIES: u32 = 3;
+const LOCK_PAUSE: Duration = Duration::from_millis(100);
 
 static PARTS: AtomicU64 = AtomicU64::new(0);
+
+fn locked(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains("database is locked")
+}
 
 fn plain(id: &str) -> bool {
     !id.is_empty()
@@ -125,10 +131,19 @@ async fn export_as(
     part: &Path,
     wait: Duration,
 ) -> Result<()> {
-    let out = std::fs::File::create(part)?;
-    run(bin, &existing(cwd), args, out.into(), wait)
-        .await
-        .context("exporting the session")
+    let dir = existing(cwd);
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let out = std::fs::File::create(part)?;
+        match run(bin, &dir, args, out.into(), wait).await {
+            Ok(()) => return Ok(()),
+            Err(e) if locked(&e) && tries < LOCK_TRIES => {
+                tokio::time::sleep(LOCK_PAUSE * tries).await;
+            }
+            Err(e) => return Err(e.context("exporting the session")),
+        }
+    }
 }
 
 async fn run<S: AsRef<std::ffi::OsStr>>(
@@ -380,9 +395,19 @@ async fn import_one(bin: &Path, cwd: &Path, from: &Path) -> Result<()> {
     ];
     let v1 = ["import".as_ref(), from.as_os_str()];
     for form in [&v2[..], &v1[..]] {
-        match run(bin, &dir, form, Stdio::null(), WAIT).await {
-            Ok(()) => return Ok(()),
-            Err(e) => said = format!("{e:#}"),
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match run(bin, &dir, form, Stdio::null(), WAIT).await {
+                Ok(()) => return Ok(()),
+                Err(e) if locked(&e) && tries < LOCK_TRIES => {
+                    tokio::time::sleep(LOCK_PAUSE * tries).await;
+                }
+                Err(e) => {
+                    said = format!("{e:#}");
+                    break;
+                }
+            }
         }
     }
     bail!("OpenCode couldn't import {} ({said})", from.display())
@@ -459,6 +484,82 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_locked_export_or_import_retries_until_it_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(tmp.path(), "ses_1").unwrap();
+        let export_count = tmp.path().join("export-count");
+        let exporter = fake(
+            tmp.path(),
+            &format!(
+                r#"n=$(cat {export_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {export_count:?}; if [ "$n" -lt 3 ]; then printf 'partial'; echo 'Error: database is locked' >&2; exit 1; fi; printf '{{"info":{{"id":"%s"}},"messages":[]}}' "$4""#,
+            ),
+        );
+        let files = export(&exporter, tmp.path(), "ses_1", &dir, WAIT)
+            .await
+            .unwrap();
+        assert_eq!(files, [dir.join("ses_1.json")]);
+        assert_eq!(std::fs::read_to_string(&export_count).unwrap().trim(), "3");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ses_1.json")).unwrap(),
+            r#"{"info":{"id":"ses_1"},"messages":[]}"#
+        );
+
+        let import_count = tmp.path().join("import-count");
+        let importer = fake(
+            tmp.path(),
+            &format!(
+                r#"n=$(cat {import_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {import_count:?}; if [ "$n" -lt 3 ]; then echo 'Failed to execute statement: database is locked' >&2; exit 1; fi"#,
+            ),
+        );
+        import(&importer, tmp.path(), &dir, "ses_1").await.unwrap();
+        assert_eq!(std::fs::read_to_string(&import_count).unwrap().trim(), "3");
+    }
+
+    #[tokio::test]
+    async fn a_locked_export_or_import_stops_after_a_bounded_number_of_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = export_dir(tmp.path(), "ses_1").unwrap();
+        let export_count = tmp.path().join("export-count");
+        let exporter = fake(
+            tmp.path(),
+            &format!(
+                r#"n=$(cat {export_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {export_count:?}; echo 'Error: database is locked' >&2; exit 1"#,
+            ),
+        );
+        let err = export(&exporter, tmp.path(), "ses_1", &dir, WAIT)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("database is locked"), "{err:#}");
+        assert_eq!(
+            std::fs::read_to_string(&export_count).unwrap().trim(),
+            (LOCK_TRIES * 2).to_string()
+        );
+        assert!(ids(&dir).is_empty());
+
+        let import_count = tmp.path().join("import-count");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ses_1.json"),
+            r#"{"info":{"id":"ses_1"},"messages":[]}"#,
+        )
+        .unwrap();
+        let importer = fake(
+            tmp.path(),
+            &format!(
+                r#"n=$(cat {import_count:?} 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > {import_count:?}; echo 'Error: database is locked' >&2; exit 1"#,
+            ),
+        );
+        let err = import(&importer, tmp.path(), &dir, "ses_1")
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("database is locked"), "{err:#}");
+        assert_eq!(
+            std::fs::read_to_string(&import_count).unwrap().trim(),
+            (LOCK_TRIES * 2).to_string()
         );
     }
 
