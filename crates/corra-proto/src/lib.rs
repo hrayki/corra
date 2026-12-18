@@ -616,24 +616,24 @@ pub struct AgentPick {
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub icon: Option<String>,
     pub repos: Vec<Repo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub default_machine: Option<MachineId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub computer: Option<MachineId>,
     pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub kind: Option<String>,
     pub size: String,
     pub settings: AgentSettings,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub path: Option<String>,
     pub rules: String,
     pub tools: Vec<String>,
@@ -1151,6 +1151,50 @@ mod tests {
         for kept in ["Bash", "Run update_steps", "Read", "mcp__broken", "Agent"] {
             assert_eq!(canonical_tool_name(kept), kept);
         }
+    }
+
+    #[test]
+    fn a_project_sends_cleared_optional_fields_and_reads_messages_without_them() {
+        let id = new_id();
+        let project = Project {
+            id,
+            name: "p".into(),
+            icon: None,
+            repos: vec![],
+            default_machine: None,
+            computer: None,
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            size: String::new(),
+            settings: AgentSettings::default(),
+            path: None,
+            rules: String::new(),
+            tools: vec![],
+            packages: vec![],
+            script: String::new(),
+            env: vec![],
+            allow_main: false,
+            trusted: false,
+            created_at: 1,
+        };
+        let sent = serde_json::to_value(&project).unwrap();
+        for field in ["icon", "default_machine", "computer", "kind", "path"] {
+            assert!(
+                sent.get(field).is_some_and(serde_json::Value::is_null),
+                "{field}"
+            );
+        }
+        let mut old = sent.clone();
+        let map = old.as_object_mut().unwrap();
+        for field in ["icon", "default_machine", "computer", "kind", "path"] {
+            map.remove(field);
+        }
+        let read: Project = serde_json::from_value(old).unwrap();
+        assert_eq!(read, project);
+        let mut cleared = sent;
+        cleared["icon"] = serde_json::json!(null);
+        let read: Project = serde_json::from_value(cleared).unwrap();
+        assert_eq!(read.icon, None);
     }
 
     #[test]

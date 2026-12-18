@@ -169,6 +169,24 @@ function putThread(s: State, t: Thread) {
   })
 }
 
+function cleanProject(p: Project): Project {
+  return {
+    ...p,
+    icon: p.icon ?? undefined,
+    default_machine: p.default_machine ?? undefined,
+    computer: p.computer ?? undefined,
+    kind: p.kind ?? undefined,
+    path: p.path ?? undefined,
+  }
+}
+
+export function putProject(s: State, p: Project) {
+  const next = cleanProject(p)
+  const cur = s.projects[p.id]
+  if (cur) Object.assign(cur, next)
+  else s.projects[p.id] = next
+}
+
 function connectedMachine(s: State, m: Machine): Machine {
   return s.connection !== 'hub' && s.local.connected && s.local.machine === m.id ? { ...m, status: 'connected' } : m
 }
@@ -230,7 +248,7 @@ export function reduce(s: State, m: StateMessage) {
       for (const k of Object.keys(s.threads)) delete s.threads[k]
       for (const k of Object.keys(s.working)) delete s.working[k]
       for (const k of Object.keys(s.sent)) delete s.sent[k]
-      for (const p of m.projects) s.projects[p.id] = p
+      for (const p of m.projects) s.projects[p.id] = cleanProject(p)
       for (const mc of m.machines) s.machines[mc.id] = connectedMachine(s, mc)
       for (const t of m.threads) putThread(s, t)
       s.hubLoaded = true
@@ -241,7 +259,7 @@ export function reduce(s: State, m: StateMessage) {
       return
     }
     case 'project':
-      merge(s.projects, m.project.id, m.project)
+      putProject(s, m.project)
       return
     case 'project_removed':
       delete s.projects[m.project]

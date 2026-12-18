@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal } from 'solid-js'
+import { produce } from 'solid-js/store'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
@@ -9,7 +10,8 @@ import Plus from 'lucide-solid/icons/plus'
 import KeyRound from 'lucide-solid/icons/key-round'
 import ImageUp from 'lucide-solid/icons/image-up'
 import X from 'lucide-solid/icons/x'
-import { backgroundOn, state, synced } from '../lib/state'
+import { backgroundOn, setState, state, synced } from '../lib/state'
+import { putProject } from '../lib/model'
 import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
 import { agoText } from '../lib/format'
@@ -49,6 +51,7 @@ export function ProjectPage(props: { id: string }) {
     void refetchRuntime()
   }
   const update = (fields: Omit<CallOf<'update_project'>, 'op' | 'project'>) => run(() => send(fields))
+  const keepProject = (project: Project) => setState(produce((s) => putProject(s, project)))
   const changeIcon = async (file: File) => {
     let png: string
     try {
@@ -57,8 +60,14 @@ export function ProjectPage(props: { id: string }) {
       iconAction.fail(errorText(e))
       return
     }
-    await iconAction.run(() => call({ op: 'set_project_icon', project: props.id, png }))
+    await iconAction.run(async () => {
+      keepProject(await call({ op: 'set_project_icon', project: props.id, png }))
+    })
   }
+  const removeIcon = () =>
+    iconAction.run(async () => {
+      keepProject(await call({ op: 'remove_project_icon', project: props.id }))
+    })
   const machine = createMemo(() => (p() ? projectMachine(p()!) : undefined))
   const threadCount = createMemo(() => Object.values(state.threads).filter((t) => t.project === props.id).length)
   const liveStatus = () => state.projectStatus[props.id]
@@ -389,7 +398,7 @@ export function ProjectPage(props: { id: string }) {
                       type="button"
                       class="h-7 rounded-lg px-2 text-[13px] text-mute hover:bg-ink/5 hover:text-ink disabled:opacity-40"
                       disabled={iconAction.busy() || busy()}
-                      onClick={() => void iconAction.run(() => call({ op: 'remove_project_icon', project: props.id }))}
+                      onClick={() => void removeIcon()}
                     >
                       Remove
                     </button>

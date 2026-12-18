@@ -2,4 +2,4 @@
 import type { AgentSettings } from "./AgentSettings";
 import type { Repo } from "./Repo";
 
-export type Project = { id: string, name: string, icon?: string, repos: Array<Repo>, default_machine?: string, computer?: string, provider: string, kind?: string, size: string, settings: AgentSettings, path?: string, rules: string, tools: Array<string>, packages: Array<string>, script: string, env: Array<string>, allow_main: boolean, trusted: boolean, created_at: number, };
+export type Project = { id: string, name: string, icon?: string | null, repos: Array<Repo>, default_machine?: string | null, computer?: string | null, provider: string, kind?: string | null, size: string, settings: AgentSettings, path?: string | null, rules: string, tools: Array<string>, packages: Array<string>, script: string, env: Array<string>, allow_main: boolean, trusted: boolean, created_at: number, };

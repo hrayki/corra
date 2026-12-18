@@ -16,7 +16,7 @@ export const paired = (provider: string) => providerOf(provider)?.creates_machin
 
 export const makers = () => providers().filter((p) => p.creates_machines && p.connected)
 
-export function kindOf(provider: string | undefined, kind: string | undefined): KindInfo | undefined {
+export function kindOf(provider: string | undefined, kind: string | null | undefined): KindInfo | undefined {
   const kinds = providerOf(provider)?.kinds ?? []
   return kinds.find((k) => k.name === kind) ?? kinds[0]
 }

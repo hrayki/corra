@@ -142,6 +142,60 @@ test('a hub machine update does not override a connected runner machine', () => 
   assert.equal(s.machines['m-laptop'].status, 'offline')
 })
 
+test('a project update from the hub clears optional fields it omits or nulls', () => {
+  const wire = (value: unknown): StateMessage => JSON.parse(JSON.stringify(value))
+  const full = {
+    id: 'p-1',
+    name: 'p',
+    icon: '1'.repeat(64),
+    repos: [],
+    default_machine: 'm-1',
+    computer: 'm-1',
+    provider: 'existing',
+    kind: 'k',
+    size: '',
+    settings: {},
+    path: '/work',
+    rules: '',
+    tools: [],
+    packages: [],
+    script: '',
+    env: [],
+    allow_main: false,
+    trusted: false,
+    created_at: 1,
+  }
+  const bare = {
+    id: 'p-1',
+    name: 'renamed',
+    repos: [],
+    provider: 'existing',
+    size: '',
+    settings: {},
+    rules: '',
+    tools: [],
+    packages: [],
+    script: '',
+    env: [],
+    allow_main: false,
+    trusted: false,
+    created_at: 1,
+  }
+  for (const cleared of [bare, { ...bare, icon: null, default_machine: null, computer: null, kind: null, path: null }]) {
+    const s = initialState()
+    reduce(s, wire({ t: 'snapshot', projects: [full], machines: [], threads: [], providers: [], picks: [], harnesses: [] }))
+    const before = s.projects['p-1']
+    reduce(s, wire({ t: 'project', project: cleared }))
+    assert.equal(s.projects['p-1'], before)
+    assert.equal(s.projects['p-1'].name, 'renamed')
+    assert.equal(s.projects['p-1'].icon, undefined)
+    assert.equal(s.projects['p-1'].default_machine, undefined)
+    assert.equal(s.projects['p-1'].computer, undefined)
+    assert.equal(s.projects['p-1'].kind, undefined)
+    assert.equal(s.projects['p-1'].path, undefined)
+  }
+})
+
 test('an update keeps the same thread object and clears fields the new one lacks', () => {
   const s = initialState()
   reduce(s, snapshot([project('p-hub')], [machine('m-laptop', 'connected')], [thread('t-hub', 'p-hub', 'm-laptop', 'idle')]))
