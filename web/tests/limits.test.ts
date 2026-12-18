@@ -1,0 +1,60 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { createServer } from 'vite'
+import { chromium } from 'playwright'
+import type { ViteDevServer } from 'vite'
+import type { Browser } from 'playwright'
+
+const web = path.resolve(import.meta.dirname, '..')
+let server: ViteDevServer
+let browser: Browser
+let base: string
+
+before(async () => {
+  server = await createServer({
+    root: web,
+    configFile: path.join(web, 'vite.config.ts'),
+    cacheDir: path.join(web, 'node_modules', '.vite-tests', 'limits'),
+    logLevel: 'error',
+    server: { port: 0, strictPort: false, hmr: false },
+  })
+  await server.listen()
+  base = server.resolvedUrls!.local[0]
+  try {
+    browser = await chromium.launch()
+  } catch (e) {
+    throw new Error(`Playwright has no Chromium here: cd web && pnpm exec playwright install chromium\n${e}`)
+  }
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+test('a kind with whole sizes offers only those sizes in the picker', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/limits/index.html`)
+    assert.equal(await page.getByRole('button', { name: 'CPUs up to', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Memory up to', exact: true }).count(), 0)
+    await page.getByRole('button', { name: 'Size', exact: true }).click()
+    const labels = (await page.getByRole('menuitem').allTextContents()).map((s) => s.replace('✓', ''))
+    assert.deepEqual(labels, [
+      '2 CPUs, 4 GB',
+      '2 CPUs, 8 GB',
+      '4 CPUs, 8 GB',
+      '4 CPUs, 16 GB',
+      '4 CPUs, 32 GB',
+      '8 CPUs, 32 GB',
+      '8 CPUs, 64 GB',
+    ])
+    await page.getByRole('menuitem', { name: '8 CPUs, 32 GB', exact: true }).click()
+    assert.deepEqual(await page.evaluate(() => window.pickedSizes), ['8x32'])
+    await page.getByRole('button', { name: 'Size', exact: true }).waitFor()
+  } finally {
+    await context.close()
+  }
+})

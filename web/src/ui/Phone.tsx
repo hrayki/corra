@@ -1,4 +1,5 @@
 import { Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
+import { produce } from 'solid-js/store'
 import ChevronLeft from 'lucide-solid/icons/chevron-left'
 import Circle from 'lucide-solid/icons/circle'
 import Smartphone from 'lucide-solid/icons/smartphone'
@@ -11,6 +12,7 @@ import { href } from '../lib/route'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
 import type { PhoneInput } from '../proto/PhoneInput'
 import type { PhoneOp } from '../proto/PhoneOp'
+import type { PhoneStatus } from '../proto/PhoneStatus'
 import { Btn, IconBtn } from './controls'
 
 const KEYS: Record<string, string> = {
@@ -24,6 +26,13 @@ const KEYS: Record<string, string> = {
   ArrowLeft: 'left',
   ArrowRight: 'right',
 }
+
+const setPhone = (phone: PhoneStatus) =>
+  setState(
+    produce((s) => {
+      s.phone = phone
+    }),
+  )
 
 const canPlay = async () =>
   typeof VideoDecoder !== 'undefined' &&
@@ -216,7 +225,7 @@ export function PhonePanel() {
       ([up, on]) => {
         if (!up || !on) return
         void call({ op: 'phone_open' })
-          .then((s) => setState('phone', s))
+          .then((s) => setPhone(s))
           .catch((e) => setError(errorText(e)))
       },
     ),
@@ -291,12 +300,12 @@ export function PhonePanel() {
   const takeOver = () =>
     run(async () => {
       const s = await call({ op: 'phone_take_over' })
-      setState('phone', s)
+      setPhone(s)
     })
 
   const wake = () =>
     run(async () => {
-      setState('phone', await call({ op: 'phone_open' }))
+      setPhone(await call({ op: 'phone_open' }))
     })
 
   const Notice = (p: { title: string; text?: string; children?: any }) => (
@@ -359,7 +368,7 @@ export function PhonePanel() {
             onClick={() =>
               void run(async () => {
                 await call({ op: 'phone_open' })
-                setState('phone', await call({ op: 'phone_status' }))
+                setPhone(await call({ op: 'phone_status' }))
               })
             }
           >

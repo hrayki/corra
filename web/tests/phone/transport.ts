@@ -43,10 +43,10 @@ export function initialSettings(): HubSettings {
 
 export function call(c: Call): Promise<unknown> {
   calls.push(c)
-  if (c.op === 'phone_open' || c.op === 'phone_status' || c.op === 'phone_close') return Promise.resolve(current)
+  if (c.op === 'phone_open' || c.op === 'phone_status' || c.op === 'phone_close') return Promise.resolve(structuredClone(current))
   if (c.op === 'phone_take_over') {
-    current = { enabled: true, user: !current.user, machine: 'm-phone' }
-    return Promise.resolve(current)
+    current = current.user ? { enabled: true, user: false, machine: 'm-phone' } : { enabled: true, user: true, machine: 'm-phone' }
+    return Promise.resolve(structuredClone(current))
   }
   if (c.op === 'phone') {
     if (c.action?.do === 'shot')

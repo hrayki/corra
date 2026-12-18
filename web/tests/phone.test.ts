@@ -63,7 +63,9 @@ test('the phone panel shows its holder, lets the user take over and sends taps a
     await page.getByRole('button', { name: 'Let go', exact: true }).waitFor({ timeout: 2000 })
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone_take_over'))
     await page.getByRole('button', { name: 'Let go', exact: true }).click()
-    await page.getByRole('button', { name: 'Take over', exact: true }).waitFor({ timeout: 2000 })
+    await page.getByText('No thread is using the phone', { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(await page.getByRole('button', { name: 'Take over', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Let go', exact: true }).count(), 0)
     assert.ok(await page.evaluate(() => window.phoneCalls.some((c) => c.op === 'phone_close' || c.op === 'phone_open')))
   } finally {
     await context.close()
