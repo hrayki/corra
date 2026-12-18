@@ -161,6 +161,7 @@ test('a thread reopens at the message you were reading when something above it i
     await page.evaluate(() => window.threadFixture.lengthenAsk('a', 4))
     await openThread(page, 'a')
     await page.getByText('A longer question.', { exact: false }).first().waitFor({ state: 'attached' })
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
 
     const after = await messageTop(page, 'Reply a 4')
     assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
