@@ -21,6 +21,7 @@ struct Cloud {
     builds: HashMap<String, Value>,
     instances: HashMap<String, Value>,
     idempotency: HashMap<String, String>,
+    wake_reason: Value,
     create_initial: Option<String>,
     polls_until_running: u32,
     get_count: u32,
@@ -224,8 +225,10 @@ async fn start_instance(
     assert!(body.is_empty(), "start must send no body");
     let mut c = c.lock().unwrap();
     c.log.push(format!("start {id}"));
+    let reason = c.wake_reason.clone();
     let inst = c.instances.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     inst["status"] = json!("running");
+    inst["status_reason"] = reason;
     Ok(axum::Json(json!({ "id": id, "status": "running" })))
 }
 
@@ -456,18 +459,7 @@ async fn a_cloud_machine_is_made_from_the_base_slept_woken_and_deleted() {
         p.status(&hub, &woke).await.unwrap(),
         ProviderStatus::Running
     );
-    let woke_log = take(&cloud);
-    assert_eq!(
-        &woke_log[..2],
-        [
-            format!("edit {first} https://hub.example it's-secret"),
-            format!("restart {first}")
-        ]
-    );
-    assert!(
-        woke_log[2].starts_with(&format!("exec {first} background=false command=")),
-        "{woke_log:?}"
-    );
+    assert_eq!(take(&cloud), [format!("start {first}")]);
 
     p.destroy(&hub, &woke).await.unwrap();
     p.destroy(&hub, &woke).await.unwrap();
@@ -497,10 +489,9 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
     p.wake(&hub, &id, req("android", "4x8")).await.unwrap();
     let log = take(&cloud);
     assert_eq!(log[0], format!("sleep {id}"));
-    assert_eq!(log[1], format!("edit {id} https://hub.example it's-secret"));
-    assert_eq!(log[2], format!("restart {id}"));
+    assert_eq!(log[1], format!("start {id}"));
     assert!(
-        log[3].starts_with(&format!("exec {id} background=false")),
+        log[2].starts_with(&format!("exec {id} background=false")),
         "{log:?}"
     );
 
@@ -508,8 +499,16 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
     assert_eq!(take(&cloud), [format!("delete {id}")]);
 }
 
+fn with_env(mut req: CreateRequest, hub: &str, token: &str) -> CreateRequest {
+    req.env = vec![
+        ("CORRA_HUB".into(), hub.into()),
+        ("CORRA_TOKEN".into(), token.into()),
+    ];
+    req
+}
+
 #[tokio::test]
-async fn waking_applies_the_new_size_and_environment_to_the_same_instance() {
+async fn waking_restarts_only_when_the_environment_or_size_changes() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
     let (url, cloud) = fake().await;
@@ -517,25 +516,57 @@ async fn waking_applies_the_new_size_and_environment_to_the_same_instance() {
     let id = p.create(&hub, req("vm", "4x8")).await.unwrap();
     p.sleep(&hub, &id).await.unwrap();
     let _ = take(&cloud);
-    let mut bigger = req("vm", "8x32");
-    bigger.env = vec![
-        ("CORRA_HUB".into(), "https://new.example".into()),
-        ("CORRA_TOKEN".into(), "new-token".into()),
-    ];
+
+    p.wake(&hub, &id, req("vm", "4x8")).await.unwrap();
+    assert_eq!(
+        take(&cloud),
+        [format!("start {id}")],
+        "an unchanged wake should resume instead of restarting"
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let changed_env = || with_env(req("vm", "4x8"), "https://new.example", "new-token");
+    p.wake(&hub, &id, changed_env()).await.unwrap();
+    let log = take(&cloud);
+    assert_eq!(
+        &log[..2],
+        [
+            format!("edit {id} https://new.example new-token"),
+            format!("restart {id}")
+        ],
+        "{log:?}"
+    );
+    assert!(
+        log[2].starts_with(&format!("exec {id} background=false")),
+        "{log:?}"
+    );
+    assert_eq!(log.len(), 3, "{log:?}");
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    p.wake(&hub, &id, changed_env()).await.unwrap();
+    assert_eq!(
+        take(&cloud),
+        [format!("start {id}")],
+        "a wake with the same new environment should not edit or restart"
+    );
+
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    let bigger = with_env(req("vm", "8x32"), "https://new.example", "new-token");
     p.wake(&hub, &id, bigger).await.unwrap();
     let log = take(&cloud);
     assert_eq!(
-        &log[..3],
-        [
-            format!("edit {id} https://new.example new-token"),
-            format!("restart {id}"),
-            format!("resize {id} 8x32 disk=40")
-        ]
-    );
-    assert!(
-        log[3].starts_with(&format!("exec {id} background=false")),
+        &log[..2],
+        [format!("restart {id}"), format!("resize {id} 8x32 disk=40")],
         "{log:?}"
     );
+    assert!(
+        log[2].starts_with(&format!("exec {id} background=false")),
+        "{log:?}"
+    );
+    assert_eq!(log.len(), 3, "{log:?}");
     assert_eq!(cloud.lock().unwrap().instances[&id]["resources"]["cpu"], 8);
     assert_eq!(
         cloud.lock().unwrap().instances[&id]["resources"]["memory"],
@@ -545,21 +576,32 @@ async fn waking_applies_the_new_size_and_environment_to_the_same_instance() {
         cloud.lock().unwrap().instances[&id]["resources"]["disk"],
         40
     );
+}
 
+#[tokio::test]
+async fn a_woken_machine_whose_memory_was_not_restored_gets_a_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let id = p.create(&hub, req("vm", "4x8")).await.unwrap();
+    let _ = take(&cloud);
     p.sleep(&hub, &id).await.unwrap();
     let _ = take(&cloud);
-    p.wake(&hub, &id, req("vm", "2x4")).await.unwrap();
+    cloud.lock().unwrap().wake_reason = json!({
+        "code": "memory_not_restored",
+        "operation": "wake",
+        "message": "the wake booted fresh"
+    });
+    p.wake(&hub, &id, req("vm", "4x8")).await.unwrap();
     let log = take(&cloud);
-    assert_eq!(log[2], format!("resize {id} 2x4 disk=40"));
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[0], format!("start {id}"));
     assert!(
-        log[3].starts_with(&format!("exec {id} background=false")),
+        log[1].starts_with(&format!("exec {id} background=false command=")),
         "{log:?}"
     );
-    assert_eq!(cloud.lock().unwrap().instances[&id]["resources"]["cpu"], 2);
-    assert_eq!(
-        cloud.lock().unwrap().instances[&id]["resources"]["disk"],
-        40
-    );
+    assert!(log[1].contains("/dist/runner"), "{log:?}");
 }
 
 #[tokio::test]

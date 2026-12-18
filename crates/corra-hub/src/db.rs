@@ -1219,6 +1219,52 @@ impl Db {
         .await
     }
 
+    pub async fn provider_env(&self, provider: &str, provider_ref: &str) -> Result<Option<String>> {
+        let (provider, provider_ref) = (provider.to_string(), provider_ref.to_string());
+        self.read(move |c| {
+            c.query_row(
+                "SELECT fingerprint FROM provider_env WHERE provider = ?1 AND provider_ref = ?2",
+                params![provider, provider_ref],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await
+    }
+
+    pub async fn set_provider_env(
+        &self,
+        provider: &str,
+        provider_ref: &str,
+        fingerprint: &str,
+    ) -> Result<()> {
+        let (provider, provider_ref, fingerprint) = (
+            provider.to_string(),
+            provider_ref.to_string(),
+            fingerprint.to_string(),
+        );
+        self.write(move |c| -> rusqlite::Result<()> {
+            c.execute(
+                "INSERT INTO provider_env(provider, provider_ref, fingerprint) VALUES (?1, ?2, ?3) ON CONFLICT(provider, provider_ref) DO UPDATE SET fingerprint = excluded.fingerprint",
+                params![provider, provider_ref, fingerprint],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn clear_provider_env(&self, provider: &str, provider_ref: &str) -> Result<()> {
+        let (provider, provider_ref) = (provider.to_string(), provider_ref.to_string());
+        self.write(move |c| -> rusqlite::Result<()> {
+            c.execute(
+                "DELETE FROM provider_env WHERE provider = ?1 AND provider_ref = ?2",
+                params![provider, provider_ref],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn threads(&self) -> Result<Vec<Thread>> {
         self.read(corra_core::threads::select_threads).await
     }

@@ -280,6 +280,10 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
         .queue_sleep_cleanup("modal", "im-left-behind", 1_764_000_006_000)
         .await
         .unwrap();
+    hub.db()
+        .set_provider_env("agent37", "inst-fixture", "env-fixture")
+        .await
+        .unwrap();
 }
 
 async fn fixture_field_clocks_and_gone(

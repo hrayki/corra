@@ -166,7 +166,7 @@ const MIGRATIONS: &[Migration] = &[
     fill_changes,
     machine_and_exa_usage,
     phone_machines,
-    sleep_cleanup,
+    sleep_cleanup_and_provider_env,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1642,13 +1642,19 @@ fn machine_and_exa_usage(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-fn sleep_cleanup(tx: &Transaction) -> Result<()> {
+fn sleep_cleanup_and_provider_env(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE sleep_cleanup (
              provider TEXT NOT NULL,
              sleep_ref TEXT NOT NULL,
              since INTEGER NOT NULL,
              PRIMARY KEY (provider, sleep_ref)
+         ) WITHOUT ROWID;
+         CREATE TABLE provider_env (
+             provider TEXT NOT NULL,
+             provider_ref TEXT NOT NULL,
+             fingerprint TEXT NOT NULL,
+             PRIMARY KEY (provider, provider_ref)
          ) WITHOUT ROWID;",
     )?;
     Ok(())

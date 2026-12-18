@@ -189,13 +189,17 @@ impl Agent37 {
         Ok(())
     }
 
-    async fn resize_if_needed(
-        &self,
-        hub: &Hub,
-        id: &str,
-        current: &Value,
-        req: &CreateRequest,
-    ) -> Result<Option<Value>> {
+    async fn remember_env(&self, hub: &Hub, id: &str, fingerprint: &str) {
+        if let Err(e) = hub
+            .db()
+            .set_provider_env(self.name(), id, fingerprint)
+            .await
+        {
+            tracing::warn!(instance = %id, "couldn't record the instance's environment: {e:#}");
+        }
+    }
+
+    fn resize_plan(current: &Value, req: &CreateRequest) -> Option<(u32, u32, u32)> {
         let resources = &current["resources"];
         let cpu = resources["cpu"].as_u64().map(|v| v as u32);
         let memory = resources["memory"].as_u64().map(|v| v as u32);
@@ -206,17 +210,27 @@ impl Agent37 {
         let needs = cpu != Some(req.size.cpu)
             || memory != Some(want_memory)
             || current_disk.is_some_and(|d| d < want_disk);
-        if !needs {
+        needs.then_some((req.size.cpu, want_memory, disk))
+    }
+
+    async fn resize_if_needed(
+        &self,
+        hub: &Hub,
+        id: &str,
+        current: &Value,
+        req: &CreateRequest,
+    ) -> Result<Option<Value>> {
+        let Some((cpu, memory, disk)) = Self::resize_plan(current, req) else {
             return Ok(None);
-        }
+        };
         let ack = self
             .api(
                 hub,
                 Method::POST,
                 &format!("/instances/{id}/resize"),
                 Some(json!({
-                    "cpu": req.size.cpu,
-                    "memory": want_memory,
+                    "cpu": cpu,
+                    "memory": memory,
                     "disk": disk
                 })),
             )
@@ -318,6 +332,25 @@ fn build_failure(v: &Value) -> String {
         .or_else(|| v["error"].as_str())
         .unwrap_or("unknown")
         .to_string()
+}
+
+fn memory_not_restored(v: &Value) -> bool {
+    let reason = &v["status_reason"];
+    reason["code"].as_str() == Some("memory_not_restored")
+        || reason.as_str() == Some("memory_not_restored")
+}
+
+fn env_fingerprint(env: &[(String, String)]) -> String {
+    let mut pairs: Vec<&(String, String)> = env.iter().collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut bytes = Vec::new();
+    for (name, value) in pairs {
+        bytes.extend_from_slice(&(name.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    crate::blobs::sha256_hex(&bytes)
 }
 
 fn status_from(v: &Value) -> Result<ProviderStatus> {
@@ -473,6 +506,7 @@ impl Provider for Agent37 {
             "{}{suffix}",
             dns_name(&req.name, 60usize.saturating_sub(suffix.len()))
         );
+        let fingerprint = env_fingerprint(&req.env);
         let env: serde_json::Map<String, Value> =
             req.env.into_iter().map(|(k, v)| (k, json!(v))).collect();
         let body = json!({
@@ -517,6 +551,7 @@ impl Provider for Agent37 {
             }
             return Err(e);
         }
+        self.remember_env(hub, &id, &fingerprint).await;
         Ok(id)
     }
 
@@ -540,35 +575,61 @@ impl Provider for Agent37 {
     }
 
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
-        self.edit_env(hub, sleep_ref, &req.env).await?;
+        let full = self
+            .api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
+            .await?;
+        let fingerprint = env_fingerprint(&req.env);
+        let saved = match hub.db().provider_env(self.name(), sleep_ref).await {
+            Ok(saved) => saved,
+            Err(e) => {
+                tracing::warn!(instance = %sleep_ref, "couldn't read the instance's recorded environment: {e:#}");
+                None
+            }
+        };
+        let env_changed = saved.as_deref() != Some(fingerprint.as_str());
+        let size_differs = Self::resize_plan(&full, &req).is_some();
+        let restart = env_changed || size_differs;
+        if env_changed {
+            self.edit_env(hub, sleep_ref, &req.env).await?;
+        }
+        let action = if restart { "restart" } else { "start" };
         let ack = self
             .api(
                 hub,
                 Method::POST,
-                &format!("/instances/{sleep_ref}/restart"),
+                &format!("/instances/{sleep_ref}/{action}"),
                 None,
             )
             .await?;
         let result: Result<()> = async {
-            self.wait_running(hub, sleep_ref, ack).await?;
+            let fresh = restart || memory_not_restored(&ack);
+            let current = self.wait_running(hub, sleep_ref, ack).await?;
+            let current = self.wait_running(hub, sleep_ref, current).await?;
             let full = self
                 .api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
                 .await?;
-            let current = match self.resize_if_needed(hub, sleep_ref, &full, &req).await? {
-                Some(ack) => self.wait_running(hub, sleep_ref, ack).await?,
-                None => full,
-            };
-            let script = if req.kind == "android" {
-                ANDROID_RUNNER_ONCE_SCRIPT
-            } else {
-                BASE_RUNNER_ONCE_SCRIPT
-            };
-            self.start_runner(hub, sleep_ref, &current, script).await?;
+            let fresh = fresh || memory_not_restored(&full) || memory_not_restored(&current);
+            let (current, resized) =
+                match self.resize_if_needed(hub, sleep_ref, &full, &req).await? {
+                    Some(ack) => (self.wait_running(hub, sleep_ref, ack).await?, true),
+                    None => (full, false),
+                };
+            if req.kind == "android" || fresh || resized {
+                let script = if req.kind == "android" {
+                    ANDROID_RUNNER_ONCE_SCRIPT
+                } else {
+                    BASE_RUNNER_ONCE_SCRIPT
+                };
+                self.start_runner(hub, sleep_ref, &current, script).await?;
+            }
             Ok(())
         }
         .await;
         match result {
-            Ok(()) => Ok(sleep_ref.to_string()),
+            Ok(()) => {
+                self.remember_env(hub, sleep_ref, &fingerprint).await;
+                Ok(sleep_ref.to_string())
+            }
             Err(e) => {
                 if let Err(sleep_err) = self.sleep(hub, sleep_ref).await {
                     tracing::warn!(
@@ -623,6 +684,9 @@ impl Provider for Agent37 {
             )
             .await,
         )?;
+        if let Err(e) = hub.db().clear_provider_env(self.name(), provider_ref).await {
+            tracing::warn!(instance = %provider_ref, "couldn't clear the instance's environment record: {e:#}");
+        }
         Ok(())
     }
 
