@@ -50,7 +50,7 @@
   --ansi-15: var(--ink);
 }
 
-:root[data-theme-name='blueprint'] :is(h1, h2):not([data-ui='agent-message'] *) {
+:root[data-theme-name='blueprint'] :is(h1, h2):not([data-ui='agent-message'] *, .md *) {
   font-family: var(--font-mono);
   font-weight: 600;
   letter-spacing: 0.08em;
