@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use corra_proto::MachineId;
 use corra_proto::runner::HubMsg;
+use corra_proto::{MachineId, ThreadId};
 use tokio::sync::mpsc;
 
-use crate::hub::HubRef;
+use crate::hub::Hub;
 
 static TUNNELS: LazyLock<Tunnels> = LazyLock::new(Tunnels::default);
 
@@ -13,83 +13,32 @@ pub fn tunnels() -> &'static Tunnels {
     &TUNNELS
 }
 
+#[derive(Clone, Copy)]
+struct Forward {
+    target: MachineId,
+    thread: ThreadId,
+}
+
+#[derive(Clone, Copy)]
+struct Pair {
+    source: MachineId,
+    target: MachineId,
+    port: u16,
+    thread: ThreadId,
+}
+
+#[derive(Default)]
+struct State {
+    forwards: HashMap<(MachineId, u16), Forward>,
+    pairs: HashMap<String, Pair>,
+}
+
 #[derive(Default)]
 pub struct Tunnels {
-    forwards: Mutex<HashMap<(MachineId, u16), MachineId>>,
-    pairs: Mutex<HashMap<String, (MachineId, MachineId)>>,
+    state: Mutex<State>,
 }
 
-impl Tunnels {
-    pub fn forward(&self, source: MachineId, port: u16, target: MachineId) {
-        self.forwards.lock().unwrap().insert((source, port), target);
-    }
-
-    pub fn reset(&self) {
-        self.forwards.lock().unwrap().clear();
-        self.pairs.lock().unwrap().clear();
-    }
-
-    pub fn forget_machine(&self, machine: MachineId) {
-        self.forwards
-            .lock()
-            .unwrap()
-            .retain(|(source, _), _| *source != machine);
-        self.pairs
-            .lock()
-            .unwrap()
-            .retain(|_, (a, b)| *a != machine && *b != machine);
-    }
-
-    fn target(&self, source: MachineId, port: u16) -> Option<MachineId> {
-        self.forwards
-            .lock()
-            .unwrap()
-            .get(&(source, port))
-            .copied()
-            .filter(|target| *target != source)
-    }
-
-    fn pair(&self, id: String, a: MachineId, b: MachineId) {
-        self.pairs.lock().unwrap().insert(id, (a, b));
-    }
-
-    fn other(&self, id: &str, machine: MachineId) -> Option<MachineId> {
-        self.pairs.lock().unwrap().get(id).and_then(|(a, b)| {
-            if *a == machine {
-                Some(*b)
-            } else if *b == machine {
-                Some(*a)
-            } else {
-                None
-            }
-        })
-    }
-
-    fn close(&self, id: &str, machine: MachineId) -> Option<MachineId> {
-        let mut pairs = self.pairs.lock().unwrap();
-        let other = pairs.get(id).and_then(|(a, b)| {
-            if *a == machine {
-                Some(*b)
-            } else if *b == machine {
-                Some(*a)
-            } else {
-                None
-            }
-        });
-        if other.is_some() {
-            pairs.remove(id);
-        }
-        other
-    }
-}
-
-fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
-    if tx.send(msg).is_err() {
-        tracing::debug!("a runner went away before its tunnel message arrived");
-    }
-}
-
-fn send(hub: &HubRef, machine: MachineId, msg: HubMsg) -> bool {
+fn send(hub: &Hub, machine: MachineId, msg: HubMsg) -> bool {
     match hub.send_runner_pub(machine, msg) {
         Ok(()) => true,
         Err(e) => {
@@ -99,56 +48,194 @@ fn send(hub: &HubRef, machine: MachineId, msg: HubMsg) -> bool {
     }
 }
 
+fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
+    if tx.send(msg).is_err() {
+        tracing::debug!("a runner went away before its tunnel message arrived");
+    }
+}
+
+fn close_both(hub: &Hub, id: &str, pair: Pair) {
+    let msg = HubMsg::TunnelClose { id: id.to_string() };
+    send(hub, pair.source, msg.clone());
+    send(hub, pair.target, msg);
+}
+
+fn other(pair: Pair, machine: MachineId) -> Option<MachineId> {
+    if pair.source == machine {
+        Some(pair.target)
+    } else if pair.target == machine {
+        Some(pair.source)
+    } else {
+        None
+    }
+}
+
+impl Tunnels {
+    pub fn forward(
+        &self,
+        hub: &Hub,
+        source: MachineId,
+        port: u16,
+        target: MachineId,
+        thread: ThreadId,
+    ) {
+        let removed = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .forwards
+                .insert((source, port), Forward { target, thread });
+            let removed: Vec<(String, Pair)> = state
+                .pairs
+                .iter()
+                .filter(|(_, p)| p.source == source && p.port == port)
+                .map(|(id, p)| (id.clone(), *p))
+                .collect();
+            for (id, _) in &removed {
+                state.pairs.remove(id);
+            }
+            removed
+        };
+        for (id, pair) in removed {
+            close_both(hub, &id, pair);
+        }
+    }
+
+    pub fn release_thread(&self, hub: &Hub, thread: ThreadId) {
+        let removed = {
+            let mut state = self.state.lock().unwrap();
+            state.forwards.retain(|_, f| f.thread != thread);
+            let removed: Vec<(String, Pair)> = state
+                .pairs
+                .iter()
+                .filter(|(_, p)| p.thread == thread)
+                .map(|(id, p)| (id.clone(), *p))
+                .collect();
+            for (id, _) in &removed {
+                state.pairs.remove(id);
+            }
+            removed
+        };
+        for (id, pair) in removed {
+            close_both(hub, &id, pair);
+        }
+    }
+
+    pub fn reset(&self, hub: &Hub) {
+        let state = std::mem::take(&mut *self.state.lock().unwrap());
+        for (id, pair) in state.pairs {
+            close_both(hub, &id, pair);
+        }
+    }
+
+    pub fn forget_machine(&self, hub: &Hub, machine: MachineId) {
+        let removed = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .forwards
+                .retain(|(source, _), f| *source != machine && f.target != machine);
+            let removed: Vec<(String, Pair)> = state
+                .pairs
+                .iter()
+                .filter(|(_, p)| p.source == machine || p.target == machine)
+                .map(|(id, p)| (id.clone(), *p))
+                .collect();
+            for (id, _) in &removed {
+                state.pairs.remove(id);
+            }
+            removed
+        };
+        for (id, pair) in removed {
+            close_both(hub, &id, pair);
+        }
+    }
+}
+
 pub fn open(
-    hub: &HubRef,
+    hub: &Hub,
     machine: MachineId,
     tx: &mpsc::UnboundedSender<HubMsg>,
     id: String,
     port: u16,
 ) {
-    let target = tunnels()
-        .target(machine, port)
-        .filter(|target| hub.runner_connected(*target));
-    if let Some(target) = target {
-        tunnels().pair(id.clone(), machine, target);
-        hub.touch_machine(target);
-        if !send(
-            hub,
-            target,
-            HubMsg::TunnelOpen {
-                id: id.clone(),
+    let target = {
+        let mut state = tunnels().state.lock().unwrap();
+        let Some(forward) = state.forwards.get(&(machine, port)).copied() else {
+            drop(state);
+            tell(tx, HubMsg::TunnelClose { id });
+            return;
+        };
+        if !hub.runner_connected(forward.target) {
+            drop(state);
+            tell(tx, HubMsg::TunnelClose { id });
+            return;
+        }
+        state.pairs.insert(
+            id.clone(),
+            Pair {
+                source: machine,
+                target: forward.target,
                 port,
+                thread: forward.thread,
             },
-        ) {
-            tunnels().close(&id, machine);
+        );
+        forward.target
+    };
+    hub.touch_machine(target);
+    if !send(
+        hub,
+        target,
+        HubMsg::TunnelOpen {
+            id: id.clone(),
+            port,
+        },
+    ) {
+        let removed = tunnels().state.lock().unwrap().pairs.remove(&id);
+        if removed.is_some() {
             tell(tx, HubMsg::TunnelClose { id });
         }
-    } else {
+    }
+}
+
+pub fn data(
+    hub: &Hub,
+    machine: MachineId,
+    tx: &mpsc::UnboundedSender<HubMsg>,
+    id: String,
+    data: String,
+) {
+    let Some(pair) = tunnels().state.lock().unwrap().pairs.get(&id).copied() else {
+        tell(tx, HubMsg::TunnelClose { id });
+        return;
+    };
+    let Some(target) = other(pair, machine) else {
+        tell(tx, HubMsg::TunnelClose { id });
+        return;
+    };
+    hub.touch_machine(pair.target);
+    if !send(
+        hub,
+        target,
+        HubMsg::TunnelData {
+            id: id.clone(),
+            data,
+        },
+    ) {
+        tunnels().state.lock().unwrap().pairs.remove(&id);
         tell(tx, HubMsg::TunnelClose { id });
     }
 }
 
-pub fn data(hub: &HubRef, machine: MachineId, id: String, data: String) {
-    if let Some(other) = tunnels().other(&id, machine) {
-        hub.touch_machine(machine);
-        hub.touch_machine(other);
-        if !send(
-            hub,
-            other,
-            HubMsg::TunnelData {
-                id: id.clone(),
-                data,
-            },
-        ) {
-            tunnels().close(&id, machine);
+pub fn close(hub: &Hub, machine: MachineId, id: String) {
+    let removed = {
+        let mut state = tunnels().state.lock().unwrap();
+        match state.pairs.get(&id).copied() {
+            Some(pair) if other(pair, machine).is_some() => state.pairs.remove(&id),
+            _ => None,
         }
-    }
-}
-
-pub fn close(hub: &HubRef, machine: MachineId, id: String) {
-    if let Some(other) = tunnels().close(&id, machine)
-        && !send(hub, other, HubMsg::TunnelClose { id })
+    };
+    if let Some(pair) = removed
+        && let Some(target) = other(pair, machine)
     {
-        tracing::debug!("the other end of a closed tunnel was gone");
+        send(hub, target, HubMsg::TunnelClose { id });
     }
 }

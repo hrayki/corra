@@ -274,6 +274,9 @@ async fn stream_file(hub_url: &str, token: &str, transfer: &str, path: PathBuf) 
         }
         found => found.with_context(|| format!("reading {}", path.display()))?,
     };
+    if !meta.is_dir() && !meta.is_file() {
+        bail!("{} isn't a regular file", path.display());
+    }
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())

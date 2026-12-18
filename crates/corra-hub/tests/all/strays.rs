@@ -253,3 +253,14 @@ async fn a_thread_left_starting_with_nothing_on_the_way_goes_idle() {
     hub.settle_strays(later()).await.unwrap();
     assert_eq!(status(&hub, thread).await, ThreadStatus::Idle);
 }
+
+#[tokio::test]
+async fn a_running_thread_whose_paired_computer_is_gone_releases_the_phone_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, _machine) = setup(dir.path()).await;
+    started(&hub, thread, "a").await;
+    hub.db().claim_phone(thread).await.unwrap().unwrap();
+    hub.settle_strays(later()).await.unwrap();
+    assert_eq!(status(&hub, thread).await, ThreadStatus::Idle);
+    assert_eq!(hub.db().phone_holder().await.unwrap(), (None, false));
+}

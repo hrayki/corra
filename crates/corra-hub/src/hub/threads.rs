@@ -387,7 +387,21 @@ impl Hub {
                     let gone = match t.machine.map(|m| self.session_on(m, t.id)) {
                         Some(Session::Live | Session::Unknown) => false,
                         Some(Session::Gone) => true,
-                        Some(Session::NoRunner) | None => t.status == ThreadStatus::Starting,
+                        Some(Session::NoRunner) | None => {
+                            if t.status == ThreadStatus::Starting {
+                                true
+                            } else if let Some(machine) = t.machine {
+                                match self.db.machine(machine).await? {
+                                    Some(machine) => self
+                                        .providers
+                                        .get(&machine.provider)
+                                        .is_some_and(|p| !p.creates_machines()),
+                                    None => false,
+                                }
+                            } else {
+                                false
+                            }
+                        }
                     };
                     if gone {
                         self.runner_status_from(t.id, Some(t.status), ThreadStatus::Idle)

@@ -220,6 +220,7 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
     let now = now_ms();
     let threads = hub.db().threads().await?;
     let projects = hub.db().projects().await?;
+    let phone = hub.db().phone_machine().await.ok().flatten().map(|m| m.id);
     for m in hub.db().machines().await? {
         let Some(provider) = hub.providers().get(&m.provider) else {
             continue;
@@ -274,7 +275,11 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
         if running {
             hub.touch_machine(m.id);
         }
-        let last = hub.last_activity(m.id).unwrap_or(m.created_at);
+        let held = phone == Some(m.id) && crate::phone::held_by_thread(hub).await;
+        let since = hub.db().machine_since(m.id).await?;
+        let last = hub
+            .last_activity(m.id)
+            .unwrap_or(since.awake.unwrap_or(m.created_at));
         let compact_only = hub.awake_only_to_compact(m.id);
         let limit = if watched || waiting {
             WATCHED_IDLE_MS
@@ -290,23 +295,23 @@ pub async fn sweep(hub: &Arc<Hub>) -> Result<()> {
                 }
             }
             MachineStatus::Connected => {
-                let since = hub
-                    .db()
-                    .machine_since(m.id)
-                    .await?
-                    .awake
-                    .unwrap_or(m.created_at);
-                let age = Duration::from_millis((now - since).max(0) as u64);
+                let awake = since.awake.unwrap_or(m.created_at);
+                let age = Duration::from_millis((now - awake).max(0) as u64);
                 let ends_within =
                     |d: Duration| provider.max_lifetime().is_some_and(|max| age + d > max);
-                if ends_within(Duration::from_secs(5 * 60)) {
+                if !held && ends_within(Duration::from_secs(5 * 60)) {
                     tracing::info!(machine = %m.name, "the machine's time is nearly up");
-                    rest(hub, &m, Some("This machine reached its provider's time limit, so Corra put it to sleep. Send a message to wake it."), true).await;
+                    if let Err(e) = rest(hub, &m, Some("This machine reached its provider's time limit, so Corra put it to sleep. Send a message to wake it."), true).await {
+                        tracing::warn!("couldn't put {} to sleep: {e:#}", m.name);
+                    }
                 } else if !running
+                    && !held
                     && (now - last > limit || ends_within(Duration::from_secs(30 * 60)))
                 {
                     tracing::info!(machine = %m.name, "an idle machine goes to sleep");
-                    rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."), false).await;
+                    if let Err(e) = rest(hub, &m, waiting.then_some("A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."), false).await {
+                        tracing::warn!("couldn't put {} to sleep: {e:#}", m.name);
+                    }
                 }
             }
             MachineStatus::Offline => {
@@ -400,35 +405,36 @@ async fn settle_threads(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>
     }
 }
 
-async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) {
+async fn rest(hub: &Arc<Hub>, m: &Machine, notice: Option<&str>, force: bool) -> Result<()> {
     let Some(provider) = hub.providers().get(&m.provider) else {
-        return;
+        return Ok(());
     };
     let r = match how_to_rest(hub.db(), provider.sleeps(), m).await {
         Rest::Sleep(r) => r,
         Rest::Retire if !force && hub.holds_files(m) => {
             hub.nudge_update(m.id);
-            return;
+            return Ok(());
         }
         Rest::Retire => {
             if let Err(e) = retire(hub, m.id, notice).await {
                 tracing::warn!("couldn't retire a machine, will try again: {e:#}");
             }
-            return;
+            return Ok(());
         }
-        Rest::Stay => return,
+        Rest::Stay => return Ok(()),
     };
     if !hub.begin_sleep(m.id) {
-        return;
+        return Ok(());
     }
     if !force && hub.busy_machine(m.id).await {
         tracing::info!(machine = %m.name, "a message came in, so the machine stays awake");
         hub.end_sleep(m.id).await;
-        return;
+        return Ok(());
     }
     hub.publish_machine(m.id).await;
-    sleep_now(hub, m, &provider, &r, notice).await;
+    let result = sleep_now(hub, m, &provider, &r, notice).await;
     hub.end_sleep(m.id).await;
+    result
 }
 
 enum Rest {
@@ -457,43 +463,40 @@ async fn sleep_now(
     provider: &Arc<dyn crate::providers::Provider>,
     r: &str,
     notice: Option<&str>,
-) {
+) -> Result<()> {
     stop_sessions(hub, m.id).await;
     let old = hub.db().machine_sleep_ref(m.id).await.ok().flatten();
-    match provider.sleep(hub, r).await {
-        Ok(new) => {
-            let recorded = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await;
-            if let Err(e) = &recorded {
-                tracing::error!(
-                    machine = %m.name,
-                    "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
-                );
-            }
-            now_asleep(hub.db(), m).await;
-            if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
-                tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
-            }
-            hub.publish_machine(m.id).await;
-            settle_threads(hub, m.id, notice).await;
-            hub.forget_activity(m.id);
-            if recorded.is_ok()
-                && let Some(old) = old.filter(|o| *o != new)
-                && let Err(e) = provider.forget(hub, &old).await
-            {
-                tracing::warn!(machine = %m.name, "couldn't delete the previous sleep: {e:#}");
-            }
-        }
-        Err(e) => {
-            hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
-            tracing::warn!(machine = %m.name, "couldn't put the machine to sleep, will try again: {e:#}")
-        }
+    let new = provider.sleep(hub, r).await.map_err(|e| {
+        hub.machine_failed(m.id, format!("sleeping failed: {e:#}"));
+        anyhow!("{e:#}")
+    })?;
+    let recorded = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await;
+    if let Err(e) = &recorded {
+        tracing::error!(
+            machine = %m.name,
+            "couldn't record the machine's new sleep {new}, so it keeps its previous one and both are left in place: {e:#}"
+        );
     }
+    now_asleep(hub, m).await;
+    if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
+        tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
+    }
+    hub.publish_machine(m.id).await;
+    settle_threads(hub, m.id, notice).await;
+    hub.forget_activity(m.id);
+    if recorded.is_ok()
+        && let Some(old) = old.filter(|o| *o != new)
+        && let Err(e) = provider.forget(hub, &old).await
+    {
+        tracing::warn!(machine = %m.name, "couldn't delete the previous sleep: {e:#}");
+    }
+    Ok(())
 }
 
-async fn now_asleep(db: &Db, m: &Machine) {
-    let why = match db.move_machine(m.id, MachineStatus::Asleep).await {
+async fn now_asleep(hub: &Hub, m: &Machine) {
+    let why = match hub.db().move_machine(m.id, MachineStatus::Asleep).await {
         Ok(true) => {
-            crate::tunnels::tunnels().forget_machine(m.id);
+            crate::tunnels::tunnels().forget_machine(hub, m.id);
             return;
         }
         Ok(false) => "it was removed meanwhile".to_string(),
@@ -513,7 +516,7 @@ pub(crate) async fn lost(hub: &Arc<Hub>, m: &Machine) {
         {
             tracing::warn!(machine = %m.name, "couldn't delete what was left of a lost machine: {e:#}");
         }
-        now_asleep(hub.db(), m).await;
+        now_asleep(hub, m).await;
         hub.publish_machine(m.id).await;
         settle_threads(
             hub,
@@ -574,7 +577,7 @@ pub async fn retire(hub: &Arc<Hub>, machine: MachineId, notice: Option<&str>) ->
     hub.db()
         .retire_machine(machine, &hash_token(&new_token("removed")))
         .await?;
-    crate::tunnels::tunnels().forget_machine(machine);
+    crate::tunnels::tunnels().forget_machine(hub, machine);
     if let Err(e) = hub
         .secrets()
         .delete(&crate::keys::machine_token(machine))
@@ -665,8 +668,7 @@ pub async fn sleep_machine(hub: &Arc<Hub>, machine: MachineId, notice: Option<&s
             provider.describe().label
         );
     }
-    rest(hub, &m, notice, true).await;
-    Ok(())
+    rest(hub, &m, notice, true).await
 }
 
 pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
@@ -695,7 +697,7 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
         Some("Saving disk & putting machine to sleep…".into()),
     )
     .await;
-    rest(
+    let result = rest(
         hub,
         &m,
         Some("The machine was put to sleep. Send a message or press Wake to resume."),
@@ -703,7 +705,7 @@ pub async fn sleep_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     )
     .await;
     hub.set_project_stage(project, None).await;
-    Ok(())
+    result
 }
 
 pub async fn delete_machine(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {

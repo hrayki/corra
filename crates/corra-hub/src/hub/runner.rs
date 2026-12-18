@@ -1288,7 +1288,16 @@ impl Hub {
     async fn welcomed(self: &Arc<Self>, machine: MachineId, waited: Vec<(ThreadId, String)>) {
         self.redeliver_if_current(machine).await;
         self.computer_back(machine, waited).await;
-        self.touch_machine(machine);
+        if !self
+            .db()
+            .phone_machine()
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|phone| phone.id == machine)
+        {
+            self.touch_machine(machine);
+        }
         self.publish_machine(machine).await;
         if !self.makes_machine(machine).await
             && let Err(e) = self.computer_project(machine).await
@@ -1366,6 +1375,7 @@ impl Hub {
 
     pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
         self.machine_log.dropped(machine, error);
+        crate::tunnels::tunnels().forget_machine(self, machine);
         self.release_runner(machine, conn_id);
         match self.offline_if_gone(machine).await {
             Ok(true) => self.publish_machine(machine).await,
@@ -1397,7 +1407,7 @@ impl Hub {
         match msg {
             RunnerMsg::Hello { .. } => {}
             RunnerMsg::TunnelOpen { id, port } => crate::tunnels::open(self, machine, tx, id, port),
-            RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, id, data),
+            RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, tx, id, data),
             RunnerMsg::TunnelClose { id } => crate::tunnels::close(self, machine, id),
             RunnerMsg::PhoneVideo { width, height } => {
                 crate::phone::video(self, machine, width, height)

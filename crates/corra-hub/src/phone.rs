@@ -1,6 +1,9 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use axum::body::Body;
+use futures_util::StreamExt;
+
 use anyhow::{Result, anyhow, bail};
 use corra_proto::app::{HubSettings, HubToApp};
 use corra_proto::runner::{HubMsg, RunnerRequest};
@@ -13,6 +16,7 @@ use crate::hub::{Hub, HubRef, Outbound, hash_token, new_token};
 const PROVIDER: &str = "agent37";
 const KIND: &str = "android";
 const BOOT_WAIT: Duration = Duration::from_secs(630);
+const MAX_APK_BYTES: u64 = 500 * 1024 * 1024;
 
 static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
@@ -45,13 +49,18 @@ async fn holder_state(hub: &Hub) -> (Option<ThreadId>, bool) {
         _ => false,
     };
     if live {
-        (Some(thread), false)
-    } else {
-        if let Err(e) = hub.db().release_phone(thread).await {
-            tracing::warn!(%thread, "couldn't release a stale phone holder: {e:#}");
-        }
-        (None, false)
+        return (Some(thread), false);
     }
+    match hub.db().release_stale_phone(thread).await {
+        Ok(true) => crate::tunnels::tunnels().release_thread(hub, thread),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(%thread, "couldn't release a stale phone holder: {e:#}"),
+    }
+    (None, false)
+}
+
+pub(crate) async fn held_by_thread(hub: &Hub) -> bool {
+    holder_state(hub).await.0.is_some()
 }
 
 pub async fn status(hub: &Hub) -> PhoneStatus {
@@ -75,16 +84,22 @@ async fn publish_status(hub: &Hub) {
     hub.publish(Outbound::All(HubToApp::PhoneStatus { status }));
 }
 
-async fn release_holder(hub: &Hub, thread: ThreadId) {
+async fn release_holder(hub: &Hub, thread: ThreadId, touch: bool) {
     match hub.db().release_phone(thread).await {
-        Ok(true) => publish_status(hub).await,
+        Ok(true) => {
+            crate::tunnels::tunnels().release_thread(hub, thread);
+            if touch && let Ok(Some(m)) = hub.db().phone_machine().await {
+                hub.touch_machine(m.id);
+            }
+            publish_status(hub).await;
+        }
         Ok(false) => {}
         Err(e) => tracing::warn!(%thread, "couldn't release the phone: {e:#}"),
     }
 }
 
 pub async fn turn_ended(hub: &Hub, thread: ThreadId) {
-    release_holder(hub, thread).await;
+    release_holder(hub, thread, true).await;
 }
 
 fn held_error(title: &str, holder: PhoneHolder) -> anyhow::Error {
@@ -100,9 +115,17 @@ fn held_error(title: &str, holder: PhoneHolder) -> anyhow::Error {
 
 async fn acquire(hub: &HubRef, thread: ThreadId) -> Result<()> {
     enabled(hub)?;
-    let _ = holder_state(hub).await;
+    let previous = hub
+        .db()
+        .phone_holder()
+        .await
+        .ok()
+        .and_then(|(holder, user)| (!user).then_some(holder).flatten());
     match hub.db().claim_phone(thread).await? {
         Ok(()) => {
+            if let Some(old) = previous.filter(|old| *old != thread) {
+                crate::tunnels::tunnels().release_thread(hub, old);
+            }
             publish_status(hub).await;
             Ok(())
         }
@@ -122,6 +145,7 @@ async fn acquire(hub: &HubRef, thread: ThreadId) -> Result<()> {
 }
 
 async fn create_phone_machine(hub: &HubRef) -> Result<MachineId> {
+    enabled(hub)?;
     let wanted = hub.settings().phone_size;
     let size = if corra_proto::app::phone_size_ok(&wanted) {
         wanted
@@ -155,7 +179,6 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
         && hub.runner_connected(m.id)
         && !hub.providers().is_starting(m.id)
     {
-        hub.touch_machine(m.id);
         return Ok(Some(m.id));
     }
     match hub.providers().start_machine(hub, m).await {
@@ -180,6 +203,9 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
 
 async fn boot_phone(hub: &HubRef, id: MachineId) -> Result<MachineId> {
     if let Err(e) = boot(hub, id).await {
+        if let Err(cleanup) = crate::lifecycle::delete_machine(hub, id).await {
+            tracing::warn!("couldn't delete a phone machine that didn't boot: {cleanup:#}");
+        }
         publish_status(hub).await;
         return Err(e);
     }
@@ -190,6 +216,7 @@ async fn boot_phone(hub: &HubRef, id: MachineId) -> Result<MachineId> {
 pub async fn up(hub: &HubRef) -> Result<MachineId> {
     enabled(hub)?;
     let _guard = STARTING.lock().await;
+    enabled(hub)?;
     if let Some(m) = hub.db().phone_machine().await?
         && let Some(id) = start_existing_phone(hub, &m).await?
     {
@@ -200,7 +227,6 @@ pub async fn up(hub: &HubRef) -> Result<MachineId> {
 }
 
 async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
-    hub.touch_machine(machine);
     hub.runner_request_timeout(
         machine,
         RunnerRequest::Phone {
@@ -213,7 +239,6 @@ async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
 }
 
 async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
-    hub.touch_machine(machine);
     let secs = if matches!(
         action,
         PhoneOp::Boot | PhoneOp::Stream | PhoneOp::Install { .. }
@@ -231,26 +256,23 @@ async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
 }
 
 pub async fn down(hub: &HubRef) -> Result<()> {
-    crate::tunnels::tunnels().reset();
+    if let Some(m) = hub.db().phone_machine().await?
+        && !matches!(
+            m.status,
+            MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying
+        )
+    {
+        crate::lifecycle::sleep_machine(
+            hub,
+            m.id,
+            Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
+        )
+        .await?;
+    }
+    crate::tunnels::tunnels().reset(hub);
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
     }
-    publish_status(hub).await;
-    let Some(m) = hub.db().phone_machine().await? else {
-        return Ok(());
-    };
-    if matches!(
-        m.status,
-        MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying
-    ) {
-        return Ok(());
-    }
-    crate::lifecycle::sleep_machine(
-        hub,
-        m.id,
-        Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
-    )
-    .await?;
     publish_status(hub).await;
     Ok(())
 }
@@ -268,7 +290,8 @@ pub async fn settings_changed(
         }
         return Ok(());
     }
-    crate::tunnels::tunnels().reset();
+    let _guard = STARTING.lock().await;
+    crate::tunnels::tunnels().reset(hub);
     if let Err(e) = hub.db().clear_phone_holder().await {
         tracing::warn!("couldn't release the phone: {e:#}");
     }
@@ -309,7 +332,6 @@ pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
     if let Some(id) = current.machine
         && hub.runner_connected(id)
     {
-        hub.touch_machine(id);
         let streaming = hub.clone();
         tokio::spawn(async move {
             if let Err(e) = act(&streaming, id, PhoneOp::Stream).await {
@@ -349,8 +371,23 @@ pub async fn panel_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
 }
 
 pub async fn panel_action(hub: &HubRef, action: PhoneOp) -> Result<Value> {
-    let machine = up(hub).await?;
-    act(hub, machine, action).await
+    let Some(m) = hub.db().phone_machine().await? else {
+        bail!("The phone is asleep.");
+    };
+    if m.status != MachineStatus::Connected || !hub.runner_connected(m.id) {
+        bail!("The phone is asleep.");
+    }
+    if matches!(
+        &action,
+        PhoneOp::Tap { .. }
+            | PhoneOp::TapText { .. }
+            | PhoneOp::Swipe { .. }
+            | PhoneOp::Text { .. }
+            | PhoneOp::Key { .. }
+    ) {
+        hub.touch_machine(m.id);
+    }
+    act(hub, m.id, action).await
 }
 
 pub async fn take_over(hub: &HubRef) -> PhoneStatus {
@@ -360,8 +397,9 @@ pub async fn take_over(hub: &HubRef) -> PhoneStatus {
     } else {
         hub.db().take_over_phone().await
     };
-    if let Err(e) = result {
-        tracing::warn!("couldn't change who holds the phone: {e:#}");
+    match result {
+        Ok(()) => crate::tunnels::tunnels().reset(hub),
+        Err(e) => tracing::warn!("couldn't change who holds the phone: {e:#}"),
     }
     let current = status(hub).await;
     hub.publish(Outbound::All(HubToApp::PhoneStatus {
@@ -490,6 +528,38 @@ fn port(input: &Value) -> Result<u16> {
         .ok_or_else(|| anyhow!("port must be a number from 1024 to 65535, other than 5037"))
 }
 
+fn limited_body(body: Body, max: u64, name: String) -> Body {
+    let stream = futures_util::stream::unfold(
+        (body.into_data_stream(), 0u64),
+        move |(mut stream, total)| {
+            let name = name.clone();
+            async move {
+                match stream.next().await {
+                    Some(Ok(bytes)) => {
+                        let next = total.saturating_add(bytes.len() as u64);
+                        if next > max {
+                            Some((
+                                Err(std::io::Error::other(format!(
+                                    "{name} is over {} MB",
+                                    max >> 20
+                                ))),
+                                (stream, next),
+                            ))
+                        } else {
+                            Some((Ok(bytes), (stream, next)))
+                        }
+                    }
+                    Some(Err(e)) => {
+                        Some((Err(std::io::Error::other(format!("{e}"))), (stream, total)))
+                    }
+                    None => None,
+                }
+            }
+        },
+    );
+    Body::from_stream(stream)
+}
+
 async fn install(hub: &HubRef, phone: MachineId, thread: ThreadId, input: &Value) -> Result<Value> {
     let paths: Vec<String> = input["paths"]
         .as_array()
@@ -500,9 +570,21 @@ async fn install(hub: &HubRef, phone: MachineId, thread: ThreadId, input: &Value
     if paths.is_empty() {
         bail!("paths is required");
     }
+    for path in &paths {
+        if !path.trim().ends_with(".apk") {
+            bail!("phone.install only installs .apk files: {path} isn't one");
+        }
+    }
     let mut staged = vec![];
     for path in paths {
         let (meta, body) = crate::downloads::fetch(hub, thread, &path).await?;
+        if !meta.filename.ends_with(".apk") || meta.content_type == "application/zip" {
+            bail!("{path} isn't a regular .apk file");
+        }
+        if meta.content_length.is_some_and(|len| len > MAX_APK_BYTES) {
+            bail!("{} is over 500 MB", meta.filename);
+        }
+        let body = limited_body(body, MAX_APK_BYTES, meta.filename.clone());
         let landed = hub.pass_upload(phone, thread, meta.filename, body).await?;
         staged.push(landed.path);
     }
@@ -583,7 +665,7 @@ async fn act_tool(
         "phone.forward" => {
             let port = port(&input)?;
             act(hub, machine, PhoneOp::Forward { port }).await?;
-            crate::tunnels::tunnels().forward(machine, port, caller);
+            crate::tunnels::tunnels().forward(hub, machine, port, caller, thread);
             Ok(json!(format!(
                 "The phone's localhost:{port} now reaches this machine's localhost:{port}."
             )))
@@ -609,11 +691,12 @@ pub async fn run(
         Ok(m) => m,
         Err(e) => {
             if action == "phone.start" {
-                release_holder(hub, thread).await;
+                release_holder(hub, thread, false).await;
             }
             return Err(e);
         }
     };
+    hub.touch_machine(machine);
     if action == "phone.start" {
         return Ok(json!("The phone is ready."));
     }

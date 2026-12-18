@@ -151,9 +151,21 @@ pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneHolder {
     Thread(ThreadId),
     User,
+}
+
+fn phone_thread_live(c: &Connection, thread: ThreadId) -> rusqlite::Result<bool> {
+    let Some(t) = corra_core::threads::thread(c, thread)? else {
+        return Ok(false);
+    };
+    Ok(t.hidden_at.is_none()
+        && (matches!(
+            t.status,
+            ThreadStatus::Running | ThreadStatus::Starting | ThreadStatus::Waiting
+        ) || corra_core::events::open_turn(c, thread)?.is_some()))
 }
 
 pub struct NewMachine {
@@ -829,15 +841,9 @@ impl Db {
                 }
                 if let Some(h) = holder.and_then(|s| s.parse::<ThreadId>().ok())
                     && h != thread
+                    && phone_thread_live(c, h)?
                 {
-                    let exists: bool = c.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)",
-                        [h.to_string()],
-                        |r| r.get(0),
-                    )?;
-                    if exists {
-                        return Ok(Err(PhoneHolder::Thread(h)));
-                    }
+                    return Ok(Err(PhoneHolder::Thread(h)));
                 }
                 c.execute(
                     "UPDATE settings SET phone_holder = ?1, phone_user = 0 WHERE id = 1",
@@ -846,6 +852,26 @@ impl Db {
                 Ok(Ok(()))
             },
         )
+        .await
+    }
+
+    pub async fn release_stale_phone(&self, thread: ThreadId) -> Result<bool> {
+        self.write(move |c| -> rusqlite::Result<bool> {
+            let holder: Option<String> =
+                c.query_row("SELECT phone_holder FROM settings WHERE id = 1", [], |r| {
+                    r.get(0)
+                })?;
+            if holder.and_then(|s| s.parse::<ThreadId>().ok()) != Some(thread)
+                || phone_thread_live(c, thread)?
+            {
+                return Ok(false);
+            }
+            let n = c.execute(
+                "UPDATE settings SET phone_holder = NULL WHERE id = 1 AND phone_holder = ?1",
+                [thread.to_string()],
+            )?;
+            Ok(n > 0)
+        })
         .await
     }
 
