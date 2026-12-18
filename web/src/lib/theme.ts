@@ -2,7 +2,7 @@ import { createSignal } from 'solid-js'
 import { prefs, type ThemeChoice } from './prefs'
 import { desktop } from './bridge'
 import { omarchyName, omarchyTokens, type OmarchyTheme } from './omarchy'
-import { THEMES, type Theme, type ThemeMode } from '../themes'
+import { THEMES, loadThemeStyles, type Theme, type ThemeMode } from '../themes'
 
 export type { Theme, ThemeChoice, ThemeMode }
 
@@ -35,8 +35,20 @@ export const themeTokens = (t: Theme): Record<string, string> => {
 }
 
 let inline: string[] = []
+const styleLoads = new Map<string, Promise<void>>()
 
-function apply() {
+function loadStyles(id: string): Promise<void> {
+  const cached = styleLoads.get(id)
+  if (cached) return cached
+  const load = Promise.resolve(loadThemeStyles(id)).then(
+    () => {},
+    (e) => console.warn(`couldn't load the ${id} theme stylesheet`, e),
+  )
+  styleLoads.set(id, load)
+  return load
+}
+
+function apply(): Promise<void> {
   const list = themes()
   const t = list.find((x) => x.id === picked()) ?? list.find((x) => x.id === (omarchy() ? OMARCHY : 'corra')) ?? list[0]
   const c = choice()
@@ -51,29 +63,30 @@ function apply() {
   setCurrent(t)
   setMode(m)
   setLook((n) => n + 1)
+  return loadStyles(t.id)
 }
 
 export function setChoice(c: ThemeChoice) {
   prefs.theme.set(c)
   setChoiceSignal(c)
-  apply()
+  void apply()
 }
 
 export function pickTheme(id: string) {
   prefs.themeName.set(id)
   setPicked(id)
-  apply()
+  void apply()
 }
 
 function useOmarchy(t: OmarchyTheme | null) {
   if (t) prefs.omarchy.set(t)
   else prefs.omarchy.clear()
   setOmarchySignal(t)
-  apply()
+  void apply()
 }
 
-media.addEventListener('change', apply)
-apply()
+media.addEventListener('change', () => void apply())
+export const themeReady = apply()
 
 const d = desktop()
 if (d) {
