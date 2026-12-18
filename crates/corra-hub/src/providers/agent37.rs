@@ -22,7 +22,7 @@ const VM_MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64];
 const VM_DISK_GB: u32 = 40;
 const ANDROID_DISK_GB: u32 = 20;
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
-pub const ANDROID_SIZES: &[(u32, u32)] = &[(2, 8), (4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
+pub const ANDROID_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
@@ -88,7 +88,10 @@ impl Agent37 {
         body: Option<Value>,
     ) -> Result<Value> {
         let url = format!("{base}{path}");
-        let key = secret(hub, "agent37.key").await?;
+        let key: String = secret(hub, "agent37.key")
+            .await?
+            .split_whitespace()
+            .collect();
         self.http
             .call(hub.http(), |c| {
                 let rb = c
@@ -207,6 +210,18 @@ fn build_failure(v: &Value) -> String {
         .or_else(|| v["error"].as_str())
         .unwrap_or("unknown")
         .to_string()
+}
+
+fn status_from(v: &Value) -> Result<ProviderStatus> {
+    let status = v["status"].as_str().unwrap_or_default();
+    Ok(match status {
+        "running" | "starting" | "restarting" | "updating" | "provisioning" | "waking" => {
+            ProviderStatus::Running
+        }
+        "stopping" | "stopped" | "sleeping" => ProviderStatus::Stopped,
+        "deleted" | "deleting" | "failed" => ProviderStatus::Gone,
+        other => bail!("Agent37 sent an instance status Corra doesn't know: {other:?}"),
+    })
 }
 
 #[async_trait]
@@ -371,6 +386,14 @@ impl Provider for Agent37 {
             .as_str()
             .ok_or_else(|| anyhow!("no instance id"))?
             .to_string();
+        if v["status"]
+            .as_str()
+            .is_some_and(|s| !matches!(s, "" | "running"))
+            && let Err(e) = self.wait_running(hub, &id, v.clone()).await
+        {
+            self.destroy_unstarted(hub, &id).await;
+            return Err(e);
+        }
         if android && let Err(e) = self.start_android_runner(hub, &id, &v).await {
             if let Err(cleanup) = self.destroy(hub, &id).await {
                 tracing::warn!(instance = %id, "couldn't delete an Android machine that didn't start: {cleanup:#}");
@@ -474,14 +497,7 @@ impl Provider for Agent37 {
         let Some(v) = found else {
             return Ok(ProviderStatus::Gone);
         };
-        Ok(match v["status"].as_str().unwrap_or("") {
-            "running" | "starting" | "restarting" | "updating" | "provisioning" | "waking" => {
-                ProviderStatus::Running
-            }
-            "stopping" | "stopped" | "sleeping" => ProviderStatus::Stopped,
-            "deleted" | "deleting" | "failed" => ProviderStatus::Gone,
-            _ => ProviderStatus::Running,
-        })
+        status_from(&v)
     }
 }
 
@@ -512,7 +528,41 @@ mod tests {
             assert!(android_size_ok(&format!("{cpu}x{memory}")));
         }
         assert_eq!(ANDROID_DISK_GB, 20);
+        assert!(!android_size_ok("2x8"));
         assert!(!android_size_ok("2x4"));
         assert!(!android_size_ok("lots"));
+    }
+
+    #[test]
+    fn every_instance_status_maps_or_is_refused() {
+        for status in [
+            "provisioning",
+            "running",
+            "starting",
+            "restarting",
+            "updating",
+            "waking",
+        ] {
+            assert_eq!(
+                status_from(&json!({ "status": status })).unwrap(),
+                ProviderStatus::Running,
+                "{status}"
+            );
+        }
+        for status in ["stopping", "stopped", "sleeping"] {
+            assert_eq!(
+                status_from(&json!({ "status": status })).unwrap(),
+                ProviderStatus::Stopped,
+                "{status}"
+            );
+        }
+        for status in ["deleting", "deleted", "failed"] {
+            assert_eq!(
+                status_from(&json!({ "status": status })).unwrap(),
+                ProviderStatus::Gone,
+                "{status}"
+            );
+        }
+        assert!(status_from(&json!({ "status": "migrating" })).is_err());
     }
 }

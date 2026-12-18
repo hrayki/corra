@@ -325,7 +325,7 @@ function AutoResume(props: { onError: (e: string) => void }) {
   )
 }
 
-const PHONE_SIZES = ['2x8', '4x8', '4x16', '4x32', '8x32', '8x64']
+const PHONE_SIZES = ['4x8', '4x16', '4x32', '8x32', '8x64']
 const phoneSizeLabel = (size: string) => {
   const [cpu, memory] = size.split('x')
   return `${cpu} CPUs, ${memory} GB`

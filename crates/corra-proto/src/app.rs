@@ -612,7 +612,7 @@ pub enum SettingChange {
     PhoneSize(String),
 }
 
-pub const PHONE_SIZES: &[(u32, u32)] = &[(2, 8), (4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
+pub const PHONE_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
 pub fn phone_size_ok(size: &str) -> bool {
     let Some((cpu, memory)) = size.split_once('x') else {
