@@ -57,6 +57,12 @@
   text-transform: uppercase;
 }
 
+:root[data-theme-name='blueprint'] h2 > span {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 :root[data-theme-name='blueprint'] :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

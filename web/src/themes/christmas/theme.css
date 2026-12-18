@@ -51,6 +51,10 @@
   letter-spacing: 0;
 }
 
+:root[data-theme-name='christmas'] h2 > span {
+  font-family: var(--font-sans);
+}
+
 :root[data-theme-name='christmas'] :focus-visible {
   outline-color: var(--gold);
 }
