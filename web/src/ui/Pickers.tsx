@@ -87,7 +87,7 @@ export function SettingsPickers(props: {
         label="Model and effort"
         side="top"
         align="end"
-        class={pill}
+        class={`${pill} min-w-0`}
         items={[
           { heading: 'Model' },
           ...(!models().length
@@ -118,9 +118,9 @@ export function SettingsPickers(props: {
             : []),
         ]}
       >
-        <span>{st().modelName}</span>
+        <span class="min-w-0 truncate">{st().modelName}</span>
         <Show when={st().effortName}>
-          <span class="text-faint @max-xl:hidden">{st().effortName}</span>
+          <span class="shrink-0 text-faint @max-xl:hidden">{st().effortName}</span>
         </Show>
       </Menu>
     ),
