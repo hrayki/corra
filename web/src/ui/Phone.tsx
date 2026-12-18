@@ -226,13 +226,7 @@ export function PhonePanel() {
       () => [status(), phone()?.id] as const,
       ([s]) => {
         if (s === 'connected') void open()
-        else {
-          close()
-          if ((s === 'asleep' || s === 'offline') && hubConnected() && enabled())
-            void call({ op: 'phone_open' })
-              .then((x) => setState('phone', x))
-              .catch((e) => setError(errorText(e)))
-        }
+        else close()
       },
     ),
   )
@@ -298,6 +292,11 @@ export function PhonePanel() {
     run(async () => {
       const s = await call({ op: 'phone_take_over' })
       setState('phone', s)
+    })
+
+  const wake = () =>
+    run(async () => {
+      setState('phone', await call({ op: 'phone_open' }))
     })
 
   const Notice = (p: { title: string; text?: string; children?: any }) => (
@@ -371,10 +370,16 @@ export function PhonePanel() {
       <Match when={!phone() || status() !== 'connected'}>
         <Notice
           title={
-            status() === 'offline' ? 'The phone lost its connection' : status() === 'asleep' ? 'Waking the phone' : 'Starting the phone'
+            status() === 'offline' ? 'The phone lost its connection' : status() === 'asleep' ? 'The phone is asleep' : 'Starting the phone'
           }
           text="An Android 14 emulator in the cloud. It takes a minute or two to boot, and wakes when you open this panel or a thread starts it."
-        />
+        >
+          <Show when={status() === 'asleep' || status() === 'offline'}>
+            <Btn kind="primary" disabled={busy()} onClick={() => void wake()}>
+              Wake the phone
+            </Btn>
+          </Show>
+        </Notice>
       </Match>
       <Match when={true}>
         <div class="flex h-full flex-col">
