@@ -6,7 +6,7 @@ use corra_proto::PhoneOp;
 use corra_proto::runner::RunnerMsg;
 use corra_runner::phone::Phone;
 use corra_runner::tunnel::Tunnels;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
@@ -105,10 +105,14 @@ fn path_with(bin: &Path) -> std::ffi::OsString {
     new_path
 }
 
-fn phone_for_test() -> Phone {
-    let (tx, _rx) = mpsc::unbounded_channel::<RunnerMsg>();
+fn phone_for_test_parts() -> (Phone, Tunnels, mpsc::UnboundedReceiver<RunnerMsg>) {
+    let (tx, rx) = mpsc::unbounded_channel::<RunnerMsg>();
     let tunnels = Tunnels::new(tx.clone());
-    Phone::new(tx, tunnels)
+    (Phone::new(tx, tunnels.clone()), tunnels, rx)
+}
+
+fn phone_for_test() -> Phone {
+    phone_for_test_parts().0
 }
 
 #[tokio::test]
@@ -170,7 +174,7 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
     let (bin, log) = fake_bin(dir.path());
     let mut env = Guard { saved: vec![] };
     env.set("PATH", path_with(&bin));
-    let phone = phone_for_test();
+    let (phone, tunnels, mut out) = phone_for_test_parts();
     let shot = phone.handle(PhoneOp::Shot).await.unwrap();
     assert_eq!(shot["width"], 2);
     assert_eq!(shot["height"], 2);
@@ -190,6 +194,33 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     phone.handle(PhoneOp::Forward { port }).await.unwrap();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let id = match tokio::time::timeout(std::time::Duration::from_secs(5), out.recv())
+        .await
+        .expect("the forward didn't accept a connection")
+        .expect("the runner channel closed")
+    {
+        RunnerMsg::TunnelOpen { id, port: got } => {
+            assert_eq!(got, port);
+            id
+        }
+        other => panic!("expected TunnelOpen, got {other:?}"),
+    };
+    stream.write_all(b"ping").await.unwrap();
+    let data = tokio::time::timeout(std::time::Duration::from_secs(5), out.recv())
+        .await
+        .expect("the forward didn't carry data to the hub")
+        .expect("the runner channel closed");
+    assert!(
+        matches!(&data, RunnerMsg::TunnelData { id: got, data } if got == &id && data == "cGluZw=="),
+        "{data:?}"
+    );
+    tunnels.data(&id, "cG9uZw==");
+    let mut got = [0u8; 4];
+    stream.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"pong");
     let lines = logs(&log);
     let has = |want: &str| lines.iter().any(|l| l == want);
     assert!(

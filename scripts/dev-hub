@@ -147,21 +147,15 @@ lib_files() {
 start_phone() {
   [[ -f $state/phone-token ]] || return 0
   if ours phone >/dev/null; then return 0; fi
-  local nodedir mark url
+  local nodedir url
   url="${HUB_URL:-${hub_url:-}}"
   nodedir=$(dirname "$node")
   "$node" "$repo/scripts/dev/fake-phone.ts" "$state" >/dev/null
   mkdir -p "$state/home-phone"
-  mark=0
-  [[ -f $state/logs/hub.log ]] && mark=$(wc -c <"$state/logs/hub.log")
   local base=(env -i LANG=C.UTF-8 CORRA_DEV_HUB="$state")
   start phone "$state/home-phone" "${base[@]}" PATH="$state/bin:$nodedir:/usr/bin:/bin" HOME="$state/home-phone" USER="$(id -un)" SHELL=/bin/bash TERM=xterm-256color RUST_LOG=corra_runner=info CORRA_ADB="$state/bin/adb" \
     "$state/bin/corra-runner" --hub "$url" --token-file "$state/phone-token"
-  for _ in $(seq 1 100); do
-    if [[ -f $state/logs/hub.log ]] && grep -q 'runner connected' < <(tail -c +$((mark + 1)) "$state/logs/hub.log" 2>/dev/null); then return 0; fi
-    sleep 0.1
-  done
-  failed "the phone runner didn't connect" phone
+  helper wait-machine corra-phone-7a1c >/dev/null || failed "the phone runner didn't connect" phone
 }
 
 up() {
