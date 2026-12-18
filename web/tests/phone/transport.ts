@@ -36,6 +36,19 @@ const settings: HubSettings = {
 }
 
 let current: PhoneStatus = { enabled: true, user: false, machine: 'm-phone', holder: 't-phone' }
+let shotGate: Promise<void> | undefined
+let releaseHeldShot: (() => void) | undefined
+
+export function holdShot() {
+  shotGate = new Promise<void>((resolve) => {
+    releaseHeldShot = resolve
+  })
+}
+
+export function releaseShot() {
+  releaseHeldShot?.()
+  releaseHeldShot = undefined
+}
 
 export function initialSettings(): HubSettings {
   return settings
@@ -49,12 +62,16 @@ export function call(c: Call): Promise<unknown> {
     return Promise.resolve(structuredClone(current))
   }
   if (c.op === 'phone') {
-    if (c.action?.do === 'shot')
-      return Promise.resolve({
+    if (c.action?.do === 'shot') {
+      const shot = {
         image: { data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=' },
         width: 360,
         height: 800,
-      })
+      }
+      const gate = shotGate
+      shotGate = undefined
+      return gate ? gate.then(() => shot) : Promise.resolve(shot)
+    }
     return Promise.resolve(null)
   }
   if (c.op === 'phone_input') return Promise.resolve(null)

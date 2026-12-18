@@ -4,11 +4,16 @@ import { setState } from '../../src/lib/state'
 import { PhonePanel } from '../../src/ui/Phone'
 import type { Machine } from '../../src/proto/Machine'
 import type { Thread } from '../../src/proto/Thread'
-import { initialSettings } from './transport'
+import { holdShot, initialSettings, releaseShot } from './transport'
 
 declare global {
   interface Window {
-    phoneFixture: { setConnection(open: boolean): void }
+    phoneFixture: {
+      setConnection(open: boolean): void
+      unmount(): void
+      pollCount(): number
+      releaseShot(): void
+    }
   }
 }
 
@@ -53,13 +58,30 @@ setState({
   phone: { enabled: true, user: false, machine: machine.id, holder: thread.id },
 })
 
-window.phoneFixture = {
-  setConnection(open) {
-    setState('conn', open ? 'open' : 'closed')
+const polls = new Set<number>()
+const realSetInterval = window.setInterval
+const realClearInterval = window.clearInterval
+Object.defineProperty(window, 'setInterval', {
+  configurable: true,
+  writable: true,
+  value: (handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const id = Reflect.apply(realSetInterval, window, [handler, timeout, ...args]) as number
+    if (timeout === 1500) polls.add(id)
+    return id
   },
-}
+})
+Object.defineProperty(window, 'clearInterval', {
+  configurable: true,
+  writable: true,
+  value: (id?: number) => {
+    if (id !== undefined) polls.delete(id)
+    Reflect.apply(realClearInterval, window, [id])
+  },
+})
 
-render(
+if (new URLSearchParams(location.search).has('hold-shot')) holdShot()
+
+const dispose = render(
   () => (
     <div class="h-screen">
       <PhonePanel />
@@ -67,3 +89,16 @@ render(
   ),
   document.getElementById('root')!,
 )
+
+window.phoneFixture = {
+  setConnection(open) {
+    setState('conn', open ? 'open' : 'closed')
+  },
+  unmount() {
+    dispose()
+  },
+  pollCount() {
+    return polls.size
+  },
+  releaseShot,
+}

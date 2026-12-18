@@ -88,6 +88,7 @@ export function PhonePanel() {
   let poll: number | undefined
   let fallback: number | undefined
   let opened = false
+  let generation = 0
 
   const send = (input: PhoneInput) => void call({ op: 'phone_input', input }).catch((e) => console.warn("couldn't send phone input", e))
 
@@ -99,6 +100,7 @@ export function PhonePanel() {
   }
 
   const close = () => {
+    generation++
     stop?.()
     stop = undefined
     clearTimers()
@@ -111,34 +113,43 @@ export function PhonePanel() {
     setShown(false)
   }
 
-  const fetchStill = async () => {
+  const fetchStill = async (gen: number) => {
     const result = parseShot(await call({ op: 'phone', action: { do: 'shot' } }))
+    if (gen !== generation) return false
     setStill(`data:image/jpeg;base64,${result.image.data}`)
     setSize({ w: result.width, h: result.height })
     setShown(true)
+    return true
   }
 
-  const startStill = async () => {
+  const startStill = async (gen: number) => {
+    if (gen !== generation) return
     clearTimers()
     try {
-      await fetchStill()
+      if (!(await fetchStill(gen))) return
     } catch (e) {
-      setError(errorText(e))
+      if (gen === generation) setError(errorText(e))
       return
     }
+    if (gen !== generation) return
     poll = window.setInterval(() => {
-      void fetchStill().catch((e) => setError(errorText(e)))
+      void fetchStill(gen).catch((e) => {
+        if (gen === generation) setError(errorText(e))
+      })
     }, 1500)
   }
 
   const open = async () => {
     close()
+    const gen = generation
     setError('')
     if (!(await canPlay()) || failures > 2) {
+      if (gen !== generation) return
       setLive(false)
-      await startStill()
+      await startStill(gen)
       return
     }
+    if (gen !== generation) return
     setLive(true)
     let config: Uint8Array | undefined
     let n = 0
@@ -146,14 +157,19 @@ export function PhonePanel() {
     const ctx = canvas.getContext('2d')
     if (!ctx) {
       setLive(false)
-      await startStill()
+      await startStill(gen)
       return
     }
     const fresh = () => {
+      if (gen !== generation) return
       waiting = true
       if (decoder && decoder.state !== 'closed') decoder.close()
       decoder = new VideoDecoder({
         output: (f) => {
+          if (gen !== generation) {
+            f.close()
+            return
+          }
           if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
             canvas.width = f.displayWidth
             canvas.height = f.displayHeight
@@ -163,13 +179,14 @@ export function PhonePanel() {
           setShown(true)
         },
         error: () => {
+          if (gen !== generation) return
           failures++
           if (failures > 2) {
             clearTimers()
             stop?.()
             stop = undefined
             setLive(false)
-            void startStill()
+            void startStill(gen)
           } else {
             void call({ op: 'phone_open' }).catch((e) => console.warn("couldn't reopen the phone's screen", e))
           }
@@ -178,6 +195,7 @@ export function PhonePanel() {
     }
     fresh()
     stop = listenPhone((m) => {
+      if (gen !== generation) return
       if (m.t === 'phone_video') {
         setSize({ w: m.width, h: m.height })
         return
@@ -201,6 +219,7 @@ export function PhonePanel() {
     })
     opened = true
     fallback = window.setTimeout(() => {
+      if (gen !== generation) return
       if (!shown() && live()) {
         clearTimers()
         stop?.()
@@ -208,13 +227,13 @@ export function PhonePanel() {
         if (decoder && decoder.state !== 'closed') decoder.close()
         decoder = undefined
         setLive(false)
-        void startStill()
+        void startStill(gen)
       }
     }, 6000)
     try {
       await call({ op: 'phone_open' })
     } catch (e) {
-      setError(errorText(e))
+      if (gen === generation) setError(errorText(e))
     }
   }
 

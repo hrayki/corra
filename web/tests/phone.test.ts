@@ -6,6 +6,12 @@ import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser } from 'playwright'
 
+declare global {
+  interface Window {
+    resolveVideo: (result: { supported: boolean }) => void
+  }
+}
+
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
 const fakeHub = path.join(web, 'tests', 'phone', 'transport.ts')
@@ -126,6 +132,63 @@ test('reconnecting the hub does not wake the phone while the panel stays open', 
     await page.getByRole('application').waitFor()
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
     assert.equal(await page.evaluate(() => window.phoneCalls.filter((c) => c.op === 'phone_open').length), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('closing the phone panel while it starts never opens the phone', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  await context.addInitScript(() => {
+    class FakeVideoDecoder {
+      state = 'unconfigured'
+      static isConfigSupported() {
+        return new Promise<{ supported: boolean }>((resolve) => {
+          window.resolveVideo = resolve
+        })
+      }
+      close() {
+        this.state = 'closed'
+      }
+      configure() {
+        this.state = 'configured'
+      }
+      decode() {}
+    }
+    Object.defineProperty(window, 'VideoDecoder', { value: FakeVideoDecoder, configurable: true })
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/phone/index.html`)
+    await page.waitForFunction(() => typeof window.resolveVideo === 'function')
+    await page.evaluate(() => window.phoneFixture.unmount())
+    await page.evaluate(() => {
+      window.phoneCalls.length = 0
+      window.resolveVideo({ supported: true })
+    })
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
+    assert.equal(await page.evaluate(() => window.phoneCalls.length), 0)
+    assert.equal(await page.evaluate(() => window.phoneFixture.pollCount()), 0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('closing the phone panel while taking a still stops its polling', async () => {
+  const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
+  await context.addInitScript(() => {
+    Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true })
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/phone/index.html?hold-shot`)
+    await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'shot'))
+    await page.evaluate(() => window.phoneFixture.unmount())
+    await page.evaluate(() => {
+      window.phoneFixture.releaseShot()
+    })
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
+    assert.equal(await page.evaluate(() => window.phoneFixture.pollCount()), 0)
   } finally {
     await context.close()
   }
