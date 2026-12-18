@@ -1,0 +1,76 @@
+[data-theme-name='sashiko'] {
+  --round: 0.5;
+  --bg: #f8f6f0;
+  --panel: #f0ede5;
+  --raised: #fefcf9;
+  --line: #a4b1cf;
+  --ink: #182448;
+  --mute: #4c5a7a;
+  --faint: #8792ab;
+  --accent: #1f53b8;
+  --ok: #127950;
+  --warn: #996600;
+  --bad: #b32130;
+  --done: #724aab;
+  --series-1: #dd6f23;
+  --series-2: #359b75;
+  --series-3: #2580c1;
+  --series-4: #ddb13a;
+  --selection: color-mix(in srgb, var(--accent) 22%, transparent);
+  --shadow: 0 1px 2px rgb(24 36 72 / 0.06), 0 6px 24px -8px rgb(24 36 72 / 0.16);
+  --ansi-0: var(--ink);
+  --ansi-1: var(--bad);
+  --ansi-2: var(--ok);
+  --ansi-3: var(--warn);
+  --ansi-4: var(--accent);
+  --ansi-5: var(--done);
+  --ansi-6: #0d7d8c;
+  --ansi-7: var(--mute);
+  --ansi-8: color-mix(in srgb, var(--mute), var(--faint));
+  --ansi-9: color-mix(in srgb, var(--ansi-1) 80%, var(--ink));
+  --ansi-10: color-mix(in srgb, var(--ansi-2) 80%, var(--ink));
+  --ansi-11: color-mix(in srgb, var(--ansi-3) 80%, var(--ink));
+  --ansi-12: color-mix(in srgb, var(--ansi-4) 80%, var(--ink));
+  --ansi-13: color-mix(in srgb, var(--ansi-5) 80%, var(--ink));
+  --ansi-14: color-mix(in srgb, var(--ansi-6) 80%, var(--ink));
+  --ansi-15: var(--faint);
+  color-scheme: light;
+}
+
+[data-theme-name='sashiko'][data-theme='dark'] {
+  --bg: #0d152a;
+  --panel: #121b34;
+  --raised: #17223e;
+  --line: #56637d;
+  --ink: #eae8df;
+  --mute: #a5aec2;
+  --faint: #687490;
+  --accent: #69cee6;
+  --ok: #6bcf9d;
+  --warn: #f4bf3f;
+  --bad: #fb7887;
+  --done: #bba3e8;
+  --series-1: #ee8545;
+  --series-2: #4dbc92;
+  --series-3: #57afe0;
+  --series-4: #eabe4a;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 28px -8px rgb(0 0 0 / 0.6);
+  --ansi-0: var(--line);
+  --ansi-6: #5fd3c9;
+  --ansi-15: var(--ink);
+  color-scheme: dark;
+}
+
+:root[data-theme-name='sashiko'] *,
+:root[data-theme-name='sashiko'] ::before,
+:root[data-theme-name='sashiko'] ::after {
+  border-style: dashed;
+}
+
+:root[data-theme-name='sashiko'] :is(.size-1\.5, .size-2).rounded-full {
+  border-style: solid;
+}
+
+:root[data-theme-name='sashiko'] aside.bg-panel {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' fill='none' stroke='%23808fc0' stroke-opacity='.28' stroke-dasharray='2.6 2'%3E%3Ccircle cx='14' cy='14' r='14'/%3E%3Ccircle r='14'/%3E%3Ccircle cx='28' r='14'/%3E%3Ccircle cy='28' r='14'/%3E%3Ccircle cx='28' cy='28' r='14'/%3E%3C/svg%3E");
+}

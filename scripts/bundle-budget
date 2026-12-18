@@ -7,7 +7,7 @@ from pathlib import Path
 DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 BUDGETS = {
     "first-load JS": 145_000,
-    "first-load CSS": 16_500,
+    "first-load CSS": 17_000,
     "all JS": 700_000,
 }
 FIX = {
