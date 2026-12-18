@@ -255,7 +255,7 @@ impl Hub {
         let seen = event.clone();
         let changed = self
             .db
-            .change_thread(thread, move |t| {
+            .change_thread_at(thread, ts, move |t| {
                 let event = seen;
                 if let Event::Session {
                     session_id, model, ..

@@ -1251,7 +1251,8 @@ impl Db {
         id: ThreadId,
         change: impl FnOnce(&mut Thread) -> bool + Send + 'static,
     ) -> Result<Option<Thread>> {
-        self.write(move |c| corra_core::threads::modify_thread(c, id, change))
+        let at = self.clock.now(now_ms());
+        self.write(move |c| corra_core::threads::modify_thread_with_clock(c, id, change, &at))
             .await
     }
 
@@ -1260,7 +1261,17 @@ impl Db {
         id: ThreadId,
         change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
     ) -> Result<Option<(Thread, T)>> {
-        self.write(move |c| corra_core::threads::change_thread(c, id, change))
+        self.change_thread_at(id, now_ms(), change).await
+    }
+
+    pub async fn change_thread_at<T: Send + 'static>(
+        &self,
+        id: ThreadId,
+        wall: i64,
+        change: impl FnOnce(&mut Thread) -> Option<T> + Send + 'static,
+    ) -> Result<Option<(Thread, T)>> {
+        let at = self.clock.now(wall);
+        self.write(move |c| corra_core::threads::change_thread_with_clock(c, id, change, &at))
             .await
     }
 

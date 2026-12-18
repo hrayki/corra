@@ -534,6 +534,77 @@ fn write_thread(tx: &Transaction, t: &Thread) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn clocked_fields(before: &Thread, after: &Thread) -> Vec<String> {
+    let mut changed: BTreeMap<String, ()> = BTreeMap::new();
+    if before.title != after.title {
+        changed.insert("title".into(), ());
+    }
+    if before.pinned_at != after.pinned_at {
+        changed.insert("pinned".into(), ());
+    }
+    if before.settled_at != after.settled_at {
+        changed.insert("settled".into(), ());
+    }
+    if before.hidden_at != after.hidden_at {
+        changed.insert("hidden".into(), ());
+    }
+    if let (Ok(Value::Object(a)), Ok(Value::Object(b))) = (
+        serde_json::to_value(&before.settings),
+        serde_json::to_value(&after.settings),
+    ) {
+        for key in a.keys().chain(b.keys()) {
+            if a.get(key) != b.get(key) {
+                changed.insert(format!("settings.{key}"), ());
+            }
+        }
+    }
+    changed.into_keys().collect()
+}
+
+pub fn change_thread_with_clock<T>(
+    tx: &Transaction,
+    id: ThreadId,
+    change: impl FnOnce(&mut Thread) -> Option<T>,
+    at: &Hlc,
+) -> rusqlite::Result<Option<(Thread, T)>> {
+    let Some(mut t) = tx
+        .query_row(
+            &format!("{THREAD_SELECT} WHERE id = ?1"),
+            [id.to_string()],
+            row_thread,
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let before = t.clone();
+    let Some(out) = change(&mut t) else {
+        return Ok(None);
+    };
+    let fields = clocked_fields(&before, &t);
+    write_thread(tx, &t)?;
+    if !fields.is_empty() {
+        let mut clocks = clocks(tx, id)?;
+        for field in fields {
+            clocks.insert(field, at.to_string());
+        }
+        tx.execute(
+            "UPDATE threads SET clocks = ?2 WHERE id = ?1",
+            params![id.to_string(), json(&clocks)],
+        )?;
+    }
+    Ok(Some((t, out)))
+}
+
+pub fn modify_thread_with_clock(
+    tx: &Transaction,
+    id: ThreadId,
+    change: impl FnOnce(&mut Thread) -> bool,
+    at: &Hlc,
+) -> rusqlite::Result<Option<Thread>> {
+    Ok(change_thread_with_clock(tx, id, move |t| change(t).then_some(()), at)?.map(|(t, ())| t))
+}
+
 fn changed_thread<T>(
     tx: &Transaction,
     id: ThreadId,
