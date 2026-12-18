@@ -593,7 +593,7 @@ async function streamText(text, uuids) {
     index: 0,
     content_block: { type: "text", text: "" },
   });
-  const chunks = text.match(/[\s\S]{1,24}/g) || [];
+  const chunks = text.match(/[\s\S]{1,24}/gu) || [];
   for (const c of chunks) {
     if (interrupted) break;
     stream({
