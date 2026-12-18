@@ -244,7 +244,7 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
     assert_eq!(shot["height"], 2);
     assert_eq!(shot["image"]["mime"], "image/jpeg");
     assert!(!shot["image"]["data"].as_str().unwrap().is_empty());
-    let uploads = dir.path().join(".corra/uploads/thread");
+    let uploads = corra_runner::paths::corra_dir().join("uploads/thread");
     std::fs::create_dir_all(&uploads).unwrap();
     let apk = uploads.join("app.apk");
     std::fs::write(&apk, b"apk").unwrap();

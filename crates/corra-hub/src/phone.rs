@@ -333,18 +333,18 @@ async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
 pub async fn down(hub: &HubRef) -> Result<()> {
     hub.bump_phone_generation();
     let _guard = STARTING.lock().await;
-    if let Some(m) = hub.db().phone_machine().await? {
-        if !matches!(
+    if let Some(m) = hub.db().phone_machine().await?
+        && !matches!(
             m.status,
             MachineStatus::Asleep | MachineStatus::Destroyed | MachineStatus::Destroying
-        ) {
-            crate::lifecycle::sleep_machine(
-                hub,
-                m.id,
-                Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
-            )
-            .await?;
-        }
+        )
+    {
+        crate::lifecycle::sleep_machine(
+            hub,
+            m.id,
+            Some("The phone was put to sleep. It wakes when a thread starts it or the Phone panel opens."),
+        )
+        .await?;
     }
     hub.close_tunnels(crate::tunnels::tunnels().reset());
     if let Err(e) = hub.db().clear_phone_holder().await {
@@ -392,6 +392,19 @@ pub async fn reconcile(hub: &HubRef) -> Result<()> {
     }
     publish_status(hub).await;
     Ok(())
+}
+
+impl Hub {
+    pub(crate) async fn accepts_phone_frames(&self, machine: MachineId) -> bool {
+        self.settings().phone
+            && self
+                .db()
+                .phone_machine()
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.id == machine && m.status == MachineStatus::Connected)
+    }
 }
 
 pub fn video(hub: &Hub, machine: MachineId, width: u32, height: u32) {
@@ -474,7 +487,12 @@ pub async fn panel_action(hub: &HubRef, action: PhoneOp) -> Result<Value> {
         | PhoneOp::Swipe { .. }
         | PhoneOp::Text { .. }
         | PhoneOp::Key { .. } => true,
-        _ => bail!("that isn't a Phone panel action"),
+        PhoneOp::Setup
+        | PhoneOp::Boot
+        | PhoneOp::Stream
+        | PhoneOp::Shell { .. }
+        | PhoneOp::Install { .. }
+        | PhoneOp::Forward { .. } => bail!("that isn't a Phone panel action"),
     };
     enabled(hub)?;
     if interactive {

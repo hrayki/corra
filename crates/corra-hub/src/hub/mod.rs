@@ -981,6 +981,40 @@ impl Hub {
         tracing::warn!(machine = %m.name, "couldn't record that the machine is asleep: {why}");
     }
 
+    pub(crate) fn runner_is_current(&self, machine: MachineId, conn_id: u64) -> bool {
+        self.runners
+            .lock()
+            .unwrap()
+            .get(&machine)
+            .is_some_and(|c| c.conn_id == conn_id && c.open())
+    }
+
+    fn release_runner(&self, machine: MachineId, conn_id: u64) -> bool {
+        let mut runners = self.runners.lock().unwrap();
+        if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
+            runners.remove(&machine);
+            return true;
+        }
+        false
+    }
+
+    pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
+        {
+            let _connecting = self.connecting.lock().await;
+            if !self.runner_is_current(machine, conn_id) {
+                return;
+            }
+            self.machine_log.dropped(machine, error);
+            self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
+            self.release_runner(machine, conn_id);
+        }
+        match self.offline_if_gone(machine).await {
+            Ok(true) => self.publish_machine(machine).await,
+            Ok(false) => {}
+            Err(e) => tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}"),
+        }
+    }
+
     pub fn touch_machine_at(&self, machine: MachineId, at: i64) {
         self.activity.lock().unwrap().insert(machine, at);
     }

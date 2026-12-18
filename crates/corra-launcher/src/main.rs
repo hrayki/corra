@@ -547,9 +547,9 @@ impl Launcher {
             return;
         }
         if !newer(&version, running) {
-            let _ = reply.send(Answer::refused(format!(
+            drop(reply.send(Answer::refused(format!(
                 "the hub can't roll back to {version}: {running} is newer"
-            )));
+            ))));
             return;
         }
         match &mut self.fetching {

@@ -731,12 +731,11 @@ async fn forged_session_ids_are_refused_by_local_sync_and_session_events() {
 }
 
 #[tokio::test]
-async fn hub_auto_settle_turn_title_and_settings_clocks_reject_stale_copy_updates() {
+async fn a_stale_copy_does_not_unsettle_an_auto_settled_thread() {
     let (_dir, hub, base) = serve().await;
     let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
     let p = project(&hub, "p").await;
     let t = add_thread(&hub, p.id, Some(laptop.id), "stay").await;
-    let named = add_thread(&hub, p.id, Some(laptop.id), "hello").await;
     let mut ws = connect(&base, &token, true).await;
     let stale_at = Hlc {
         wall: now_ms() - 5_000,
@@ -744,7 +743,6 @@ async fn hub_auto_settle_turn_title_and_settings_clocks_reject_stale_copy_update
         node: "laptop".into(),
     }
     .to_string();
-
     hub.db()
         .modify_thread(t.id, |row| {
             row.updated_at = now_ms() - 5 * 86_400_000;
@@ -766,7 +764,7 @@ async fn hub_auto_settle_turn_title_and_settings_clocks_reject_stale_copy_update
         change(
             &mut ws,
             "unsettle",
-            stale_at.clone(),
+            stale_at,
             CopyChange::Update {
                 thread: t.id,
                 title: None,
@@ -789,7 +787,21 @@ async fn hub_auto_settle_turn_title_and_settings_clocks_reject_stale_copy_update
             .is_some(),
         "a stale copy unsettled a thread the hub auto-settled"
     );
+}
 
+#[tokio::test]
+async fn a_stale_copy_does_not_replace_a_turn_title() {
+    let (_dir, hub, base) = serve().await;
+    let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let p = project(&hub, "p").await;
+    let named = add_thread(&hub, p.id, Some(laptop.id), "hello").await;
+    let mut ws = connect(&base, &token, true).await;
+    let stale_at = Hlc {
+        wall: now_ms() - 5_000,
+        count: 0,
+        node: "laptop".into(),
+    }
+    .to_string();
     hub.append(
         named.id,
         None,
@@ -822,34 +834,35 @@ async fn hub_auto_settle_turn_title_and_settings_clocks_reject_stale_copy_update
         "new hub title"
     );
     assert_eq!(
-        change(
-            &mut ws,
-            "title",
-            stale_at.clone(),
-            title_change(named.id, "stale")
-        )
-        .await,
+        change(&mut ws, "title", stale_at, title_change(named.id, "stale")).await,
         None
     );
     assert_eq!(
         hub.db().thread(named.id).await.unwrap().unwrap().title,
         "new hub title"
     );
+}
 
+#[tokio::test]
+async fn a_stale_copy_does_not_replace_settings_changed_by_a_turn() {
+    let (_dir, hub, base) = serve().await;
+    let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let p = project(&hub, "p").await;
+    let t = add_thread(&hub, p.id, Some(laptop.id), "stay").await;
+    let mut ws = connect(&base, &token, true).await;
+    let stale_at = Hlc {
+        wall: now_ms() - 5_000,
+        count: 0,
+        node: "laptop".into(),
+    }
+    .to_string();
     let settings = AgentSettings {
         model: Some("opus".into()),
         ..Default::default()
     };
-    hub.append(
-        t.id,
-        None,
-        now_ms(),
-        Event::SettingsChanged {
-            settings: settings.clone(),
-        },
-    )
-    .await
-    .unwrap();
+    hub.append(t.id, None, now_ms(), Event::SettingsChanged { settings })
+        .await
+        .unwrap();
     assert_eq!(
         change(
             &mut ws,

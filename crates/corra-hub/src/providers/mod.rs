@@ -792,36 +792,13 @@ impl Providers {
         sleep_ref: &str,
     ) -> bool {
         let target = runtime.unwrap_or(sleep_ref);
-        if provider.sleep_keeps_machine() {
-            match provider.status(hub, target).await {
-                Ok(ProviderStatus::Gone) => return false,
-                Ok(ProviderStatus::Stopped) => {}
-                _ => {
-                    let Ok(new) = provider.sleep(hub, target).await else {
-                        return false;
-                    };
-                    if let Err(e) = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await {
-                        tracing::warn!(machine = %m.name, "couldn't record the machine's sleep: {e:#}");
-                        return false;
-                    }
-                }
-            }
+        let parked = if provider.sleep_keeps_machine() {
+            Self::park_persistent_wake(hub, provider.as_ref(), m, target).await
         } else {
-            if let Some(r) = runtime.filter(|r| *r != sleep_ref) {
-                if let Err(e) = provider.destroy(hub, r).await {
-                    tracing::warn!(machine = %m.name, "couldn't delete a failed wake's instance: {e:#}");
-                    return false;
-                }
-                if let Err(e) = hub.db().clear_machine_provider_ref(m.id).await {
-                    tracing::warn!(machine = %m.name, "couldn't clear the machine's provider id: {e:#}");
-                    return false;
-                }
-            } else if matches!(
-                provider.status(hub, sleep_ref).await,
-                Ok(ProviderStatus::Gone)
-            ) {
-                return false;
-            }
+            Self::park_disposable_wake(hub, provider.as_ref(), m, runtime, sleep_ref).await
+        };
+        if !parked {
+            return false;
         }
         if let Err(e) = hub.db().set_machine_awake(m.id, None).await {
             tracing::warn!(machine = %m.name, "couldn't clear when the machine woke: {e:#}");
@@ -829,6 +806,52 @@ impl Providers {
         }
         hub.mark_asleep(m).await;
         true
+    }
+
+    async fn park_persistent_wake(
+        hub: &Hub,
+        provider: &dyn Provider,
+        m: &Machine,
+        target: &str,
+    ) -> bool {
+        match provider.status(hub, target).await {
+            Ok(ProviderStatus::Gone) => false,
+            Ok(ProviderStatus::Stopped) => true,
+            _ => {
+                let Ok(new) = provider.sleep(hub, target).await else {
+                    return false;
+                };
+                if let Err(e) = hub.db().set_machine_sleep_ref(m.id, Some(&new)).await {
+                    tracing::warn!(machine = %m.name, "couldn't record the machine's sleep: {e:#}");
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    async fn park_disposable_wake(
+        hub: &Hub,
+        provider: &dyn Provider,
+        m: &Machine,
+        runtime: Option<&str>,
+        sleep_ref: &str,
+    ) -> bool {
+        if let Some(r) = runtime.filter(|r| *r != sleep_ref) {
+            if let Err(e) = provider.destroy(hub, r).await {
+                tracing::warn!(machine = %m.name, "couldn't delete a failed wake's instance: {e:#}");
+                return false;
+            }
+            if let Err(e) = hub.db().clear_machine_provider_ref(m.id).await {
+                tracing::warn!(machine = %m.name, "couldn't clear the machine's provider id: {e:#}");
+                return false;
+            }
+            return true;
+        }
+        !matches!(
+            provider.status(hub, sleep_ref).await,
+            Ok(ProviderStatus::Gone)
+        )
     }
 
     async fn launch(

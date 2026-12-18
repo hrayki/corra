@@ -1009,7 +1009,7 @@ impl RunnerConn {
             .map_err(|_| anyhow!("machine connection closed"))
     }
 
-    fn open(&self) -> bool {
+    pub(super) fn open(&self) -> bool {
         !self.tx.is_closed()
     }
 }
@@ -1038,14 +1038,6 @@ impl Hub {
             .unwrap()
             .get(&machine)
             .is_some_and(RunnerConn::open)
-    }
-
-    pub(crate) fn runner_is_current(&self, machine: MachineId, conn_id: u64) -> bool {
-        self.runners
-            .lock()
-            .unwrap()
-            .get(&machine)
-            .is_some_and(|c| c.conn_id == conn_id && c.open())
     }
 
     pub async fn attach_runner(
@@ -1369,32 +1361,6 @@ impl Hub {
         Ok(())
     }
 
-    fn release_runner(&self, machine: MachineId, conn_id: u64) -> bool {
-        let mut runners = self.runners.lock().unwrap();
-        if runners.get(&machine).map(|c| c.conn_id) == Some(conn_id) {
-            runners.remove(&machine);
-            return true;
-        }
-        false
-    }
-
-    pub async fn runner_gone(&self, machine: MachineId, conn_id: u64, error: Option<String>) {
-        {
-            let _connecting = self.connecting.lock().await;
-            if !self.runner_is_current(machine, conn_id) {
-                return;
-            }
-            self.machine_log.dropped(machine, error);
-            self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
-            self.release_runner(machine, conn_id);
-        }
-        match self.offline_if_gone(machine).await {
-            Ok(true) => self.publish_machine(machine).await,
-            Ok(false) => {}
-            Err(e) => tracing::warn!(%machine, "couldn't mark a machine offline: {e:#}"),
-        }
-    }
-
     pub async fn offline_if_gone(&self, machine: MachineId) -> Result<bool> {
         let _connecting = self.connecting.lock().await;
         if self
@@ -1421,12 +1387,12 @@ impl Hub {
             RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, tx, id, data),
             RunnerMsg::TunnelClose { id } => crate::tunnels::close(self, machine, id),
             RunnerMsg::PhoneVideo { width, height } => {
-                if self.phone_sender(machine).await {
+                if self.accepts_phone_frames(machine).await {
                     crate::phone::video(self, machine, width, height);
                 }
             }
             RunnerMsg::PhoneFrame { data, config, key } => {
-                if self.phone_sender(machine).await {
+                if self.accepts_phone_frames(machine).await {
                     crate::phone::frame(self, machine, data, config, key);
                 }
             }
@@ -1455,17 +1421,6 @@ impl Hub {
             | RunnerMsg::Titled { .. } => {}
         }
         Ok(())
-    }
-
-    async fn phone_sender(&self, machine: MachineId) -> bool {
-        self.settings().phone
-            && self
-                .db()
-                .phone_machine()
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.id == machine && m.status == MachineStatus::Connected)
     }
 
     async fn from_runner_events(
