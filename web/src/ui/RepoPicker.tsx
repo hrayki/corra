@@ -60,6 +60,7 @@ export function RepoPicker(props: {
   return (
     <div ref={box} class={`relative ${props.compact ? 'w-56 max-w-full' : 'w-full sm:max-w-md'}`}>
       <button
+        data-ui="button"
         type="button"
         class="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-left text-[13px] hover:border-faint"
         aria-expanded={open()}
@@ -75,11 +76,13 @@ export function RepoPicker(props: {
       </button>
       <Show when={open()}>
         <div
-          class={`absolute top-9 right-0 z-30 overflow-hidden rounded-xl border border-line bg-raised shadow-[var(--shadow)] ${props.compact ? 'w-80 max-w-[calc(100vw-2rem)]' : 'left-0'}`}
+          data-ui="menu"
+          class={`absolute top-9 right-0 z-30 overflow-hidden rounded-xl border border-line shadow-[var(--shadow)] ${props.compact ? 'w-80 max-w-[calc(100vw-2rem)]' : 'left-0'}`}
         >
           <label class="flex h-10 items-center gap-2 border-b border-line px-3 text-mute">
             <Search size={14} />
             <input
+              data-ui="input"
               class="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-faint"
               placeholder="Find a repo, or type owner/name"
               autofocus
@@ -103,6 +106,7 @@ export function RepoPicker(props: {
               <For each={shown()}>
                 {(r) => (
                   <button
+                    data-ui="button"
                     type="button"
                     class="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-ink/[0.04]"
                     onClick={() => pick(r.full_name)}
@@ -123,7 +127,12 @@ export function RepoPicker(props: {
                 )}
               </For>
               <Show when={!shown().length && typed()}>
-                <button type="button" class="w-full px-3 py-2 text-left text-[13px] hover:bg-ink/[0.04]" onClick={() => pick(typed())}>
+                <button
+                  data-ui="button"
+                  type="button"
+                  class="w-full px-3 py-2 text-left text-[13px] hover:bg-ink/[0.04]"
+                  onClick={() => pick(typed())}
+                >
                   Use <span class="font-mono text-[12.5px]">{typed()}</span>
                 </button>
               </Show>

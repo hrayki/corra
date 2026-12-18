@@ -35,6 +35,7 @@ export function SidePanel(props: { thread: string }) {
   }
   return (
     <aside
+      data-ui="side-panel"
       class="relative flex min-w-0 flex-col border-line bg-bg max-md:flex-1 md:shrink-0 md:border-l"
       classList={{ 'md:absolute md:inset-y-0 md:right-0 md:z-20 md:shadow-[var(--shadow)]': panelOverlays() }}
       style={{ width: windowWidth() >= 768 ? (panelOverlays() ? 'min(100%, 640px)' : `${panelWidth()}px`) : undefined }}
@@ -71,6 +72,7 @@ export function SidePanel(props: { thread: string }) {
         </div>
         <Show when={tab() === 'diff' && !(panel() as { turn?: string }).turn}>
           <button
+            data-ui="button"
             aria-label="Check for changes again"
             title="Check again"
             class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
@@ -80,6 +82,7 @@ export function SidePanel(props: { thread: string }) {
           </button>
         </Show>
         <button
+          data-ui="button"
           aria-label="Close panel"
           title="Close"
           class="flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink"
@@ -114,6 +117,7 @@ export function SidePanel(props: { thread: string }) {
 function Tab(props: { active: boolean; onClick: () => void; icon: JSX.Element; label: string; count?: number }) {
   return (
     <button
+      data-ui="button"
       ref={(el) => props.active && queueMicrotask(() => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))}
       aria-label={props.label}
       class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] whitespace-nowrap"

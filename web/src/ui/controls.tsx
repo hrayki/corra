@@ -18,6 +18,7 @@ export function Btn(props: BtnProps) {
   const kind = () => props.kind ?? 'plain'
   return (
     <button
+      data-ui="button"
       type={props.type ?? 'button'}
       title={props.title}
       disabled={props.disabled}
@@ -48,6 +49,7 @@ export function IconBtn(props: {
 }) {
   return (
     <button
+      data-ui="button"
       type="button"
       aria-label={props.label}
       title={props.label}
@@ -66,6 +68,7 @@ export const inputClass = 'h-8 min-w-0 rounded-lg border border-line bg-raised p
 export function AddRow(props: { label: string; disabled?: boolean; onClick: () => void }) {
   return (
     <button
+      data-ui="button"
       type="button"
       class="flex w-full items-center gap-2 px-4 py-3 text-left text-[13px] text-mute hover:bg-ink/[0.025] hover:text-ink disabled:opacity-40 max-md:min-h-12"
       disabled={props.disabled}
@@ -80,6 +83,7 @@ export function AddRow(props: { label: string; disabled?: boolean; onClick: () =
 export function Toggle(props: { on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
     <button
+      data-ui="button"
       type="button"
       role="switch"
       aria-checked={props.on}
@@ -108,6 +112,7 @@ export function Segmented<T extends string | boolean>(props: {
       <For each={props.options}>
         {(o) => (
           <button
+            data-ui="button"
             type="button"
             class="h-7 rounded-md px-3 text-[13px]"
             classList={{

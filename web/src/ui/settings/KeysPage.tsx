@@ -234,6 +234,7 @@ function EnvFields(props: {
   return (
     <>
       <input
+        data-ui="input"
         class={inputClass}
         aria-label="Label"
         placeholder="Label, like Railway — corra"
@@ -241,6 +242,7 @@ function EnvFields(props: {
         onInput={(e) => props.setLabel(e.currentTarget.value)}
       />
       <input
+        data-ui="input"
         class={`${inputClass} font-mono text-[12.5px]`}
         aria-label="Variable name"
         placeholder="NAME"
@@ -250,6 +252,7 @@ function EnvFields(props: {
         onInput={(e) => props.setName(e.currentTarget.value)}
       />
       <input
+        data-ui="input"
         class={inputClass}
         type="password"
         autocomplete="off"

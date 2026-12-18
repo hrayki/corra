@@ -82,6 +82,7 @@ function Notifications() {
             {(k) => (
               <label class="flex h-7 cursor-pointer items-center gap-1.5 max-md:h-10">
                 <input
+                  data-ui="input"
                   type="checkbox"
                   class="size-3.5 accent-[var(--accent)]"
                   checked={kinds()[k.key]}
@@ -218,6 +219,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
             <For each={AUTO_COMPACT_PRESETS}>
               {(p) => (
                 <button
+                  data-ui="button"
                   type="button"
                   class="h-7 rounded-lg border px-2.5 text-[12.5px] tabular-nums"
                   classList={{
@@ -234,6 +236,7 @@ function AutoCompact(props: { onError: (e: string) => void }) {
           </div>
           <div class="ml-auto flex items-center gap-2">
             <input
+              data-ui="input"
               aria-label="Auto-compact window in tokens"
               class={`${inputClass} w-32 text-right tabular-nums`}
               inputmode="numeric"
@@ -284,6 +287,7 @@ function CompactIdle(props: { onError: (e: string) => void }) {
         over
       </span>
       <input
+        data-ui="input"
         aria-label="Compact idle threads over this many tokens"
         class={`${inputClass} w-28 text-right tabular-nums disabled:opacity-40`}
         inputmode="numeric"

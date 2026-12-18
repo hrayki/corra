@@ -39,6 +39,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
           </div>
           <Show when={desktop() && props.onChangeHub}>
             <button
+              data-ui="button"
               type="button"
               class="text-[12.5px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
               onClick={() => props.onChangeHub?.()}
@@ -61,8 +62,9 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
                 if (key().trim()) void signIn()
               }}
             >
-              <input type="text" name="username" autocomplete="username" value="corra" class="hidden" readOnly />
+              <input data-ui="input" type="text" name="username" autocomplete="username" value="corra" class="hidden" readOnly />
               <input
+                data-ui="input"
                 type="password"
                 name="password"
                 autocomplete="current-password"
@@ -77,6 +79,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
                   Sign in
                 </Btn>
                 <button
+                  data-ui="button"
                   type="button"
                   class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
                   onClick={() => setMode('pair')}
@@ -92,6 +95,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
               On a device that's signed in, open Settings and press Add a device. Scan its QR code, or type the code here.
             </p>
             <input
+              data-ui="input"
               class={`${inputClass} mt-5 h-10 w-full font-mono tracking-[0.3em] uppercase`}
               placeholder="ABCD2345"
               autocapitalize="characters"
@@ -105,6 +109,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
                 Pair
               </Btn>
               <button
+                data-ui="button"
                 class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
                 onClick={() => setMode('key')}
               >
@@ -119,6 +124,7 @@ export function Gate(props: { onDone: () => void; onOffline?: () => void; onChan
         <Show when={localConnected() && props.onOffline}>
           <div class="mt-6 border-t border-line pt-4">
             <button
+              data-ui="button"
               type="button"
               class="text-[13px] text-mute underline decoration-line underline-offset-4 hover:text-ink"
               onClick={() => props.onOffline?.()}

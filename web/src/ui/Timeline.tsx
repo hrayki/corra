@@ -230,6 +230,7 @@ export function TurnBlock(props: {
         {(c) => (
           <div class="mt-4 overflow-hidden rounded-xl border border-line">
             <button
+              data-ui="button"
               class="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[13px] hover:bg-ink/[0.03]"
               onClick={() => setPanel({ kind: 'diff', turn: props.turn.id })}
             >
@@ -245,6 +246,7 @@ export function TurnBlock(props: {
               <For each={c().files.slice(0, 6)}>
                 {(f) => (
                   <button
+                    data-ui="button"
                     class="flex w-full items-center gap-2 px-3.5 py-1 text-left font-mono text-[12px] hover:bg-ink/[0.03]"
                     onClick={() => setPanel({ kind: 'diff', turn: props.turn.id, file: f.path })}
                   >
@@ -297,6 +299,7 @@ function Fold(props: { thread: string; label: string; steps: number; entries: En
   return (
     <div>
       <button
+        data-ui="button"
         class="group flex items-center gap-1 text-[13px] text-mute hover:text-ink"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}
@@ -335,6 +338,7 @@ function Steps(props: { entries: Entry[]; current: boolean; render: (e: Entry) =
       <Show when={folded().length > 0}>
         <div>
           <button
+            data-ui="button"
             class="flex items-center gap-1 text-[13px] text-mute hover:text-ink"
             aria-expanded={open()}
             onClick={() => setOpen(!open())}
@@ -418,6 +422,7 @@ function CopyButton(props: { text: () => string; label?: string }) {
   const [done, setDone] = createSignal(false)
   return (
     <button
+      data-ui="button"
       type="button"
       class={actionBtn}
       onClick={() => {
@@ -458,7 +463,7 @@ function NotRead(props: { thread: string; input: InputPart[] }) {
   return (
     <div class="flex items-center justify-end gap-1 text-[12.5px] text-faint">
       <span>{error() || 'Not read'}</span>
-      <button type="button" class={actionBtn} disabled={sent()} onClick={again}>
+      <button data-ui="button" type="button" class={actionBtn} disabled={sent()} onClick={again}>
         <RotateCcw size={13} />
         {sent() ? 'Sent again' : 'Send again'}
       </button>
@@ -518,7 +523,10 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
       <div class="mb-2 flex flex-col items-end gap-1">
         <Thumbs parts={props.turn.input} class="mb-1" />
         <Show when={texts().length}>
-          <div class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap">
+          <div
+            data-ui="user-message"
+            class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
+          >
             <div
               ref={(el) => el.addEventListener('unclamp', () => setWhole(true))}
               data-find={`${props.turn.id}:input`}
@@ -530,7 +538,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
               <For each={texts()}>{(p) => <span>{p.text}</span>}</For>
             </div>
             <Show when={long()}>
-              <button class="mt-1 text-[12.5px] font-medium text-mute hover:text-ink" onClick={() => setWhole(!whole())}>
+              <button data-ui="button" class="mt-1 text-[12.5px] font-medium text-mute hover:text-ink" onClick={() => setWhole(!whole())}>
                 {whole() ? 'Show less' : 'Show more'}
               </button>
             </Show>
@@ -558,6 +566,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
               <CopyButton text={() => text()?.text ?? ''} />
               <Show when={!props.readonly && canFork(threadHarness(props.thread), latest())}>
                 <button
+                  data-ui="button"
                   type="button"
                   class={actionBtn}
                   disabled={!props.turn.outcome}
@@ -570,6 +579,7 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
               </Show>
               <Show when={!props.readonly && threadHarness(props.thread).supports_rewind}>
                 <button
+                  data-ui="button"
                   type="button"
                   class={actionBtn}
                   disabled={busy()}
@@ -671,7 +681,7 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
         )}
       </Match>
       <Match when={b().type === 'agent_message'}>
-        <div>
+        <div data-ui="agent-message">
           <Markdown
             text={props.item.live ?? (b() as { text: string }).text}
             thread={props.thread}
@@ -714,8 +724,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
           <Thumbs parts={(b() as { content: InputPart[] }).content} class="mb-1" />
           <Show when={(b() as { content: InputPart[] }).content.some((p) => p.type === 'text')}>
             <div
+              data-ui="user-message"
               data-find={found()}
-              class="max-w-[85%] rounded-2xl rounded-br-md bg-panel px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
+              class="max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap"
             >
               <For each={(b() as { content: InputPart[] }).content}>{(p) => (p.type === 'text' ? <span>{p.text}</span> : null)}</For>
             </div>
@@ -784,7 +795,7 @@ function Reasoning(props: { item: ItemView }) {
   return (
     <Show when={streaming() || text().trim()}>
       <div class="text-[13px] text-mute">
-        <button class="flex items-center gap-1 hover:text-ink" aria-expanded={open()} onClick={() => setOpen(!open())}>
+        <button data-ui="button" class="flex items-center gap-1 hover:text-ink" aria-expanded={open()} onClick={() => setOpen(!open())}>
           <span classList={{ pulse: streaming() }}>{streaming() ? 'Thinking' : 'Thought'}</span>
           <ChevronRight size={13} class="transition-transform duration-100" classList={{ 'rotate-90': open() }} />
         </button>
@@ -848,8 +859,13 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
     if (next) fetchDetail()
   }
   return (
-    <div>
-      <button class="flex w-full items-baseline gap-2 text-left text-[13px] leading-[1.5]" aria-expanded={open()} onClick={toggle}>
+    <div data-ui="tool-call">
+      <button
+        data-ui="button"
+        class="flex w-full items-baseline gap-2 text-left text-[13px] leading-[1.5]"
+        aria-expanded={open()}
+        onClick={toggle}
+      >
         <span
           class="shrink-0 font-medium"
           classList={{ 'text-mute': status() !== 'running', 'text-ink': status() === 'running', pulse: status() === 'running' }}
@@ -883,7 +899,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
                   fallback={
                     <>
                       <span class="text-bad">{detailErr()}</span>
-                      <button type="button" class="underline hover:text-ink" onClick={fetchDetail}>
+                      <button data-ui="button" type="button" class="underline hover:text-ink" onClick={fetchDetail}>
                         Retry
                       </button>
                     </>

@@ -84,6 +84,7 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
     <>
       <span class="inline-flex flex-wrap items-center gap-1.5">
         <button
+          data-ui="button"
           type="button"
           data-tip={LIMIT_TIP}
           aria-expanded={open()}

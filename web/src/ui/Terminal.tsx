@@ -139,12 +139,12 @@ export function TerminalPanel(props: { thread: string }) {
   })
 
   return (
-    <div class="flex h-full flex-col">
+    <div data-ui="terminal-panel" class="flex h-full flex-col">
       <WakeNotice thread={props.thread} />
       <Show when={!needsWake() && (status() === 'error' || status() === 'closed')}>
         <div class="flex items-center gap-3 border-b border-line px-3 py-2 text-[12px]">
           <span class={status() === 'error' ? 'text-bad' : 'text-mute'}>{status() === 'error' ? error() : 'The shell exited.'}</span>
-          <button class="h-7 rounded-lg border border-line px-2.5 hover:border-faint" onClick={() => void start(true)}>
+          <button data-ui="button" class="h-7 rounded-lg border border-line px-2.5 hover:border-faint" onClick={() => void start(true)}>
             New shell
           </button>
         </div>

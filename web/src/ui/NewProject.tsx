@@ -128,6 +128,7 @@ export function NewProject() {
             <div class={row}>
               <span class={label}>Name</span>
               <input
+                data-ui="input"
                 aria-label="Name"
                 class={`${inputClass} w-full sm:max-w-xs max-md:h-10`}
                 placeholder="my-app"
@@ -173,6 +174,7 @@ export function NewProject() {
                         <span class="inline-flex h-7 max-w-full items-center gap-1 rounded-md bg-ink/[0.05] pr-1 pl-2 font-mono text-[12px]">
                           <span class="min-w-0 truncate">{r}</span>
                           <button
+                            data-ui="button"
                             aria-label={`Remove ${r}`}
                             class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                             onClick={() => setRepos(repos().filter((x) => x !== r))}
@@ -243,6 +245,7 @@ export function NewProject() {
                           <span class="font-mono text-[11.5px] text-faint">{savedEnv(k)!.var}</span>
                         </Show>
                         <button
+                          data-ui="button"
                           aria-label={`Remove ${savedEnv(k)?.label ?? k}`}
                           class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                           onClick={() => setEnv(env().filter((x) => x !== k))}

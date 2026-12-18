@@ -251,6 +251,7 @@ export function ProjectPage(props: { id: string }) {
                   </Show>
                   <Show when={machine() && makes() && confirming() !== 'reset'}>
                     <button
+                      data-ui="button"
                       class="h-8 rounded-lg px-2 text-[13px] text-bad hover:bg-bad/5 disabled:opacity-40"
                       disabled={busy() || !!stage()}
                       onClick={() => setConfirming('reset')}
@@ -358,6 +359,7 @@ export function ProjectPage(props: { id: string }) {
                     </span>
                   </Show>
                   <input
+                    data-ui="input"
                     ref={iconInput}
                     type="file"
                     class="sr-only"
@@ -371,12 +373,19 @@ export function ProjectPage(props: { id: string }) {
                       if (file) void changeIcon(file)
                     }}
                   />
-                  <button type="button" class={smallBtn} disabled={iconAction.busy() || busy()} onClick={() => iconInput?.click()}>
+                  <button
+                    data-ui="button"
+                    type="button"
+                    class={smallBtn}
+                    disabled={iconAction.busy() || busy()}
+                    onClick={() => iconInput?.click()}
+                  >
                     <ImageUp size={13} />
                     {iconAction.busy() ? 'Saving…' : p()!.icon ? 'Replace' : 'Choose image'}
                   </button>
                   <Show when={p()!.icon}>
                     <button
+                      data-ui="button"
                       type="button"
                       class="h-7 rounded-lg px-2 text-[13px] text-mute hover:bg-ink/5 hover:text-ink disabled:opacity-40"
                       disabled={iconAction.busy() || busy()}
@@ -402,6 +411,7 @@ export function ProjectPage(props: { id: string }) {
                       <span class="inline-flex h-7 max-w-full items-center gap-1 rounded-md bg-ink/[0.05] pr-1 pl-2 font-mono text-[12px]">
                         <span class="min-w-0 truncate">{r.github ?? r.name}</span>
                         <button
+                          data-ui="button"
                           aria-label={`Remove ${r.github ?? r.name}`}
                           title="Remove repo"
                           disabled={busy()}
@@ -490,6 +500,7 @@ export function ProjectPage(props: { id: string }) {
               <div>
                 <div class="flex flex-wrap items-center gap-2">
                   <button
+                    data-ui="button"
                     class={smallBtn}
                     disabled={busy() || !!stage()}
                     onClick={() =>
@@ -508,6 +519,7 @@ export function ProjectPage(props: { id: string }) {
                   {(s) => (
                     <div class="mt-2.5 rounded-lg border border-line bg-panel">
                       <button
+                        data-ui="button"
                         type="button"
                         class="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] hover:bg-ink/[0.03]"
                         onClick={() => setLogOpen(!logOpen())}
@@ -565,6 +577,7 @@ export function ProjectPage(props: { id: string }) {
                             )}
                           </Show>
                           <button
+                            data-ui="button"
                             aria-label={`Remove ${saved()?.label ?? k}`}
                             class="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:text-ink"
                             onClick={() => void update({ env: p()!.env.filter((x) => x !== k) })}
@@ -605,6 +618,7 @@ export function ProjectPage(props: { id: string }) {
               <div>
                 <label class="flex items-center gap-1.5 text-[13px] sm:pt-1">
                   <input
+                    data-ui="input"
                     type="checkbox"
                     class="accent-[var(--accent)]"
                     checked={p()!.trusted}
@@ -670,6 +684,7 @@ export function ProjectPage(props: { id: string }) {
               when={confirming() === 'delete'}
               fallback={
                 <button
+                  data-ui="button"
                   class="-ml-2 h-8 rounded-lg px-2 text-[13px] text-bad hover:bg-bad/5"
                   disabled={busy()}
                   onClick={() => setConfirming('delete')}

@@ -21,7 +21,7 @@ import SquarePen from 'lucide-solid/icons/square-pen'
 import SettingsIcon from 'lucide-solid/icons/settings'
 import { setSidebarWidth, sidebarCollapsed, sidebarWidth, toggleSidebar } from './lib/layout'
 
-const rail = 'flex size-8 items-center justify-center rounded-lg text-mute hover:bg-ink/[0.06] hover:text-ink'
+const rail = 'flex size-8 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 import './lib/typeto'
 import './lib/tooltip'
 import './lib/notify'
@@ -106,7 +106,8 @@ function Main() {
         </LazyPane>
       </Show>
       <Show when={sidebarCollapsed()}>
-        <div class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-line bg-panel md:flex">
+        <div data-ui="sidebar" class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-sidebar-border md:flex">
+          <div data-ui="sidebar-wallpaper" aria-hidden="true" />
           <div class="flex flex-col items-center gap-1 py-2.5">
             <a href={href({ kind: 'home' })} aria-label="Corra" class="flex size-8 items-center justify-center rounded-lg">
               <img src="/favicon.svg" alt="" class="size-[22px]" />
@@ -132,7 +133,7 @@ function Main() {
         </div>
       </Show>
       <div
-        class="relative h-full shrink-0 md:border-r md:border-line"
+        class="relative h-full shrink-0 md:border-r md:border-sidebar-border"
         style={{ '--sidebar': `${sidebarWidth()}px` }}
         classList={{
           'max-md:hidden': r().kind !== 'home',

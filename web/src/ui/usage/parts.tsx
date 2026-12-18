@@ -132,6 +132,7 @@ export function Breakdown(props: {
             <Show when={props.onPick} fallback={<div class="px-4 py-2.5">{body}</div>}>
               {(pick) => (
                 <button
+                  data-ui="button"
                   type="button"
                   class="block w-full px-4 py-2.5 text-left hover:bg-ink/[0.03]"
                   classList={{ 'bg-ink/[0.05] hover:bg-ink/[0.06]': picked() }}

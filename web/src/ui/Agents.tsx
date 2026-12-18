@@ -92,33 +92,36 @@ export function AgentRow(props: { thread?: string; item: ItemView; kids?: Map<st
   )
   const detail = () => (a().state === 'running' ? lastStep(a().latest, props.cwd) : (a().result ?? '').trim().split('\n')[0])
   return (
-    <button
-      class="group flex w-full items-start gap-2.5 text-left"
-      onClick={() => setPanel({ kind: 'agent', tool: props.item.id })}
-      title="Open this agent"
-    >
-      <Face agent />
-      <span class="min-w-0 flex-1 leading-[1.45]">
-        <span class="flex items-baseline gap-2 text-[13px]">
-          <span class="min-w-0 truncate font-medium text-ink">{a().description}</span>
-          <Show when={who(a(), props.thread)}>
-            <span class="min-w-0 shrink-[100] truncate text-[12px] text-faint">{who(a(), props.thread)}</span>
-          </Show>
-        </span>
-        <span class="flex items-baseline gap-1.5 text-[12.5px] text-mute">
-          <Show when={a().state === 'running'}>
-            <span class="size-1.5 shrink-0 translate-y-[-1px] self-center rounded-full bg-accent pulse" />
-          </Show>
-          <span class="num shrink-0" classList={{ 'text-bad': a().state === 'failed' }}>
-            {[stateLine(a(), now()), ...stats(a())].join(' · ')}
+    <div data-ui="tool-call">
+      <button
+        data-ui="button"
+        class="group flex w-full items-start gap-2.5 text-left"
+        onClick={() => setPanel({ kind: 'agent', tool: props.item.id })}
+        title="Open this agent"
+      >
+        <Face agent />
+        <span class="min-w-0 flex-1 leading-[1.45]">
+          <span class="flex items-baseline gap-2 text-[13px]">
+            <span class="min-w-0 truncate font-medium text-ink">{a().description}</span>
+            <Show when={who(a(), props.thread)}>
+              <span class="min-w-0 shrink-[100] truncate text-[12px] text-faint">{who(a(), props.thread)}</span>
+            </Show>
           </span>
-          <Show when={detail()}>
-            <span class="min-w-0 truncate text-faint">· {detail()}</span>
-          </Show>
+          <span class="flex items-baseline gap-1.5 text-[12.5px] text-mute">
+            <Show when={a().state === 'running'}>
+              <span class="size-1.5 shrink-0 translate-y-[-1px] self-center rounded-full bg-accent pulse" />
+            </Show>
+            <span class="num shrink-0" classList={{ 'text-bad': a().state === 'failed' }}>
+              {[stateLine(a(), now()), ...stats(a())].join(' · ')}
+            </span>
+            <Show when={detail()}>
+              <span class="min-w-0 truncate text-faint">· {detail()}</span>
+            </Show>
+          </span>
         </span>
-      </span>
-      <ChevronRight size={14} class="mt-1 shrink-0 text-faint transition-colors duration-100 group-hover:text-ink" />
-    </button>
+        <ChevronRight size={14} class="mt-1 shrink-0 text-faint transition-colors duration-100 group-hover:text-ink" />
+      </button>
+    </div>
   )
 }
 
@@ -230,7 +233,12 @@ export function ThreadRow(props: { item: ItemView }) {
     return String(i?.prompt ?? '').split('\n')[0]
   }
   return (
-    <a href={href({ kind: 'thread', id: id() })} class="group flex w-full items-start gap-2.5 text-left" title="Open this thread">
+    <a
+      data-ui="tool-call"
+      href={href({ kind: 'thread', id: id() })}
+      class="group flex w-full items-start gap-2.5 text-left"
+      title="Open this thread"
+    >
       <span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-ink/[0.05] text-mute">
         <MessagesSquare size={13} />
       </span>

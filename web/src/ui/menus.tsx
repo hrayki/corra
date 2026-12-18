@@ -94,6 +94,7 @@ export function Menu(props: {
   return (
     <>
       <button
+        data-ui="button"
         ref={btn}
         type="button"
         aria-label={props.label}
@@ -110,8 +111,9 @@ export function Menu(props: {
           <div class="fixed inset-0 z-40" onClick={close} />
           <div
             role="menu"
+            data-ui="menu"
             style={style()}
-            class="z-50 flex min-w-44 flex-col rounded-xl border border-line bg-raised p-1 text-[13px]"
+            class="z-50 flex min-w-44 flex-col rounded-xl border border-line p-1 text-[13px]"
             classList={{ 'shadow-[var(--shadow)]': true }}
           >
             <div class="flex min-h-0 gap-1">
@@ -127,6 +129,7 @@ export function Menu(props: {
                       <div class="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">{it.heading}</div>
                     ) : (
                       <button
+                        data-ui="button"
                         role="menuitem"
                         disabled={it.disabled}
                         class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40"
@@ -197,7 +200,8 @@ export function ContextMenuHost() {
           <div class="fixed inset-0 z-50" onPointerDown={close} onContextMenu={(e) => (e.preventDefault(), close())}>
             <div
               role="menu"
-              class="absolute min-w-48 rounded-xl border border-line bg-raised p-1 shadow-[var(--shadow)]"
+              data-ui="menu"
+              class="absolute min-w-48 rounded-xl border border-line p-1 shadow-[var(--shadow)]"
               style={{
                 left: `${Math.min(c().x, window.innerWidth - 216)}px`,
                 top: `${Math.min(c().y, window.innerHeight - 16 - c().items.length * 34)}px`,
@@ -212,6 +216,7 @@ export function ContextMenuHost() {
                     <div class="px-2.5 py-1 text-[11.5px] text-faint">{it.heading}</div>
                   ) : (
                     <button
+                      data-ui="button"
                       role="menuitem"
                       disabled={it.disabled}
                       class="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-ink/5 disabled:opacity-40 max-md:py-2.5"

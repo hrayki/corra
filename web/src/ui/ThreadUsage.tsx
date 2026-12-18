@@ -54,6 +54,7 @@ export function ThreadUsage(props: { thread: string }) {
     <Show when={totals() && totals()!.turns > 0}>
       <span class="text-faint">·</span>
       <button
+        data-ui="button"
         ref={btn}
         type="button"
         class="num -mx-1 shrink-0 rounded-sm px-1 hover:bg-ink/5 hover:text-ink"
@@ -73,8 +74,9 @@ export function ThreadUsage(props: { thread: string }) {
             <div
               role="dialog"
               aria-label="Usage of this thread"
+              data-ui="dialog"
               style={style()}
-              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
+              class="z-50 max-h-[80vh] overflow-y-auto rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
             >
               <UsageFigures totals={r().totals} by={by()} compact />
               <div class="-mx-4 mt-4 -mb-4 border-t border-line [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent">

@@ -331,6 +331,7 @@ export function FindBar(props: { find: Finder }) {
     <div role="search" class="flex h-11 shrink-0 items-center gap-1 border-b border-line pr-2 pl-4 sm:pr-3 sm:pl-6 max-md:h-12">
       <Search size={15} class="shrink-0 text-faint" aria-hidden="true" />
       <input
+        data-ui="input"
         ref={f.setInput}
         class="h-full min-w-0 flex-1 bg-transparent px-2 text-[13.5px] placeholder:text-faint max-md:text-[16px]"
         placeholder="Find in thread"

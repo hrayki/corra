@@ -40,7 +40,8 @@ function StartedRow(props: { t: Thread; parent: string }) {
   return (
     <a
       href={href({ kind: 'thread', id: props.t.id })}
-      class="flex min-w-0 flex-col gap-1 border-t border-line/60 px-3 py-2.5 first:border-t-0 hover:bg-ink/[0.03]"
+      data-ui="thread-row"
+      class="flex min-w-0 flex-col gap-1 border-t border-line/60 px-3 py-2.5 first:border-t-0"
     >
       <span class="flex min-w-0 items-center gap-2">
         <span class="min-w-0 truncate text-[13.5px] font-medium text-ink">{props.t.title}</span>

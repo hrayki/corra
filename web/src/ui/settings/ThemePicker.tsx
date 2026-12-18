@@ -31,7 +31,14 @@ function Swatch(props: { theme: Theme }) {
   const on = () => theme().id === props.theme.id
   const shown = () => (props.theme.modes.includes(mode()) ? mode() : props.theme.modes[0])
   return (
-    <button type="button" role="radio" aria-checked={on()} class="group min-w-0 text-left" onClick={() => pickTheme(props.theme.id)}>
+    <button
+      data-ui="button"
+      type="button"
+      role="radio"
+      aria-checked={on()}
+      class="group min-w-0 text-left"
+      onClick={() => pickTheme(props.theme.id)}
+    >
       <div
         class="rounded-lg p-0.5 ring-1 transition-shadow"
         classList={{ 'ring-line group-hover:ring-faint': !on(), 'ring-2 ring-accent': on() }}

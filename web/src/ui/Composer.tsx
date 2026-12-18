@@ -95,6 +95,7 @@ export function UploadBar(props: { progress: UploadState; waking?: string | null
           {props.waking ? `Waking ${props.waking} to upload…` : uploadLabel(props.progress)}
         </span>
         <button
+          data-ui="button"
           type="button"
           class="-my-1 shrink-0 rounded-sm px-1.5 py-1 text-mute hover:text-ink max-md:-my-3 max-md:py-3"
           onClick={() => props.onCancel()}
@@ -319,7 +320,8 @@ export function InputBox(props: {
           id={listId}
           role="listbox"
           aria-label="Commands"
-          class="absolute right-0 bottom-full left-0 mb-2 overflow-hidden rounded-xl border border-line bg-raised p-1 shadow-[var(--shadow)]"
+          data-ui="menu"
+          class="absolute right-0 bottom-full left-0 mb-2 overflow-hidden rounded-xl border border-line p-1 shadow-[var(--shadow)]"
         >
           <For each={matches()}>
             {(c, i) => (
@@ -340,7 +342,8 @@ export function InputBox(props: {
         </div>
       </Show>
       <div
-        class="flex flex-col rounded-2xl border border-line bg-raised shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100 focus-within:border-faint"
+        data-ui="composer"
+        class="flex flex-col rounded-2xl border shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100"
         onDrop={props.input.onDrop}
         onDragOver={(e) => e.preventDefault()}
       >
@@ -351,6 +354,7 @@ export function InputBox(props: {
                 <div class="relative shrink-0">
                   <PendingImage image={im} />
                   <button
+                    data-ui="button"
                     aria-label={`Remove ${im.file.name || 'image'}`}
                     class="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-ink text-bg"
                     onClick={() => props.input.dropImage(i())}
@@ -369,6 +373,7 @@ export function InputBox(props: {
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
                   <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
+                    data-ui="button"
                     type="button"
                     aria-label={`Remove ${f.name}`}
                     class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
@@ -386,6 +391,7 @@ export function InputBox(props: {
                   <span class="min-w-0 truncate font-medium">{f.name}</span>
                   <span class="shrink-0 text-[11.5px] text-faint tabular-nums">{bytes(f.size)}</span>
                   <button
+                    data-ui="button"
                     type="button"
                     aria-label={`Remove ${f.name}`}
                     class="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-mute hover:bg-ink/10 hover:text-ink"
@@ -399,6 +405,7 @@ export function InputBox(props: {
           </div>
         </Show>
         <textarea
+          data-ui="input"
           ref={ta}
           data-composer
           autofocus={props.autofocus}
@@ -451,6 +458,7 @@ export function InputBox(props: {
           >
             <Paperclip size={15} />
             <input
+              data-ui="input"
               type="file"
               multiple
               class="sr-only"
@@ -473,6 +481,7 @@ export function InputBox(props: {
 export function SendButton(props: { disabled?: boolean; onClick: () => void; label?: string }) {
   return (
     <button
+      data-ui="button"
       aria-label={props.label ?? 'Send'}
       title={props.label ?? 'Send'}
       disabled={props.disabled}
@@ -657,6 +666,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
                 }
               >
                 <button
+                  data-ui="button"
                   aria-label="Stop"
                   title="Stop"
                   class="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full border border-line text-ink hover:border-bad hover:text-bad"
@@ -681,6 +691,7 @@ function WaitingBar(props: { waiting: Waiting }) {
       <Show when={props.waiting.onShow}>
         {(show) => (
           <button
+            data-ui="button"
             class="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium hover:bg-ink/[0.06] max-md:h-9"
             onClick={() => show()()}
           >
@@ -775,11 +786,17 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                     {text() || attached()[0]?.name || 'Image'}
                   </span>
                   <Show when={!q.waits_for}>
-                    <button class={`${trayBtn} px-2 text-[12px] font-medium`} disabled={busy()} onClick={() => void act(q, true)}>
+                    <button
+                      data-ui="button"
+                      class={`${trayBtn} px-2 text-[12px] font-medium`}
+                      disabled={busy()}
+                      onClick={() => void act(q, true)}
+                    >
                       Send now
                     </button>
                   </Show>
                   <button
+                    data-ui="button"
                     class={`${trayBtn} w-7 max-md:w-9`}
                     aria-label="Edit"
                     title="Edit"
@@ -789,6 +806,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                     <Pencil size={13} />
                   </button>
                   <button
+                    data-ui="button"
                     class={`${trayBtn} w-7 max-md:w-9`}
                     aria-label="Remove"
                     title="Remove"
@@ -844,6 +862,7 @@ function RemindersTray(props: { thread: string }) {
                 {r.message}
               </span>
               <button
+                data-ui="button"
                 type="button"
                 aria-label="Cancel reminder"
                 title="Cancel reminder"
@@ -881,6 +900,7 @@ function ResumeChip(props: { thread: string }) {
   return (
     <Show when={at() > now() && state.settings?.auto_resume !== false}>
       <button
+        data-ui="button"
         type="button"
         aria-pressed={!off()}
         disabled={saving()}

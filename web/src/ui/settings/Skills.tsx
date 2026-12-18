@@ -189,6 +189,7 @@ export function Skills() {
             <Show when={adding()} fallback={<AddRow label="New skill" disabled={busy()} onClick={() => setAdding(true)} />}>
               <div class="flex flex-col gap-2 bg-panel px-4 py-3">
                 <input
+                  data-ui="input"
                   class={`${inputClass} max-md:h-10`}
                   aria-label="Skill name"
                   placeholder="Name, like code-review"
@@ -197,6 +198,7 @@ export function Skills() {
                   onInput={(e) => changeName(e.currentTarget.value)}
                 />
                 <textarea
+                  data-ui="input"
                   aria-label="SKILL.md"
                   rows={6}
                   spellcheck={false}
@@ -222,6 +224,7 @@ export function Skills() {
               <FolderUp size={15} />
               {busy() ? 'Adding…' : shared().skills.length ? 'Add or replace a skill folder' : 'Add a skill folder'}
               <input
+                data-ui="input"
                 ref={(el) => {
                   el.webkitdirectory = true
                 }}
@@ -356,6 +359,7 @@ function SkillDetail(props: { name: string; file?: string; onBack: () => void; o
                     <Show when={adding()} fallback={<AddRow label="Add a file" disabled={busy()} onClick={() => setAdding(true)} />}>
                       <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3">
                         <input
+                          data-ui="input"
                           class={`${inputClass} min-w-48 flex-1 font-mono text-[12.5px] max-md:h-10`}
                           aria-label="File path"
                           placeholder="Path, like notes.md"
@@ -449,6 +453,7 @@ function FileRow(props: {
     >
       <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3">
         <input
+          data-ui="input"
           class={`${inputClass} min-w-48 flex-1 font-mono text-[12.5px] max-md:h-10`}
           aria-label="File path"
           placeholder="Path, like notes.md"

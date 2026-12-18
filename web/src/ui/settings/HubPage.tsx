@@ -228,7 +228,7 @@ function Version() {
               <div class="-mt-1.5 px-4 pb-3 text-[12.5px] text-mute sm:pl-[60px]">
                 {sentence(f().reason)}
                 <Show when={f().log.length}>
-                  <button class="mt-1.5 flex items-center gap-1 hover:text-ink" onClick={() => setLog(!log())}>
+                  <button data-ui="button" class="mt-1.5 flex items-center gap-1 hover:text-ink" onClick={() => setLog(!log())}>
                     <ChevronDown size={14} class={log() ? 'rotate-180' : ''} />
                     {log() ? 'Hide its last log lines' : 'Show its last log lines'}
                   </button>

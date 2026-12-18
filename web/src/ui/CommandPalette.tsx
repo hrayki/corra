@@ -205,13 +205,15 @@ export function CommandPalette() {
           <div
             role="dialog"
             aria-label="Quick switcher"
-            class="flex max-h-[65vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-raised shadow-[var(--shadow)]"
+            data-ui="command-palette"
+            class="flex max-h-[65vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line shadow-[var(--shadow)]"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onKeyDown}
           >
             <label class="flex h-11 shrink-0 items-center gap-2.5 border-b border-line px-3.5 text-mute">
               <Search size={15} class="shrink-0" />
               <input
+                data-ui="input"
                 ref={inputRef}
                 class="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-faint"
                 placeholder="Jump to a thread, project, or action…"
@@ -233,6 +235,7 @@ export function CommandPalette() {
                         <div class="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">{item.section}</div>
                       </Show>
                       <button
+                        data-ui="button"
                         type="button"
                         class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px]"
                         classList={{

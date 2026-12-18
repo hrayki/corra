@@ -100,6 +100,7 @@ function GitIdentity() {
       <Card>
         <div class="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
           <input
+            data-ui="input"
             class={`${inputClass} max-md:h-10`}
             aria-label="Name"
             placeholder="Name"
@@ -108,6 +109,7 @@ function GitIdentity() {
             onInput={(e) => setName(e.currentTarget.value)}
           />
           <input
+            data-ui="input"
             class={`${inputClass} max-md:h-10`}
             aria-label="Email"
             type="email"
@@ -508,6 +510,7 @@ function ChatgptRow() {
                 <ArrowUpRight size={13} />
               </a>
               <input
+                data-ui="input"
                 class={`${inputClass} min-w-48 flex-1`}
                 autocomplete="off"
                 spellcheck={false}

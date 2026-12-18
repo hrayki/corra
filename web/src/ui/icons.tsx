@@ -243,6 +243,7 @@ export function ProjectIcon(props: { project?: Project; size?: number; class?: s
     <Show when={props.project?.icon}>
       {(icon) => (
         <img
+          data-ui="project-icon"
           src={blobSrc(icon(), 'image/png')}
           alt=""
           width={size()}

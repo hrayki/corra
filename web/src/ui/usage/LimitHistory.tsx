@@ -292,7 +292,7 @@ function Events(props: { agent: AgentKind; lines: LimitLine[] }) {
           </For>
         </ul>
         <Show when={events().length > SHOWN_EVENTS}>
-          <button type="button" class="mt-1.5 text-[12.5px] text-mute hover:text-ink" onClick={() => setAll(!all())}>
+          <button data-ui="button" type="button" class="mt-1.5 text-[12.5px] text-mute hover:text-ink" onClick={() => setAll(!all())}>
             {all() ? 'Show fewer' : `Show ${events().length - SHOWN_EVENTS} more`}
           </button>
         </Show>

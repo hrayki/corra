@@ -300,6 +300,7 @@ export function NewThread(props: { project?: string }) {
                     <div class="flex items-center gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5">
                       <Folder size={14} class="shrink-0 text-mute" />
                       <input
+                        data-ui="input"
                         aria-label="Folder path"
                         class="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-ink placeholder:text-faint"
                         placeholder={home()}
@@ -308,6 +309,7 @@ export function NewThread(props: { project?: string }) {
                       />
                       <Show when={machine()?.status === 'connected'}>
                         <button
+                          data-ui="button"
                           type="button"
                           onClick={() => {
                             const next = !browsing()
@@ -325,6 +327,7 @@ export function NewThread(props: { project?: string }) {
                         <For each={folderChoices()}>
                           {(path) => (
                             <button
+                              data-ui="button"
                               type="button"
                               title={path}
                               onClick={() => setFolder(path)}
@@ -347,6 +350,7 @@ export function NewThread(props: { project?: string }) {
                           <Show when={dirList()?.parent}>
                             {(parent) => (
                               <button
+                                data-ui="button"
                                 type="button"
                                 aria-label="Parent folder"
                                 onClick={() => setBrowsePath(parent())}
@@ -363,6 +367,7 @@ export function NewThread(props: { project?: string }) {
                           <Show when={dirList()?.path}>
                             {(cur) => (
                               <button
+                                data-ui="button"
                                 type="button"
                                 onClick={() => {
                                   setFolder(cur())
@@ -385,6 +390,7 @@ export function NewThread(props: { project?: string }) {
                                 {(entry) => (
                                   <div class="flex items-center gap-2 px-2.5 py-1.5 text-[12.5px] hover:bg-ink/[0.03]">
                                     <button
+                                      data-ui="button"
                                       type="button"
                                       onClick={() => setBrowsePath(entry.path)}
                                       class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -396,6 +402,7 @@ export function NewThread(props: { project?: string }) {
                                       </Show>
                                     </button>
                                     <button
+                                      data-ui="button"
                                       type="button"
                                       onClick={() => {
                                         setFolder(entry.path)
@@ -427,6 +434,7 @@ export function NewThread(props: { project?: string }) {
                   {pickers.mode}
                   <Show when={makes()}>
                     <button
+                      data-ui="button"
                       type="button"
                       aria-pressed={fresh()}
                       title="Start this thread on a fresh temporary cloud machine deleted when the thread is settled or trashed"

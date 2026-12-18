@@ -163,6 +163,7 @@ export function UpdateButton() {
       fallback={
         <Show when={managed()}>
           <button
+            data-ui="button"
             type="button"
             title={idleTip()}
             aria-label={idleTip()}
@@ -179,6 +180,7 @@ export function UpdateButton() {
       }
     >
       <button
+        data-ui="button"
         ref={btn}
         type="button"
         title={tip()}
@@ -205,8 +207,9 @@ export function UpdateButton() {
           <div
             role="dialog"
             aria-label={updateCount() > 1 ? 'Updates available' : hasDeskUpdate() ? 'Desktop update' : 'Hub update'}
+            data-ui="dialog"
             style={style()}
-            class="z-50 rounded-xl border border-line bg-raised p-4 text-[13px] shadow-[var(--shadow)]"
+            class="z-50 rounded-xl border border-line p-4 text-[13px] shadow-[var(--shadow)]"
           >
             <div class="text-[11.5px] font-medium text-faint">
               {updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}

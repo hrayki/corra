@@ -32,6 +32,7 @@ export function NamesInput(props: {
           <span class="inline-flex h-7 max-w-full items-center gap-1 rounded-md bg-ink/[0.05] pr-1 pl-2 font-mono text-[12px]">
             <span class="min-w-0 truncate">{n}</span>
             <button
+              data-ui="button"
               type="button"
               aria-label={`Remove ${n}`}
               disabled={props.disabled}
@@ -44,6 +45,7 @@ export function NamesInput(props: {
         )}
       </For>
       <input
+        data-ui="input"
         aria-label={props.label}
         class="h-7 min-w-32 flex-1 bg-transparent px-1 font-mono text-[12.5px] placeholder:font-sans placeholder:text-faint"
         placeholder={props.names.length ? 'Add more' : props.placeholder}
@@ -90,6 +92,7 @@ export function TextBox(props: {
   return (
     <div>
       <textarea
+        data-ui="input"
         aria-label={props.label}
         rows={props.rows ?? 4}
         wrap={props.code ? 'off' : 'soft'}

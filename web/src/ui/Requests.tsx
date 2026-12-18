@@ -443,6 +443,7 @@ function SecretForm(props: {
         <p class="mt-1 text-[13px] text-mute">{props.why}</p>
       </Show>
       <input
+        data-ui="input"
         class={`${inputClass} mt-3 w-full font-mono`}
         type="password"
         autocomplete="off"
@@ -489,6 +490,7 @@ function QuestionForm(props: {
                   const on = () => picked()[qi()].includes(o.label)
                   return (
                     <button
+                      data-ui="button"
                       class="rounded-xl border bg-bg/60 px-3 py-2 text-left text-[13px] transition-colors duration-100 max-md:min-h-11"
                       classList={{ 'border-ink ring-1 ring-ink': on(), 'border-line hover:border-faint': !on() }}
                       aria-pressed={on()}
@@ -503,6 +505,7 @@ function QuestionForm(props: {
                 }}
               </For>
               <input
+                data-ui="input"
                 class="h-9 rounded-xl border border-line bg-bg/60 px-3 text-[13px] placeholder:text-faint focus:border-faint"
                 placeholder="Something else"
                 value={other()[qi()]}

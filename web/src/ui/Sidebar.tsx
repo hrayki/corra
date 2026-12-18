@@ -41,7 +41,7 @@ import { keyLabel } from '../lib/keymap'
 
 const SHOWN = 6
 
-const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/[0.06] hover:text-ink'
+const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 
 export function Sidebar() {
   const [q, setQ] = createSignal('')
@@ -132,7 +132,7 @@ export function Sidebar() {
   const empty = () => loaded() && pinned().length === 0 && groups().length === 0
   const family = (t: Thread, place?: string) => (
     <Show when={childrenOf(t).length > 0} fallback={<Row t={t} active={current() === t.id} project={place} num={num(t)} />}>
-      <div class="relative border-t border-line/60 first:border-t-0">
+      <div class="relative border-t border-sidebar-border/60 first:border-t-0">
         <Row t={t} active={current() === t.id} project={place} num={num(t)} aside />
         <NestToggle nested={childrenOf(t)} shown={shown} open={nestShown(t)} onToggle={() => toggleNest(t.id)} />
       </div>
@@ -142,7 +142,8 @@ export function Sidebar() {
     </Show>
   )
   return (
-    <aside class="flex h-full w-full flex-col bg-panel">
+    <aside data-ui="sidebar" class="flex h-full w-full flex-col">
+      <div data-ui="sidebar-wallpaper" aria-hidden="true" />
       <div class="flex h-14 shrink-0 items-center gap-1 px-2.5">
         <a href={href({ kind: 'home' })} aria-label="Corra" class="flex h-9 items-center rounded-lg px-1.5">
           <img src="/favicon.svg" alt="" class="size-6" />
@@ -153,7 +154,7 @@ export function Sidebar() {
           aria-label="Usage stats"
           title="Usage stats"
           class={headBtn}
-          classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'usage' }}
+          classList={{ 'bg-ink/[0.07] text-sidebar-text': route().kind === 'usage' }}
           aria-current={route().kind === 'usage' ? 'page' : undefined}
         >
           <ChartColumn size={17} />
@@ -167,21 +168,23 @@ export function Sidebar() {
         </a>
       </div>
       <div class="px-3 pb-2.5">
-        <div class="flex h-9 items-center gap-2 rounded-lg bg-ink/[0.045] px-2.5 text-mute focus-within:bg-ink/[0.075]">
+        <div class="flex h-9 items-center gap-2 rounded-lg bg-ink/[0.045] px-2.5 text-sidebar-mute focus-within:bg-ink/[0.075]">
           <Search size={14} />
           <input
+            data-ui="input"
             aria-label="Find a thread"
-            class="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-faint"
+            class="min-w-0 flex-1 bg-transparent text-[13.5px] text-sidebar-text placeholder:text-faint"
             placeholder="Find a thread"
             value={q()}
             onInput={(e) => setQ(e.currentTarget.value)}
           />
           <button
+            data-ui="button"
             type="button"
             aria-label="Open quick switcher"
             title={`Quick switcher (${keyLabel('mod+k')})`}
             onClick={() => setPaletteOpen(true)}
-            class="shrink-0 rounded-sm border border-line/80 bg-raised/70 px-1.5 py-px font-mono text-[11px] text-faint hover:border-faint hover:text-ink max-md:hidden"
+            class="shrink-0 rounded-sm border border-sidebar-border/80 bg-raised/70 px-1.5 py-px font-mono text-[11px] text-faint hover:border-faint hover:text-sidebar-text max-md:hidden"
           >
             {keyLabel('mod+k')}
           </button>
@@ -227,7 +230,8 @@ export function Sidebar() {
                   <For each={listed()}>{(t) => family(t, ownFolder(t))}</For>
                   <Show when={hidden() > 0 || more()[g().foldKey]}>
                     <button
-                      class="flex h-8 w-full items-center border-t border-line/60 px-3 text-[12.5px] text-mute hover:text-ink max-md:h-10"
+                      data-ui="button"
+                      class="flex h-8 w-full items-center border-t border-sidebar-border/60 px-3 text-[12.5px] text-sidebar-mute hover:text-sidebar-text max-md:h-10"
                       onClick={() => setMore((m) => ({ ...m, [g().foldKey]: !m[g().foldKey] }))}
                     >
                       {more()[g().foldKey] ? 'Show fewer' : `Show ${hidden()} more`}
@@ -239,13 +243,13 @@ export function Sidebar() {
           }}
         </For>
         <Show when={empty()}>
-          <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-mute">
+          <p class="px-2.5 py-6 text-[13.5px] leading-relaxed text-sidebar-mute">
             {q().trim() ? 'No matching threads.' : 'No active threads yet. Start one and it shows up here.'}
           </p>
         </Show>
       </nav>
       <Show when={settledOpen()}>
-        <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-line">
+        <div class="flex min-h-44 flex-1 flex-col justify-end overflow-hidden border-t border-sidebar-border">
           <div class="min-h-0 overflow-y-auto px-2.5 py-2.5">
             <Show when={settled().length} fallback={<p class="px-2.5 py-1.5 text-[13px] text-faint">Nothing settled.</p>}>
               <div class={block}>
@@ -255,9 +259,10 @@ export function Sidebar() {
           </div>
         </div>
       </Show>
-      <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-line px-2.5">
+      <div class="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-t border-sidebar-border px-2.5">
         <div class="flex">
           <button
+            data-ui="button"
             class={`${headBtn} max-md:hidden`}
             aria-label="Hide the sidebar"
             title={`Hide the sidebar (${keyLabel('mod+b')})`}
@@ -269,8 +274,9 @@ export function Sidebar() {
         <div class="flex">
           <Show when={settled().length}>
             <button
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-mute hover:bg-ink/[0.06] hover:text-ink"
-              classList={{ 'bg-ink/[0.07] text-ink': settledOpen() }}
+              data-ui="button"
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text"
+              classList={{ 'bg-ink/[0.07] text-sidebar-text': settledOpen() }}
               aria-expanded={settledOpen()}
               onClick={() => setSettledOpen(!settledOpen())}
             >
@@ -287,7 +293,7 @@ export function Sidebar() {
             aria-label="Settings"
             title="Settings"
             class={headBtn}
-            classList={{ 'bg-ink/[0.07] text-ink': route().kind === 'settings' }}
+            classList={{ 'bg-ink/[0.07] text-sidebar-text': route().kind === 'settings' }}
           >
             <Settings size={17} />
           </a>
@@ -306,7 +312,7 @@ function HubBadge() {
           <Show when={hubConfigured()}>
             <a
               href={href({ kind: 'settings' })}
-              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-mute"
+              class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-faint hover:text-sidebar-mute"
             >
               <span class="size-1.5 rounded-full bg-warn" />
               Reconnecting
@@ -317,7 +323,7 @@ function HubBadge() {
         <a
           href={href({ kind: 'settings' })}
           title={hubConfigured() ? 'Hub offline · local computer active' : 'Local computer active'}
-          class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-mute hover:text-ink"
+          class="flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-sidebar-mute hover:text-sidebar-text"
         >
           <span class="size-1.5 rounded-full bg-ok" />
           Local
@@ -327,10 +333,10 @@ function HubBadge() {
   )
 }
 
-const block = 'overflow-hidden rounded-xl border border-line bg-raised'
+const block = 'overflow-hidden rounded-xl border border-sidebar-border bg-raised'
 
 const hoverBtn =
-  'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/[0.06] hover:text-ink max-md:size-11'
+  'flex size-[26px] shrink-0 items-center justify-center rounded-md text-faint hover:bg-ink/[0.06] hover:text-sidebar-text max-md:size-11'
 
 function MachineTag(props: { m: Machine; showStatus?: boolean }) {
   const laptop = () => paired(props.m.provider)
@@ -376,7 +382,7 @@ function Block(props: {
   const heading = () => (
     <>
       {props.icon}
-      <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-ink">{props.title}</span>
+      <span class="min-w-0 truncate text-[13px] font-semibold tracking-[-0.005em] text-sidebar-text">{props.title}</span>
       <Show when={props.trusted}>
         <span class="flex shrink-0 text-warn" title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra">
           <KeyRound size={12} aria-hidden="true" />
@@ -400,9 +406,10 @@ function Block(props: {
     <section class={block}>
       <div
         class="group flex h-9 items-center gap-1.5 pr-1 pl-3 max-md:h-11"
-        classList={{ 'border-b border-line/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
+        classList={{ 'border-b border-sidebar-border/60': !props.folded, 'bg-ink/[0.045]': !!props.activeCollapsed }}
       >
         <button
+          data-ui="button"
           class="flex h-full min-w-0 flex-auto items-center gap-1.5 text-left"
           aria-expanded={props.onFold ? !props.folded : undefined}
           disabled={!props.onFold}
@@ -449,8 +456,9 @@ function NestToggle(props: { nested: Thread[]; shown: (t: Thread) => Shown; open
   const what = () => `${n()} ${n() === 1 ? 'thread' : 'threads'} under this one`
   return (
     <button
+      data-ui="button"
       type="button"
-      class="absolute top-1.5 right-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-mute hover:bg-ink/[0.06] hover:text-ink max-md:top-0.5 max-md:h-10 max-md:px-2.5"
+      class="absolute top-1.5 right-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text max-md:top-0.5 max-md:h-10 max-md:px-2.5"
       aria-expanded={props.open}
       aria-label={`${props.open ? 'Hide' : 'Show'} ${what()}`}
       title={`${what()}: ${nestedTally(states()).join(' · ')}`}
@@ -474,6 +482,8 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
   return (
     <a
       href={href({ kind: 'thread', id: props.t.id })}
+      data-ui="thread-row"
+      data-selected={props.active ? 'true' : undefined}
       onContextMenu={(e) =>
         openContextMenu(
           e,
@@ -481,12 +491,10 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         )
       }
       aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 flex-col gap-0.5 border-t border-line/60 py-2 pr-3 transition-colors duration-100 first:border-t-0 max-md:py-3"
+      class="group/card flex min-w-0 flex-col gap-0.5 border-t border-sidebar-border/60 py-2 pr-3 transition-colors duration-100 first:border-t-0 max-md:py-3"
       classList={{
-        'bg-ink/[0.045]': props.active,
-        'hover:bg-ink/[0.03]': !props.active,
         'pl-3': !props.nested,
-        'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-line': !!props.nested,
+        'relative pl-7 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-sidebar-border': !!props.nested,
       }}
       title={props.project ? `${props.t.title} · ${props.project}` : undefined}
     >
@@ -494,14 +502,14 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         class="truncate text-[14px] leading-5 transition-colors duration-100"
         classList={{
           'pr-12': !!props.aside,
-          'text-faint group-hover/card:text-mute': !!props.t.settled_at && !props.active,
-          'font-medium text-ink': strong() || props.active,
-          'text-ink/80 group-hover/card:text-ink': !props.t.settled_at && !strong() && !props.active,
+          'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.active,
+          'font-medium text-sidebar-text': strong() || props.active,
+          'text-sidebar-text/80 group-hover/card:text-sidebar-text': !props.t.settled_at && !strong() && !props.active,
         }}
       >
         {props.t.title}
       </span>
-      <span class="flex h-[18px] min-w-0 items-center gap-1.5 text-[12px] text-mute">
+      <span class="flex h-[18px] min-w-0 items-center gap-1.5 text-[12px] text-sidebar-mute">
         <AgentIcon agent={props.t.agent} size={13} title={harnessOf(props.t.agent).name} />
         <Show when={word()}>
           <span class="inline-flex shrink-0 items-center gap-1">
@@ -514,14 +522,14 @@ function Row(props: { t: Thread; active: boolean; project?: string; num?: number
         </Show>
         <Show
           when={hints() && props.num}
-          fallback={<span class="num ml-auto shrink-0 text-[12px] text-mute">{ago(props.t.updated_at)}</span>}
+          fallback={<span class="num ml-auto shrink-0 text-[12px] text-sidebar-mute">{ago(props.t.updated_at)}</span>}
         >
           <kbd
-            class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-line bg-raised px-1 font-mono text-[11px] text-ink shadow-[0_1px_0_var(--line)]"
+            class="num ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-sm border border-sidebar-border bg-raised px-1 font-mono text-[11px] text-sidebar-text shadow-[0_1px_0_var(--line)]"
             title={keyLabel(jumpNeedsShift() ? `ctrl+shift+${props.num}` : `ctrl+${props.num}`)}
           >
             <Show when={hints() === 'ctrl' && jumpNeedsShift()}>
-              <ArrowBigUp size={11} class="mr-px text-mute" aria-label="Shift" />
+              <ArrowBigUp size={11} class="mr-px text-sidebar-mute" aria-label="Shift" />
             </Show>
             {props.num}
           </kbd>

@@ -94,7 +94,12 @@ export function UsagePage() {
             {(v) => (
               <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13.5px]">
                 <span class="text-bad">Couldn't load usage: {v().error}</span>
-                <button type="button" class="font-medium text-ink underline underline-offset-2" onClick={() => void refetch()}>
+                <button
+                  data-ui="button"
+                  type="button"
+                  class="font-medium text-ink underline underline-offset-2"
+                  onClick={() => void refetch()}
+                >
                   Try again
                 </button>
               </div>
@@ -145,6 +150,7 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
       <For each={chips()}>
         {(c) => (
           <button
+            data-ui="button"
             type="button"
             class="flex h-7 items-center gap-1.5 rounded-full bg-ink/[0.06] pr-2 pl-3 font-medium text-ink hover:bg-ink/[0.1]"
             aria-label={`Remove ${c.label} from the filter`}
@@ -156,7 +162,7 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
           </button>
         )}
       </For>
-      <button type="button" class="h-7 px-1.5 text-mute hover:text-ink" onClick={() => props.onClear()}>
+      <button data-ui="button" type="button" class="h-7 px-1.5 text-mute hover:text-ink" onClick={() => props.onClear()}>
         Clear filter
       </button>
     </div>
@@ -269,6 +275,7 @@ function Threads(props: { report: UsageReport }) {
         <For each={shown()}>{(t) => <ThreadRow t={t} />}</For>
         <Show when={hidden() > 0}>
           <button
+            data-ui="button"
             type="button"
             class="flex h-10 w-full items-center px-4 text-[13px] text-mute hover:bg-ink/[0.03] hover:text-ink"
             onClick={() => setAll(true)}

@@ -91,6 +91,7 @@ export function KeyRow(props: {
       <Show when={open()}>
         <div class="flex flex-wrap items-center gap-2 bg-panel px-4 py-3" classList={{ 'sm:pl-[60px]': props.indent || !!props.icon }}>
           <input
+            data-ui="input"
             class={`${inputClass} min-w-48 flex-1`}
             type="password"
             autocomplete="off"
@@ -156,6 +157,7 @@ export function DaysField(props: {
   }
   return (
     <input
+      data-ui="input"
       aria-label={props.label}
       class={`${inputClass} w-16 text-right tabular-nums max-md:h-10`}
       inputmode="numeric"

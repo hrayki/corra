@@ -28,6 +28,9 @@
   --color-warn: var(--warn);
   --color-bad: var(--bad);
   --color-done: var(--done);
+  --color-sidebar-text: var(--sidebar-text);
+  --color-sidebar-mute: var(--sidebar-mute);
+  --color-sidebar-border: var(--sidebar-border);
 }
 
 :where(:root, [data-theme='light']) {
@@ -73,6 +76,154 @@
   --selection: color-mix(in srgb, var(--accent) 28%, transparent);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 28px -8px rgb(0 0 0 / 0.6);
   color-scheme: dark;
+}
+
+:where(:root, [data-theme='light'], [data-theme='dark']) {
+  --sidebar-bg: var(--panel);
+  --sidebar-text: var(--ink);
+  --sidebar-mute: var(--mute);
+  --sidebar-border: var(--line);
+  --sidebar-row-hover: color-mix(in oklab, var(--ink) 3%, transparent);
+  --sidebar-row-selected: color-mix(in oklab, var(--ink) 4.5%, transparent);
+  --header-bg: var(--bg);
+  --header-border: var(--line);
+  --chat-bg: var(--bg);
+  --composer-bg: var(--raised);
+  --composer-border: var(--line);
+  --composer-focus: var(--faint);
+  --user-message-bg: var(--panel);
+  --user-message-text: var(--ink);
+  --agent-message-bg: transparent;
+  --code-bg: var(--panel);
+  --menu-bg: var(--raised);
+  --dialog-bg: var(--raised);
+  --sidebar-wallpaper: none;
+  --chat-wallpaper: none;
+  --wallpaper-dim: 0;
+  --glass-blur: none;
+  --motion: 1;
+}
+
+[data-ui='sidebar'] {
+  position: relative;
+  isolation: isolate;
+  background-color: var(--sidebar-bg);
+  color: var(--sidebar-text);
+}
+
+[data-ui='sidebar-wallpaper'],
+[data-ui='chat-wallpaper'] {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+[data-ui='sidebar-wallpaper'] {
+  background-image: var(--sidebar-wallpaper);
+}
+
+[data-ui='chat-wallpaper'] {
+  background-image: var(--chat-wallpaper);
+}
+
+[data-ui='sidebar-wallpaper']::after,
+[data-ui='chat-wallpaper']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: var(--wallpaper-dim);
+}
+
+[data-ui='sidebar-wallpaper']::after {
+  background-color: var(--sidebar-bg);
+}
+
+[data-ui='chat-wallpaper']::after {
+  background-color: var(--chat-bg);
+}
+
+[data-ui='chat'] {
+  background-color: var(--chat-bg);
+}
+
+[data-ui='timeline'] {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-ui='header'] {
+  background-color: var(--header-bg);
+  border-color: var(--header-border);
+}
+
+[data-ui='composer'] {
+  background-color: var(--composer-bg);
+  border-color: var(--composer-border);
+}
+
+[data-ui='composer']:focus-within {
+  border-color: var(--composer-focus);
+}
+
+[data-ui='user-message'] {
+  background-color: var(--user-message-bg);
+  color: var(--user-message-text);
+}
+
+[data-ui='agent-message'] {
+  background-color: var(--agent-message-bg);
+}
+
+[data-ui='code-block'] {
+  background-color: var(--code-bg);
+}
+
+[data-ui='menu'] {
+  background-color: var(--menu-bg);
+}
+
+[data-ui='dialog'],
+[data-ui='command-palette'] {
+  background-color: var(--dialog-bg);
+}
+
+[data-ui='thread-row'][data-selected='true'] {
+  background-color: var(--sidebar-row-selected);
+}
+
+[data-ui='thread-row']:not([data-selected='true']):hover {
+  background-color: var(--sidebar-row-hover);
+}
+
+[data-ui='menu'],
+[data-ui='dialog'],
+[data-ui='command-palette'],
+[data-ui='composer'] {
+  backdrop-filter: blur(var(--glass-blur));
+}
+
+@media (max-width: 767px) {
+  [data-ui='sidebar'] {
+    backdrop-filter: blur(var(--glass-blur));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0 !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -230,7 +381,7 @@ input:focus-visible,
   border-radius: calc(5px * var(--round));
 }
 .md pre {
-  background: var(--panel);
+  background: var(--code-bg);
   border: 1px solid var(--line);
   padding: 0.7em 0.9em;
   border-radius: calc(10px * var(--round));
