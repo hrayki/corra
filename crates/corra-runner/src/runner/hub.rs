@@ -583,9 +583,13 @@ impl Runner {
             RunnerRequest::UpdateRunner => self.update_on_request(id, out),
             RunnerRequest::Phone { action } => {
                 let phone = self.phone.clone();
+                let token = phone.stream_token();
                 let out = out.clone();
                 tokio::spawn(async move {
-                    let result = phone.handle(action).await.map_err(|e| format!("{e:#}"));
+                    let result = phone
+                        .handle_at(action, token)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
                     reply(&out, id, result);
                 });
             }

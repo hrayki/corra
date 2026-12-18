@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use image::ImageEncoder;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const SCRCPY: &str = "5.0.1";
 const SCRCPY_SHA256: &str = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536";
@@ -44,6 +45,7 @@ struct Inner {
     size: tokio::sync::OnceCell<(u32, u32)>,
     stream: Mutex<Option<Stream>>,
     starting: tokio::sync::Mutex<()>,
+    stops: AtomicU64,
 }
 
 struct Stream {
@@ -294,6 +296,7 @@ impl Phone {
                 size: Default::default(),
                 stream: Mutex::new(None),
                 starting: Default::default(),
+                stops: AtomicU64::new(0),
             }),
         }
     }
@@ -522,12 +525,24 @@ impl Phone {
         Ok(())
     }
 
+    pub(crate) fn stream_token(&self) -> u64 {
+        self.inner.stops.load(Ordering::SeqCst)
+    }
+
+    fn cancelled(&self, token: u64) -> bool {
+        self.inner.stops.load(Ordering::SeqCst) != token
+    }
+
     pub async fn handle(&self, op: PhoneOp) -> Result<Value> {
+        self.handle_at(op, self.stream_token()).await
+    }
+
+    pub(crate) async fn handle_at(&self, op: PhoneOp, token: u64) -> Result<Value> {
         self.boot().await?;
         match op {
             PhoneOp::Setup | PhoneOp::Boot => Ok(Value::Null),
             PhoneOp::Stream => {
-                self.stream().await?;
+                self.stream(token).await?;
                 Ok(Value::Null)
             }
             PhoneOp::Shot => self.shot().await,
@@ -571,14 +586,10 @@ impl Phone {
     }
 
     pub fn stop(&self) {
+        self.inner.stops.fetch_add(1, Ordering::SeqCst);
         if let Some(s) = self.inner.stream.lock().unwrap().take() {
             s.task.abort();
-            tokio::spawn(async move {
-                if let Err(e) = adb(&["forward", "--remove", &format!("tcp:{}", s.port)], 10).await
-                {
-                    tracing::debug!("couldn't remove the phone's forwarded screen port: {e:#}");
-                }
-            });
+            remove_forward(s.port);
         }
     }
 
@@ -618,8 +629,11 @@ impl Phone {
         Ok((server, video, control, port))
     }
 
-    async fn stream(&self) -> Result<()> {
+    async fn stream(&self, token: u64) -> Result<()> {
         let _guard = self.inner.starting.lock().await;
+        if self.cancelled(token) {
+            return Ok(());
+        }
         if let Some(s) = self.inner.stream.lock().unwrap().as_ref()
             && !s.task.is_finished()
         {
@@ -628,13 +642,25 @@ impl Phone {
             }
             return Ok(());
         }
-        let (server, mut video, control, port) = self.start_scrcpy().await?;
+        let (mut server, mut video, control, port) = self.start_scrcpy().await?;
+        if self.cancelled(token) {
+            stop_server(&mut server, port).await;
+            return Ok(());
+        }
         let mut codec = [0u8; 4];
-        video.read_exact(&mut codec).await?;
+        if let Err(e) = video.read_exact(&mut codec).await {
+            stop_server(&mut server, port).await;
+            return Err(e.into());
+        }
+        if self.cancelled(token) {
+            stop_server(&mut server, port).await;
+            return Ok(());
+        }
         if u32::from_be_bytes(codec) != H264 {
+            stop_server(&mut server, port).await;
             bail!("the phone sent an unexpected video format");
         }
-        self.watch_stream(server, video, control, port).await
+        self.watch_stream(server, video, control, port, token).await
     }
 
     async fn watch_stream(
@@ -643,11 +669,23 @@ impl Phone {
         video: TcpStream,
         control: TcpStream,
         port: u16,
+        token: u64,
     ) -> Result<()> {
+        let mut slot = self.inner.stream.lock().unwrap();
+        if self.cancelled(token) {
+            drop(slot);
+            let mut server = server;
+            stop_server(&mut server, port).await;
+            return Ok(());
+        }
         let (control_tx, mut control_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (go_tx, go_rx) = oneshot::channel();
         let out = self.inner.out.clone();
         let task = tokio::spawn(async move {
             let _server = server;
+            if go_rx.await.is_err() {
+                return;
+            }
             let (mut control_read, mut control_write) = control.into_split();
             let writer = async {
                 while let Some(m) = control_rx.recv().await {
@@ -702,13 +740,32 @@ impl Phone {
                 _ = reader => {}
             }
         });
-        *self.inner.stream.lock().unwrap() = Some(Stream {
+        *slot = Some(Stream {
             control: control_tx,
             task,
             port,
         });
+        drop(slot);
+        if go_tx.send(()).is_err() {
+            tracing::debug!("the stream stopped before it started");
+        }
         Ok(())
     }
+}
+
+async fn stop_server(server: &mut tokio::process::Child, port: u16) {
+    if let Err(e) = server.kill().await {
+        tracing::debug!("couldn't stop the phone's screen server: {e}");
+    }
+    remove_forward(port);
+}
+
+fn remove_forward(port: u16) {
+    tokio::spawn(async move {
+        if let Err(e) = adb(&["forward", "--remove", &format!("tcp:{port}")], 10).await {
+            tracing::debug!("couldn't remove the phone's forwarded screen port: {e:#}");
+        }
+    });
 }
 
 async fn connect_scrcpy(port: u16) -> Result<TcpStream> {

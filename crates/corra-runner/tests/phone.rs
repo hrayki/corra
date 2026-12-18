@@ -85,6 +85,7 @@ case "$*" in
   "-e install"*) echo "Success";;
   "-e shell getprop init.svc.bootanim"*) if [ -f "{anim}" ]; then echo stopped; else echo running; fi;;
   "-e shell dumpsys window"*) if [ -f "{window}" ]; then echo "mCurrentFocus=Window{{abc u0 com.android.launcher3/.Launcher}}"; else echo "mCurrentFocus=null"; fi;;
+  "-e forward tcp:0 "*) cat "$CORRA_TEST_FORWARD_PORT_FILE";;
 esac
 exit 0
 "#,
@@ -296,6 +297,59 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
         has(&format!("-e reverse tcp:{port} tcp:{port}")),
         "{lines:?}"
     );
+}
+
+#[tokio::test]
+async fn a_stream_stopped_while_starting_never_goes_live() {
+    let _lock = env_lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, _log) = fake_bin(dir.path());
+    let mut env = Guard { saved: vec![] };
+    env.set("PATH", path_with(&bin));
+    env.set("HOME", dir.path());
+    let jar = corra_runner::paths::scrcpy_server("5.0.1");
+    std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+    std::fs::write(jar, b"fake server jar").unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let port_file = dir.path().join("forward-port");
+    std::fs::write(&port_file, port.to_string()).unwrap();
+    env.set("CORRA_TEST_FORWARD_PORT_FILE", &port_file);
+    let (phone, _tunnels, _out) = phone_for_test_parts();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (outcome_tx, outcome_rx) = tokio::sync::oneshot::channel();
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let server = tokio::spawn({
+        let release = release.clone();
+        async move {
+            let (mut video, _) = listener.accept().await.unwrap();
+            video.write_all(&[0]).await.unwrap();
+            let (mut control, _) = listener.accept().await.unwrap();
+            ready_tx.send(()).unwrap();
+            release.notified().await;
+            video
+                .write_all(&0x6832_3634u32.to_be_bytes())
+                .await
+                .unwrap();
+            let mut buf = [0u8; 64];
+            let n = control.read(&mut buf).await.unwrap_or(0);
+            outcome_tx.send(n).unwrap();
+        }
+    });
+    let stream = tokio::spawn({
+        let phone = phone.clone();
+        async move { phone.handle(PhoneOp::Stream).await }
+    });
+    ready_rx.await.unwrap();
+    phone.stop();
+    release.notify_one();
+    stream.await.unwrap().unwrap();
+    phone.send(corra_proto::PhoneInput::Key { key: "home".into() });
+    let written = outcome_rx.await.unwrap();
+    assert_eq!(written, 0, "a stopped panel's stream stayed live");
+    server.await.unwrap();
 }
 
 #[tokio::test]
