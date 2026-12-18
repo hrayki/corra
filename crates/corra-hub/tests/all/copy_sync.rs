@@ -562,6 +562,32 @@ async fn a_change_on_another_machines_thread_is_refused_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_refused_delete_sends_the_thread_back_to_the_copy() {
+    let (_dir, hub, base) = serve().await;
+    let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let p = project(&hub, "p").await;
+    let t = add_thread(&hub, p.id, Some(laptop.id), "kept").await;
+    let mut ws = connect(&base, &token, true).await;
+    let (_, last, _) = pull(&mut ws, 0).await;
+    let at = Hlc {
+        wall: now_ms(),
+        count: 0,
+        node: "laptop".into(),
+    }
+    .to_string();
+    let error = change(&mut ws, "d", at, CopyChange::Delete { thread: t.id }).await;
+    assert!(error.is_some());
+    assert!(hub.db().thread(t.id).await.unwrap().is_some());
+    let (items, _, _) = pull(&mut ws, last).await;
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, CopyItem::Thread { thread, .. } if thread.id == t.id)),
+        "{items:?}"
+    );
+}
+
+#[tokio::test]
 async fn acks_carry_the_hubs_seq_for_a_new_event_and_its_replay() {
     let (_dir, hub, base) = serve().await;
     let (laptop, token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;

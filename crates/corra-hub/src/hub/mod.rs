@@ -1465,13 +1465,35 @@ impl Hub {
         at: String,
         change: CopyChange,
     ) {
-        let result = if self.runner_copy(machine) {
-            self.apply_copy_change(machine, &at, change).await
-        } else {
-            Err(anyhow!("this runner doesn't keep a copy"))
+        if !self.runner_copy(machine) {
+            let error = Some("this runner doesn't keep a copy".to_string());
+            tell(tx, HubMsg::ChangeDone { id, error });
+            return;
+        }
+        let thread = match &change {
+            CopyChange::Update { thread, .. } | CopyChange::Delete { thread } => *thread,
         };
-        let error = result.err().map(|e| format!("{e:#}"));
+        let error = match self.apply_copy_change(machine, &at, change).await {
+            Ok(()) => None,
+            Err(e) => {
+                if let Err(e) = self.resend_thread(thread).await {
+                    tracing::warn!(%thread, "couldn't resend a thread after a refused change: {e:#}");
+                }
+                Some(format!("{e:#}"))
+            }
+        };
         tell(tx, HubMsg::ChangeDone { id, error });
+    }
+
+    async fn resend_thread(&self, thread: ThreadId) -> Result<()> {
+        self.db
+            .write(move |tx| -> rusqlite::Result<()> {
+                if corra_core::threads::thread(tx, thread)?.is_some() {
+                    corra_core::changes::note(tx, ChangeKind::Thread, thread)?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     async fn apply_copy_change(

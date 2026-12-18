@@ -540,6 +540,11 @@ impl Copy {
         let at = at.unwrap_or_else(|| self.next_at(now));
         let mut conn = self.lock();
         let tx = conn.transaction()?;
+        match corra_core::threads::thread(&tx, thread)? {
+            None => anyhow::bail!("no such thread"),
+            Some(t) if t.hidden_at.is_none() => anyhow::bail!("move the thread to the trash first"),
+            Some(_) => {}
+        }
         corra_core::threads::delete_thread(&tx, thread, &at, now)?;
         delete_thread_rows(&tx, thread)?;
         let pending = self.add_outbox(&tx, &at, CopyChange::Delete { thread }, now)?;

@@ -504,6 +504,9 @@ async fn an_offline_copy_settle_survives_in_the_outbox_and_reaches_the_hub() {
         outbox[0].at.parse::<Hlc>().unwrap().node,
         rig.laptop.to_string()
     );
+    assert!(copy.delete(thread.id).is_err());
+    assert!(copy.thread(thread.id).unwrap().is_some());
+    assert_eq!(copy.outbox().unwrap().len(), 1);
     assert!(
         rig.hub
             .db()
