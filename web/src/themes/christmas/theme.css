@@ -1,0 +1,238 @@
+@import '@fontsource-variable/besley';
+
+:root[data-theme-name='christmas'] {
+  --round: 1.25;
+  --display: 'Besley Variable', Georgia, serif;
+  --flake: #5d7f98;
+  --frost: #ffffff;
+  --frost-edge: #ffffffb3;
+  --gold: #b8860b;
+  --series-1: #cf3a2c;
+  --series-2: #1c8a55;
+  --series-3: #2f7fbd;
+  --series-4: #d9a323;
+  --shadow: 0 1px 2px rgb(15 36 29 / 0.06), 0 10px 30px -10px rgb(15 36 29 / 0.22);
+  --ansi-0: var(--ink);
+  --ansi-1: var(--accent);
+  --ansi-2: var(--ok);
+  --ansi-3: var(--warn);
+  --ansi-4: var(--done);
+  --ansi-5: var(--bad);
+  --ansi-6: #0b7a75;
+  --ansi-7: var(--mute);
+  --ansi-8: var(--faint);
+  --ansi-9: var(--accent);
+  --ansi-10: var(--ok);
+  --ansi-11: var(--warn);
+  --ansi-12: var(--done);
+  --ansi-13: var(--bad);
+  --ansi-14: #0b7a75;
+  --ansi-15: var(--faint);
+}
+
+:root[data-theme-name='christmas'][data-theme='dark'] {
+  --flake: #ffffff;
+  --frost: #1a2b42;
+  --frost-edge: #ffffff24;
+  --gold: #f6c453;
+  --series-1: #f0604f;
+  --series-2: #43c07a;
+  --series-3: #61afda;
+  --series-4: #e7b643;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 34px -10px rgb(0 0 0 / 0.7);
+  --ansi-0: var(--line);
+  --ansi-6: #5fd0c5;
+  --ansi-14: #5fd0c5;
+  --ansi-15: var(--ink);
+}
+
+:root[data-theme-name='christmas'] :is(h1, h2, h3, h4) {
+  font-family: var(--display);
+  letter-spacing: 0;
+}
+
+:root[data-theme-name='christmas'] :focus-visible {
+  outline-color: var(--gold);
+}
+
+:root[data-theme-name='christmas'] main {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  background:
+    linear-gradient(rgb(from var(--chat-bg) r g b / var(--wallpaper-dim)) 0 0),
+    var(--chat-wallpaper) 50% 100% / cover no-repeat;
+}
+
+@media (max-width: 767px) {
+  :root[data-theme-name='christmas'] main {
+    background-position:
+      0 0,
+      80% 100%;
+  }
+}
+
+:root[data-theme-name='christmas'] main::before,
+:root[data-theme-name='christmas'] main::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--flake);
+  opacity: calc(1 - var(--wallpaper-dim));
+}
+
+:root[data-theme-name='christmas'] main::before {
+  inset: -420px 0 0;
+  mask: url('./snow-far.svg') 0 0 / 420px 420px;
+  animation: christmas-far calc(64s * var(--motion)) linear infinite;
+}
+
+:root[data-theme-name='christmas'] main::after {
+  inset: -640px -20% -120px;
+  mask: url('./snow-near.svg') 0 0 / 520px 520px;
+  transform: rotate(9deg);
+  animation: christmas-near calc(38s * var(--motion)) linear infinite;
+}
+
+@keyframes christmas-far {
+  to {
+    transform: translateY(420px);
+  }
+}
+
+@keyframes christmas-near {
+  to {
+    transform: rotate(9deg) translateY(520px);
+  }
+}
+
+:root[data-theme-name='christmas'] [data-ui='chat'] {
+  background-color: transparent;
+}
+
+:root[data-theme-name='christmas'] [data-ui='chat-wallpaper'] {
+  display: none;
+}
+
+:root[data-theme-name='christmas'] [data-ui='header'] {
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+}
+
+:root[data-theme-name='christmas'] [data-ui='header'] h1 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar-wallpaper'] {
+  background-position: 50% 100%;
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar']::before,
+:root[data-theme-name='christmas'] [data-ui='sidebar']::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 20px;
+  pointer-events: none;
+  background: url('./lights-a.svg') 0 0 / 112px 20px repeat-x;
+  animation: christmas-twinkle calc(3.2s * var(--motion)) ease-in-out infinite alternate;
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar']::after {
+  background-image: url('./lights-b.svg');
+  animation-direction: alternate-reverse;
+}
+
+@keyframes christmas-twinkle {
+  0%,
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar'] section {
+  border-color: var(--frost-edge);
+  background-color: rgb(from var(--frost) r g b / 0.66);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar'] section > div:first-child [data-ui='button'] > span:first-of-type {
+  font-family: var(--display);
+  font-size: 13.5px;
+  letter-spacing: 0;
+}
+
+:root[data-theme-name='christmas']
+  [data-ui='sidebar']
+  section
+  > div:first-child
+  > [data-ui='button']:not(:has([data-ui='project-icon']))::before {
+  content: '';
+  flex: none;
+  width: 12px;
+  height: 14px;
+  margin-top: -2px;
+  background: radial-gradient(circle at 36% 48%, #ffffffb3 0 1.2px, transparent 2.2px), var(--bauble, #c8323c);
+  mask: url('./bauble.svg') center / contain no-repeat;
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar'] section:nth-of-type(3n + 2) {
+  --bauble: #d99a1c;
+}
+
+:root[data-theme-name='christmas'] [data-ui='sidebar'] section:nth-of-type(3n) {
+  --bauble: #23915a;
+}
+
+:root[data-theme-name='christmas'] [data-ui='project-icon'] {
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--gold);
+}
+
+:root[data-theme-name='christmas'] [data-ui='composer'] {
+  position: relative;
+  border-color: var(--frost-edge);
+  box-shadow:
+    inset 0 1px 0 var(--frost-edge),
+    var(--shadow);
+}
+
+:root[data-theme-name='christmas'] [data-ui='composer']:focus-within {
+  border-color: var(--composer-focus);
+}
+
+:root[data-theme-name='christmas'] [data-ui='composer']::before {
+  content: '';
+  position: absolute;
+  inset: -9px 22px auto;
+  height: 10px;
+  pointer-events: none;
+  background: url('./drift.svg') center / 100% 100% no-repeat;
+  filter: drop-shadow(0 -0.5px 0.5px rgb(40 80 110 / 0.5)) drop-shadow(0 1px 0.5px rgb(40 80 110 / 0.4));
+}
+
+:root[data-theme-name='christmas'] [data-ui='composer'] > :last-child > [data-ui='button']:last-child {
+  background-color: var(--user-message-bg);
+  border-color: transparent;
+  color: var(--user-message-text);
+}
+
+:root[data-theme-name='christmas'] [data-ui='user-message'] {
+  box-shadow:
+    inset 0 0 0 1px rgb(from var(--gold) r g b / 0.45),
+    0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+:root[data-theme-name='christmas'] [data-ui='code-block'] {
+  border-color: var(--frost-edge);
+}
+
+:root[data-theme-name='christmas'] :is([data-ui='menu'], [data-ui='dialog'], [data-ui='command-palette']) {
+  border-color: var(--frost-edge);
+}
