@@ -15,7 +15,7 @@ use crate::hub::{Hub, HubRef, Outbound, hash_token, new_token};
 
 const PROVIDER: &str = "agent37";
 const KIND: &str = "android";
-const BOOT_WAIT: Duration = Duration::from_secs(630);
+const BOOT_WAIT: Duration = Duration::from_secs(900);
 const MAX_APK_BYTES: u64 = 500 * 1024 * 1024;
 
 static STARTING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -249,20 +249,16 @@ async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
     if hub.runner_behind(machine) {
         bail!("The phone's runner is updating; try again in a moment.");
     }
-    let secs = if matches!(
+    let wait = if matches!(
         action,
         PhoneOp::Boot | PhoneOp::Stream | PhoneOp::Install { .. }
     ) {
-        630
+        BOOT_WAIT
     } else {
-        90
+        Duration::from_secs(90)
     };
-    hub.runner_request_timeout(
-        machine,
-        RunnerRequest::Phone { action },
-        Duration::from_secs(secs),
-    )
-    .await
+    hub.runner_request_timeout(machine, RunnerRequest::Phone { action }, wait)
+        .await
 }
 
 pub async fn down(hub: &HubRef) -> Result<()> {

@@ -16,6 +16,8 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+type Gate = (Arc<Notify>, Arc<Notify>);
+
 #[derive(Default)]
 struct Fake {
     hub: Mutex<Option<HubRef>>,
@@ -25,6 +27,7 @@ struct Fake {
     senders: Arc<Mutex<HashMap<MachineId, mpsc::UnboundedSender<HubMsg>>>>,
     uploads: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     create_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    boot_gate: Arc<Mutex<Option<Gate>>>,
     fail_boot: Arc<AtomicBool>,
     fail_sleep: Arc<AtomicBool>,
     fail_wake: Arc<AtomicBool>,
@@ -48,6 +51,7 @@ impl Fake {
             .unwrap();
         let calls = self.calls.clone();
         let uploads = self.uploads.clone();
+        let boot_gate = self.boot_gate.clone();
         let fail_boot = self.fail_boot.clone();
         let base = hub.providers().hub_url.clone();
         tokio::spawn(async move {
@@ -60,6 +64,15 @@ impl Fake {
                         let failed =
                             matches!(&action, PhoneOp::Boot) && fail_boot.load(Ordering::Relaxed);
                         calls.lock().unwrap().push(format!("phone {action:?}"));
+                        let gate = if matches!(&action, PhoneOp::Boot) {
+                            boot_gate.lock().unwrap().take()
+                        } else {
+                            None
+                        };
+                        if let Some((started, release)) = gate {
+                            started.notify_one();
+                            release.notified().await;
+                        }
                         if failed {
                             hub.resolve_pending(
                                 machine,
@@ -864,6 +877,30 @@ async fn a_phone_that_fails_to_boot_is_replaced_on_the_next_start() {
     .await
     .unwrap();
     assert!(corra_hub::phone::status(&f.hub).await.machine.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_boots_after_the_old_timeout_is_not_deleted() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    *f.fake.boot_gate.lock().unwrap() = Some((started.clone(), release.clone()));
+    let hub = f.hub.clone();
+    let (machine, thread) = (f.machine_a, f.thread_a);
+    let start = tokio::spawn(async move {
+        corra_hub::tools::call(&hub, machine, thread, "t1", "phone.start", json!({})).await
+    });
+    started.notified().await;
+    tokio::time::advance(Duration::from_secs(650)).await;
+    release.notify_one();
+    let answer = start.await.unwrap().unwrap();
+    assert_eq!(answer, json!("The phone is ready."));
+    let phone = corra_hub::phone::status(&f.hub)
+        .await
+        .machine
+        .expect("the booted phone wasn't deleted");
+    assert_eq!(machine_status(&f, phone).await, MachineStatus::Connected);
 }
 
 #[tokio::test]
