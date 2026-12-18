@@ -119,6 +119,7 @@ async fn peer_running(rig: &Rig) -> ThreadId {
     t.id = new_id();
     t.session_id = None;
     t.status = ThreadStatus::Running;
+    t.updated_at = now_ms();
     rig.hub.db().insert_thread(&t).await.unwrap();
     t.id
 }
