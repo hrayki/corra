@@ -65,6 +65,10 @@
   font-family: var(--font-sans);
 }
 
+:root[data-theme-name='glasshouse'] :focus-visible {
+  outline-color: var(--accent);
+}
+
 :root[data-theme-name='glasshouse'] :is(input, textarea) {
   caret-color: var(--accent);
 }
@@ -197,6 +201,10 @@
 
 :root[data-theme-name='glasshouse'] [data-ui='user-message'] {
   border-radius: 20px 3px 20px 3px;
+}
+
+:root[data-theme-name='glasshouse'] .md :not(pre) > code {
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
 }
 
 :root[data-theme-name='glasshouse'] [data-ui='code-block'] {

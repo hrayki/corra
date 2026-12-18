@@ -305,6 +305,10 @@
   font-family: var(--font-mono);
 }
 
+:root[data-theme-name='blueprint'] .md :not(pre) > code {
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+}
+
 :root[data-theme-name='blueprint'] [data-ui='code-block'] {
   border-color: var(--pen);
 }
