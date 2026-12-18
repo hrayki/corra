@@ -971,7 +971,7 @@ function machineRow(m, now, build) {
     token_hash: phone
       ? createHash("sha256").update(PHONE_TOKEN).digest("hex")
       : `seed-${id("a", m.n)}`,
-    provider_ref: m.provider === "existing" ? null : `sb-seed-${m.n}`,
+    provider_ref: phone || m.provider === "existing" ? null : `sb-seed-${m.n}`,
     sleep_ref: m.sleep ? `im-seed-${m.n}` : null,
     created_at: phone
       ? now - 1 * MIN
