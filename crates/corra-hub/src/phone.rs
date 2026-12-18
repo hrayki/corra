@@ -765,6 +765,9 @@ async fn act_tool(
         }
         "phone.install" => install(hub, machine, thread, &input).await,
         "phone.forward" => {
+            if hub.runner_api(caller) != Some(RUNNER_API) {
+                bail!("update the runner on this machine before it can forward the phone's ports");
+            }
             let port = port(&input)?;
             act(hub, machine, PhoneOp::Forward { port }).await?;
             let closed = crate::tunnels::tunnels().forward(machine, port, caller, thread);

@@ -1860,3 +1860,77 @@ async fn deleting_a_thread_or_project_closes_its_phone_forward() {
         assert_eq!(corra_hub::phone::status(&f.hub).await.holder, None);
     }
 }
+
+async fn attach_old_runner(
+    f: &Fixture,
+    machine: MachineId,
+    token: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    f.hub
+        .db()
+        .set_machine_token(machine, &corra_hub::hub::hash_token(token))
+        .await
+        .unwrap();
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let url = format!("{}/runner", f.base.replace("http://", "ws://"));
+    let mut req = url.into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let hello = RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo {
+            runner_api: Some(RUNNER_API - 1),
+            ..Default::default()
+        },
+        threads: vec![],
+        waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
+        copy: false,
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    loop {
+        let msg = ws.next().await.unwrap().unwrap();
+        if let Message::Text(t) = msg
+            && let Ok(HubMsg::Welcome { .. }) = serde_json::from_str(&t)
+        {
+            break;
+        }
+    }
+    ws
+}
+
+#[tokio::test]
+async fn phone_forward_refuses_a_runner_that_cannot_read_tunnels() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let token = corra_hub::hub::new_token("cm");
+    let _old = attach_old_runner(&f, f.machine_a, &token).await;
+    let err = corra_hub::tools::call(
+        &f.hub,
+        f.machine_a,
+        f.thread_a,
+        "t1",
+        "phone.forward",
+        json!({ "port": 4000 }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("update the runner"), "{err}");
+    assert!(
+        !f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("phone Forward")),
+        "{:?}",
+        f.fake.calls.lock().unwrap()
+    );
+}
