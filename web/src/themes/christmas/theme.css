@@ -1,0 +1,91 @@
+@import '@fontsource-variable/besley';
+@import '@fontsource-variable/besley/wght-italic.css';
+
+[data-theme-name='christmas'] {
+  --round: 1.3;
+  --font-sans: 'Besley Variable', ui-serif, Georgia, serif;
+  --bg: #f9fcfb;
+  --panel: #edf3f0;
+  --raised: #ffffff;
+  --line: #d8e2de;
+  --ink: #0c281d;
+  --mute: #4c6056;
+  --faint: #87978e;
+  --accent: #c50516;
+  --ok: #05773b;
+  --warn: #966700;
+  --bad: #a3006a;
+  --done: #036eae;
+  --series-1: #e93f2d;
+  --series-2: #1c985a;
+  --series-3: #3786c3;
+  --series-4: #e3ae28;
+  --selection: #f4c35266;
+  --shadow: 0 1px 2px rgb(12 40 29 / 0.05), 0 6px 24px -8px rgb(12 40 29 / 0.14);
+  --ansi-0: var(--ink);
+  --ansi-1: var(--accent);
+  --ansi-2: var(--ok);
+  --ansi-3: var(--warn);
+  --ansi-4: var(--done);
+  --ansi-5: var(--bad);
+  --ansi-6: #0b7a75;
+  --ansi-7: var(--mute);
+  --ansi-8: color-mix(in srgb, var(--mute), var(--faint));
+  --ansi-9: color-mix(in srgb, var(--ansi-1) 80%, var(--ink));
+  --ansi-10: color-mix(in srgb, var(--ansi-2) 80%, var(--ink));
+  --ansi-11: color-mix(in srgb, var(--ansi-3) 80%, var(--ink));
+  --ansi-12: color-mix(in srgb, var(--ansi-4) 80%, var(--ink));
+  --ansi-13: color-mix(in srgb, var(--ansi-5) 80%, var(--ink));
+  --ansi-14: color-mix(in srgb, var(--ansi-6) 80%, var(--ink));
+  --ansi-15: var(--faint);
+  color-scheme: light;
+}
+
+[data-theme-name='christmas'][data-theme='dark'] {
+  --bg: #081b14;
+  --panel: #0d231a;
+  --raised: #112b21;
+  --line: #223c30;
+  --ink: #f2ebd9;
+  --mute: #a1b09e;
+  --faint: #667768;
+  --accent: #fb6157;
+  --ok: #6ed889;
+  --warn: #f4c352;
+  --bad: #f68dc1;
+  --done: #7ec9ed;
+  --series-1: #f76046;
+  --series-2: #43c07a;
+  --series-3: #61afda;
+  --series-4: #e7b643;
+  --selection: #f4c35247;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 28px -8px rgb(0 0 0 / 0.6);
+  --ansi-0: var(--line);
+  --ansi-6: #5fd0c5;
+  --ansi-15: var(--ink);
+  color-scheme: dark;
+}
+
+:root[data-theme-name='christmas'] aside.bg-panel {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='144' height='18'%3E%3Cdefs%3E%3Cfilter id='f' x='-1' y='-1' width='3' height='3'%3E%3CfeGaussianBlur stdDeviation='2.2'/%3E%3C/filter%3E%3Cg id='b'%3E%3Ccircle cy='10' r='4' filter='url(%23f)' opacity='.6'/%3E%3Cellipse cy='10' rx='2.5' ry='3.4'/%3E%3Cpath d='M-1.5 4.4h3v2.6h-3z' fill='%236b8577'/%3E%3C/g%3E%3C/defs%3E%3Cpath d='M0 1.5Q18 7.5 36 1.5T72 1.5T108 1.5T144 1.5' fill='none' stroke='%236b8577'/%3E%3Cuse href='%23b' x='18' fill='%23e5483b'/%3E%3Cuse href='%23b' x='54' fill='%23f0b93a'/%3E%3Cuse href='%23b' x='90' fill='%233fb56b'/%3E%3Cuse href='%23b' x='126' fill='%234aa3dc'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+}
+
+:root[data-theme-name='christmas'] .bg-accent {
+  --bulb: var(--accent);
+}
+:root[data-theme-name='christmas'] .bg-ok {
+  --bulb: var(--ok);
+}
+:root[data-theme-name='christmas'] .bg-warn {
+  --bulb: var(--warn);
+}
+:root[data-theme-name='christmas'] .bg-bad {
+  --bulb: var(--bad);
+}
+:root[data-theme-name='christmas'] .bg-done {
+  --bulb: var(--done);
+}
+:root[data-theme-name='christmas'][data-theme='dark'] :is(.size-1\.5, .size-2).rounded-full:not([class*='ring-']) {
+  box-shadow: 0 0 7px var(--bulb, transparent);
+}
