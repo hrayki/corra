@@ -40,6 +40,7 @@ mod all {
     mod copy;
     mod deliveries;
     mod gh;
+    mod hub_silence;
     mod linked;
     mod local_daemon;
     mod local_store;

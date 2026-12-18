@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use corra_proto::runner::{
-    CopiedEvent, CopyItem, GhSignIn, HubMsg, MAX_MESSAGE, RunnerMsg, RunnerRequest, RunningThread,
+    CopiedEvent, CopyItem, GhSignIn, HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE, RunnerMsg,
+    RunnerRequest, RunningThread,
 };
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
@@ -22,6 +23,7 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 const UNREACHABLE: &str = "Corra's hub is unreachable right now";
+const HUB_SILENCE_MARGIN: Duration = HUB_PING_INTERVAL;
 
 enum Frame {
     Welcomed,
@@ -157,15 +159,22 @@ impl Runner {
             }
         });
         let mut welcomed = false;
+        let mut last_frame = tokio::time::Instant::now();
         let result = loop {
             let live = welcomed.then_some(&out);
             let (switch_at, agents_due) = (self.upgrade.switch_at(), self.agents.due());
             tokio::select! {
-                frame = stream.next() => match self.on_frame(frame, &out) {
-                    Frame::Welcomed => welcomed = true,
-                    Frame::Ended(r) => break r,
-                    Frame::Handled => {}
-                },
+                frame = stream.next() => {
+                    last_frame = tokio::time::Instant::now();
+                    match self.on_frame(frame, &out) {
+                        Frame::Welcomed => welcomed = true,
+                        Frame::Ended(r) => break r,
+                        Frame::Handled => {}
+                    }
+                }
+                _ = tokio::time::sleep_until(last_frame + HUB_PING_INTERVAL + HUB_SILENCE_MARGIN) => {
+                    break Err(anyhow!("the hub sent nothing for too long"));
+                }
                 input = inbox.channels.next() => {
                     if let Some(c) = self.take(input, live) {
                         let id = self.calls.add(c.thread, c.reply);

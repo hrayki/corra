@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
 use corra_proto::reply::{PushKey, Subscribed};
-use corra_proto::runner::{HubMsg, MAX_MESSAGE, RunnerMsg};
+use corra_proto::runner::{HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE, RunnerMsg};
 use corra_proto::*;
 use flate2::{Compression, write::ZlibEncoder};
 use futures_util::{SinkExt, StreamExt};
@@ -51,7 +51,7 @@ async fn runner_loop(hub: HubRef, machine: MachineId, socket: WebSocket) -> Resu
     let conn_id = hub.next_id();
 
     let writer = tokio::spawn(async move {
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(HUB_PING_INTERVAL);
         loop {
             tokio::select! {
                 msg = rx.recv() => {
