@@ -203,6 +203,10 @@ async fn start_existing_phone(hub: &HubRef, m: &Machine) -> Result<Option<Machin
 
 async fn boot_phone(hub: &HubRef, id: MachineId) -> Result<MachineId> {
     if let Err(e) = boot(hub, id).await {
+        if hub.runner_behind(id) {
+            publish_status(hub).await;
+            return Err(e);
+        }
         if let Err(cleanup) = crate::lifecycle::delete_machine(hub, id).await {
             tracing::warn!("couldn't delete a phone machine that didn't boot: {cleanup:#}");
         }
@@ -227,6 +231,9 @@ pub async fn up(hub: &HubRef) -> Result<MachineId> {
 }
 
 async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
+    if hub.runner_behind(machine) {
+        bail!("The phone's runner is updating; try again in a moment.");
+    }
     hub.runner_request_timeout(
         machine,
         RunnerRequest::Phone {
@@ -239,6 +246,9 @@ async fn boot(hub: &Hub, machine: MachineId) -> Result<()> {
 }
 
 async fn act(hub: &Hub, machine: MachineId, action: PhoneOp) -> Result<Value> {
+    if hub.runner_behind(machine) {
+        bail!("The phone's runner is updating; try again in a moment.");
+    }
     let secs = if matches!(
         action,
         PhoneOp::Boot | PhoneOp::Stream | PhoneOp::Install { .. }
@@ -351,6 +361,7 @@ pub async fn panel_open(hub: &HubRef) -> PhoneStatus {
 pub async fn panel_close(hub: &HubRef) -> PhoneStatus {
     if let Ok(Some(m)) = hub.db().phone_machine().await
         && hub.runner_connected(m.id)
+        && !hub.runner_behind(m.id)
         && let Err(e) = hub.send_runner_pub(m.id, HubMsg::PhoneStop)
     {
         tracing::debug!("couldn't stop the phone's live screen: {e:#}");
@@ -362,7 +373,7 @@ pub async fn panel_input(hub: &HubRef, input: PhoneInput) -> Result<()> {
     let Some(m) = hub.db().phone_machine().await? else {
         return Ok(());
     };
-    if !hub.runner_connected(m.id) {
+    if !hub.runner_connected(m.id) || hub.runner_behind(m.id) {
         return Ok(());
     }
     hub.touch_machine(m.id);

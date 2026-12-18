@@ -373,7 +373,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         runner: None,
         git_token: None,
         managed: false,
-        api: None,
+        api: Some(RUNNER_API),
         github: None,
     };
     ws.send(Message::Text(
@@ -1141,7 +1141,7 @@ async fn welcome_acked_runner(
         runner: None,
         git_token: None,
         managed: false,
-        api: None,
+        api: Some(RUNNER_API),
         github: None,
     };
     ws.send(Message::Text(

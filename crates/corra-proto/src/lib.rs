@@ -20,7 +20,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 3;
+pub const RUNNER_API: u32 = 4;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 

@@ -39,6 +39,9 @@ pub struct Tunnels {
 }
 
 pub(crate) fn send(hub: &Hub, machine: MachineId, msg: HubMsg) -> bool {
+    if hub.runner_behind(machine) {
+        return false;
+    }
     match hub.send_runner_pub(machine, msg) {
         Ok(()) => true,
         Err(e) => {

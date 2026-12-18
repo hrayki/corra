@@ -286,6 +286,7 @@ impl Runner {
         };
         self.hub_counts_saves
             .store(api.is_some(), std::sync::atomic::Ordering::Relaxed);
+        let hub_api = api.unwrap_or(RELEASED_RUNNER_API);
         self.git_token = git_token;
         *self.git_cred.write().unwrap() = self.git_token();
         self.agents.welcomed(managed);
@@ -297,7 +298,9 @@ impl Runner {
         }
         self.maybe_flush_linked_resets();
         self.replay(out);
-        if let Some(copy) = &mut self.copy {
+        if hub_api >= RUNNER_API
+            && let Some(copy) = &mut self.copy
+        {
             match copy.welcome(machine) {
                 Ok(msgs) => {
                     for msg in msgs {
@@ -317,7 +320,9 @@ impl Runner {
         }
         self.calls.welcomed();
         self.set_connected(true);
-        if let Some(copy) = &self.copy {
+        if hub_api >= RUNNER_API
+            && let Some(copy) = &self.copy
+        {
             let sender = out.clone();
             copy.set_forwarder(Some(Box::new(move |msg| sender.send(msg))));
         }

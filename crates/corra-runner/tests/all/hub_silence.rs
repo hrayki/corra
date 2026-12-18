@@ -33,6 +33,60 @@ fn welcome() -> String {
     .unwrap()
 }
 
+#[tokio::test]
+async fn a_runner_sends_no_copy_messages_to_an_older_hub() {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fake_hub = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+        let hello = next_text(&mut ws).await;
+        let RunnerMsg::Hello { info, copy, .. } = serde_json::from_str(&hello).unwrap() else {
+            panic!("expected Hello");
+        };
+        assert_eq!(info.runner_api, Some(RUNNER_API));
+        assert!(copy);
+        let mut welcome: serde_json::Value = serde_json::from_str(&welcome()).unwrap();
+        welcome["api"] = serde_json::json!(3);
+        ws.send(Message::Text(welcome.to_string().into()))
+            .await
+            .unwrap();
+        let update = serde_json::to_string(&HubMsg::Request {
+            id: 99,
+            body: corra_proto::runner::RunnerRequest::UpdateRunner,
+        })
+        .unwrap();
+        ws.send(Message::Text(update.into())).await.unwrap();
+        let mut before_reply = vec![];
+        loop {
+            let msg: RunnerMsg = serde_json::from_str(&next_text(&mut ws).await).unwrap();
+            if matches!(msg, RunnerMsg::Reply { id: 99, .. }) {
+                break;
+            }
+            before_reply.push(msg);
+        }
+        assert!(
+            before_reply.is_empty(),
+            "the runner sent new protocol messages to an older hub: {before_reply:?}"
+        );
+    });
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{addr}"),
+        token: "t".into(),
+        sync: false,
+        update: false,
+        local_socket: Some(home.path().join("local.sock")),
+        data_dir: Some(home.path().join("data")),
+    }));
+    fake_hub.await.unwrap();
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_runner_reconnects_when_the_hub_stops_sending_frames() {
     let home = tempfile::tempdir().unwrap();
