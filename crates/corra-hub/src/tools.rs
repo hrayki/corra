@@ -413,7 +413,7 @@ pub async fn call_routed(
         return usage_limits(hub, &t, &input).await;
     }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
-        return hub.exa_call(exa_tool, input).await;
+        return hub.exa_call_for(thread, t.project, exa_tool, input).await;
     }
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;

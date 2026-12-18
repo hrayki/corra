@@ -10,6 +10,129 @@ use crate::hub::hash_token;
 pub const DEFAULT_MCP_URL: &str =
     "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_run";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PricingSource {
+    pub url: &'static str,
+    pub date: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExaRate {
+    pub usd: f64,
+    pub unit: &'static str,
+    pub source: PricingSource,
+}
+
+const EXA_PRICE: PricingSource = PricingSource {
+    url: "https://exa.ai/pricing",
+    date: "2026-12-18",
+};
+
+pub const EXA_SEARCH_AUTO: ExaRate = ExaRate {
+    usd: 0.007,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_SEARCH_LITE: ExaRate = ExaRate {
+    usd: 0.004,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_SEARCH_DEEP: ExaRate = ExaRate {
+    usd: 0.012,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_SEARCH_DEEP_REASONING: ExaRate = ExaRate {
+    usd: 0.015,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_EXTRA_RESULT: ExaRate = ExaRate {
+    usd: 0.001,
+    unit: "result",
+    source: EXA_PRICE,
+};
+pub const EXA_CONTENTS_PAGE: ExaRate = ExaRate {
+    usd: 0.001,
+    unit: "page",
+    source: EXA_PRICE,
+};
+pub const EXA_AGENT_MINIMAL: ExaRate = ExaRate {
+    usd: 0.012,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_AGENT_LOW: ExaRate = ExaRate {
+    usd: 0.025,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_AGENT_MEDIUM: ExaRate = ExaRate {
+    usd: 0.10,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_AGENT_HIGH: ExaRate = ExaRate {
+    usd: 0.50,
+    unit: "request",
+    source: EXA_PRICE,
+};
+pub const EXA_AGENT_XHIGH: ExaRate = ExaRate {
+    usd: 1.00,
+    unit: "request",
+    source: EXA_PRICE,
+};
+
+fn url_count(input: &Value) -> usize {
+    match input.get("urls") {
+        Some(Value::Array(urls)) => urls.len().max(1),
+        Some(Value::String(raw)) => serde_json::from_str::<Vec<String>>(raw)
+            .map(|urls| urls.len().max(1))
+            .unwrap_or(1),
+        _ => 1,
+    }
+}
+
+fn search_rate(input: &Value) -> ExaRate {
+    match input.get("type").and_then(Value::as_str) {
+        Some("lite" | "instant") => EXA_SEARCH_LITE,
+        Some("deep-lite" | "deep") => EXA_SEARCH_DEEP,
+        Some("deep-reasoning") => EXA_SEARCH_DEEP_REASONING,
+        Some("auto" | "fast") | Some(_) | None => EXA_SEARCH_AUTO,
+    }
+}
+
+fn extra_results(input: &Value) -> f64 {
+    let count = input
+        .get("numResults")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+        .unwrap_or(10);
+    count.saturating_sub(10) as f64 * EXA_EXTRA_RESULT.usd
+}
+
+fn agent_rate(input: &Value) -> ExaRate {
+    match input.get("effort").and_then(Value::as_str) {
+        Some("minimal") => EXA_AGENT_MINIMAL,
+        Some("low") => EXA_AGENT_LOW,
+        Some("medium") => EXA_AGENT_MEDIUM,
+        Some("high") => EXA_AGENT_HIGH,
+        Some("xhigh") => EXA_AGENT_XHIGH,
+        Some("auto" | "ultra") | Some(_) | None => EXA_AGENT_MEDIUM,
+    }
+}
+
+pub fn price_of(tool: &str, input: &Value) -> f64 {
+    match tool {
+        "web_search_exa" | "web_search_advanced_exa" => {
+            search_rate(input).usd + extra_results(input)
+        }
+        "web_fetch_exa" => url_count(input) as f64 * EXA_CONTENTS_PAGE.usd,
+        "agent_run" => agent_rate(input).usd,
+        _ => 0.0,
+    }
+}
+
 const TOOLS_CACHE_TTL: Duration = Duration::from_secs(3600);
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);

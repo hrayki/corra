@@ -1,0 +1,226 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    pub url: &'static str,
+    pub date: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub usd: f64,
+    pub unit: &'static str,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Factor {
+    pub factor: f64,
+    pub source: Source,
+}
+
+const MODAL_PRICE: Source = Source {
+    url: "https://modal.com/pricing",
+    date: "2026-12-18",
+};
+pub const MODAL_CPU: Rate = Rate {
+    usd: 0.00003942,
+    unit: "physical-core-second",
+    source: MODAL_PRICE,
+};
+pub const MODAL_MEMORY: Rate = Rate {
+    usd: 0.00000667,
+    unit: "gib-second",
+    source: MODAL_PRICE,
+};
+
+const SPRITES_PRICE: Source = Source {
+    url: "https://fly.io/pricing/",
+    date: "2026-12-18",
+};
+pub const SPRITES_CPU: Rate = Rate {
+    usd: 0.0385,
+    unit: "cpu-hour",
+    source: SPRITES_PRICE,
+};
+pub const SPRITES_MEMORY: Rate = Rate {
+    usd: 0.021875,
+    unit: "gb-hour",
+    source: SPRITES_PRICE,
+};
+pub const SPRITES_HOT_STORAGE: Rate = Rate {
+    usd: 0.000683,
+    unit: "gb-hour",
+    source: SPRITES_PRICE,
+};
+pub const SPRITES_COLD_STORAGE: Rate = Rate {
+    usd: 0.000027,
+    unit: "gb-hour",
+    source: SPRITES_PRICE,
+};
+pub const SPRITES_DISK_GB: f64 = 100.0;
+
+const DAYTONA_PRICE: Source = Source {
+    url: "https://www.daytona.io/pricing",
+    date: "2026-12-18",
+};
+pub const DAYTONA_CPU: Rate = Rate {
+    usd: 0.0504,
+    unit: "vcpu-hour",
+    source: DAYTONA_PRICE,
+};
+pub const DAYTONA_MEMORY: Rate = Rate {
+    usd: 0.0162,
+    unit: "gib-hour",
+    source: DAYTONA_PRICE,
+};
+
+const E2B_PRICE: Source = Source {
+    url: "https://e2b.dev/pricing",
+    date: "2026-12-18",
+};
+pub const E2B_CPU: Rate = Rate {
+    usd: 0.000014,
+    unit: "vcpu-second",
+    source: E2B_PRICE,
+};
+pub const E2B_MEMORY: Rate = Rate {
+    usd: 0.0000045,
+    unit: "gib-second",
+    source: E2B_PRICE,
+};
+
+const AGENT37_PRICE: Source = Source {
+    url: "https://www.agent37.com/pricing",
+    date: "2026-12-18",
+};
+pub const AGENT37_CPU: Rate = Rate {
+    usd: 0.80,
+    unit: "vcpu-730-hour-month",
+    source: AGENT37_PRICE,
+};
+pub const AGENT37_MEMORY: Rate = Rate {
+    usd: 0.70,
+    unit: "gb-730-hour-month",
+    source: AGENT37_PRICE,
+};
+pub const AGENT37_DISK: Rate = Rate {
+    usd: 0.08,
+    unit: "gb-730-hour-month",
+    source: AGENT37_PRICE,
+};
+pub const AGENT37_VM_COMPUTE: Factor = Factor {
+    factor: 2.5,
+    source: AGENT37_PRICE,
+};
+pub const AGENT37_MINUTES_PER_MONTH: f64 = 730.0 * 60.0;
+
+fn seconds(ms: i64) -> f64 {
+    ms.max(0) as f64 / 1000.0
+}
+
+fn hours(ms: i64) -> f64 {
+    ms.max(0) as f64 / 3_600_000.0
+}
+
+fn minutes(ms: i64) -> f64 {
+    ms.max(0) as f64 / 60_000.0
+}
+
+fn parse_size(s: &str) -> (u32, u32) {
+    s.split_once('x')
+        .and_then(|(c, m)| {
+            let cpu = c.trim().parse().ok()?;
+            let memory = m
+                .trim()
+                .trim_end_matches("gb")
+                .trim_end_matches("GB")
+                .parse()
+                .ok()?;
+            (cpu > 0 && memory > 0).then_some((cpu, memory))
+        })
+        .unwrap_or((4, 8))
+}
+
+pub fn label(provider: &str) -> Option<&'static str> {
+    match provider {
+        "modal" => Some("Modal"),
+        "sprites" => Some("Sprites"),
+        "daytona" => Some("Daytona"),
+        "e2b" => Some("E2B"),
+        "agent37" => Some("Agent37"),
+        _ => None,
+    }
+}
+
+pub fn source(provider: &str) -> Option<Source> {
+    match provider {
+        "modal" => Some(MODAL_PRICE),
+        "sprites" => Some(SPRITES_PRICE),
+        "daytona" => Some(DAYTONA_PRICE),
+        "e2b" => Some(E2B_PRICE),
+        "agent37" => Some(AGENT37_PRICE),
+        _ => None,
+    }
+}
+
+pub fn agent37_disk_gb(kind: Option<&str>, memory_gb: u32) -> f64 {
+    if kind != Some("container") {
+        return 40.0;
+    }
+    match memory_gb {
+        0..=4 => 12.0,
+        5..=8 => 20.0,
+        _ => 40.0,
+    }
+}
+
+pub fn machine_cost(
+    provider: &str,
+    kind: Option<&str>,
+    size: &str,
+    asleep: bool,
+    duration_ms: i64,
+) -> Option<f64> {
+    let (cpu_u32, memory_u32) = parse_size(size);
+    let (cpu, memory) = (f64::from(cpu_u32), f64::from(memory_u32));
+    match provider {
+        "modal" => Some(if asleep {
+            0.0
+        } else {
+            seconds(duration_ms) * (cpu * MODAL_CPU.usd + memory * MODAL_MEMORY.usd)
+        }),
+        "sprites" => Some(if asleep {
+            hours(duration_ms) * SPRITES_DISK_GB * SPRITES_COLD_STORAGE.usd
+        } else {
+            hours(duration_ms)
+                * (cpu * SPRITES_CPU.usd
+                    + memory * SPRITES_MEMORY.usd
+                    + SPRITES_DISK_GB * SPRITES_HOT_STORAGE.usd)
+        }),
+        "daytona" => Some(if asleep {
+            0.0
+        } else {
+            hours(duration_ms) * (cpu * DAYTONA_CPU.usd + memory * DAYTONA_MEMORY.usd)
+        }),
+        "e2b" => Some(if asleep {
+            0.0
+        } else {
+            seconds(duration_ms) * (cpu * E2B_CPU.usd + memory * E2B_MEMORY.usd)
+        }),
+        "agent37" => {
+            let compute = cpu * AGENT37_CPU.usd + memory * AGENT37_MEMORY.usd;
+            let compute = if kind == Some("vm") {
+                compute * AGENT37_VM_COMPUTE.factor
+            } else {
+                compute
+            };
+            let disk = agent37_disk_gb(kind, memory_u32) * AGENT37_DISK.usd;
+            let months = minutes(duration_ms) / AGENT37_MINUTES_PER_MONTH;
+            Some(if asleep {
+                disk * months
+            } else {
+                (compute + disk) * months
+            })
+        }
+        _ => None,
+    }
+}

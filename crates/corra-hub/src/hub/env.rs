@@ -103,13 +103,34 @@ impl Hub {
         }
     }
 
-    pub async fn exa_call(
+    async fn exa_call(&self, tool: &str, input: serde_json::Value) -> Result<serde_json::Value> {
+        let key = self.exa_key().await?;
+        self.exa.call(&self.http, key, tool, input).await
+    }
+
+    pub async fn exa_call_for(
         &self,
+        thread: ThreadId,
+        project: ProjectId,
         tool: &str,
         input: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let key = self.exa_key().await?;
-        self.exa.call(&self.http, key, tool, input).await
+        let usd = crate::exa::price_of(tool, &input);
+        let out = self.exa_call(tool, input).await?;
+        if let Err(e) = self
+            .db
+            .record_exa_call(
+                thread,
+                project,
+                corra_proto::now_ms(),
+                tool.to_string(),
+                usd,
+            )
+            .await
+        {
+            tracing::warn!("couldn't record an Exa call's price: {e:#}");
+        }
+        Ok(out)
     }
 
     pub fn set_exa_url(&self, url: String) {

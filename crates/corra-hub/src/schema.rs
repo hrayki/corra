@@ -164,6 +164,7 @@ const MIGRATIONS: &[Migration] = &[
     field_clocks_and_changes,
     event_runner_seq,
     fill_changes,
+    machine_and_exa_usage,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1605,6 +1606,36 @@ fn fill_changes(tx: &Transaction) -> Result<()> {
                UNION ALL SELECT 'project', id, 1 FROM projects
                UNION ALL SELECT 'thread', id, 2 FROM threads)",
         [base],
+    )?;
+    Ok(())
+}
+
+fn machine_and_exa_usage(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE machine_usage (
+             id INTEGER PRIMARY KEY,
+             machine TEXT NOT NULL,
+             project TEXT,
+             provider TEXT NOT NULL,
+             kind TEXT,
+             size TEXT NOT NULL,
+             state TEXT NOT NULL,
+             start_at INTEGER NOT NULL,
+             end_at INTEGER
+         );
+         CREATE INDEX machine_usage_by_machine ON machine_usage(machine, start_at);
+         CREATE INDEX machine_usage_by_start ON machine_usage(start_at);
+         CREATE TABLE exa_calls (
+             id INTEGER PRIMARY KEY,
+             ts INTEGER NOT NULL,
+             tool TEXT NOT NULL,
+             thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+             project TEXT NOT NULL,
+             usd REAL NOT NULL
+         );
+         CREATE INDEX exa_calls_by_ts ON exa_calls(ts);
+         CREATE INDEX exa_calls_by_project ON exa_calls(project, ts);
+         CREATE INDEX exa_calls_by_thread ON exa_calls(thread, ts);",
     )?;
     Ok(())
 }

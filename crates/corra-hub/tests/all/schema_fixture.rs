@@ -412,6 +412,16 @@ async fn make_the_schema_fixture() {
         .unwrap();
     fixture_nested(&hub, &lead, &worker).await;
     fixture_turns(&hub, &lead, &worker).await;
+    hub.db()
+        .record_exa_call(
+            lead.id,
+            p.id,
+            1_764_000_002_000,
+            "web_search_exa".into(),
+            0.007,
+        )
+        .await
+        .unwrap();
     fixture_image(&hub, &lead).await;
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
     drop(

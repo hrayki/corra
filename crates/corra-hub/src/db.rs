@@ -633,6 +633,7 @@ impl Db {
     pub async fn insert_machine(&self, m: NewMachine) -> Result<Machine> {
         let id = new_id();
         let now = now_ms();
+        let asleep = m.status == MachineStatus::Asleep;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
                 "INSERT INTO machines(id, name, provider, status, project, size, token_hash, provider_ref, created_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -650,6 +651,9 @@ impl Db {
                 ],
             )?;
             changes::note(c, ChangeKind::Machine, id)?;
+            if asleep {
+                crate::machine_usage::begin_asleep(c, id, now)?;
+            }
             Ok(())
         }).await?;
         Ok(self.machine(id).await?.expect("just inserted"))
@@ -702,13 +706,23 @@ impl Db {
             ""
         };
         self.write(move |c| -> rusqlite::Result<bool> {
+            let at = now_ms();
             let n = c.execute(
                 &format!(
                     "UPDATE machines SET status = ?2, last_seen = ?3{starting} WHERE id = ?1 AND status IN ({from})"
                 ),
-                params![id.to_string(), to.as_str(), now_ms()],
+                params![id.to_string(), to.as_str(), at],
             )?;
             if n == 1 {
+                match to {
+                    MachineStatus::Asleep => crate::machine_usage::begin_asleep(c, id, at)?,
+                    MachineStatus::Failed => crate::machine_usage::end_awake(c, id, at)?,
+                    MachineStatus::Creating
+                    | MachineStatus::Connected
+                    | MachineStatus::Offline
+                    | MachineStatus::Destroying
+                    | MachineStatus::Destroyed => {}
+                }
                 changes::note(c, ChangeKind::Machine, id)?;
             }
             Ok(n == 1)
@@ -761,14 +775,37 @@ impl Db {
     }
 
     pub async fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
+        self.set_machine_kind_size_at(id, kind, size, now_ms())
+            .await
+    }
+
+    pub async fn set_machine_kind_size_at(
+        &self,
+        id: MachineId,
+        kind: &str,
+        size: &str,
+        at: i64,
+    ) -> Result<()> {
         let kind = kind.to_string();
         let size = size.to_string();
         self.write(move |c| -> rusqlite::Result<()> {
+            let old: Option<(Option<String>, String)> = c
+                .query_row(
+                    "SELECT kind, size FROM machines WHERE id = ?1",
+                    [id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
             let n = c.execute(
                 "UPDATE machines SET kind = ?2, size = ?3 WHERE id = ?1",
                 params![id.to_string(), kind, size],
             )?;
             if n > 0 {
+                if old.as_ref().is_some_and(|(was_kind, was_size)| {
+                    was_kind.as_deref() != Some(kind.as_str()) || was_size != &size
+                }) {
+                    crate::machine_usage::split_for_size_change(c, id, at)?;
+                }
                 changes::note(c, ChangeKind::Machine, id)?;
             }
             Ok(())
@@ -865,11 +902,16 @@ impl Db {
 
     pub async fn set_machine_awake(&self, id: MachineId, at: Option<i64>) -> Result<()> {
         self.write(move |c| -> rusqlite::Result<()> {
+            let now = now_ms();
             let n = c.execute(
                 "UPDATE machines SET awake_since = ?2 WHERE id = ?1",
                 params![id.to_string(), at],
             )?;
             if n > 0 {
+                match at {
+                    Some(at) => crate::machine_usage::begin_awake(c, id, at)?,
+                    None => crate::machine_usage::end_awake(c, id, now)?,
+                }
                 changes::note(c, ChangeKind::Machine, id)?;
             }
             Ok(())
@@ -957,16 +999,18 @@ impl Db {
     pub async fn retire_machine(&self, id: MachineId, token_hash: &str) -> Result<()> {
         let token_hash = token_hash.to_string();
         self.write(move |c| -> rusqlite::Result<()> {
+            let now = now_ms();
             let n = c.execute(
                 "UPDATE machines SET status = ?2, last_seen = ?3, token_hash = ?4, provider_ref = NULL, sleep_ref = NULL, awake_since = NULL, starting_since = NULL, fresh_for = NULL, expires_at = NULL WHERE id = ?1",
                 params![
                     id.to_string(),
                     MachineStatus::Destroyed.as_str(),
-                    now_ms(),
+                    now,
                     token_hash
                 ],
             )?;
             if n > 0 {
+                crate::machine_usage::close_all(c, id, now)?;
                 changes::note(c, ChangeKind::Machine, id)?;
             }
             Ok(())
@@ -1441,6 +1485,20 @@ impl Db {
 
     pub async fn prices_due(&self, now: i64) -> Result<bool> {
         self.read(move |c| crate::model_prices::due(c, now)).await
+    }
+
+    pub async fn record_exa_call(
+        &self,
+        thread: ThreadId,
+        project: ProjectId,
+        at: i64,
+        tool: String,
+        usd: f64,
+    ) -> Result<()> {
+        self.write(move |c| {
+            crate::machine_usage::insert_exa_call(c, thread, project, at, &tool, usd)
+        })
+        .await
     }
 
     pub async fn save_prices(

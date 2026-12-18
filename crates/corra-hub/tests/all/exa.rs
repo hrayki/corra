@@ -319,6 +319,17 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         search_out,
         Value::String("results for post quantum tls with exa-secret-1".into())
     );
+    {
+        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let (calls, usd): (i64, f64) = c
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(usd), 0) FROM exa_calls WHERE thread = ?1 AND project = ?2 AND tool = 'web_search_exa'",
+                rusqlite::params![thread.id.to_string(), project.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((calls, usd), (1, 0.007));
+    }
 
     let agent_out = corra_hub::tools::call(
         &hub,
@@ -334,6 +345,17 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
         agent_out,
         Value::String("agent report: compare crates\n\nsources: https://example.com".into())
     );
+    {
+        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let (calls, usd): (i64, f64) = c
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(usd), 0) FROM exa_calls WHERE thread = ?1 AND project = ?2 AND tool = 'agent_run'",
+                rusqlite::params![thread.id.to_string(), project.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((calls, usd), (1, 0.10));
+    }
 
     let tool_err = corra_hub::tools::call(
         &hub,
@@ -346,6 +368,13 @@ async fn exa_mcp_exposes_all_tools_caches_list_and_routes_calls() {
     .await
     .unwrap_err();
     assert!(tool_err.to_string().contains("blocked url"));
+    {
+        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let total: i64 = c
+            .query_row("SELECT COUNT(*) FROM exa_calls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 2);
+    }
 
     let bad_name = corra_hub::tools::call(
         &hub,
