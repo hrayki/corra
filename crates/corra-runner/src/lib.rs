@@ -2,6 +2,7 @@ pub mod agent_token;
 pub mod agents;
 pub mod calls;
 mod cleanup;
+pub mod copy;
 pub mod files;
 pub mod gh;
 pub mod git;

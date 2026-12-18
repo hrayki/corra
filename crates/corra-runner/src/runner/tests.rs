@@ -54,6 +54,7 @@ fn runner_with(log: EventLog) -> Runner {
         took: Default::default(),
         hub_up: false,
         log,
+        copy: None,
         local_push,
         local_terms: HashMap::new(),
         unsaved: Default::default(),

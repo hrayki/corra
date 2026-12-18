@@ -140,6 +140,7 @@ struct Runner {
     took: VecDeque<String>,
     hub_up: bool,
     log: EventLog,
+    copy: Option<crate::copy::Sync>,
     local_push: broadcast::Sender<HubToApp>,
     local_terms: HashMap<String, ThreadId>,
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
@@ -186,6 +187,7 @@ pub async fn run(cli: Options) -> Result<()> {
         None
     };
     let log = EventLog::open(cli.local_db.as_deref(), cli.local_socket.is_some())?;
+    let copy = open_copy(&log)?;
     #[cfg(unix)]
     if has_hub {
         crate::sprite::keep_awake();
@@ -213,6 +215,7 @@ pub async fn run(cli: Options) -> Result<()> {
         took: Default::default(),
         hub_up: false,
         log,
+        copy,
         local_push,
         local_terms: HashMap::new(),
         bg_tx,
@@ -244,6 +247,14 @@ pub async fn run(cli: Options) -> Result<()> {
             .await;
         Ok(())
     }
+}
+
+fn open_copy(log: &EventLog) -> Result<Option<crate::copy::Sync>> {
+    if !log.serves_app() {
+        return Ok(None);
+    }
+    let path = crate::copy::db_path(log.path());
+    Ok(Some(crate::copy::Sync::open(&path, log.store())?))
 }
 
 fn ended_before_start(log: &EventLog) -> HashMap<ThreadId, Option<String>> {

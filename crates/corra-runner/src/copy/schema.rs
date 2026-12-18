@@ -1,0 +1,72 @@
+use anyhow::{Context, Result};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+
+const TABLES: &str = "
+CREATE TABLE copy_cursor (
+    cursor INTEGER NOT NULL CHECK (cursor >= 0)
+);
+INSERT INTO copy_cursor(cursor) VALUES (0);
+CREATE TABLE copy_projects (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL
+);
+CREATE TABLE copy_machines (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL
+);
+CREATE TABLE copy_start (
+    thread TEXT PRIMARY KEY,
+    start INTEGER NOT NULL
+);
+CREATE TABLE outbox (
+    id TEXT PRIMARY KEY,
+    at TEXT NOT NULL,
+    change TEXT NOT NULL,
+    made INTEGER NOT NULL
+);
+CREATE INDEX outbox_by_made ON outbox(made, id);
+CREATE TABLE seeded (
+    thread TEXT PRIMARY KEY
+);
+";
+
+type Migration = fn(&Transaction) -> Result<()>;
+const MIGRATIONS: &[Migration] = &[];
+
+pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
+    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let newest = MIGRATIONS.len() as i64 + 1;
+    if found > newest {
+        tracing::warn!(
+            "the copy is at version {found}, which a newer runner made; this one knows up to {newest}"
+        );
+        return Ok(false);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut at = found;
+    let mut fresh = false;
+    if at == 0 {
+        let empty: bool = tx.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'copy_cursor')",
+            [],
+            |r| r.get(0),
+        )?;
+        if empty {
+            corra_core::schema::create(&tx)?;
+            tx.execute_batch(TABLES)?;
+            fresh = true;
+        }
+        at = 1;
+    }
+    for (migration, to) in MIGRATIONS.iter().zip(2..) {
+        if at < to {
+            migration(&tx).with_context(|| format!("moving the copy to version {to}"))?;
+            at = to;
+        }
+    }
+    if at != found {
+        tx.pragma_update(None, "user_version", at)?;
+    }
+    tx.commit()?;
+    Ok(fresh)
+}

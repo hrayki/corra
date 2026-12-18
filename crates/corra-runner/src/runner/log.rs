@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use corra_proto::*;
@@ -9,6 +9,7 @@ use crate::local::store::{LocalStore, LocalThread};
 pub(super) struct EventLog {
     store: LocalStore,
     history: bool,
+    path: PathBuf,
 }
 
 fn noted(r: Result<()>, what: &str) {
@@ -27,6 +28,10 @@ impl EventLog {
     }
 
     pub(super) fn at(path: &Path, history: bool) -> Result<EventLog> {
+        EventLog::at_with_history(path, history)
+    }
+
+    fn at_with_history(path: &Path, history: bool) -> Result<EventLog> {
         if !history {
             let store = LocalStore::open(path).or_else(|e| {
                 tracing::warn!(
@@ -35,17 +40,29 @@ impl EventLog {
                 );
                 LocalStore::in_memory()
             })?;
-            return Ok(EventLog { store, history });
+            return Ok(EventLog {
+                store,
+                history,
+                path: path.to_path_buf(),
+            });
         }
         let store = LocalStore::open(path)?;
         if let Err(e) = store.settle_interrupted() {
             tracing::warn!("couldn't settle threads interrupted by the last shutdown: {e:#}");
         }
-        Ok(EventLog { store, history })
+        Ok(EventLog {
+            store,
+            history,
+            path: path.to_path_buf(),
+        })
     }
 
     pub(super) fn serves_app(&self) -> bool {
         self.history
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
     }
 
     pub(super) fn store(&self) -> &LocalStore {
@@ -127,7 +144,7 @@ impl EventLog {
     }
 
     pub(super) fn folder(&self, cwd: &str) {
-        noted(self.store.record_folder(cwd), "remember a folder");
+        noted(self.store.record_folder(cwd), "record a folder");
     }
 
     pub(super) fn status(&self, thread: ThreadId, status: ThreadStatus) {

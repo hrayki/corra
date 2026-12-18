@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use corra_proto::runner::{GhSignIn, HubMsg, MAX_MESSAGE, RunnerMsg, RunnerRequest, RunningThread};
+use corra_proto::runner::{
+    CopiedEvent, CopyItem, GhSignIn, HubMsg, MAX_MESSAGE, RunnerMsg, RunnerRequest, RunningThread,
+};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
@@ -99,8 +101,15 @@ impl Runner {
         if let Err(e) = self.serve(ws, inbox).await {
             tracing::warn!("connection lost: {e:#}");
         }
-        self.set_connected(false);
+        self.leave_connection();
         true
+    }
+
+    fn leave_connection(&mut self) {
+        if let Some(copy) = &mut self.copy {
+            copy.disconnected();
+        }
+        self.set_connected(false);
     }
 
     async fn hello(&mut self) -> Result<RunnerMsg> {
@@ -126,7 +135,7 @@ impl Runner {
             waiting: self.calls.waiting(),
             unsaved: self.unsaved.lock().unwrap().iter().copied().collect(),
             fresh: self.fresh,
-            copy: false,
+            copy: self.copy.is_some(),
         })
     }
 
@@ -180,6 +189,9 @@ impl Runner {
             }
         };
         writer.abort();
+        if let Some(copy) = &self.copy {
+            copy.set_forwarder(None);
+        }
         self.calls.disconnected();
         self.tokens.disconnected();
         result
@@ -275,6 +287,16 @@ impl Runner {
             self.log.acked(t, s);
         }
         self.replay(out);
+        if let Some(copy) = &mut self.copy {
+            match copy.welcome(machine) {
+                Ok(msgs) => {
+                    for msg in msgs {
+                        out.send(msg);
+                    }
+                }
+                Err(e) => tracing::warn!("couldn't start the copy's sync: {e:#}"),
+            }
+        }
         let ended: Vec<(ThreadId, Option<String>)> = self
             .ended_while_offline
             .drain()
@@ -285,6 +307,10 @@ impl Runner {
         }
         self.calls.welcomed();
         self.set_connected(true);
+        if let Some(copy) = &self.copy {
+            let sender = out.clone();
+            copy.set_forwarder(Some(Box::new(move |msg| sender.send(msg))));
+        }
     }
 
     fn replay(&mut self, out: &OutTx) {
@@ -350,7 +376,11 @@ impl Runner {
     fn on_hub(&mut self, msg: HubMsg, out: &OutTx) {
         match msg {
             HubMsg::Welcome { .. } => {}
-            HubMsg::Ack { thread, seq, .. } => self.log.acked(thread, seq),
+            HubMsg::Ack {
+                thread,
+                seq,
+                hub_seq,
+            } => self.on_ack(thread, seq, hub_seq),
             HubMsg::SaveSessions { sessions } => {
                 self.fresh = false;
                 for s in sessions {
@@ -418,10 +448,86 @@ impl Runner {
                 token.ok_or_else(|| error.unwrap_or_else(|| "the hub gave no token".into())),
             ),
             HubMsg::Github { sign_in } => apply_gh(sign_in),
-            HubMsg::Pulled { .. }
-            | HubMsg::Fetched { .. }
-            | HubMsg::Changed { .. }
-            | HubMsg::ChangeDone { .. } => {}
+            HubMsg::Pulled { items, last, more } => self.on_pulled(items, last, more, out),
+            HubMsg::Fetched {
+                thread,
+                start,
+                events,
+                last_seq,
+                more,
+            } => self.on_fetched(thread, start, events, last_seq, more, out),
+            HubMsg::Changed { n } => self.on_changed(n, out),
+            HubMsg::ChangeDone { id, error } => self.on_change_done(id, error),
+        }
+    }
+
+    fn send_copy_msgs(&self, msgs: Vec<RunnerMsg>, out: &OutTx) {
+        for msg in msgs {
+            out.send(msg);
+        }
+    }
+
+    fn on_ack(&mut self, thread: ThreadId, seq: i64, hub_seq: Option<i64>) {
+        let placed = match &self.copy {
+            Some(copy) => match copy.place_ack(self.log.store(), thread, seq, hub_seq) {
+                Ok(placed) => placed,
+                Err(e) => {
+                    tracing::warn!(%thread, "couldn't put an acked event in the copy: {e:#}");
+                    false
+                }
+            },
+            None => true,
+        };
+        if placed {
+            self.log.acked(thread, seq);
+        }
+    }
+
+    fn on_pulled(&mut self, items: Vec<CopyItem>, last: i64, more: bool, out: &OutTx) {
+        if let Some(copy) = &mut self.copy {
+            match copy.on_pulled(items, last, more) {
+                Ok(msgs) => self.send_copy_msgs(msgs, out),
+                Err(e) => tracing::warn!("couldn't apply a pull to the copy: {e:#}"),
+            }
+        }
+    }
+
+    fn on_fetched(
+        &mut self,
+        thread: ThreadId,
+        start: i64,
+        events: Vec<CopiedEvent>,
+        last_seq: i64,
+        more: bool,
+        out: &OutTx,
+    ) {
+        if let Some(copy) = &mut self.copy {
+            match copy.on_fetched(thread, start, events, last_seq, more) {
+                Ok(msgs) => self.send_copy_msgs(msgs, out),
+                Err(e) => {
+                    tracing::warn!(%thread, "couldn't apply fetched events to the copy: {e:#}")
+                }
+            }
+        }
+    }
+
+    fn on_changed(&mut self, n: i64, out: &OutTx) {
+        if let Some(copy) = &mut self.copy {
+            match copy.on_changed(n) {
+                Ok(msgs) => self.send_copy_msgs(msgs, out),
+                Err(e) => tracing::warn!("couldn't follow a change to the copy: {e:#}"),
+            }
+        }
+    }
+
+    fn on_change_done(&mut self, id: String, error: Option<String>) {
+        if let Some(e) = error {
+            tracing::warn!(%id, "the hub refused a copy change: {e}");
+        }
+        if let Some(copy) = &self.copy
+            && let Err(e) = copy.change_done(&id)
+        {
+            tracing::warn!(%id, "couldn't clear a change the hub confirmed: {e:#}");
         }
     }
 

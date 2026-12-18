@@ -37,6 +37,7 @@ impl Drop for EnvGuard {
 }
 
 mod all {
+    mod copy;
     mod deliveries;
     mod gh;
     mod local_daemon;
