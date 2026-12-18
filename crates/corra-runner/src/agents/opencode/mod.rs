@@ -264,9 +264,8 @@ fn project_context(ctx: &SessionCtx) -> String {
     out
 }
 
-fn context(cmd: &mut Command, ctx: &SessionCtx) {
+fn context_path(ctx: &SessionCtx, content: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let content = project_context(ctx);
     let scope = match ctx.spec.project {
         Some(p) => p.to_string(),
         None => ctx.cwd.to_string_lossy().into_owned(),
@@ -277,7 +276,12 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
     h.update(content.as_bytes());
     let sum = h.finalize();
     let key: String = sum.iter().map(|b| format!("{b:02x}")).collect();
-    let path = super::updates::Places::here(false).opencode_context(&key);
+    super::updates::Places::here(false).opencode_context(&key)
+}
+
+fn context(cmd: &mut Command, ctx: &SessionCtx) {
+    let content = project_context(ctx);
+    let path = context_path(ctx, &content);
     let written = path
         .parent()
         .map(std::fs::create_dir_all)
@@ -620,5 +624,76 @@ mod tests {
         );
         assert_eq!(sha512_of_integrity("sha1-abc"), None);
         assert_eq!(sha512_of_integrity("sha512-bm90IDY0IGJ5dGVz"), None);
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    use corra_proto::*;
+    use tokio::sync::mpsc;
+
+    fn ctx(
+        project: ProjectId,
+        thread: ThreadId,
+        cwd: &str,
+        extra: &str,
+        rules: &str,
+    ) -> SessionCtx {
+        let (hub, _) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let (_, cmds) = mpsc::unbounded_channel();
+        SessionCtx {
+            baseline: Default::default(),
+            hub_url: String::new(),
+            git_token: String::new(),
+            git_proxy: None,
+            hub,
+            sync: None,
+            spec: StartSpec {
+                thread,
+                project: Some(project),
+                agent: AgentKind::Opencode,
+                cwd: cwd.into(),
+                extra_dirs: vec![extra.into()],
+                resume_session: None,
+                settings: AgentSettings::default(),
+                next_seq: 1,
+                tools: vec![],
+                repos: vec![],
+                agent_env: vec![],
+                resume_at: None,
+                fork_of: None,
+                context: Some("Corra runtime for this thread:\n- Project: demo.\n".into()),
+                shared: Some(SharedSession {
+                    rules: "Be plain.".into(),
+                    ..Default::default()
+                }),
+                rules: rules.into(),
+                github_sign_in: false,
+                images: Default::default(),
+            },
+            cwd: cwd.into(),
+            extra_dirs: vec![extra.into()],
+            out: crate::agents::session::Out::new(out),
+            cmds,
+            initial: None,
+        }
+    }
+
+    #[test]
+    fn every_thread_of_a_project_shares_one_opencode_instructions_file() {
+        let project = new_id();
+        let a = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
+        let b = ctx(project, new_id(), "/tmp/b", "/tmp/up-b", "Run tests.");
+        let other_project = ctx(new_id(), new_id(), "/tmp/a", "/tmp/up-a", "Run tests.");
+        let other_rules = ctx(project, new_id(), "/tmp/a", "/tmp/up-a", "Push freely.");
+        let path = |ctx: &SessionCtx| context_path(ctx, &project_context(ctx));
+        assert_eq!(path(&a), path(&b));
+        assert_ne!(path(&a), path(&other_project));
+        assert_ne!(path(&a), path(&other_rules));
+        assert_eq!(project_context(&a), project_context(&b));
+        assert!(!project_context(&a).contains("/tmp/a"));
+        assert!(project_context(&a).contains("Run tests."));
     }
 }
