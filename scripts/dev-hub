@@ -192,9 +192,10 @@ up() {
   for b in corra-hub corra-runner; do
     [[ -x $target/debug/$b ]] || die "$target/debug/$b isn't built; run without --no-build"
   done
-  if [[ ! -d web/node_modules ]]; then
+  if [[ ! -d web/node_modules || web/package.json -nt web/node_modules || web/pnpm-lock.yaml -nt web/node_modules ]]; then
     echo "installing the app's dependencies"
     (cd web && pnpm install --frozen-lockfile >/dev/null)
+    touch web/node_modules
   fi
 
   local hub_port app_port
