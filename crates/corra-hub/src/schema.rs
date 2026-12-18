@@ -163,6 +163,7 @@ const MIGRATIONS: &[Migration] = &[
     project_icons,
     field_clocks_and_changes,
     event_runner_seq,
+    fill_changes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1592,6 +1593,19 @@ fn field_clocks_and_changes(tx: &Transaction) -> Result<()> {
 
 fn event_runner_seq(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE events ADD COLUMN runner_seq INTEGER;")?;
+    Ok(())
+}
+
+fn fill_changes(tx: &Transaction) -> Result<()> {
+    let base: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    tx.execute(
+        "INSERT OR IGNORE INTO changes(kind, id, n)
+         SELECT kind, id, ?1 + ROW_NUMBER() OVER (ORDER BY ord, id)
+         FROM (SELECT 'machine' AS kind, id, 0 AS ord FROM machines
+               UNION ALL SELECT 'project', id, 1 FROM projects
+               UNION ALL SELECT 'thread', id, 2 FROM threads)",
+        [base],
+    )?;
     Ok(())
 }
 

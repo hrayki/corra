@@ -1926,3 +1926,35 @@ fn start_up_progress_counts_finished_migrations_not_database_work() {
     drop(db);
     assert_eq!(steps, SCHEMA_VERSION - 18);
 }
+
+#[tokio::test]
+async fn a_hub_from_before_the_change_log_lists_everything_it_had_for_laptop_copies() {
+    let dir = fixture_of("corra-v48.db");
+    let _hub = migrate(dir.path()).await;
+    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    for (table, kind) in [
+        ("machines", "machine"),
+        ("projects", "project"),
+        ("threads", "thread"),
+    ] {
+        let (had, missing): (i64, i64) = c
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(NOT EXISTS (
+                         SELECT 1 FROM changes c WHERE c.kind = '{kind}' AND c.id = t.id)), 0)
+                     FROM {table} t"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(had > 0, "the fixture has {table}");
+        assert_eq!(missing, 0, "{missing} of {had} {table} never reach a copy");
+    }
+    let (rows, numbers): (i64, i64) = c
+        .query_row("SELECT COUNT(*), COUNT(DISTINCT n) FROM changes", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(rows, numbers, "each change has its own number");
+}
