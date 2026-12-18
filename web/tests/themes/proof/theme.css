@@ -1,0 +1,18 @@
+:root[data-theme-name='proof'] [data-ui='agent-message'] {
+  padding: 10px 14px;
+  border: 1px solid #2b4a6b;
+  border-radius: 14px;
+}
+
+:root[data-theme-name='proof'] [data-ui='sidebar-wallpaper'] {
+  animation: proof-drift calc(12s * var(--motion)) linear infinite alternate;
+}
+
+@keyframes proof-drift {
+  from {
+    transform: scale(1.02);
+  }
+  to {
+    transform: scale(1.08);
+  }
+}
