@@ -91,6 +91,8 @@ function open() {
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
+const PHONE_TOKEN = "cm-seed-phone-token";
+const PHONE_THREAD = 1;
 const id = (kind, n) =>
   `5eed${kind}000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -150,6 +152,15 @@ const MACHINES = [
     provider: "existing",
     status: "offline",
     seen: 2 * HOUR,
+  },
+  {
+    n: 8,
+    name: "corra-phone-7a1c",
+    provider: "agent37",
+    kind: "android",
+    status: "connected",
+    seen: 0,
+    phone: true,
   },
 ];
 
@@ -957,22 +968,26 @@ function machineRow(m, now, build) {
       m.provider === "existing" ? null : project ? id("b", project.n) : null,
     size: m.provider === "existing" ? "existing" : "4x8",
     info: info && JSON.stringify(info),
-    token_hash: `seed-${id("a", m.n)}`,
+    token_hash: m.phone
+      ? createHash("sha256").update(PHONE_TOKEN).digest("hex")
+      : `seed-${id("a", m.n)}`,
     provider_ref: m.provider === "existing" ? null : `sb-seed-${m.n}`,
     sleep_ref: m.sleep ? `im-seed-${m.n}` : null,
-    created_at:
-      m.status === "creating" || m.status === "failed"
+    created_at: m.phone
+      ? now - 1 * MIN
+      : m.status === "creating" || m.status === "failed"
         ? now - 2 * MIN
         : now - 3 * DAY,
     last_seen: m.seen === null ? null : now - m.seen,
     kind: m.kind ?? null,
+    phone: m.phone ? 1 : 0,
   };
 }
 
 function putMachine(db, m, now, build) {
   const r = machineRow(m, now, build);
   db.prepare(
-    "INSERT INTO machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at, last_seen, sleep_ref, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, provider = excluded.provider, status = excluded.status, project = excluded.project, size = excluded.size, info = excluded.info, token_hash = excluded.token_hash, provider_ref = excluded.provider_ref, created_at = excluded.created_at, last_seen = excluded.last_seen, install_id = NULL, sleep_ref = excluded.sleep_ref, kind = excluded.kind, starting_since = NULL, fresh_for = NULL, expires_at = NULL, use_hub_logins = 0, apply_setup = 0",
+    "INSERT INTO machines (id, name, provider, status, project, size, info, token_hash, provider_ref, created_at, last_seen, sleep_ref, kind, phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, provider = excluded.provider, status = excluded.status, project = excluded.project, size = excluded.size, info = excluded.info, token_hash = excluded.token_hash, provider_ref = excluded.provider_ref, created_at = excluded.created_at, last_seen = excluded.last_seen, install_id = NULL, sleep_ref = excluded.sleep_ref, kind = excluded.kind, phone = excluded.phone, starting_since = NULL, fresh_for = NULL, expires_at = NULL, use_hub_logins = 0, apply_setup = 0",
   ).run(
     r.id,
     r.name,
@@ -987,6 +1002,7 @@ function putMachine(db, m, now, build) {
     r.last_seen,
     r.sleep_ref,
     r.kind,
+    r.phone,
   );
   db.prepare("UPDATE machines SET awake_since = ? WHERE id = ?").run(
     m.status === "connected" ? now - 20 * MIN : null,
@@ -1534,9 +1550,11 @@ function putThread(db, t, now) {
   return { id: tid, last_seq: events.length, status: t.status };
 }
 
-function seed() {
+async function seed() {
   const db = open();
   const now = Date.now();
+  const build = runnerBuild();
+  let threads: ReturnType<typeof putThread>[] = [];
   db.exec("BEGIN IMMEDIATE");
   db.exec("PRAGMA defer_foreign_keys = ON");
   try {
@@ -1572,9 +1590,8 @@ function seed() {
         p.path ?? null,
       );
     }
-    const build = runnerBuild();
     for (const m of MACHINES) putMachine(db, m, now, build);
-    const threads = THREADS.map((t) => putThread(db, t, now));
+    threads = THREADS.map((t) => putThread(db, t, now));
     const gone = { n: 99, project: 2, ago: 2 * DAY };
     db.prepare("DELETE FROM usage_turns WHERE thread = ?").run(id("c", gone.n));
     putHistory(db, gone, id("c", gone.n), now);
@@ -1582,11 +1599,17 @@ function seed() {
     putPrices(db);
     putCorraSpend(db, now);
     db.exec("COMMIT");
-    fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   } catch (e) {
     db.exec("ROLLBACK");
     throw e;
   }
+  db.prepare("UPDATE settings SET phone_holder = ? WHERE id = 1").run(
+    id("c", PHONE_THREAD),
+  );
+  fs.writeFileSync(path.join(stateDir, "phone-token"), PHONE_TOKEN);
+  await call({ op: "set_settings", settings: { phone: true } });
+  await call({ op: "set_settings", settings: { phone_size: "4x8" } });
+  fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   printSeeded();
 }
 
@@ -1601,6 +1624,9 @@ function resetMachines() {
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const m of MACHINES) putMachine(db, m, now, seeded.build);
+    db.prepare(
+      "UPDATE settings SET phone_holder = ?, phone_user = 0 WHERE id = 1",
+    ).run(id("c", PHONE_THREAD));
     for (const t of seeded.threads) {
       const spec = THREADS.find((x) => id("c", x.n) === t.id);
       db.prepare("DELETE FROM events WHERE thread = ? AND seq > ?").run(
@@ -1712,7 +1738,7 @@ try {
       break;
     }
     case "seed":
-      seed();
+      await seed();
       break;
     case "reset-machines":
       resetMachines();
