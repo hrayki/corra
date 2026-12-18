@@ -85,7 +85,16 @@ uses keeps that queue in `copy.db` (`copy/`), a copy of the hub's data that is t
 threads, the last three turns of other open threads, and every project and machine, kept in step with the hub's change
 log. An acked event moves from the queue into the copy in one step, and Desktop reads the copy with the queued events
 after it. Any other runner keeps the queue alone, in `events.db`. A laptop that ran an older runner has its `local.db`
-moved into `copy.db` once, and the old file is kept as `local.db.old`.
+moved into `copy.db` once, and the old file is kept as `local.db.old`. OpenCode keeps every session in one SQLite
+database per computer, so the runner starts one `opencode acp` per project and gives each of that project's OpenCode
+threads its own session on it, with its own folder, MCP servers, model, effort and mode; Codex and Antigravity keep one
+process per thread. The process exits when its last thread is done with it, and if it dies, each of its threads fails as
+it would alone and starts a fresh one at its next turn. A git helper on that process's `PATH` adds each thread's
+`X-Corra-Thread` header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives every shell command. The
+runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is in WAL mode with a
+five-second busy timeout, and a command that still meets "database is locked" is tried again a few times. A runner that
+has heard nothing from the hub, pings included, for 40 seconds drops the connection and connects again, which a machine
+frozen asleep or a laptop waking from suspend needs.
 
 ## Inside the app
 
@@ -121,12 +130,14 @@ repos through it and applies the project's setup, streaming each stage to open a
 (`CORRA_IDLE_MINUTES`), an hour while an app shows the thread or a question waits, or 2 minutes when it woke only to
 compact, the hub puts it to sleep; on a provider with a time limit it also sleeps once it's idle within 30 minutes of
 the limit, and in any case 5 minutes before it. The next message wakes it with its disk as it was; running programs
-aren't kept, except on E2B, which pauses a machine with its memory. A machine that dies comes back with the next
-message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits
-for it; after ten minutes, or once its provider says it's gone, it counts as dead. Delete machine on the project page or
-in Settings deletes the machine and its disk. The sidebar shows a project only while it has threads; New thread starts
-one in any of them, in the project's folder or any other folder on its machine. Once a day the runner updates the
-harnesses it installed itself. Every ten minutes the hub deletes any machine on its providers that it doesn't know.
+aren't kept, except on E2B and Agent37, which keep a machine's memory. When the hub puts a machine to sleep, it drops
+that machine's runner connection at once, so a wake right after doesn't mistake the frozen runner for a live one. A
+machine that dies comes back with the next message, from its last sleep or fresh. A message for a machine that's going
+to sleep or has lost its connection waits for it; after ten minutes, or once its provider says it's gone, it counts as
+dead. Delete machine on the project page or in Settings deletes the machine and its disk. The sidebar shows a project
+only while it has threads; New thread starts one in any of them, in the project's folder or any other folder on its
+machine. Once a day the runner updates the harnesses it installed itself. Every ten minutes the hub deletes any machine
+on its providers that it doesn't know.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -155,6 +166,21 @@ while the hub is away join its own project. Agents use that computer's own insta
 agent logins" is on for it in Settings. Corra installs and writes nothing there, neither a project's setup
 nor the shared skills, unless "Apply Corra's setup on this computer" is on for it; the shared rules and the settings an
 agent takes per session reach Corra's threads either way.
+
+### The phone
+
+The hub can run one Android phone for all its threads: an Agent37 VM from the `agent37-android` template (Android 14
+with `adb`), turned on and sized in Settings → General. It's an ordinary machine with no project, running Corra's
+runner, which drives the phone with `adb`; turning it off deletes it. While it's on, every thread gets the `phone.*`
+tools: start, screenshot, the screen's elements, tap, swipe, type, key, install an app, forward a port, and stop. A
+thread holds the phone from its `phone.start` until its turn ends, and another thread's call is refused with the
+holder's name; a holder whose thread has gone is let go. An app to install is an `.apk` of at most 500 MB on the
+calling thread's machine, sent through the file transfer machines already use. A forwarded port reaches the calling
+thread's machine through the hub's tunnels, belongs to that thread, and closes when it lets go of the phone. The phone
+wakes on `phone.start` or when someone opens the Phone panel, and waits for Android to finish booting and draw its
+screen. It sleeps after 15 minutes without a thread's phone call or a tap or keystroke from the panel, and never while a
+thread holds it. The Phone panel, beside Changes, Files and Terminal, shows the live screen, takes taps and typing,
+names the holder and lets you take it over.
 
 ## A project's setup
 
@@ -426,6 +452,11 @@ key (or `CORRA_RELEASE_PUBKEY`) before switching. The launcher still takes a rel
 version only when the signed SHA256SUMS lists its VERSION. install-desktop.sh checks VERSION against SHA256SUMS but not
 the signature.
 
+A release may instead be named by SemVer, like `v0.13.0`. The hub, Desktop and the app order versions alike: any SemVer
+version is newer than any dated one, dated ones compare by their time, and SemVer ones by SemVer precedence, so a
+pre-release like `v0.13.0-rc.1` is older than `v0.13.0`. The app shows a SemVer version as itself, and a compare link
+between two SemVer versions uses their tags.
+
 The hub checks for a new release hourly and when Settings opens, and the sidebar shows an Update button when there is
 one. Update asks the launcher, over a Unix socket, to switch. The launcher downloads the new version while the old hub
 runs, writing each file to disk and checking its SHA-256 as it arrives (a download fails only when no bytes arrive for a
@@ -569,6 +600,14 @@ price until then. A model
 named `provider/model`, as OpenCode names them, is priced from that provider, and a missing cache price is the input
 price. A rewound or deleted
 thread keeps its usage counted, and a fork doesn't count the turns it copied.
+
+The Usage page also shows what Corra spends beside the agents, as estimates from list prices. Each machine a provider
+makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size and project; a change
+of size or kind starts a new span, and spans survive a hub restart. A span is priced from the provider's list prices
+in `pricing.rs`, which names each price's source and date; asleep, only disk is priced, where the provider bills it and
+the hub knows its size. Paired computers cost nothing and don't show, and a machine with no project, like the phone,
+shows under its own name. Each Exa search or fetch the hub makes is kept in `exa_calls` with its thread, project and
+list price.
 
 The Usage page asks for a range in the app's time zone: the last 24 hours by hour, the last 7 or 30 days by day from
 local midnight, and all time by day, by week past 92 days, or by month past three years. The report groups the turns in
