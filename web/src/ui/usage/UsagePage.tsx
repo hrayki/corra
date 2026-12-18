@@ -17,6 +17,7 @@ import { AgentIcon } from '../icons'
 import { Section } from '../kit'
 import { Segmented } from '../controls'
 import { Breakdown, Price, UsageFigures, usageReport } from './parts'
+import { CorraSpend } from './CorraSpend'
 import { UsageChart, stepWord, type Measure } from './UsageChart'
 import { LimitHistory } from './LimitHistory'
 
@@ -172,7 +173,9 @@ function FilterBar(props: { filter: UsageFilter; models: UsageGroup[]; onRemove:
 function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFilter; pick: (key: FilterKey, value: string) => void }) {
   const [measure, setMeasure] = createSignal<Measure>('cost')
   const r = () => props.report
-  const empty = () => r().totals.turns === 0 && allTokens(r().totals) === 0
+  const hasAgent = () => r().totals.turns > 0 || allTokens(r().totals) > 0
+  const hasCorra = () => (r().machines?.length ?? 0) > 0 || (r().exa?.length ?? 0) > 0
+  const empty = () => !hasAgent() && !hasCorra()
   const rangeWords = () =>
     props.range === 'all' ? 'yet' : `in the last ${RANGES.find((x) => x.value === props.range)?.label.toLowerCase()}`
   return (
@@ -185,37 +188,42 @@ function Report(props: { report: UsageReport; range: UsageRange; filter: UsageFi
           </p>
         }
       >
-        <UsageFigures totals={r().totals} by={props.filter.agent ? harnessOf(props.filter.agent).name : undefined} />
-        <section>
-          <div class="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
-            <h2 class="text-[13.5px] font-semibold">
-              {measure() === 'cost' ? 'Cost' : 'Tokens'} per {stepWord(r().step)}
-            </h2>
-            <Segmented
-              label="Measure"
-              value={measure()}
-              options={[
-                { value: 'cost', label: 'Cost' },
-                { value: 'tokens', label: 'Tokens' },
-              ]}
-              onChange={setMeasure}
-            />
-          </div>
-          <UsageChart buckets={r().buckets} step={r().step} measure={measure()} onPick={(a) => props.pick('agent', a)} />
-          <Show when={measure() === 'cost' && r().totals.unpriced_tokens > 0}>
-            <p class="mt-2 px-1 text-[12.5px] text-mute">
-              {tokens(r().totals.unpriced_tokens)} tokens from models with no known price aren't in these bars; switch to Tokens to see
-              them.
-            </p>
-          </Show>
-        </section>
+        <Show when={hasAgent()}>
+          <UsageFigures totals={r().totals} by={props.filter.agent ? harnessOf(props.filter.agent).name : undefined} />
+          <section>
+            <div class="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1">
+              <h2 class="text-[13.5px] font-semibold">
+                {measure() === 'cost' ? 'Cost' : 'Tokens'} per {stepWord(r().step)}
+              </h2>
+              <Segmented
+                label="Measure"
+                value={measure()}
+                options={[
+                  { value: 'cost', label: 'Cost' },
+                  { value: 'tokens', label: 'Tokens' },
+                ]}
+                onChange={setMeasure}
+              />
+            </div>
+            <UsageChart buckets={r().buckets} step={r().step} measure={measure()} onPick={(a) => props.pick('agent', a)} />
+            <Show when={measure() === 'cost' && r().totals.unpriced_tokens > 0}>
+              <p class="mt-2 px-1 text-[12.5px] text-mute">
+                {tokens(r().totals.unpriced_tokens)} tokens from models with no known price aren't in these bars; switch to Tokens to see
+                them.
+              </p>
+            </Show>
+          </section>
+        </Show>
+        <Show when={hasCorra()}>
+          <CorraSpend report={r()} />
+        </Show>
       </Show>
       <Show when={r().limits.length > 0 && r().since !== undefined}>
         <Section title="Usage limits">
           <LimitHistory limits={r().limits} since={r().since!} until={r().until} thinned={r().limits_thinned} />
         </Section>
       </Show>
-      <Show when={!empty()}>
+      <Show when={hasAgent()}>
         <div class="grid grid-cols-1 gap-x-6 gap-y-10 lg:grid-cols-3">
           <Section title="By agent">
             <Breakdown

@@ -1161,6 +1161,59 @@ function putPrices(db) {
     put.run(provider, model.replace(`${provider}/`, ""), name, ...price);
 }
 
+function putCorraSpend(db, now) {
+  for (const m of MACHINES) {
+    if (m.provider === "existing") continue;
+    const mid = id("a", m.n);
+    db.prepare("DELETE FROM machine_usage WHERE machine = ?").run(mid);
+    const project = PROJECTS.find((p) => p.machine === m.n);
+    const pid = project ? id("b", project.n) : null;
+    const shapes: Record<string, [string, string, number]> = {
+      modal: ["vm", "4x8", 5],
+      sprites: ["sprite", "4x8", 4],
+      daytona: ["sandbox", "4x8", 6],
+      e2b: ["sandbox", "4x8", 3],
+    };
+    const shape = shapes[m.provider];
+    if (!shape) continue;
+    const [kind, size, hours] = shape;
+    const span = db.prepare(
+      "INSERT INTO machine_usage (machine, project, provider, kind, size, state, start_at, end_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (let d = 1; d < 8; d++) {
+      if ((d + m.n) % 4 === 0) continue;
+      const end = now - d * DAY - ((m.n * 37) % 6) * HOUR - 5 * MIN;
+      const start = end - (hours - (d % 2)) * HOUR;
+      span.run(mid, pid, m.provider, kind, size, "awake", start, end);
+    }
+    if (m.status === "connected") {
+      const start = now - 20 * MIN;
+      span.run(mid, pid, m.provider, kind, size, "awake", start, null);
+    }
+    if (m.provider === "sprites") {
+      span.run(mid, pid, m.provider, kind, size, "asleep", now - 2 * DAY, now - 12 * HOUR);
+    }
+  }
+  for (const project of PROJECTS) {
+    db.prepare("DELETE FROM exa_calls WHERE project = ?").run(id("b", project.n));
+  }
+  const exa = db.prepare(
+    "INSERT INTO exa_calls (ts, tool, thread, project, usd) VALUES (?, ?, ?, ?, ?)",
+  );
+  const threads = [1, 4, 9, 11, 22, 23];
+  for (const n of threads) {
+    const t = THREADS.find((x) => x.n === n);
+    if (!t) continue;
+    const count = 3 + (n % 7);
+    for (let i = 0; i < count; i++) {
+      const ts = now - ((i * 11 + n * 3) % (6 * 24)) * HOUR - (i + 1) * MIN;
+      const tool = ["web_search_exa", "web_fetch_exa", "web_search_advanced_exa"][(i + n) % 3];
+      const usd = tool === "web_fetch_exa" ? 0.001 : 0.007;
+      exa.run(ts, tool, id("c", n), id("b", t.project), usd);
+    }
+  }
+}
+
 const REPORTS_COST = { claude: true, opencode: true };
 
 const priceOf = (m) => {
@@ -1527,6 +1580,7 @@ function seed() {
     putHistory(db, gone, id("c", gone.n), now);
     putLimits(db, now);
     putPrices(db);
+    putCorraSpend(db, now);
     db.exec("COMMIT");
     fs.writeFileSync(SEED_PATH, JSON.stringify({ build, threads }, null, 2));
   } catch (e) {
