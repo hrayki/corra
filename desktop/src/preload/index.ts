@@ -27,10 +27,13 @@ const api: CorraDesktopApi = {
     remove: invoke("corra:hubs:remove"),
   },
   local: {
-    connected: invoke("corra:local:connected"),
-    call: (body) => ipcRenderer.invoke("corra:local:call", body),
-    onMessage: listen("corra:local:message"),
+    state: invoke("corra:local:state"),
+    open: invoke("corra:local:open"),
+    send: invoke("corra:local:send"),
+    close: invoke("corra:local:close"),
+    onLine: listen("corra:local:line"),
     onConnected: listen("corra:local:connected"),
+    onChanged: listen("corra:local:changed"),
   },
   runner: {
     status: invoke("corra:runner:status"),

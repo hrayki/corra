@@ -23,6 +23,7 @@ pub(super) enum LinkCmd {
 
 pub(super) enum LinkKind {
     Opened,
+    Slow,
     Unreachable,
     Refused { reason: String },
     Closed,

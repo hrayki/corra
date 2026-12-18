@@ -961,6 +961,7 @@ pub enum HubToApp {
     Notify {
         notice: Value,
     },
+    SignedOut,
     TermOutput {
         thread: ThreadId,
         term: String,

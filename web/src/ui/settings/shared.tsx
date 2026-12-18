@@ -1,7 +1,7 @@
 import { Show, createResource, createRoot, createSignal, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import { call } from '../../lib/transport'
-import { state } from '../../lib/state'
+import { hubConnected } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
 import { Btn, InlineConfirm, inputClass } from '../controls'
 import { Row } from '../kit'
@@ -11,7 +11,7 @@ import { useAction } from '../../lib/action'
 const [wanted, setWanted] = createSignal(false)
 const [secretNames, secretsRes] = createRoot(() =>
   createResource(
-    () => wanted() && state.conn === 'open',
+    () => wanted() && hubConnected(),
     (up) => (up ? call({ op: 'list_secrets' }) : Promise.resolve([] as string[])),
   ),
 )

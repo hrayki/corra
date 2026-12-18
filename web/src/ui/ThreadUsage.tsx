@@ -1,6 +1,6 @@
 import { Show, createMemo, createResource, createSignal, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { harnessOf, state } from '../lib/state'
+import { harnessOf, hubConnected, state } from '../lib/state'
 import { tokens } from '../lib/format'
 import { allTokens, cost, modelName, priceOf, priceText } from '../lib/usageStats'
 import { Breakdown, UsageFigures, usageReport } from './usage/parts'
@@ -13,7 +13,7 @@ export function ThreadUsage(props: { thread: string }) {
   })
   const ask = createMemo(() => {
     const turns = finished()
-    if (state.conn !== 'open' || turns === null) return null
+    if (!hubConnected() || turns === null) return null
     if (turns === 0 && state.earlier[props.thread] == null) return null
     return { thread: props.thread, turns }
   })

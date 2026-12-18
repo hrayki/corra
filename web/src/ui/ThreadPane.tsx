@@ -9,7 +9,6 @@ import GitPullRequest from 'lucide-solid/icons/git-pull-request'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openThread } from '../lib/feed'
 import { liveStatus, state, synced, threadHarness } from '../lib/state'
-import { isLocalThread } from '../lib/model'
 import { lazyPart } from '../lib/version'
 import { desktop } from '../lib/bridge'
 import { waitingWord } from '../lib/now'
@@ -355,7 +354,7 @@ export function ThreadPane(props: { id: string }) {
     on(
       () => {
         const v = view()
-        const connected = state.conn === 'open' || (state.local.connected && isLocalThread(state, props.id))
+        const connected = state.conn === 'open'
         if (!connected || !awake() || !v) return null
         return [props.id, v.turns.filter((t) => t.outcome).length] as const
       },

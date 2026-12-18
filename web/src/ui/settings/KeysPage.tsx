@@ -14,7 +14,7 @@ import { Dot } from '../status'
 import { ExtLink, KeyRow } from './shared'
 import type { Tone } from '../../lib/status'
 import { github } from '../../lib/hub'
-import { state } from '../../lib/state'
+import { hubConnected, state } from '../../lib/state'
 import { now } from '../../lib/now'
 import type { GithubSignIn } from '../../proto/GithubSignIn'
 import { errorText, useAction } from '../../lib/action'
@@ -65,7 +65,7 @@ function GitHub() {
   const [error, setError] = createSignal('')
   const [copied, setCopied] = createSignal(false)
   createEffect(() => {
-    if (state.conn === 'open') void github('github_auth').catch((e) => setError(errorText(e)))
+    if (hubConnected()) void github('github_auth').catch((e) => setError(errorText(e)))
   })
   const act = (op: Parameters<typeof github>[0]) => {
     setError('')

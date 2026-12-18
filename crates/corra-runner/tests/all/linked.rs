@@ -118,6 +118,10 @@ impl Gate {
     fn hold_replies(&self) {
         self.hold.send(true).unwrap();
     }
+
+    fn release_replies(&self) {
+        self.hold.send(false).unwrap();
+    }
 }
 
 impl Drop for Gate {
@@ -410,6 +414,18 @@ impl LocalApp {
         }
     }
 
+    async fn until(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> Vec<HubToApp> {
+        let mut seen = vec![];
+        loop {
+            let msg = self.next().await;
+            let done = pred(&msg);
+            seen.push(msg);
+            if done {
+                return seen;
+            }
+        }
+    }
+
     async fn wait_for(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> HubToApp {
         loop {
             let msg = self.next().await;
@@ -417,6 +433,17 @@ impl LocalApp {
                 return msg;
             }
         }
+    }
+}
+
+fn reaches_hub(msg: &HubToApp) -> Option<bool> {
+    if let HubToApp::Snapshot {
+        local: Some(local), ..
+    } = msg
+    {
+        Some(local.hub_connected)
+    } else {
+        None
     }
 }
 
@@ -470,10 +497,6 @@ fn queue_for(msg: &HubToApp, thread: ThreadId) -> Option<Vec<Queued>> {
     } else {
         None
     }
-}
-
-fn notice_mentions(msg: &HubToApp, needle: &str) -> bool {
-    matches!(msg, HubToApp::Notify { notice } if notice.to_string().contains(needle))
 }
 
 fn file_contains(path: &Path, needle: &[u8]) -> bool {
@@ -572,12 +595,17 @@ async fn a_linked_client_gets_the_hubs_snapshot_and_passes_calls_through() {
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
 
-    let (reply, pushed) = app
+    let (reply, before) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
+    assert!(
+        !before.iter().any(|m| snapshot_parts(m).is_some()),
+        "use_hub is answered before the hub's snapshot, so the app can drop what came first"
+    );
+    let pushed = app.until(|m| snapshot_parts(m).is_some()).await;
     let (threads, settings) = pushed
         .iter()
         .find_map(snapshot_parts)
@@ -675,7 +703,7 @@ async fn local_file_calls_stay_local_while_linked_online() {
 }
 
 #[tokio::test]
-async fn a_refused_token_leaves_the_client_offline_on_the_copy() {
+async fn a_refused_token_answers_use_hub_with_an_error_and_signs_out() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
@@ -691,12 +719,22 @@ async fn a_refused_token_leaves_the_client_offline_on_the_copy() {
 
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    let (reply, pushed) = app
+    let (reply, _) = app
         .call(AppCall::UseHub {
             token: "cs_not-a-real-session".into(),
         })
         .await;
-    assert!(reply.is_ok(), "{reply:?}");
+    let err = reply.expect_err("the hub refused this token");
+    assert!(err.contains("refused"), "{err}");
+    let pushed = app.until(|m| matches!(m, HubToApp::SignedOut)).await;
+    assert!(
+        pushed.iter().any(|m| matches!(m, HubToApp::SignedOut)),
+        "the client was not signed out: {pushed:?}"
+    );
+    assert!(
+        !pushed.iter().any(|m| matches!(m, HubToApp::Notify { .. })),
+        "a refused sign-in must not be a notice: {pushed:?}"
+    );
     let (threads, settings) = pushed
         .iter()
         .filter_map(snapshot_parts)
@@ -704,10 +742,6 @@ async fn a_refused_token_leaves_the_client_offline_on_the_copy() {
         .expect("the copy snapshot arrived");
     assert!(settings.is_none());
     assert!(threads.iter().any(|t| t.id == cloud.id));
-    assert!(
-        pushed.iter().any(|m| notice_mentions(m, "refused")),
-        "the client was not told why: {pushed:?}"
-    );
     let (renamed, _) = app
         .call(AppCall::UpdateThread {
             thread: cloud.id,
@@ -720,6 +754,95 @@ async fn a_refused_token_leaves_the_client_offline_on_the_copy() {
         .await;
     let err = renamed.expect_err("the cloud thread is read-only offline");
     assert!(err.contains("needs the hub"), "{err}");
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn linked_snapshots_say_whether_this_client_reaches_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let pushed = app.until(|m| snapshot_parts(m).is_some()).await;
+    let online = pushed
+        .iter()
+        .find_map(|m| {
+            if let HubToApp::Snapshot {
+                local: Some(local), ..
+            } = m
+            {
+                Some(local.clone())
+            } else {
+                None
+            }
+        })
+        .expect("the hub snapshot carries local state");
+    assert!(online.hub_connected);
+    assert!(online.machine_id.is_some());
+
+    rig.gate.set(false);
+    let msg = app
+        .wait_for(|m| {
+            matches!(
+                m,
+                HubToApp::Snapshot {
+                    local: Some(local),
+                    ..
+                } if !local.hub_connected
+            )
+        })
+        .await;
+    let HubToApp::Snapshot {
+        local: Some(offline),
+        ..
+    } = msg
+    else {
+        unreachable!()
+    };
+    assert!(!offline.hub_connected);
+    assert_eq!(offline.machine_id, online.machine_id);
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_session_signed_out_later_sends_signed_out() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (listed, _) = app.call(AppCall::ListEnv).await;
+    assert!(listed.is_ok(), "{listed:?}");
+    corra_hub::auth::revoke_session(&rig.hub, &hash_token(&rig.app_token))
+        .await
+        .unwrap();
+    let msg = app.wait_for(|m| matches!(m, HubToApp::SignedOut)).await;
+    assert!(matches!(msg, HubToApp::SignedOut));
     abort_runner(runner).await;
 }
 
@@ -747,12 +870,13 @@ async fn offline_reads_come_from_the_copys_last_three_turns() {
     rig.gate.set(false);
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    let (reply, pushed) = app
+    let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
+    let pushed = app.until(|m| snapshot_parts(m).is_some()).await;
     let (threads, settings) = pushed
         .iter()
         .filter_map(snapshot_parts)
@@ -806,13 +930,13 @@ async fn offline_own_events_get_provisional_numbers_and_rejoin_the_hub() {
     rig.gate.set(false);
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    let (reply, pushed) = app
+    let (reply, _) = app
         .call(AppCall::UseHub {
             token: rig.app_token.clone(),
         })
         .await;
     assert!(reply.is_ok(), "{reply:?}");
-    assert!(pushed.iter().any(|m| snapshot_parts(m).is_some()));
+    app.until(|m| snapshot_parts(m).is_some()).await;
     let loaded = subscribe_copy(&mut app, own.id).await;
     assert_eq!(loaded.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
     let provisional = make_offline_events(&mut app, own.id).await;
@@ -1188,6 +1312,50 @@ async fn a_call_the_hub_never_answered_fails_when_the_connection_drops() {
 }
 
 #[tokio::test]
+async fn a_hub_that_never_answers_still_lets_the_app_in_offline_then_online() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+
+    rig.gate.hold_replies();
+    let (reply, before) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(!before.iter().any(|m| snapshot_parts(m).is_some()));
+    let copy = app.wait_for(|m| snapshot_parts(m).is_some()).await;
+    assert!(
+        matches!(
+            &copy,
+            HubToApp::Snapshot { local: Some(local), .. } if !local.hub_connected
+        ),
+        "the app gets the copy while the hub is silent"
+    );
+
+    rig.gate.release_replies();
+    app.wait_for(|m| {
+        matches!(
+            m,
+            HubToApp::Snapshot { local: Some(local), .. } if local.hub_connected
+        )
+    })
+    .await;
+    let (listed, _) = app.call(AppCall::ListEnv).await;
+    assert!(listed.is_ok(), "{listed:?}");
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
 async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
@@ -1215,7 +1383,7 @@ async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
     }
     rig.gate.set(false);
     for app in &mut apps {
-        app.wait_for(|m| snapshot_parts(m).is_some()).await;
+        app.wait_for(|m| reaches_hub(m) == Some(false)).await;
     }
     let (sent, _) = apps[0]
         .call(AppCall::Send {
@@ -1235,7 +1403,7 @@ async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
     })
     .await;
     for app in &mut apps {
-        app.wait_for(|m| snapshot_parts(m).is_some()).await;
+        app.wait_for(|m| reaches_hub(m) == Some(true)).await;
     }
     let (listed, _) = apps[1].call(AppCall::ListEnv).await;
     assert!(listed.is_ok(), "{listed:?}");

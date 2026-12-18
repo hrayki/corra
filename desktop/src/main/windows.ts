@@ -39,6 +39,7 @@ export function registerCorraAppScheme(): void {
 export type WindowManagerOptions = {
   currentTheme?: () => OmarchyTheme | null;
   onFocus?: () => void;
+  onWindowGone?: (webContentsId: number) => void;
 };
 
 export class WindowManager {
@@ -52,6 +53,7 @@ export class WindowManager {
   private readonly localDirs: () => LocalDirs | null;
   private readonly currentTheme: () => OmarchyTheme | null;
   private readonly onFocus: () => void;
+  private readonly onWindowGone: (webContentsId: number) => void;
   private readonly registeredPartitions = new Set<string>();
 
   constructor(
@@ -67,6 +69,7 @@ export class WindowManager {
     this.localDirs = localDirs;
     this.currentTheme = options.currentTheme ?? (() => null);
     this.onFocus = options.onFocus ?? (() => {});
+    this.onWindowGone = options.onWindowGone ?? (() => {});
   }
 
   markQuitting(): void {
@@ -84,7 +87,13 @@ export class WindowManager {
 
   private track(win: BrowserWindow): void {
     const id = win.webContents.id;
-    win.on("closed", () => this.shown.delete(id));
+    win.on("closed", () => {
+      this.shown.delete(id);
+      this.onWindowGone(id);
+    });
+    win.webContents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame && !details.isSameDocument) this.onWindowGone(id);
+    });
     win.on("focus", () => this.onFocus());
   }
 

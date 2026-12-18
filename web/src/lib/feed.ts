@@ -56,8 +56,8 @@ export function dropThreadCache(thread: string) {
   void deleteCachedThread(cacheScope(hubOrigin()), thread)
 }
 
-function transportReady(id: string): boolean {
-  return state.conn === 'open' || (model.isLocalThread(state, id) && state.local.connected)
+function transportReady(): boolean {
+  return state.conn === 'open'
 }
 
 function hydrateThread(id: string) {
@@ -194,7 +194,7 @@ async function subscribe(id: string) {
       }
       subInFlight.delete(id)
       setState('loading', id, false)
-      if (needsResub && subscribed.has(id) && transportReady(id)) {
+      if (needsResub && subscribed.has(id) && transportReady()) {
         subSent.delete(id)
         void subscribe(id)
       }
@@ -230,7 +230,7 @@ export function receiveFeed(m: Extract<HubToApp, { t: 'events' | 'window' | 'res
         resetInFlight.add(m.thread)
       } else {
         subSent.delete(m.thread)
-        if (subscribed.has(m.thread) && transportReady(m.thread)) void subscribe(m.thread)
+        if (subscribed.has(m.thread) && transportReady()) void subscribe(m.thread)
       }
       return
     case 'events':
@@ -250,7 +250,7 @@ export function openThread(id: string) {
   if (subscribed.has(id)) return
   subscribed.add(id)
   hydrateThread(id)
-  if (transportReady(id)) {
+  if (transportReady()) {
     void subscribe(id)
     return
   }
@@ -273,7 +273,7 @@ export function closeThread(id: string) {
   resetInFlight.delete(id)
   subInFlight.delete(id)
   const wasSent = subSent.delete(id)
-  if (wasSent && transportReady(id)) {
+  if (wasSent && transportReady()) {
     void call({ op: 'unsubscribe', thread: id }).catch((e) => console.warn(`couldn't unsubscribe from ${id}`, e))
   }
 }

@@ -1,6 +1,6 @@
-import { desktop } from './bridge'
-import { cacheScope, clearCache } from './cache'
-import { prefs } from './prefs'
+import { desktop } from './bridge.ts'
+import { cacheScope, clearCache } from './cache.ts'
+import { prefs } from './prefs.ts'
 
 let activeHubOrigin = ''
 

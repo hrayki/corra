@@ -2,7 +2,7 @@ import { createEffect, createSignal } from 'solid-js'
 import { route } from './nav'
 import { desktop, type UpdateState } from './bridge'
 import { initAutoPair } from './pair'
-import { localConnected, state } from './state'
+import { hubConnected, localConnected, state } from './state'
 import { working } from './status'
 
 const [desktopUpdate, setDesktopUpdate] = createSignal<UpdateState | null>(null)
@@ -47,7 +47,7 @@ export function initDesktopBridge(): void {
       .map((t) => ({ id: t.id, title: t.title }))
     void d.windows
       .setTrayStats({
-        hubConnected: state.conn === 'open',
+        hubConnected: hubConnected(),
         localConnected: localConnected(),
         working: busy,
         waiting: waitingList.length,

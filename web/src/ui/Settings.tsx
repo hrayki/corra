@@ -5,7 +5,7 @@ import KeyRound from 'lucide-solid/icons/key-round'
 import Bot from 'lucide-solid/icons/bot'
 import Cpu from 'lucide-solid/icons/cpu'
 import Server from 'lucide-solid/icons/server'
-import { state } from '../lib/state'
+import { hubConnected, state } from '../lib/state'
 import { replaceRoute, route } from '../lib/nav'
 import { GeneralPage } from './settings/GeneralPage'
 import { KeysPage } from './settings/KeysPage'
@@ -27,7 +27,7 @@ const PAGES: Record<string, PageKey> = {
 }
 
 export function Settings() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   const pages = createMemo(() => {
     const all: { key: PageKey; label: string; icon: (p: { size: number }) => JSX.Element; show: boolean; dot?: boolean }[] = [
       { key: 'general', label: 'General', icon: SlidersHorizontal, show: true },

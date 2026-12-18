@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
-import { state } from '../lib/state'
+import { hubConnected, state } from '../lib/state'
 import { paired, providerLabel, providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
@@ -52,7 +52,7 @@ function ProjectCard(props: { p: Project }) {
 }
 
 export function NewProject() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   const existing = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const [repos, setRepos] = createSignal<string[]>([])
   const [where, setWhere] = createSignal<string>('')

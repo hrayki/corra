@@ -10,7 +10,7 @@ import { RenameDialog, ToastHost } from './ui/Overlays'
 import { hubOrigin } from './lib/auth'
 import { boot, closeHubSetup, enterOfflineMode, openHubSetup } from './lib/connect'
 import { paletteOpen, setPaletteOpen } from './lib/dialogs'
-import { canLeaveHubSetup, hubConfigured, hubDown, localConnected, localUnsynced, screen } from './lib/state'
+import { canLeaveHubSetup, hubConfigured, hubDown, localActive, localUnsynced, screen } from './lib/state'
 import { desktop } from './lib/bridge'
 import { initDesktopBridge } from './lib/desktop'
 import { route } from './lib/nav'
@@ -175,7 +175,7 @@ function Main() {
       <main class="flex min-w-0 flex-1 flex-col" classList={{ 'max-md:hidden': r().kind === 'home' }}>
         <Show when={offline()}>
           <div class="border-b border-line bg-warn/10 px-5 py-1.5 text-[12.5px]">
-            <Show when={localConnected()} fallback="Reconnecting to the hub…">
+            <Show when={localActive()} fallback="Reconnecting to the hub…">
               Hub offline · local computer active
               <Show when={localUnsynced() > 0}> · {localUnsynced()} queued to sync</Show>
             </Show>

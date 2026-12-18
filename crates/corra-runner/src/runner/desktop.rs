@@ -166,16 +166,20 @@ impl Runner {
         }
     }
 
-    pub(super) fn local_settings(&self) -> LocalState {
+    pub(super) fn local_state(&self, hub_connected: bool) -> LocalState {
         let store = self.log.store();
         LocalState {
-            hub_connected: self.hub_up,
+            hub_connected,
             hub_url: self.hub_url.clone(),
             unsynced_events: store.unsynced_event_count().unwrap_or(0),
             machine_id: Some(store.machine_id()),
             project_id: Some(store.project_id()),
             recent_folders: store.recent_folders(20).unwrap_or_default(),
         }
+    }
+
+    pub(super) fn local_settings(&self) -> LocalState {
+        self.local_state(self.hub_up)
     }
     pub(super) fn is_own_thread(&self, thread: ThreadId) -> bool {
         if self.log.store().get_thread(thread).ok().flatten().is_some() {

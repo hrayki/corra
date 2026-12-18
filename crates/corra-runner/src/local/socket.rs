@@ -125,6 +125,7 @@ fn forward_broadcast(msg: &HubToApp, subs: &Arc<Mutex<HashSet<ThreadId>>>) -> bo
         | HubToApp::Working { .. }
         | HubToApp::HubUpdate { .. }
         | HubToApp::Notify { .. }
+        | HubToApp::SignedOut
         | HubToApp::ChatgptAuth { .. }
         | HubToApp::GithubAuth { .. } => true,
     }

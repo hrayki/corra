@@ -2,7 +2,7 @@ import { For, Show, createSignal, onMount } from 'solid-js'
 import Laptop from 'lucide-solid/icons/laptop'
 import Trash2 from 'lucide-solid/icons/trash'
 import { desktop, type HubProfile } from '../lib/bridge'
-import { enterOfflineMode } from '../lib/connect'
+import { connectLocalRunner, enterOfflineMode } from '../lib/connect'
 import { localConnected } from '../lib/state'
 import { Btn, inputClass } from './controls'
 import { errorText } from '../lib/action'
@@ -85,13 +85,10 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
     try {
       if (!localConnected()) {
         await d.runner.start()
-        const deadline = Date.now() + 6000
-        while (!localConnected() && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 150))
-        }
-        if (!localConnected()) {
-          throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
-        }
+        await connectLocalRunner()
+      }
+      if (!localConnected()) {
+        throw new Error("The local runner started but isn't answering yet. Try again in a moment.")
       }
       enterOfflineMode()
     } catch (e) {

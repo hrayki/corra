@@ -12,7 +12,7 @@ import CircleArrowUp from 'lucide-solid/icons/circle-arrow-up'
 import Undo2 from 'lucide-solid/icons/undo-2'
 import { renderSVG } from 'uqr'
 import { call } from '../../lib/transport'
-import { localConnected, state, thisComputer } from '../../lib/state'
+import { hubConnected, localConnected, state, thisComputer } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
 import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { openHubSetup } from '../../lib/connect'
@@ -34,7 +34,7 @@ import { Dot } from '../status'
 import { errorText, useAction, type Action } from '../../lib/action'
 
 export function HubPage() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   return (
     <Page title="Hub">
       <Show when={hubUp()}>
@@ -73,9 +73,9 @@ function Version() {
   const [pendingSwitch, setPendingSwitch] = createSignal<{ to: string; back: boolean } | null>(null)
   createEffect(
     on(
-      () => state.conn,
-      (c) => {
-        if (c === 'open') void refetch()
+      () => hubConnected(),
+      (up) => {
+        if (up) void refetch()
       },
       { defer: true },
     ),
@@ -293,7 +293,7 @@ function Devices() {
   const [code, setCode] = createSignal('')
   const { run, error, fail: setError } = useAction()
   const [sessions, { refetch }] = createResource(
-    () => state.conn === 'open',
+    () => hubConnected(),
     (up) => (up ? call({ op: 'sessions' }) : Promise.resolve([] as SignedIn[])),
   )
   const addDevice = async () => {
@@ -481,7 +481,7 @@ function DesktopApp() {
     if (!localConnected()) return { kind: 'stopped', installed: !!runner()?.installed }
     const link = thisComputer()
     if (link.kind === 'paired') return { kind: 'paired' }
-    if (!activeHub() || state.conn !== 'open') return { kind: 'running' }
+    if (!activeHub() || !hubConnected()) return { kind: 'running' }
     if (link.kind === 'unpaired') return { kind: 'unpaired' }
     if (link.kind === 'elsewhere') return { kind: 'elsewhere', hub: link.hub }
     return { kind: 'running' }

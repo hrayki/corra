@@ -1,6 +1,6 @@
 import { For, Show, createResource, createSignal } from 'solid-js'
 import { call } from '../../lib/transport'
-import { state } from '../../lib/state'
+import { hubConnected, state } from '../../lib/state'
 import { updateSettings } from '../../lib/hub'
 import { ThemePicker } from './ThemePicker'
 import { openOnlyReason, pushState, turnOff, turnOn, type PushState } from '../../lib/notify'
@@ -14,7 +14,7 @@ import type { Compaction } from '../../proto/Compaction'
 import { useAction } from '../../lib/action'
 
 export function GeneralPage() {
-  const hubUp = () => state.conn === 'open'
+  const hubUp = () => hubConnected()
   return (
     <Page title="General">
       <Section title="Appearance">

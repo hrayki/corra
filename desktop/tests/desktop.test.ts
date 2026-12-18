@@ -16,6 +16,7 @@ import {
   normalizeHubUrl,
 } from "../src/main/config.ts";
 import { LocalSocketClient } from "../src/main/localSocket.ts";
+import { WindowPipes, type PipeEvent } from "../src/main/localPipe.ts";
 import {
   CORRA_APP_ORIGIN,
   handleCorraAppRequest,
@@ -480,6 +481,145 @@ test("local socket client speaks native AppRequest and HubToApp messages", async
     assert.ok(messages.some((m) => m.t === "thread"));
   } finally {
     client.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each window's runner pipe gets only its own lines and only its current pipe closes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-pipe-"));
+  const sockPath = path.join(dir, "local.sock");
+  const serverSockets = new Map<number, net.Socket>();
+  const server = net.createServer((socket) => {
+    let buf = "";
+    let windowId: number | null = null;
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl = buf.indexOf("\n");
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) {
+          const msg = JSON.parse(line) as { window: number };
+          windowId = msg.window;
+          serverSockets.set(windowId, socket);
+          socket.write(JSON.stringify({ window: windowId }) + "\n");
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+
+  const events = new Map<number, PipeEvent[]>();
+  const waiters: Array<() => void> = [];
+  const changed = () => {
+    for (const w of waiters.splice(0)) w();
+  };
+  const waitFor = (check: () => boolean): Promise<void> =>
+    check()
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          const run = () => {
+            if (check()) resolve();
+            else waiters.push(run);
+          };
+          waiters.push(run);
+        });
+  const pipes = new WindowPipes(
+    async () => sockPath,
+    (windowId, event) => {
+      const list = events.get(windowId) ?? [];
+      list.push(event);
+      events.set(windowId, list);
+      changed();
+    },
+  );
+  const linesOf = (windowId: number, pipe?: number) =>
+    (events.get(windowId) ?? []).flatMap((e) =>
+      e.kind === "line" && (pipe === undefined || e.pipe === pipe)
+        ? [e.line]
+        : [],
+    );
+  const connected = (windowId: number, pipe: number) =>
+    (events.get(windowId) ?? []).some(
+      (e) => e.kind === "connected" && e.pipe === pipe && e.up,
+    );
+  try {
+    await Promise.all([pipes.open(1, 11), pipes.open(2, 21)]);
+    await waitFor(() => connected(1, 11) && connected(2, 21));
+    pipes.send(1, 11, JSON.stringify({ window: 1 }));
+    pipes.send(2, 21, JSON.stringify({ window: 2 }));
+    await waitFor(() => linesOf(1).length === 1 && linesOf(2).length === 1);
+    assert.deepEqual(
+      linesOf(1).map((l) => JSON.parse(l)),
+      [{ window: 1 }],
+    );
+    assert.deepEqual(
+      linesOf(2).map((l) => JSON.parse(l)),
+      [{ window: 2 }],
+    );
+
+    const second = serverSockets.get(2);
+    assert.ok(second);
+    const closedFromServer = new Promise<void>((resolve) => {
+      second.once("close", () => resolve());
+    });
+    pipes.close(2, 21);
+    await closedFromServer;
+    assert.equal(linesOf(2).length, 1);
+    assert.throws(
+      () => pipes.send(2, 21, JSON.stringify({ window: 2 })),
+      /isn't open/,
+    );
+
+    await pipes.open(1, 12);
+    await waitFor(() => connected(1, 12));
+    pipes.close(1, 11);
+    assert.throws(
+      () => pipes.send(1, 11, JSON.stringify({ window: 1 })),
+      /isn't open/,
+    );
+    pipes.send(1, 12, JSON.stringify({ window: 1 }));
+    await waitFor(() => linesOf(1, 12).length === 1);
+    assert.equal(linesOf(1, 11).length, 1);
+  } finally {
+    pipes.closeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a runner line split inside a character arrives whole", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "corra-desktop-utf8-"));
+  const sockPath = path.join(dir, "local.sock");
+  const line = JSON.stringify({ text: "日本語😀".repeat(4) });
+  const bytes = Buffer.from(line + "\n", "utf8");
+  const cut = Buffer.byteLength('{"text":"日') + 1;
+  const server = net.createServer((socket) => {
+    socket.write(bytes.subarray(0, cut));
+    setTimeout(() => socket.write(bytes.subarray(cut)), 50);
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+  const got: string[] = [];
+  let arrived: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  const pipes = new WindowPipes(
+    async () => sockPath,
+    (_windowId, event) => {
+      if (event.kind !== "line") return;
+      got.push(event.line);
+      arrived();
+    },
+  );
+  try {
+    await pipes.open(1, 1);
+    await done;
+    assert.deepEqual(got, [line]);
+  } finally {
+    pipes.closeAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
   }

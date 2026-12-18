@@ -12,7 +12,7 @@ import ArrowBigUp from 'lucide-solid/icons/arrow-big-up'
 import FolderPlus from 'lucide-solid/icons/folder-plus'
 import SlidersHorizontal from 'lucide-solid/icons/sliders-horizontal'
 import ChartColumn from 'lucide-solid/icons/chart-column'
-import { harnessOf, hubConfigured, hubDown, liveStatus, loaded, localConnected, state } from '../lib/state'
+import { harnessOf, hubConfigured, hubDown, liveStatus, loaded, localActive, state } from '../lib/state'
 import { pushToast } from '../lib/toast'
 import { setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
@@ -301,7 +301,7 @@ function HubBadge() {
   return (
     <Show when={hubDown()}>
       <Show
-        when={localConnected()}
+        when={localActive()}
         fallback={
           <Show when={hubConfigured()}>
             <a

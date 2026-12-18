@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import Copy from 'lucide-solid/icons/copy'
 import Check from 'lucide-solid/icons/check'
-import { backgroundOn, state } from '../../lib/state'
+import { backgroundOn, hubConnected, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { paired, providerLabel, providerOf, providers } from '../../lib/catalog'
 import { clock } from '../../lib/format'
@@ -76,7 +76,7 @@ function Projects(props: { list: Project[] }) {
         <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No projects yet.</p>}>
           {(p) => <ProjectRow p={p} onError={setError} />}
         </For>
-        <Show when={state.conn === 'open'}>
+        <Show when={hubConnected()}>
           <AddRow label="New project" onClick={() => go({ kind: 'new-project' })} />
         </Show>
       </Card>
@@ -218,7 +218,7 @@ function PairedComputers(props: { list: Machine[] }) {
         <For each={props.list} fallback={<p class="px-4 py-3 text-[13px] text-mute">No paired computers yet.</p>}>
           {(m) => <PairedRow m={m} onError={setError} />}
         </For>
-        <Show when={state.conn === 'open' && !pairing()}>
+        <Show when={hubConnected() && !pairing()}>
           <AddRow label="Pair a computer" onClick={() => void startPair()} />
         </Show>
       </Card>
@@ -327,7 +327,7 @@ function PairedRow(props: { m: Machine; onError: (e: string) => void }) {
             />
           </Show>
         </Show>
-        <Show when={state.conn === 'open'}>
+        <Show when={hubConnected()}>
           <Btn small kind="ghost" class={options() ? 'bg-ink/5 text-ink' : ''} onClick={() => setOptions(!options())}>
             Options
             <ChevronDown size={14} class="transition-transform duration-150" classList={{ 'rotate-180': options() }} />
@@ -343,7 +343,7 @@ function PairedRow(props: { m: Machine; onError: (e: string) => void }) {
           onConfirm={() => remove()}
         />
       </Row>
-      <Show when={options() && state.conn === 'open'}>
+      <Show when={options() && hubConnected()}>
         <Row inset indent title="Use the hub's agent logins" detail="Off uses this computer's own logins.">
           <Toggle
             label="Use the hub's agent logins"

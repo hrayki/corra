@@ -16,20 +16,20 @@ import type { SetupLog } from '../proto/SetupLog'
 import type { StoredEvent } from '../proto/StoredEvent'
 import type { Thread } from '../proto/Thread'
 import type { ConnState } from './conn'
-import { computerProject, mergeSources, withLocal, type SourceSnapshot } from './dual.ts'
 import { apply, applyDelta, emptyView, type ThreadView } from './timeline.ts'
 
 export type HubPhase = 'unset' | 'checking' | 'unreachable' | 'signin' | 'open'
 
-export type Source = 'hub' | 'local'
+export type Connection = 'hub' | 'runner-linked' | 'runner-local' | null
 
 export type LocalRunner = {
   connected: boolean
+  hubConnected: boolean
   unsynced: number
   hubUrl: string
   machine: string | null
   project: string | null
-  threads: Record<string, true>
+  recentFolders: string[]
 }
 
 export type ReminderItem = { id: string; at: number; message: string; created_at: number }
@@ -52,14 +52,13 @@ export type State = {
   hub: HubPhase
   offline: boolean
   setupOpen: boolean
+  connection: Connection
   conn: ConnState | 'none'
   connDown: boolean
   hubLoaded: boolean
   hubSynced: boolean
   hubFailed: boolean
-  localLoaded: boolean
   local: LocalRunner
-  sources: { hub: SourceSnapshot | null; local: SourceSnapshot | null }
   projects: Record<string, Project>
   projectStatus: Record<string, { stage?: string; setup?: SetupLog }>
   machines: Record<string, Machine>
@@ -88,14 +87,13 @@ export function initialState(): State {
     hub: 'checking',
     offline: false,
     setupOpen: false,
+    connection: null,
     conn: 'none',
     connDown: false,
     hubLoaded: false,
     hubSynced: false,
     hubFailed: false,
-    localLoaded: false,
-    local: { connected: false, unsynced: 0, hubUrl: '', machine: null, project: null, threads: {} },
-    sources: { hub: null, local: null },
+    local: { connected: false, hubConnected: false, unsynced: 0, hubUrl: '', machine: null, project: null, recentFolders: [] },
     projects: {},
     projectStatus: {},
     machines: {},
@@ -120,16 +118,38 @@ export function initialState(): State {
   }
 }
 
-export type StateMessage = Exclude<HubToApp, { t: 'events' | 'window' | 'reset' | 'notify' | 'term_output' | 'term_exit' | 'reply' }>
+export type StateMessage = Exclude<
+  HubToApp,
+  { t: 'events' | 'window' | 'reset' | 'notify' | 'term_output' | 'term_exit' | 'reply' | 'signed_out' }
+>
 
 export function isLocalThread(s: State, id: string): boolean {
-  if (s.local.threads[id]) return true
   return !!(s.local.machine && s.threads[id]?.machine === s.local.machine)
 }
 
-export function isLocalProject(s: State, id: string): boolean {
-  if (s.local.project && id === s.local.project) return true
-  return !!(s.local.machine && s.projects[id]?.default_machine === s.local.machine)
+export type ComputerLink =
+  { kind: 'none' } | { kind: 'unknown' } | { kind: 'paired' } | { kind: 'unpaired' } | { kind: 'elsewhere'; hub: string }
+
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return url.trim()
+  }
+}
+
+export function computerLink(
+  snapshot: { machines: Machine[] } | null,
+  local: { machine: string | null; hubUrl: string },
+  hubOrigin: string,
+): ComputerLink {
+  const id = local.machine
+  if (!id) return { kind: 'none' }
+  if (!snapshot) return { kind: 'unknown' }
+  if (snapshot.machines.some((m) => m.id === id && m.status !== 'destroyed')) return { kind: 'paired' }
+  const runnerHub = local.hubUrl.trim() ? hostOf(local.hubUrl.trim()) : ''
+  if (runnerHub && runnerHub !== hostOf(hubOrigin)) return { kind: 'elsewhere', hub: runnerHub }
+  return { kind: 'unpaired' }
 }
 
 function merge<K extends string, T extends object>(map: Partial<Record<K, T>>, key: K, value: T) {
@@ -149,32 +169,8 @@ function putThread(s: State, t: Thread) {
   })
 }
 
-function upsert(list: Thread[], t: Thread) {
-  const i = list.findIndex((x) => x.id === t.id)
-  if (i >= 0) list[i] = t
-  else list.push(t)
-}
-
-function remerge(s: State, source: Source, fresh: boolean) {
-  const merged = mergeSources(s.sources.hub, s.sources.local)
-  s.local.machine = merged.localMachineId
-  s.local.project = merged.localProjectId
-  s.local.threads = Object.fromEntries([...merged.localThreadIds].map((id) => [id, true as const]))
-  const projects = new Set(merged.projects.map((p) => p.id))
-  const threads = new Set(merged.threads.map((t) => t.id))
-  for (const k of Object.keys(s.projects)) delete s.projects[k]
-  for (const k of Object.keys(s.projectStatus)) if (!projects.has(k)) delete s.projectStatus[k]
-  for (const k of Object.keys(s.machines)) delete s.machines[k]
-  if (fresh) {
-    for (const k of Object.keys(s.working)) delete s.working[k]
-    for (const k of Object.keys(s.sent)) delete s.sent[k]
-  }
-  for (const k of Object.keys(s.threads)) if (!threads.has(k)) delete s.threads[k]
-  for (const p of merged.projects) s.projects[p.id] = p
-  for (const m of merged.machines) s.machines[m.id] = m
-  if (source === 'hub') s.hubLoaded = true
-  else s.localLoaded = true
-  for (const t of merged.threads) putThread(s, t)
+function connectedMachine(s: State, m: Machine): Machine {
+  return s.connection !== 'hub' && s.local.connected && s.local.machine === m.id ? { ...m, status: 'connected' } : m
 }
 
 function setPicks(s: State, picks: AgentPick[]) {
@@ -208,43 +204,46 @@ export function hydrateSnapshot(
   },
 ) {
   if (s.hubLoaded) return
-  reduce(s, snapshot, 'hub')
+  reduce(s, snapshot)
   s.hubSynced = false
   if (extras?.sent) for (const [k, v] of Object.entries(extras.sent)) s.sent[k] = v
   if (extras?.usage) for (const u of Object.values(extras.usage)) if (u) merge(s.usage, u.agent, u)
   if (extras?.projectStatus) for (const [k, v] of Object.entries(extras.projectStatus)) merge(s.projectStatus, k, v)
 }
 
-export function reduce(s: State, m: StateMessage, source: Source) {
+export function reduce(s: State, m: StateMessage) {
   switch (m.t) {
     case 'snapshot': {
-      const snap = { projects: [...m.projects], machines: [...m.machines], threads: [...m.threads] }
-      if (source === 'hub') {
-        s.sources.hub = snap
-        s.hubSynced = true
-        remerge(s, 'hub', true)
-        if (m.settings) s.settings = m.settings
-        s.providers = m.providers
-        setPicks(s, m.picks)
-        if (m.harnesses?.length) s.harnesses = m.harnesses
-      } else {
-        s.sources.local = snap
-        if (m.local) s.local.unsynced = m.local.unsynced_events
-        s.local.hubUrl = m.local?.hub_url ?? ''
+      s.hubSynced = true
+      if (m.local) {
         s.local.connected = true
-        remerge(s, 'local', false)
-        if (!s.sources.hub && m.providers.length) s.providers = m.providers
-        if (!s.sources.hub && m.harnesses?.length) s.harnesses = m.harnesses
+        s.local.hubConnected = m.local.hub_connected
+        s.local.unsynced = m.local.unsynced_events
+        s.local.hubUrl = m.local.hub_url
+        s.local.machine = m.local.machine_id ?? null
+        s.local.project = m.local.project_id ?? null
+        s.local.recentFolders = m.local.recent_folders
       }
+      for (const k of Object.keys(s.projects)) delete s.projects[k]
+      for (const k of Object.keys(s.projectStatus)) delete s.projectStatus[k]
+      for (const k of Object.keys(s.machines)) delete s.machines[k]
+      for (const k of Object.keys(s.threads)) delete s.threads[k]
+      for (const k of Object.keys(s.working)) delete s.working[k]
+      for (const k of Object.keys(s.sent)) delete s.sent[k]
+      for (const p of m.projects) s.projects[p.id] = p
+      for (const mc of m.machines) s.machines[mc.id] = connectedMachine(s, mc)
+      for (const t of m.threads) putThread(s, t)
+      s.hubLoaded = true
+      if (m.settings) s.settings = m.settings
+      s.providers = m.providers
+      setPicks(s, m.picks)
+      if (m.harnesses?.length) s.harnesses = m.harnesses
       return
     }
     case 'project':
-      if (source === 'hub' && s.sources.hub)
-        s.sources.hub.projects = [...s.sources.hub.projects.filter((p) => p.id !== m.project.id), m.project]
       merge(s.projects, m.project.id, m.project)
       return
     case 'project_removed':
-      if (source === 'hub' && s.sources.hub) s.sources.hub.projects = s.sources.hub.projects.filter((p) => p.id !== m.project)
       delete s.projects[m.project]
       delete s.projectStatus[m.project]
       return
@@ -252,37 +251,12 @@ export function reduce(s: State, m: StateMessage, source: Source) {
       merge(s.projectStatus, m.project, { stage: m.stage, setup: m.setup })
       return
     case 'machine':
-      if (source === 'hub' && s.sources.hub)
-        s.sources.hub.machines = [...s.sources.hub.machines.filter((x) => x.id !== m.machine.id), m.machine]
-      else if (source === 'local' && s.sources.local) s.sources.local.machines = [m.machine]
-      merge(
-        s.machines,
-        m.machine.id,
-        source === 'hub' && s.local.machine === m.machine.id && s.local.connected ? { ...m.machine, status: 'connected' } : m.machine,
-      )
+      merge(s.machines, m.machine.id, connectedMachine(s, m.machine))
       return
     case 'thread':
-      if (source === 'local') {
-        s.local.threads[m.thread.id] = true
-        if (s.sources.local) upsert(s.sources.local.threads, m.thread)
-        const hubProject = computerProject(
-          Object.values(s.projects).filter((p) => p.id !== s.local.project),
-          s.local.machine,
-        )
-        putThread(s, { ...m.thread, project: s.threads[m.thread.id]?.project ?? hubProject?.id ?? m.thread.project })
-      } else {
-        if (s.sources.hub) upsert(s.sources.hub.threads, m.thread)
-        const local = s.local.connected ? s.sources.local?.threads.find((t) => t.id === m.thread.id) : undefined
-        putThread(s, local ? withLocal(m.thread, local) : m.thread)
-      }
+      putThread(s, m.thread)
       return
     case 'thread_removed':
-      if (source === 'local') {
-        delete s.local.threads[m.thread]
-        if (s.sources.local) s.sources.local.threads = s.sources.local.threads.filter((t) => t.id !== m.thread)
-      } else if (s.sources.hub) {
-        s.sources.hub.threads = s.sources.hub.threads.filter((t) => t.id !== m.thread)
-      }
       delete s.threads[m.thread]
       return
     case 'delta': {
@@ -295,10 +269,10 @@ export function reduce(s: State, m: StateMessage, source: Source) {
       merge(s.live, m.thread, m.status as LiveStatus)
       return
     case 'settings':
-      if (source === 'hub') s.settings = m.settings
+      s.settings = m.settings
       return
     case 'picks':
-      if (source === 'hub') setPicks(s, m.picks)
+      setPicks(s, m.picks)
       return
     case 'usage':
       merge(s.usage, m.usage.agent, m.usage)

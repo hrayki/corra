@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::runner::RunnerRequest;
@@ -14,6 +15,7 @@ use crate::local::socket::{LocalCommand, send_app_msg};
 
 static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
+const USE_HUB_ANSWER: Duration = Duration::from_secs(2);
 const LOST: &str = "The connection to the hub dropped before it answered. Try again.";
 
 enum Pending {
@@ -159,11 +161,19 @@ impl Runner {
             threads,
             build: None,
             settings: None,
-            local: Some(self.local_settings()),
+            local: Some(self.local_state(false)),
             providers: vec![ProviderInfo::existing()],
             picks: vec![],
             harnesses: HarnessInfo::all(),
         }
+    }
+
+    fn snapshot_for_client(&self, msg: &HubToApp, hub_connected: bool) -> HubToApp {
+        let mut out = msg.clone();
+        if let HubToApp::Snapshot { local, .. } = &mut out {
+            *local = Some(self.local_state(hub_connected));
+        }
+        out
     }
 }
 
@@ -318,7 +328,19 @@ impl Runner {
             client: client_id,
             link,
         };
-        tokio::spawn(super::link::run(id, hub_url, token, events, cmd_rx));
+        tokio::spawn(super::link::run(id, hub_url, token, events.clone(), cmd_rx));
+        tokio::spawn(async move {
+            tokio::time::sleep(USE_HUB_ANSWER).await;
+            if events
+                .send(LinkEvent {
+                    link: id,
+                    kind: LinkKind::Slow,
+                })
+                .is_err()
+            {
+                tracing::debug!("the runner stopped before a slow hub link was noticed");
+            }
+        });
     }
 
     pub(super) fn on_local_disconnect(&mut self, client_id: u64) {
@@ -409,7 +431,7 @@ impl Runner {
         }
         match event.kind {
             LinkKind::Opened => self.on_link_opened(client_id, tx),
-            LinkKind::Unreachable => self.on_link_unreachable(client_id, tx),
+            LinkKind::Slow | LinkKind::Unreachable => self.on_link_unreachable(client_id, tx),
             LinkKind::Refused { reason } => self.on_link_refused(client_id, reason, tx),
             LinkKind::Closed => self.on_link_closed(client_id),
             LinkKind::Message(msg) => self.on_link_message(client_id, *msg),
@@ -440,36 +462,39 @@ impl Runner {
         else {
             return;
         };
-        self.enter_offline(client_id);
         self.finish_use_hub(client_id);
+        self.enter_offline(client_id);
         self.run_deferred(client_id, deferred, tx);
     }
 
     fn on_link_refused(&mut self, client_id: u64, reason: String, tx: Option<&OutTx>) {
-        let Some((client_tx, deferred, announce)) = self.linked.get_mut(&client_id).map(|linked| {
-            let announce = !matches!(linked.mode, LinkMode::Offline);
-            let deferred = linked.take_deferred();
-            linked.set_offline();
-            linked.fail_pending();
-            linked.cmd = None;
-            (linked.tx.clone(), deferred, announce)
-        }) else {
+        let Some((client_tx, deferred, announce, use_hub)) =
+            self.linked.get_mut(&client_id).map(|linked| {
+                let announce = !matches!(linked.mode, LinkMode::Offline);
+                let deferred = linked.take_deferred();
+                let use_hub = linked.pending_use_hub.take();
+                linked.set_offline();
+                linked.fail_pending();
+                linked.cmd = None;
+                (linked.tx.clone(), deferred, announce, use_hub)
+            })
+        else {
             return;
         };
+        if let Some(id) = use_hub {
+            send_app_msg(
+                &client_tx,
+                &HubToApp::Reply {
+                    id,
+                    ok: None,
+                    err: Some(reason),
+                },
+            );
+        }
         if announce {
             self.enter_offline(client_id);
         }
-        send_app_msg(
-            &client_tx,
-            &HubToApp::Notify {
-                notice: serde_json::json!({
-                    "kind": "failed",
-                    "title": "Couldn't sign in to Corra",
-                    "body": reason,
-                }),
-            },
-        );
-        self.finish_use_hub(client_id);
+        send_app_msg(&client_tx, &HubToApp::SignedOut);
         self.run_deferred(client_id, deferred, tx);
         self.flush_queued_anywhere();
     }
@@ -485,8 +510,8 @@ impl Runner {
             }
         });
         if was_online {
-            self.enter_offline(client_id);
             self.finish_use_hub(client_id);
+            self.enter_offline(client_id);
             self.flush_queued_anywhere();
         }
     }
@@ -542,6 +567,11 @@ impl Runner {
             return;
         }
         if let Some(linked) = self.linked.get(&client_id) {
+            let msg = if matches!(msg, HubToApp::Snapshot { .. }) {
+                self.snapshot_for_client(&msg, true)
+            } else {
+                msg
+            };
             send_app_msg(&linked.tx, &msg);
         }
     }
@@ -556,7 +586,18 @@ impl Runner {
         }) else {
             return;
         };
-        send_app_msg(&tx, msg);
+        if let Some(id) = use_hub {
+            send_app_msg(
+                &tx,
+                &HubToApp::Reply {
+                    id,
+                    ok: Some(Value::Null),
+                    err: None,
+                },
+            );
+        }
+        let msg = self.snapshot_for_client(msg, true);
+        send_app_msg(&tx, &msg);
         let mut threads: Vec<ThreadId> = subs.lock().unwrap().iter().copied().collect();
         threads.sort();
         let mut waits = HashMap::new();
@@ -574,16 +615,6 @@ impl Runner {
         }
         if let Some(linked) = self.linked.get_mut(&client_id) {
             linked.snapshot_done(waits);
-        }
-        if let Some(id) = use_hub {
-            send_app_msg(
-                &tx,
-                &HubToApp::Reply {
-                    id,
-                    ok: Some(Value::Null),
-                    err: None,
-                },
-            );
         }
     }
 
@@ -818,6 +849,7 @@ impl Runner {
                 | HubToApp::Working { .. }
                 | HubToApp::HubUpdate { .. }
                 | HubToApp::Notify { .. }
+                | HubToApp::SignedOut
                 | HubToApp::ChatgptAuth { .. }
                 | HubToApp::GithubAuth { .. } => {}
             }

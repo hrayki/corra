@@ -1,7 +1,7 @@
 import { Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
-import { state } from '../../lib/state'
+import { hubConnected, state } from '../../lib/state'
 import { chatgpt, finishChatgpt, updateSettings } from '../../lib/hub'
 import { now } from '../../lib/now'
 import { useAction } from '../../lib/action'
@@ -364,7 +364,7 @@ function codexStatus(a: ChatgptSignIn | null, key: boolean): { tone: Tone; text:
 function CodexAgent() {
   const { run, busy, error } = useAction()
   createEffect(() => {
-    if (state.conn === 'open') void run(() => chatgpt('chatgpt_auth'))
+    if (hubConnected()) void run(() => chatgpt('chatgpt_auth'))
   })
   const unset = () => state.chatgpt?.state === 'signed_out' && !hasSecret('openai.api_key')
   return (
@@ -376,7 +376,7 @@ function CodexAgent() {
       startOpen={state.chatgpt?.state === 'waiting'}
       action={
         <Show when={unset()}>
-          <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={() => void run(() => chatgpt('chatgpt_sign_in'))}>
+          <Btn small kind="primary" disabled={busy() || !hubConnected()} onClick={() => void run(() => chatgpt('chatgpt_sign_in'))}>
             Continue with ChatGPT
           </Btn>
         </Show>
@@ -484,7 +484,7 @@ function ChatgptRow() {
             </Btn>
           </Match>
           <Match when={true}>
-            <Btn small kind="primary" disabled={busy() || state.conn !== 'open'} onClick={() => void act('chatgpt_sign_in')}>
+            <Btn small kind="primary" disabled={busy() || !hubConnected()} onClick={() => void act('chatgpt_sign_in')}>
               Continue with ChatGPT
             </Btn>
           </Match>

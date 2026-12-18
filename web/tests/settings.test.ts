@@ -67,10 +67,13 @@ const installDesktopBridge = () => {
       remove: async () => true,
     },
     local: {
-      connected: async () => false,
-      call: () => Promise.reject(new Error('no local runner in this test')),
-      onMessage: listen,
+      state: async () => null,
+      open: async () => {},
+      send: async () => {},
+      close: async () => {},
+      onLine: listen,
       onConnected: listen,
+      onChanged: listen,
     },
     runner: {
       status: async () => ({ installed: true, running: false, socketReachable: false }),

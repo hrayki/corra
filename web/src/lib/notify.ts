@@ -3,7 +3,7 @@ import { desktop } from './bridge'
 import { prefs } from './prefs'
 import { call } from './transport'
 import { listenNotices } from './connect'
-import { state } from './state'
+import { hubConnected } from './state'
 import { href, parse } from './route'
 import { go } from './nav'
 
@@ -11,7 +11,7 @@ const focused = () => document.visibilityState === 'visible' && document.hasFocu
 let reported: boolean | null = null
 
 export function reportPresence(force = false) {
-  if (state.conn !== 'open') {
+  if (!hubConnected()) {
     reported = null
     return
   }
@@ -29,7 +29,7 @@ document.addEventListener('visibilitychange', () => reportPresence())
 setInterval(() => reportPresence(focused()), 60_000)
 createRoot(() =>
   createEffect(() => {
-    if (state.conn !== 'open') return
+    if (!hubConnected()) return
     reported = null
     reportPresence()
     void refreshPush().catch(() => {})

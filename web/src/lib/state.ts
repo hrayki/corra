@@ -2,9 +2,8 @@ import { createStore } from 'solid-js/store'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
 import { hubOrigin } from './auth'
-import { computerLink } from './dual'
 import { pickHarness } from './harness'
-import { initialState, type State } from './model'
+import { computerLink, initialState, type State } from './model'
 import { canLeaveSetup, screenOf, type ScreenInputs } from './screen'
 import type { Live } from './status'
 
@@ -13,7 +12,7 @@ export { state, setState }
 
 const screenInputs = (): ScreenInputs => ({
   hub: state.hub,
-  local: state.local.connected,
+  local: (state.connection === 'runner-linked' || state.connection === 'runner-local') && state.local.connected,
   offline: state.offline,
   setupOpen: state.setupOpen,
 })
@@ -25,15 +24,31 @@ export const localConnected = () => state.local.connected
 export const localUnsynced = () => state.local.unsynced
 export const hubConfigured = () => state.hub !== 'unset'
 
-export const loaded = () => state.hubLoaded || (state.hubFailed && state.localLoaded)
+export const localActive = () => (state.connection === 'runner-linked' || state.connection === 'runner-local') && state.conn === 'open'
 
-export const synced = () => state.hubSynced || (state.hubFailed && state.localLoaded)
+export const hubConnected = () => {
+  if (state.conn !== 'open' || state.connection === 'runner-local') return false
+  return state.connection === 'runner-linked' ? state.local.hubConnected : true
+}
 
-export const hubDown = () => state.connDown || (state.conn !== 'open' && state.hubFailed && !state.hubLoaded)
+export const loaded = () => state.hubLoaded
 
-export const thisComputer = () => computerLink(state.sources.hub, state.sources.local, state.local.hubUrl, hubOrigin())
+export const synced = () => state.hubSynced
 
-export const thisComputerName = (): string | undefined => state.sources.local?.machines[0]?.name
+export const hubDown = () => {
+  if (state.connection === 'runner-linked') return state.conn !== 'open' || state.connDown || !state.local.hubConnected
+  if (state.connection === 'runner-local') return state.conn !== 'open' || state.connDown
+  return state.connDown || (state.conn !== 'open' && state.hubFailed && !state.hubLoaded)
+}
+
+export const thisComputer = () =>
+  computerLink(
+    state.connection === 'runner-local' || !state.hubLoaded ? null : { machines: Object.values(state.machines) },
+    { machine: state.local.machine, hubUrl: state.local.hubUrl },
+    hubOrigin(),
+  )
+
+export const thisComputerName = (): string | undefined => (state.local.machine ? state.machines[state.local.machine]?.name : undefined)
 
 export function harnessOf(agent: AgentKind, machine?: string) {
   return pickHarness(agent, state.harnesses, { machine: machine ? state.machines[machine] : undefined })

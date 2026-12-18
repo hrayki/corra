@@ -73,8 +73,9 @@ export class LocalSocketClient extends EventEmitter {
         resolve(snap ?? this._lastSnapshot);
       };
       const timer = setTimeout(() => done(null), timeoutMs);
-      sock.on("data", (chunk) => {
-        buf += chunk.toString("utf8");
+      sock.setEncoding("utf8");
+      sock.on("data", (chunk: string) => {
+        buf += chunk;
         let nl = buf.indexOf("\n");
         while (nl >= 0) {
           const line = buf.slice(0, nl).trim();
@@ -156,6 +157,7 @@ export class LocalSocketClient extends EventEmitter {
   private connect(): void {
     if (this.closed || this.socket) return;
     const sock = net.createConnection(this.socketPath);
+    sock.setEncoding("utf8");
     this.socket = sock;
     this.buffer = "";
 
@@ -164,8 +166,8 @@ export class LocalSocketClient extends EventEmitter {
       this.setConnected(true);
     });
 
-    sock.on("data", (chunk) => {
-      this.buffer += chunk.toString("utf8");
+    sock.on("data", (chunk: string) => {
+      this.buffer += chunk;
       let nl = this.buffer.indexOf("\n");
       while (nl >= 0) {
         const line = this.buffer.slice(0, nl).trim();

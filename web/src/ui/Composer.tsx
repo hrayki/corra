@@ -24,8 +24,9 @@ import ImageIcon from 'lucide-solid/icons/image'
 import FileIcon from 'lucide-solid/icons/file'
 import { deviceToken } from '../lib/auth'
 import { addPending, dropPending, settlePending, stopThread, takeRestored } from '../lib/feed'
-import { call, sendsLocally } from '../lib/transport'
+import { call } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
+import { isLocalThread } from '../lib/model'
 import { state } from '../lib/state'
 import { UploadCancelled, imageType, percent, uploadAll, uploadLabel, type Outgoing, type UploadState, type Uploaded } from '../lib/upload'
 import type { InputPart } from '../proto/InputPart'
@@ -74,7 +75,10 @@ export const cancelUpload = (thread: string) => stops.get(thread)?.abort()
 export async function upload(thread: string, items: Outgoing[]): Promise<Uploaded[]> {
   const stop = new AbortController()
   stops.set(thread, stop)
-  const to = sendsLocally(thread) ? `/local-upload/${encodeURIComponent(thread)}` : `/upload/${encodeURIComponent(thread)}`
+  const to =
+    state.connection !== null && state.connection !== 'hub' && isLocalThread(state, thread)
+      ? `/local-upload/${encodeURIComponent(thread)}`
+      : `/upload/${encodeURIComponent(thread)}`
   try {
     return await uploadAll(to, items, deviceToken(), (p) => setUploads(thread, p), stop.signal)
   } finally {

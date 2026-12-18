@@ -152,11 +152,12 @@ setState({
   conn: offline ? 'closed' : 'open',
   local: {
     connected: offline,
+    hubConnected: !offline,
     unsynced: 0,
     hubUrl: offline ? 'https://hub.test' : '',
     machine: null,
     project: null,
-    threads: {},
+    recentFolders: [],
   },
   providers,
   projects: Object.fromEntries(projects.map((p) => [p.id, p])),

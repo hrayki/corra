@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createResource, createSignal, onMount } from 'solid-js'
 import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
-import { harnessOf, state } from '../../lib/state'
+import { harnessOf, hubConnected, state } from '../../lib/state'
 import { refreshUsage } from '../../lib/hub'
 import { duration, tokens } from '../../lib/format'
 import { href } from '../../lib/route'
@@ -47,10 +47,10 @@ export function UsagePage() {
   onMount(() => void refreshUsage().catch((e) => console.warn("couldn't refresh the usage limits", e)))
   const [filter, setFilter] = createSignal<UsageFilter>({})
   const pick = (key: FilterKey, value: string) => setFilter(toggled(filter(), key, value))
-  const ask = createMemo(() => (state.conn === 'open' ? { range: range(), filter: filter(), turns: finishedTurns() } : null))
+  const ask = createMemo(() => (hubConnected() ? { range: range(), filter: filter(), turns: finishedTurns() } : null))
   const [data, { refetch }] = createResource(ask, (a) => usageReport(a.range, a.filter))
   const view = (): View => {
-    if (state.conn !== 'open') return { kind: 'offline' }
+    if (!hubConnected()) return { kind: 'offline' }
     if (data.state === 'errored') {
       const failed: unknown = data.error
       return { kind: 'failed', error: failed instanceof Error ? failed.message : String(failed) }

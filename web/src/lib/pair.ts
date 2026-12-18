@@ -2,7 +2,7 @@ import { createEffect, createSignal } from 'solid-js'
 import { errorText } from './action'
 import type { CorraDesktopApi, HubProfile } from './bridge'
 import { createPairingCode } from './machines'
-import { localConnected, state, thisComputer, thisComputerName } from './state'
+import { hubConnected, localConnected, thisComputer, thisComputerName } from './state'
 
 const [pairing, setPairing] = createSignal(false)
 const [autoPairError, setAutoPairError] = createSignal('')
@@ -47,7 +47,7 @@ export function initAutoPair(d: CorraDesktopApi): void {
   let handled = false
   createEffect(() => {
     const h = hub()
-    if (handled || !h || state.conn !== 'open' || !localConnected() || pairing()) return
+    if (handled || !h || !hubConnected() || !localConnected() || pairing()) return
     const link = thisComputer().kind
     if (link === 'paired') {
       handled = true
