@@ -744,6 +744,40 @@ pub struct ThreadUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
+pub struct MachineSpend {
+    pub machine: MachineId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<ProjectId>,
+    pub provider: String,
+    pub provider_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub kind: Option<String>,
+    pub size: String,
+    pub awake_ms: u64,
+    pub asleep_ms: u64,
+    pub usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct ExaSpend {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thread: Option<ThreadId>,
+    pub project: ProjectId,
+    pub calls: u64,
+    pub searches: u64,
+    pub fetches: u64,
+    pub usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageReport {
     pub range: UsageRange,
     pub filter: UsageFilter,
@@ -761,6 +795,10 @@ pub struct UsageReport {
     pub more_threads: u64,
     pub limits: Vec<LimitReading>,
     pub limits_thinned: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineSpend>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exa: Vec<ExaSpend>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

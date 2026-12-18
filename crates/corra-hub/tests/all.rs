@@ -174,6 +174,7 @@ mod all {
     mod signin;
     mod sleep;
     mod speed_budget;
+    mod spend;
     mod started;
     mod status;
     mod strays;

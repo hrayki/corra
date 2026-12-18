@@ -1,14 +1,18 @@
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
 use corra_proto::app::{
-    ThreadUsage, UsageBucket, UsageFilter, UsageGroup, UsageRange, UsageReport, UsageStep,
-    UsageTotals,
+    ExaSpend, MachineSpend, ThreadUsage, UsageBucket, UsageFilter, UsageGroup, UsageRange,
+    UsageReport, UsageStep, UsageTotals,
 };
-use corra_proto::{AgentKind, Choice, Event, ModelUsage, ThreadId, Usage};
+use corra_proto::{AgentKind, Choice, Event, MachineId, ModelUsage, ProjectId, ThreadId, Usage};
 use jiff::tz::TimeZone;
 use jiff::{RoundMode, Timestamp, ToSpan, Unit, ZonedDateTime, ZonedDateTimeRound};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::model_prices::Prices;
+use crate::pricing;
 
 const TOP_THREADS: usize = 50;
 const MAX_BUCKETS: usize = 400;
@@ -204,7 +208,12 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
         .unwrap_or(TimeZone::UTC);
     let first = if ask.range == UsageRange::All {
         c.query_row(
-            "SELECT MIN(m) FROM (SELECT MIN(ts) AS m FROM usage_turns UNION ALL SELECT MIN(at) FROM limit_readings)",
+            "SELECT MIN(m) FROM (
+                 SELECT MIN(ts) AS m FROM usage_turns
+                 UNION ALL SELECT MIN(at) FROM limit_readings
+                 UNION ALL SELECT MIN(start_at) FROM machine_usage
+                 UNION ALL SELECT MIN(ts) FROM exa_calls
+             )",
             [],
             |r| r.get::<_, Option<i64>>(0),
         )?
@@ -243,10 +252,14 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
         more_threads: 0,
         limits: vec![],
         limits_thinned: false,
+        machines: vec![],
+        exa: vec![],
     };
     if ask.thread.is_some() {
         return Ok(report);
     }
+    report.machines = machine_spend(c, scope.since, ask.now, ask.filter.project)?;
+    report.exa = exa_spend(c, scope.since, ask.now, ask.filter.project)?;
     report.agents = scope.groups(c, Dim::Agent)?;
     report.projects = scope.groups(c, Dim::Project)?;
     report.buckets = scope.buckets(c, &edges)?;
@@ -268,6 +281,129 @@ pub fn report(c: &Connection, ask: Ask) -> rusqlite::Result<UsageReport> {
     (report.limits, report.limits_thinned) =
         crate::limit_history::since(c, scope.since, agents.as_deref())?;
     Ok(report)
+}
+
+fn machine_spend(
+    c: &Connection,
+    since: Option<i64>,
+    until: i64,
+    project: Option<ProjectId>,
+) -> rusqlite::Result<Vec<MachineSpend>> {
+    #[derive(Hash, PartialEq, Eq)]
+    struct Key {
+        machine: String,
+        project: String,
+        provider: String,
+        kind: String,
+        size: String,
+    }
+    let rows = crate::machine_usage::spans(c, since, until, project)?;
+    let mut grouped: HashMap<Key, MachineSpend> = HashMap::new();
+    for row in rows {
+        let Some(label) = pricing::label(&row.provider) else {
+            continue;
+        };
+        let Ok(machine) = row.machine.parse::<MachineId>() else {
+            continue;
+        };
+        let project_id = match &row.project {
+            Some(raw) => match raw.parse::<ProjectId>() {
+                Ok(id) => Some(id),
+                Err(_) => continue,
+            },
+            None => None,
+        };
+        let start = row.start_at.max(since.unwrap_or(row.start_at));
+        let end = row.end_at.unwrap_or(until).min(until);
+        if end <= start {
+            continue;
+        }
+        let asleep = row.state == "asleep";
+        let ms = end - start;
+        let Some(cost) =
+            pricing::machine_cost(&row.provider, row.kind.as_deref(), &row.size, asleep, ms)
+        else {
+            continue;
+        };
+        let key = Key {
+            machine: row.machine.clone(),
+            project: row.project.clone().unwrap_or_default(),
+            provider: row.provider.clone(),
+            kind: row.kind.clone().unwrap_or_default(),
+            size: row.size.clone(),
+        };
+        let entry = grouped.entry(key).or_insert_with(|| MachineSpend {
+            machine,
+            name: row.name.clone(),
+            project: project_id,
+            provider: row.provider.clone(),
+            provider_label: label.into(),
+            kind: row.kind.clone(),
+            size: row.size.clone(),
+            awake_ms: 0,
+            asleep_ms: 0,
+            usd: 0.0,
+        });
+        if asleep {
+            entry.asleep_ms += ms as u64;
+        } else {
+            entry.awake_ms += ms as u64;
+        }
+        entry.usd += cost;
+    }
+    let mut out: Vec<MachineSpend> = grouped.into_values().collect();
+    out.sort_by(|a, b| {
+        b.usd
+            .partial_cmp(&a.usd)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.size.cmp(&b.size))
+    });
+    Ok(out)
+}
+
+fn exa_spend(
+    c: &Connection,
+    since: Option<i64>,
+    until: i64,
+    project: Option<ProjectId>,
+) -> rusqlite::Result<Vec<ExaSpend>> {
+    let rows = crate::machine_usage::exa_calls(c, since, until, project)?;
+    let mut grouped: HashMap<(Option<ThreadId>, ProjectId), ExaSpend> = HashMap::new();
+    for row in rows {
+        let Ok(project) = row.project.parse::<ProjectId>() else {
+            continue;
+        };
+        let thread = row.thread.and_then(|t| t.parse::<ThreadId>().ok());
+        let key = (thread, project);
+        let search = row.tool.starts_with("web_search");
+        let fetch = row.tool == "web_fetch_exa";
+        let entry = grouped.entry(key).or_insert_with(|| ExaSpend {
+            thread,
+            project,
+            calls: 0,
+            searches: 0,
+            fetches: 0,
+            usd: 0.0,
+        });
+        entry.calls += 1;
+        if search {
+            entry.searches += 1;
+        }
+        if fetch {
+            entry.fetches += 1;
+        }
+        entry.usd += row.usd;
+    }
+    let mut out: Vec<ExaSpend> = grouped.into_values().collect();
+    out.sort_by(|a, b| {
+        b.usd
+            .partial_cmp(&a.usd)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.project.cmp(&b.project))
+            .then_with(|| a.thread.cmp(&b.thread))
+    });
+    Ok(out)
 }
 
 fn plan(range: UsageRange, zone: &TimeZone, now: i64, first: Option<i64>) -> (UsageStep, Vec<i64>) {

@@ -282,6 +282,30 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
 }
 
 #[tokio::test]
+async fn a_database_made_before_corra_spend_opens_and_keeps_its_usage() {
+    let dir = fixture_of("corra-v51.db");
+    let hub = migrate(dir.path()).await;
+    assert_eq!(
+        schema_of(&dir.path().join("corra.db")).unwrap(),
+        Some(SCHEMA_VERSION)
+    );
+    let report = hub
+        .db()
+        .usage_report(
+            corra_proto::app::UsageRange::All,
+            corra_proto::app::UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    assert!(report.machines.is_empty());
+    assert!(report.exa.is_empty());
+    assert!(report.totals.turns > 0);
+}
+
+#[tokio::test]
 async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     let dir = fixture_of("corra-v18.db");
     let hub = migrate(dir.path()).await;
