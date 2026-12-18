@@ -1,7 +1,7 @@
 import { Show, createSignal } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { state } from '../lib/state'
-import { cpuLabel, makers, paired, parseSize } from '../lib/catalog'
+import { cpuLabel, fitSize, makers, paired, parseSize } from '../lib/catalog'
 import type { KindInfo } from '../proto/KindInfo'
 import type { SizeLimits } from '../proto/SizeLimits'
 import { Menu } from './menus'
@@ -78,7 +78,8 @@ export function PlaceAndKindPicker(props: {
 
 export function LimitPicker(props: { limits: SizeLimits; size: string; onChange: (size: string) => void; pill?: string }) {
   const [open, setOpen] = createSignal(false)
-  const cur = () => parseSize(props.size)
+  const current = () => fitSize(props.limits, props.size)
+  const cur = () => parseSize(current())
   const pill = () => props.pill ?? placePill
   const sizes = () => props.limits.sizes ?? []
   const sizeLabel = (size: string) => {
@@ -134,11 +135,11 @@ export function LimitPicker(props: { limits: SizeLimits; size: string; onChange:
             class={pill()}
             items={sizes().map((size) => ({
               label: sizeLabel(size),
-              checked: size === props.size,
+              checked: size === current(),
               onSelect: () => props.onChange(size),
             }))}
           >
-            <span class="num">{sizeLabel(props.size)}</span>
+            <span class="num">{sizeLabel(current())}</span>
             <ChevronDown size={13} class="text-faint" />
           </Menu>
         </Show>

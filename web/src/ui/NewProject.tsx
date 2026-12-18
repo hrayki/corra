@@ -3,7 +3,7 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import X from 'lucide-solid/icons/x'
 import { call } from '../lib/transport'
 import { hubConnected, state } from '../lib/state'
-import { paired, providerLabel, providerOf } from '../lib/catalog'
+import { fitSize, paired, providerLabel, providerOf } from '../lib/catalog'
 import { Btn, inputClass } from './controls'
 import { Menu } from './menus'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
@@ -70,7 +70,11 @@ export function NewProject() {
   const [kindName, setKindName] = createSignal<string>('')
   const kinds = () => providerOf(place()?.key)?.kinds ?? []
   const kind = () => kinds().find((k) => k.name === kindName()) ?? kinds()[0]
-  const [size, setSize] = createSignal('4x8')
+  const [chosenSize, setChosenSize] = createSignal('4x8')
+  const size = () => {
+    const limits = kind()?.limits
+    return limits ? fitSize(limits, chosenSize()) : chosenSize()
+  }
   const onComputer = () => !!place()?.key.startsWith('machine:')
 
   const projectName = () => (name() ?? repos()[0]?.split('/').pop() ?? '').trim()
@@ -155,7 +159,7 @@ export function NewProject() {
                       selectedKind={kind()}
                       onSelectKind={(k) => setKindName(k)}
                     />
-                    <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setSize} />}</Show>
+                    <Show when={kind()?.limits}>{(l) => <LimitPicker limits={l()} size={size()} onChange={setChosenSize} />}</Show>
                   </div>
                   <Show when={kind()?.about}>
                     <p class={help}>{kind()!.about}</p>
