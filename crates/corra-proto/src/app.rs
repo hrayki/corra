@@ -325,6 +325,16 @@ pub enum AppCall {
     ChatgptCancelSignIn,
     ChatgptSignOut,
     ListProviders,
+    PhoneStatus,
+    PhoneOpen,
+    PhoneClose,
+    PhoneInput {
+        input: crate::PhoneInput,
+    },
+    Phone {
+        action: crate::PhoneOp,
+    },
+    PhoneTakeOver,
     Presence {
         focused: bool,
     },
@@ -484,6 +494,10 @@ pub struct HubSettings {
     pub auto_compact_window: AutoCompact,
     pub notify: NotifyKinds,
     pub agents: SharedAgentSettings,
+    #[serde(default)]
+    pub phone: bool,
+    #[serde(default = "default_phone_size")]
+    pub phone_size: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +566,8 @@ impl Default for HubSettings {
                 failed: true,
             },
             agents: SharedAgentSettings::default(),
+            phone: false,
+            phone_size: default_phone_size(),
         }
     }
 }
@@ -592,6 +608,24 @@ pub enum SettingChange {
     AgentMemory(bool),
     AiAttribution(bool),
     AgentTelemetry(bool),
+    Phone(bool),
+    PhoneSize(String),
+}
+
+pub const PHONE_SIZES: &[(u32, u32)] = &[(2, 8), (4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
+
+pub fn phone_size_ok(size: &str) -> bool {
+    let Some((cpu, memory)) = size.split_once('x') else {
+        return false;
+    };
+    match (cpu.trim().parse::<u32>(), memory.trim().parse::<u32>()) {
+        (Ok(c), Ok(m)) => PHONE_SIZES.contains(&(c, m)),
+        _ => false,
+    }
+}
+
+fn default_phone_size() -> String {
+    "4x8".into()
 }
 
 pub const MIN_AUTO_COMPACT_WINDOW: u64 = 100_000;
@@ -648,6 +682,16 @@ impl HubSettings {
             SettingChange::AgentMemory(on) => self.agents.memory = on,
             SettingChange::AiAttribution(on) => self.agents.attribution = on,
             SettingChange::AgentTelemetry(on) => self.agents.telemetry = on,
+            SettingChange::Phone(on) => self.phone = on,
+            SettingChange::PhoneSize(size) => {
+                let size = size.trim();
+                if !phone_size_ok(size) {
+                    return Err(format!(
+                        "{size} isn't a phone size: give CPUs x GB, like 4x8"
+                    ));
+                }
+                self.phone_size = size.to_string();
+            }
         }
         Ok(())
     }
@@ -913,6 +957,9 @@ pub enum HubToApp {
         picks: Vec<AgentPick>,
         #[serde(default)]
         harnesses: Vec<crate::HarnessInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        phone: Option<crate::PhoneStatus>,
     },
     Settings {
         settings: HubSettings,
@@ -1014,6 +1061,20 @@ pub enum HubToApp {
     },
     GithubAuth {
         auth: crate::GithubSignIn,
+    },
+    PhoneStatus {
+        status: crate::PhoneStatus,
+    },
+    PhoneVideo {
+        machine: MachineId,
+        width: u32,
+        height: u32,
+    },
+    PhoneFrame {
+        machine: MachineId,
+        data: String,
+        config: bool,
+        key: bool,
     },
 }
 

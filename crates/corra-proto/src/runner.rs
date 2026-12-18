@@ -43,6 +43,26 @@ pub struct SkillFileRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum RunnerMsg {
+    TunnelOpen {
+        id: String,
+        port: u16,
+    },
+    TunnelData {
+        id: String,
+        data: String,
+    },
+    TunnelClose {
+        id: String,
+    },
+    PhoneVideo {
+        width: u32,
+        height: u32,
+    },
+    PhoneFrame {
+        data: String,
+        config: bool,
+        key: bool,
+    },
     Hello {
         protocol: u32,
         info: MachineInfo,
@@ -253,6 +273,21 @@ pub struct LocalSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HubMsg {
+    TunnelOpen {
+        id: String,
+        port: u16,
+    },
+    TunnelData {
+        id: String,
+        data: String,
+    },
+    TunnelClose {
+        id: String,
+    },
+    PhoneInput {
+        input: crate::PhoneInput,
+    },
+    PhoneStop,
     Welcome {
         machine: crate::MachineId,
         acks: Vec<(ThreadId, i64)>,
@@ -443,6 +478,9 @@ pub enum RunnerRequest {
     Secret {
         name: String,
         value: String,
+    },
+    Phone {
+        action: crate::PhoneOp,
     },
     Changes {
         cwd: String,

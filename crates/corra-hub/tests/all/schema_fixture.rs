@@ -465,6 +465,8 @@ async fn make_the_schema_fixture() {
             done: false,
             failed: true,
         }),
+        corra_proto::app::SettingChange::Phone(true),
+        corra_proto::app::SettingChange::PhoneSize("4x16".into()),
     ] {
         hub.change_setting(change).await.unwrap();
     }

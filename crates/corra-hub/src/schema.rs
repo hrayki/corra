@@ -165,6 +165,7 @@ const MIGRATIONS: &[Migration] = &[
     event_runner_seq,
     fill_changes,
     machine_and_exa_usage,
+    phone_machines,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1636,6 +1637,17 @@ fn machine_and_exa_usage(tx: &Transaction) -> Result<()> {
          CREATE INDEX exa_calls_by_ts ON exa_calls(ts);
          CREATE INDEX exa_calls_by_project ON exa_calls(project, ts);
          CREATE INDEX exa_calls_by_thread ON exa_calls(thread, ts);",
+    )?;
+    Ok(())
+}
+
+fn phone_machines(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE settings ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE settings ADD COLUMN phone_size TEXT NOT NULL DEFAULT '4x8';
+         ALTER TABLE settings ADD COLUMN phone_holder TEXT REFERENCES threads(id) ON DELETE SET NULL;
+         ALTER TABLE settings ADD COLUMN phone_user INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE machines ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }

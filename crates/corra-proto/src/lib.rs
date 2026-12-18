@@ -1040,6 +1040,105 @@ pub struct KindInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "do", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum PhoneOp {
+    Setup,
+    Boot,
+    Stream,
+    Shot,
+    Ui,
+    Tap {
+        x: u32,
+        y: u32,
+    },
+    TapText {
+        text: String,
+        #[serde(default)]
+        index: u32,
+    },
+    Swipe {
+        x1: u32,
+        y1: u32,
+        x2: u32,
+        y2: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        ms: Option<u32>,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+    Shell {
+        command: String,
+    },
+    Install {
+        paths: Vec<String>,
+    },
+    Forward {
+        port: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum PhoneInput {
+    Touch {
+        action: TouchAction,
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+        dx: f32,
+        dy: f32,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum TouchAction {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct PhoneStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub user: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub holder: Option<ThreadId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ProviderInfo {
     pub name: String,

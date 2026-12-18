@@ -2,4 +2,4 @@
 import type { AutoCompact } from "./AutoCompact";
 import type { NotifyKinds } from "./NotifyKinds";
 
-export type SettingChange = { "retention_days": number | null } | { "auto_settle_days": number | null } | { "auto_resume": boolean } | { "compact_idle": boolean } | { "compact_over": number } | { "auto_compact_window": AutoCompact } | { "notify": NotifyKinds } | { "agent_rules": string } | { "git_identity": { name: string, email: string, } } | { "agent_memory": boolean } | { "ai_attribution": boolean } | { "agent_telemetry": boolean };
+export type SettingChange = { "retention_days": number | null } | { "auto_settle_days": number | null } | { "auto_resume": boolean } | { "compact_idle": boolean } | { "compact_over": number } | { "auto_compact_window": AutoCompact } | { "notify": NotifyKinds } | { "agent_rules": string } | { "git_identity": { name: string, email: string, } } | { "agent_memory": boolean } | { "ai_attribution": boolean } | { "agent_telemetry": boolean } | { "phone": boolean } | { "phone_size": string };

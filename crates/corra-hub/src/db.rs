@@ -43,7 +43,7 @@ pub struct Db {
 fn read_settings(c: &Connection) -> Result<HubSettings> {
     let skills = skill_list(c)?;
     Ok(c.query_row(
-        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed, agent_rules, git_name, git_email, agent_memory, ai_attribution, agent_telemetry FROM settings WHERE id = 1",
+        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed, agent_rules, git_name, git_email, agent_memory, ai_attribution, agent_telemetry, phone, phone_size FROM settings WHERE id = 1",
         [],
         |r| {
             Ok(HubSettings {
@@ -69,6 +69,8 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
                     attribution: r.get(13)?,
                     telemetry: r.get(14)?,
                 },
+                phone: r.get(15)?,
+                phone_size: r.get(16)?,
             })
         },
     )?)
@@ -147,6 +149,11 @@ pub fn machine_states_before(to: MachineStatus) -> &'static [MachineStatus] {
             Creating, Connected, Offline, Asleep, Failed, Destroying, Destroyed,
         ],
     }
+}
+
+pub enum PhoneHolder {
+    Thread(ThreadId),
+    User,
 }
 
 pub struct NewMachine {
@@ -331,7 +338,7 @@ impl Db {
             let mut next = settings.read().unwrap().clone();
             next.change(change).map_err(anyhow::Error::msg)?;
             tx.execute(
-                "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15 WHERE id = 1",
+                "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15, phone = ?16, phone_size = ?17 WHERE id = 1",
                 params![
                     next.retention_days,
                     next.auto_settle_days,
@@ -347,7 +354,9 @@ impl Db {
                     next.agents.git_email,
                     next.agents.memory,
                     next.agents.attribution,
-                    next.agents.telemetry
+                    next.agents.telemetry,
+                    next.phone,
+                    next.phone_size
                 ],
             )?;
             anyhow::Ok(next)
@@ -770,6 +779,119 @@ impl Db {
             )?;
             changes::note(c, ChangeKind::Machine, id)?;
             Ok(true)
+        })
+        .await
+    }
+
+    pub async fn set_machine_phone(&self, id: MachineId) -> Result<()> {
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
+                "UPDATE machines SET phone = 1 WHERE id = ?1",
+                [id.to_string()],
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn phone_machine(&self) -> Result<Option<Machine>> {
+        self.read(|c| {
+            c.query_row(
+                &format!(
+                    "{MACHINE_SELECT} WHERE phone = 1 AND status != 'destroyed' ORDER BY created_at DESC LIMIT 1"
+                ),
+                [],
+                row_machine,
+            )
+            .optional()
+        })
+        .await
+    }
+
+    pub async fn phone_holder(&self) -> Result<(Option<ThreadId>, bool)> {
+        self.read(|c| {
+            c.query_row(
+                "SELECT phone_holder, phone_user FROM settings WHERE id = 1",
+                [],
+                |r| {
+                    let holder = r.get::<_, Option<String>>(0)?.and_then(|s| s.parse().ok());
+                    Ok((holder, r.get::<_, bool>(1)?))
+                },
+            )
+            .optional()
+            .map(|v| v.unwrap_or((None, false)))
+        })
+        .await
+    }
+
+    pub async fn claim_phone(
+        &self,
+        thread: ThreadId,
+    ) -> Result<std::result::Result<(), PhoneHolder>> {
+        self.write(
+            move |c| -> rusqlite::Result<std::result::Result<(), PhoneHolder>> {
+                let (holder, user): (Option<String>, bool) = c.query_row(
+                    "SELECT phone_holder, phone_user FROM settings WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                if user {
+                    return Ok(Err(PhoneHolder::User));
+                }
+                if let Some(h) = holder.and_then(|s| s.parse::<ThreadId>().ok())
+                    && h != thread
+                {
+                    let exists: bool = c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)",
+                        [h.to_string()],
+                        |r| r.get(0),
+                    )?;
+                    if exists {
+                        return Ok(Err(PhoneHolder::Thread(h)));
+                    }
+                }
+                c.execute(
+                    "UPDATE settings SET phone_holder = ?1, phone_user = 0 WHERE id = 1",
+                    [thread.to_string()],
+                )?;
+                Ok(Ok(()))
+            },
+        )
+        .await
+    }
+
+    pub async fn take_over_phone(&self) -> Result<()> {
+        self.write(move |c| -> rusqlite::Result<()> {
+            c.execute(
+                "UPDATE settings SET phone_holder = NULL, phone_user = 1 WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn release_phone(&self, thread: ThreadId) -> Result<bool> {
+        self.write(move |c| -> rusqlite::Result<bool> {
+            let n = c.execute(
+                "UPDATE settings SET phone_holder = NULL WHERE id = 1 AND phone_holder = ?1",
+                [thread.to_string()],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
+    pub async fn clear_phone_holder(&self) -> Result<()> {
+        self.write(move |c| -> rusqlite::Result<()> {
+            c.execute(
+                "UPDATE settings SET phone_holder = NULL, phone_user = 0 WHERE id = 1",
+                [],
+            )?;
+            Ok(())
         })
         .await
     }
