@@ -125,6 +125,8 @@ case "$*" in
   "-e exec-out screencap -p") cat ${sh(png)};;
   "-e exec-out uiautomator"*) printf '%s' ${sh(xml)};;
   "-e install"*|"-e install-multiple"*) echo "Success";;
+  "-e shell getprop init.svc.bootanim"*) echo "stopped";;
+  "-e shell dumpsys window"*) echo "mCurrentFocus=Window{abc u0 com.android.launcher3/.Launcher}";;
   "-e forward tcp:0"*) echo "forwarding is not available" >&2; exit 1;;
   "-e forward --remove"*) exit 0;;
   *) exit 0;;

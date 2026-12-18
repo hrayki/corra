@@ -19,6 +19,18 @@ const VIDEO_MAX: u32 = 1200;
 const SHOT_MAX: u32 = 1280;
 const H264: u32 = 0x6832_3634;
 const ANDROID_SDK_ADB: &str = "/opt/android-sdk/platform-tools/adb";
+const SCREEN_WAIT: Duration = Duration::from_secs(120);
+const SCREEN_POLL: Duration = Duration::from_millis(250);
+
+fn screen_ready(bootanim: &str, windows: &str) -> bool {
+    bootanim.trim() == "stopped"
+        && windows.lines().any(|line| {
+            line.split_once("mCurrentFocus=").is_some_and(|(_, focus)| {
+                let focus = focus.trim();
+                !focus.is_empty() && focus != "null"
+            })
+        })
+}
 
 #[derive(Clone)]
 pub struct Phone {
@@ -286,6 +298,24 @@ impl Phone {
         }
     }
 
+    async fn wait_screen(&self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + SCREEN_WAIT;
+        loop {
+            let anim = adb(&["shell", "getprop", "init.svc.bootanim"], 20).await?;
+            let windows = adb(&["shell", "dumpsys", "window"], 30).await?;
+            if screen_ready(
+                &String::from_utf8_lossy(&anim),
+                &String::from_utf8_lossy(&windows),
+            ) {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("Android's screen didn't finish drawing in time");
+            }
+            tokio::time::sleep(SCREEN_POLL).await;
+        }
+    }
+
     async fn boot(&self) -> Result<()> {
         self.inner
             .booted
@@ -309,6 +339,7 @@ impl Phone {
                         );
                     }
                 }
+                self.wait_screen().await?;
                 Ok(())
             })
             .await

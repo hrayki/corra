@@ -70,6 +70,10 @@ fn fake_bin(dir: &Path) -> (PathBuf, PathBuf) {
     let log = dir.join("adb.log");
     let png = dir.join("screen.png");
     make_png(&png);
+    let anim = dir.join("bootanim-stopped");
+    let window = dir.join("window-focused");
+    std::fs::write(&anim, "").unwrap();
+    std::fs::write(&window, "").unwrap();
     let xml = r#"<hierarchy><node text="OK" content-desc="" hint="" class="android.widget.Button" resource-id="com.app:id/ok" clickable="true" bounds="[10,20][30,40]" /></hierarchy>"#;
     let script = format!(
         r#"#!/bin/sh
@@ -79,12 +83,16 @@ case "$*" in
   "-e exec-out screencap -p") cat "{png}";;
   "-e exec-out uiautomator"*) printf '%s' '{xml}';;
   "-e install"*) echo "Success";;
+  "-e shell getprop init.svc.bootanim"*) if [ -f "{anim}" ]; then echo stopped; else echo running; fi;;
+  "-e shell dumpsys window"*) if [ -f "{window}" ]; then echo "mCurrentFocus=Window{{abc u0 com.android.launcher3/.Launcher}}"; else echo "mCurrentFocus=null"; fi;;
 esac
 exit 0
 "#,
         log = log.display(),
         png = png.display(),
         xml = xml,
+        anim = anim.display(),
+        window = window.display(),
     );
     write_exec(&bin.join("adb"), &script);
     write_exec(
@@ -95,6 +103,19 @@ exit 0
         ),
     );
     (bin, log)
+}
+
+async fn wait_for_lines(log: &Path, line: &str, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if logs(log).iter().filter(|l| l.as_str() == line).count() >= count {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the phone never checked the screen");
 }
 
 fn path_with(bin: &Path) -> std::ffi::OsString {
@@ -165,6 +186,43 @@ async fn a_fake_adb_drives_the_phone_controls() {
     assert!(has("-e shell input swipe 1 2 3 4 250"), "{lines:?}");
     assert!(has("-e shell input text 'hello%sworld'"), "{lines:?}");
     assert!(has("-e shell input keyevent 66"), "{lines:?}");
+}
+
+#[tokio::test]
+async fn boot_waits_until_android_draws_a_focused_window() {
+    let _lock = env_lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = fake_bin(dir.path());
+    let mut env = Guard { saved: vec![] };
+    env.set("PATH", path_with(&bin));
+    let anim = dir.path().join("bootanim-stopped");
+    let window = dir.path().join("window-focused");
+    std::fs::remove_file(&anim).unwrap();
+    std::fs::remove_file(&window).unwrap();
+    let phone = phone_for_test();
+    let boot = tokio::spawn({
+        let phone = phone.clone();
+        async move { phone.handle(PhoneOp::Boot).await }
+    });
+    wait_for_lines(&log, "-e shell dumpsys window", 1).await;
+    assert!(!boot.is_finished(), "boot finished before bootanim stopped");
+    std::fs::write(&anim, "").unwrap();
+    wait_for_lines(&log, "-e shell dumpsys window", 2).await;
+    assert!(
+        !boot.is_finished(),
+        "boot finished without a focused window"
+    );
+    std::fs::write(&window, "").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), boot)
+        .await
+        .expect("boot didn't finish after the screen was ready")
+        .unwrap()
+        .unwrap();
+    let lines = logs(&log);
+    let has = |want: &str| lines.iter().any(|l| l == want);
+    assert!(has("wait 600"), "{lines:?}");
+    assert!(has("-e shell getprop init.svc.bootanim"), "{lines:?}");
+    assert!(has("-e shell dumpsys window"), "{lines:?}");
 }
 
 #[expect(
