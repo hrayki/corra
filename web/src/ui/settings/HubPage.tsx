@@ -18,7 +18,7 @@ import { hubOrigin, newPairingCode, signOut } from '../../lib/auth'
 import { openHubSetup } from '../../lib/connect'
 import { autoPairError, pairThisComputer, pairing as autoPairing } from '../../lib/pair'
 import { agoText, bytes } from '../../lib/format'
-import { runningLine, versionName, when } from '../../lib/hubversion'
+import { isNewer, runningLine, versionName, when } from '../../lib/hubversion'
 import { desktop } from '../../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../../lib/desktop'
 import type { DeviceForm } from '../../proto/DeviceForm'
@@ -60,7 +60,9 @@ function VersionTitle(props: { version: string }) {
       {(w) => (
         <span class="flex min-w-0 items-baseline gap-2" title={props.version}>
           <span class="truncate">{w()}</span>
-          <span class="shrink-0 font-mono text-[11.5px] font-normal text-faint">{versionName(props.version).id}</span>
+          <Show when={versionName(props.version).id}>
+            <span class="shrink-0 font-mono text-[11.5px] font-normal text-faint">{versionName(props.version).id}</span>
+          </Show>
         </span>
       )}
     </Show>
@@ -100,7 +102,7 @@ function Version() {
   const previous = () => {
     const i = info()
     if (!i?.managed || !i.previous || i.previous === i.update) return null
-    return { version: i.previous, older: i.previous < i.version, tooOld: i.previous_too_old }
+    return { version: i.previous, older: isNewer(i.version, i.previous), tooOld: i.previous_too_old }
   }
   const running = (): JSX.Element => {
     const g = going()
@@ -622,7 +624,9 @@ function DesktopApp() {
                 {(w) => (
                   <span class="inline-flex min-w-0 items-baseline gap-1.5 font-normal" title={versionRaw()}>
                     <span class="truncate text-[13px] text-mute">{w()}</span>
-                    <span class="shrink-0 font-mono text-[11.5px] text-faint">{versionParts().id}</span>
+                    <Show when={versionParts().id}>
+                      <span class="shrink-0 font-mono text-[11.5px] text-faint">{versionParts().id}</span>
+                    </Show>
                   </span>
                 )}
               </Show>
