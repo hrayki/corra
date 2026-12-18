@@ -6,13 +6,13 @@ use serde_json::json;
 
 use super::schema::{copy_tree, migrate, old};
 
-async fn thread(
-    hub: &HubRef,
+fn thread_row(
     project: ProjectId,
     machine: Option<MachineId>,
     title: &str,
+    parent: Option<ThreadId>,
 ) -> Thread {
-    let t = Thread {
+    Thread {
         id: new_id(),
         project,
         title: title.into(),
@@ -33,10 +33,34 @@ async fn thread(
         pinned_at: None,
         settled_at: None,
         hidden_at: None,
-        started_by: None,
-        nested: false,
-        worktree: None,
-    };
+        started_by: parent,
+        nested: parent.is_some(),
+        worktree: parent.map(|_| Worktree {
+            path: "~/worktrees/builder".into(),
+            branch: "corra/builder".into(),
+        }),
+    }
+}
+
+async fn thread(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+    title: &str,
+) -> Thread {
+    let t = thread_row(project, machine, title, None);
+    hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+async fn nested_thread(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+    title: &str,
+    parent: ThreadId,
+) -> Thread {
+    let t = thread_row(project, machine, title, Some(parent));
     hub.db().insert_thread(&t).await.unwrap();
     t
 }
@@ -119,17 +143,6 @@ async fn fixture_machines(hub: &HubRef, project: ProjectId) -> (Machine, Machine
 }
 
 async fn fixture_nested(hub: &HubRef, lead: &Thread, worker: &Thread) {
-    let row = Thread {
-        started_by: Some(lead.id),
-        nested: true,
-        worktree: Some(Worktree {
-            path: "~/worktrees/builder".into(),
-            branch: "corra/builder".into(),
-        }),
-        ..worker.clone()
-    };
-    hub.db().delete_thread(worker.id).await.unwrap();
-    hub.db().insert_thread(&row).await.unwrap();
     hub.wait_on(lead.id, vec![worker.id]).await.unwrap();
 }
 
@@ -260,6 +273,30 @@ async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, le
         .unwrap();
 }
 
+async fn fixture_field_clocks_and_gone(
+    hub: &HubRef,
+    project: ProjectId,
+    machine: Option<MachineId>,
+) {
+    let edited = thread(hub, project, machine, "an edited fixture thread").await;
+    hub.change_thread(
+        edited.id,
+        corra_hub::hub::ThreadChange {
+            title: Some("an edited fixture thread".into()),
+            settings: Some(AgentSettings {
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let removed = thread(hub, project, machine, "a deleted fixture thread").await;
+    hub.db().delete_thread(removed.id).await.unwrap();
+}
+
 async fn fixture_hub_records(hub: &HubRef) {
     let token = corra_hub::auth::create_device_session(hub.db(), "fixture phone")
         .await
@@ -356,7 +393,7 @@ async fn make_the_schema_fixture() {
     let p = fixture_project(&hub).await;
     let (laptop, sleeper) = fixture_machines(&hub, p.id).await;
     let lead = thread(&hub, p.id, Some(sleeper.id), "lead the fixture work").await;
-    let worker = thread(&hub, p.id, Some(sleeper.id), "build the fixture").await;
+    let worker = nested_thread(&hub, p.id, Some(sleeper.id), "build the fixture", lead.id).await;
     let mut done = thread(&hub, p.id, Some(laptop.id), "an old settled thread").await;
     done.settled_at = Some(1_764_000_100_000);
     done.pinned_at = Some(1_764_000_050_000);
@@ -401,6 +438,7 @@ async fn make_the_schema_fixture() {
     .unwrap();
     assert_eq!(hub.queued(away.id).await[0].waits_for, Some(laptop.id));
     fixture_machine_records(&hub, &p, &laptop, &lead).await;
+    fixture_field_clocks_and_gone(&hub, p.id, Some(laptop.id)).await;
     fixture_hub_records(&hub).await;
     for change in [
         corra_proto::app::SettingChange::RetentionDays(Some(10)),

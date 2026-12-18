@@ -16,12 +16,15 @@ pub fn auto_resume(hub: &Hub) -> bool {
 }
 
 async fn set_continue(db: &Db, thread: ThreadId, resets_at: Option<i64>) -> Result<()> {
-    db.write(move |c| {
-        c.execute(
+    db.write(move |c| -> rusqlite::Result<()> {
+        let n = c.execute(
             "UPDATE threads SET limit_resets_at = ?2, resume_off = 0 WHERE id = ?1",
             params![thread.to_string(), resets_at],
-        )
-        .map(|_| ())
+        )?;
+        if n > 0 {
+            corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+        }
+        Ok(())
     })
     .await
 }
@@ -63,10 +66,17 @@ async fn take_continue(db: &Db, thread: ThreadId, at: Option<i64>) -> Result<Opt
                 )
                 .optional()?;
             if off.is_some() {
-                c.execute(
+                let n = c.execute(
                     "UPDATE threads SET limit_resets_at = NULL, resume_off = 0 WHERE id = ?1",
                     [thread.to_string()],
                 )?;
+                if n > 0 {
+                    corra_core::changes::note(
+                        c,
+                        corra_core::changes::ChangeKind::Thread,
+                        thread,
+                    )?;
+                }
             }
             Ok(off)
         })
@@ -97,11 +107,15 @@ pub async fn resume_off(hub: &Hub, thread: ThreadId) -> bool {
 pub async fn set_resume(hub: &Hub, thread: ThreadId, on: bool) -> Result<()> {
     let changed = hub
         .db()
-        .write(move |c| {
-            c.execute(
+        .write(move |c| -> rusqlite::Result<usize> {
+            let n = c.execute(
                 "UPDATE threads SET resume_off = ?2 WHERE id = ?1 AND limit_resets_at IS NOT NULL",
                 params![thread.to_string(), !on],
-            )
+            )?;
+            if n > 0 {
+                corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+            }
+            Ok(n)
         })
         .await?;
     if changed == 0 {
@@ -141,23 +155,29 @@ async fn tries(hub: &Hub, thread: ThreadId) -> u32 {
 }
 
 async fn set_tries(db: &Db, thread: ThreadId, n: u32) -> Result<()> {
-    db.write(move |c| {
-        c.execute(
+    db.write(move |c| -> rusqlite::Result<()> {
+        let changed = c.execute(
             "UPDATE threads SET resumes = ?2 WHERE id = ?1",
             params![thread.to_string(), n],
-        )
-        .map(|_| ())
+        )?;
+        if changed > 0 {
+            corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+        }
+        Ok(())
     })
     .await
 }
 
 async fn add_try(db: &Db, thread: ThreadId) -> Result<()> {
-    db.write(move |c| {
-        c.execute(
+    db.write(move |c| -> rusqlite::Result<()> {
+        let changed = c.execute(
             "UPDATE threads SET resumes = resumes + 1 WHERE id = ?1",
             [thread.to_string()],
-        )
-        .map(|_| ())
+        )?;
+        if changed > 0 {
+            corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+        }
+        Ok(())
     })
     .await
 }
@@ -289,11 +309,19 @@ pub async fn cache_use(hub: &Hub, thread: ThreadId) -> Option<CacheUse> {
 async fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
     let saved = hub
         .db()
-        .write(move |conn| {
-            conn.execute(
-            "UPDATE threads SET cache_tokens = ?2, cache_at = ?3, cache_tried = ?4 WHERE id = ?1",
-            params![thread.to_string(), c.tokens as i64, c.at, c.tried],
-        )
+        .write(move |conn| -> rusqlite::Result<()> {
+            let changed = conn.execute(
+                "UPDATE threads SET cache_tokens = ?2, cache_at = ?3, cache_tried = ?4 WHERE id = ?1",
+                params![thread.to_string(), c.tokens as i64, c.at, c.tried],
+            )?;
+            if changed > 0 {
+                corra_core::changes::note(
+                    conn,
+                    corra_core::changes::ChangeKind::Thread,
+                    thread,
+                )?;
+            }
+            Ok(())
         })
         .await;
     if let Err(e) = saved {
@@ -304,11 +332,19 @@ async fn save_cache_use(hub: &Hub, thread: ThreadId, c: CacheUse) {
 async fn claim_compaction(hub: &Hub, thread: ThreadId, c: CacheUse) -> bool {
     let claimed = hub
         .db()
-        .write(move |conn| {
-            conn.execute(
+        .write(move |conn| -> rusqlite::Result<usize> {
+            let n = conn.execute(
                 "UPDATE threads SET cache_tried = 1 WHERE id = ?1 AND cache_tokens = ?2 AND cache_at = ?3 AND cache_tried = 0",
                 params![thread.to_string(), c.tokens as i64, c.at],
-            )
+            )?;
+            if n > 0 {
+                corra_core::changes::note(
+                    conn,
+                    corra_core::changes::ChangeKind::Thread,
+                    thread,
+                )?;
+            }
+            Ok(n)
         })
         .await;
     match claimed {

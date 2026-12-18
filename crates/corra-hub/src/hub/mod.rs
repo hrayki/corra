@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, watch};
 
 pub use approvals::Approval;
 pub use blobs::{IMAGE_BLOB_BYTES, Refused};
+pub use corra_core::ThreadChange;
 pub use projects::MAX_PROJECT_ICON_BYTES;
 pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
 pub use runner::LocalThreadSync;
@@ -165,15 +166,6 @@ pub struct NewProject {
     pub permission_mode: Option<String>,
     pub allow_main: bool,
     pub trusted: bool,
-}
-
-#[derive(Default)]
-pub struct ThreadChange {
-    pub title: Option<String>,
-    pub pinned: Option<bool>,
-    pub settled: Option<bool>,
-    pub hidden: Option<bool>,
-    pub settings: Option<AgentSettings>,
 }
 
 #[derive(Default)]
@@ -1160,11 +1152,15 @@ impl Hub {
         let at = now_ms();
         if let Err(e) = self
             .db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE threads SET sent_at = ?2 WHERE id = ?1",
                     rusqlite::params![thread.to_string(), at],
-                )
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
         {

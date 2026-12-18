@@ -161,6 +161,7 @@ const MIGRATIONS: &[Migration] = &[
     tool_calls_by_thread,
     shrink_due,
     project_icons,
+    field_clocks_and_changes,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -1566,6 +1567,25 @@ fn shrink_due(tx: &Transaction) -> Result<()> {
 
 fn project_icons(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE projects ADD COLUMN icon TEXT;")?;
+    Ok(())
+}
+
+fn field_clocks_and_changes(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE threads ADD COLUMN clocks TEXT NOT NULL DEFAULT '{}';
+         CREATE TABLE thread_gone (
+             thread TEXT PRIMARY KEY,
+             hlc TEXT NOT NULL,
+             at INTEGER NOT NULL
+         );
+         CREATE TABLE changes (
+             kind TEXT NOT NULL,
+             id TEXT NOT NULL,
+             n INTEGER NOT NULL,
+             PRIMARY KEY (kind, id)
+         );
+         CREATE INDEX changes_by_n ON changes(n);",
+    )?;
     Ok(())
 }
 

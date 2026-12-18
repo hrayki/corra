@@ -1745,7 +1745,72 @@ async fn deleting_a_thread_leaves_no_row_that_names_it() {
     .await
     .unwrap();
     hub.delete_thread(lead.id).await.unwrap();
-    assert_eq!(naming(&crate::db_file(dir.path())), BTreeMap::new());
+    let mut left = naming(&crate::db_file(dir.path()));
+    assert_eq!(left.remove("thread_gone.thread"), Some(1));
+    assert_eq!(left, BTreeMap::new());
+}
+
+#[tokio::test]
+async fn an_older_database_gets_empty_field_clocks_and_delete_markers_work() {
+    let dir = fixture_of("corra-v48.db");
+    let hub = migrate(dir.path()).await;
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let changed: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM threads WHERE clocks <> '{}'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(changed, 0);
+    let total: i64 = c
+        .query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
+        .unwrap();
+    assert!(total > 0);
+    let t = hub
+        .db()
+        .threads()
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    hub.change_thread(
+        t.id,
+        corra_hub::hub::ThreadChange {
+            title: Some("changed after the migration".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let clocks: String = c
+        .query_row(
+            "SELECT clocks FROM threads WHERE id = ?1",
+            [t.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(clocks.contains("\"title\""), "{clocks}");
+    hub.change_thread(
+        t.id,
+        corra_hub::hub::ThreadChange {
+            hidden: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    hub.delete_thread(t.id).await.unwrap();
+    let markers: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM thread_gone WHERE thread = ?1",
+            [t.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(markers, 1);
 }
 
 fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {

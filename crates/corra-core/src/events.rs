@@ -1,6 +1,7 @@
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::changes::{self, ChangeKind};
 use crate::helpers::json;
 
 const COMPACT_TURN: &str = "COALESCE(json_array_length(data, '$.input') = 1 AND (trim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)) = ?2 OR substr(ltrim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)), 1, length(?2) + 1) IN (?2 || ' ', ?2 || char(9), ?2 || char(10))), 0)";
@@ -53,6 +54,7 @@ pub fn append_event(
         "UPDATE threads SET last_seq = ?2, runner_seq = COALESCE(?3, runner_seq), updated_at = ?4 WHERE id = ?1",
         params![thread.to_string(), seq, runner_seq, now_ms()],
     )?;
+    changes::note(tx, ChangeKind::Thread, thread)?;
     Ok(Some(Appended { seq, agent }))
 }
 
@@ -71,6 +73,7 @@ pub fn insert_imported_events(
         .unwrap_or(0);
     let mut fresh = vec![];
     let mut max = last;
+    let mut changed = false;
     for e in events {
         if e.seq != max + 1 {
             continue;
@@ -84,6 +87,7 @@ pub fn insert_imported_events(
             "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
         )? == 1;
+        changed = changed || inserted;
         max = e.seq;
         fresh.push(ImportedEvent {
             stored: e,
@@ -95,20 +99,27 @@ pub fn insert_imported_events(
             "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
             params![thread.to_string(), max],
         )?;
+        changed = true;
+    }
+    if changed {
+        changes::note(tx, ChangeKind::Thread, thread)?;
     }
     Ok(fresh)
 }
 
 pub fn delete_events_after(tx: &Transaction, thread: ThreadId, seq: i64) -> rusqlite::Result<()> {
-    tx.execute(
+    let deleted = tx.execute(
         "DELETE FROM events WHERE thread = ?1 AND seq > ?2",
         params![thread.to_string(), seq],
     )?;
-    tx.execute(
+    let updated = tx.execute(
         "UPDATE threads SET last_seq = MIN(last_seq, ?2), last_reply_seq = MIN(last_reply_seq, ?2), seen_seq = MIN(seen_seq, ?2) WHERE id = ?1",
         params![thread.to_string(), seq],
-    )
-    .map(|_| ())
+    )?;
+    if deleted > 0 || updated > 0 {
+        changes::note(tx, ChangeKind::Thread, thread)?;
+    }
+    Ok(())
 }
 
 pub fn replace_events(
@@ -126,6 +137,9 @@ pub fn replace_events(
             changed.push(i);
         }
     }
+    if !changed.is_empty() {
+        changes::note(tx, ChangeKind::Thread, thread)?;
+    }
     Ok(changed)
 }
 
@@ -135,7 +149,7 @@ pub fn copy_events(
     to: ThreadId,
     up_to: i64,
 ) -> rusqlite::Result<i64> {
-    tx.execute(
+    let inserted = tx.execute(
         "INSERT INTO events(thread, seq, ts, kind, data) SELECT ?2, seq, ts, kind, data FROM events WHERE thread = ?1 AND seq <= ?3",
         params![from.to_string(), to.to_string(), up_to],
     )?;
@@ -148,10 +162,13 @@ pub fn copy_events(
         [to.to_string()],
         |r| r.get(0),
     )?;
-    tx.execute(
+    let updated = tx.execute(
         "UPDATE threads SET last_seq = ?2 WHERE id = ?1",
         params![to.to_string(), n],
     )?;
+    if inserted > 0 || updated > 0 {
+        changes::note(tx, ChangeKind::Thread, to)?;
+    }
     Ok(n)
 }
 

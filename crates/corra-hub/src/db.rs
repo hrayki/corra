@@ -2,6 +2,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
+use corra_core::changes::{self, ChangeKind};
+use corra_core::clock::Clock;
 use corra_core::{json, opt_uuid, parse, uuid};
 use corra_host::Host;
 use corra_proto::app::{AutoCompact, HubSettings, SettingChange, SharedAgentSettings, SkillInfo};
@@ -35,6 +37,7 @@ pub struct StoredSkillContent {
 pub struct Db {
     pool: Arc<Pool>,
     settings: Arc<RwLock<HubSettings>>,
+    clock: Clock,
 }
 
 fn read_settings(c: &Connection) -> Result<HubSettings> {
@@ -270,6 +273,7 @@ impl Db {
         Ok(Db {
             pool: Arc::new(Pool::new(path, checkpoints, host, conn)),
             settings: Arc::new(RwLock::new(settings)),
+            clock: Clock::new("hub"),
         })
     }
 
@@ -491,7 +495,8 @@ impl Db {
 
     pub async fn insert_project(&self, p: &Project) -> Result<()> {
         let p = p.clone();
-        self.write(move |c| {
+        let id = p.id;
+        self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
                 &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
                 params![
@@ -515,8 +520,9 @@ impl Db {
                     p.script,
                     p.computer.map(|m| m.to_string())
                 ],
-            )
-            .map(|_| ())
+            )?;
+            changes::note(c, ChangeKind::Project, id)?;
+            Ok(())
         }).await
     }
 
@@ -561,6 +567,7 @@ impl Db {
                     p.icon
                 ],
             )?;
+            changes::note(c, ChangeKind::Project, p.id)?;
             anyhow::Ok(Some((p, out)))
         })
         .await
@@ -592,9 +599,19 @@ impl Db {
     }
 
     pub async fn delete_project(&self, id: ProjectId) -> Result<()> {
-        self.write(move |c| {
-            c.execute("DELETE FROM projects WHERE id = ?1", [id.to_string()])
-                .map(|_| ())
+        let now = now_ms();
+        let at = self.clock.now(now);
+        self.write(move |c| -> rusqlite::Result<()> {
+            let threads: Vec<ThreadId> = c
+                .prepare("SELECT id FROM threads WHERE project = ?1")?
+                .query_map([id.to_string()], |r| Ok(uuid(r.get(0)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for thread in threads {
+                corra_core::threads::delete_thread(c, thread, &at, now)?;
+            }
+            c.execute("DELETE FROM projects WHERE id = ?1", [id.to_string()])?;
+            changes::note(c, ChangeKind::Project, id)?;
+            Ok(())
         })
         .await
     }
@@ -626,7 +643,7 @@ impl Db {
     pub async fn insert_machine(&self, m: NewMachine) -> Result<Machine> {
         let id = new_id();
         let now = now_ms();
-        self.write(move |c| {
+        self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
                 "INSERT INTO machines(id, name, provider, status, project, size, token_hash, provider_ref, created_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -641,8 +658,9 @@ impl Db {
                     now,
                     m.kind
                 ],
-            )
-            .map(|_| ())
+            )?;
+            changes::note(c, ChangeKind::Machine, id)?;
+            Ok(())
         }).await?;
         Ok(self.machine(id).await?.expect("just inserted"))
     }
@@ -693,25 +711,31 @@ impl Db {
         } else {
             ""
         };
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<bool> {
+            let n = c.execute(
                 &format!(
                     "UPDATE machines SET status = ?2, last_seen = ?3{starting} WHERE id = ?1 AND status IN ({from})"
                 ),
                 params![id.to_string(), to.as_str(), now_ms()],
-            )
-            .map(|n| n == 1)
+            )?;
+            if n == 1 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(n == 1)
         }).await
     }
 
     pub async fn set_machine_info(&self, id: MachineId, info: &MachineInfo) -> Result<()> {
         let info = info.clone();
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET info = ?2 WHERE id = ?1",
                 params![id.to_string(), json(&info)],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -740,6 +764,7 @@ impl Db {
                 "UPDATE machines SET info = ?2 WHERE id = ?1",
                 params![id.to_string(), json(&info)],
             )?;
+            changes::note(c, ChangeKind::Machine, id)?;
             Ok(true)
         })
         .await
@@ -748,36 +773,45 @@ impl Db {
     pub async fn set_machine_kind_size(&self, id: MachineId, kind: &str, size: &str) -> Result<()> {
         let kind = kind.to_string();
         let size = size.to_string();
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET kind = ?2, size = ?3 WHERE id = ?1",
                 params![id.to_string(), kind, size],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
 
     pub async fn set_machine_name(&self, id: MachineId, name: &str) -> Result<()> {
         let name = name.to_string();
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET name = ?2 WHERE id = ?1",
                 params![id.to_string(), name],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
 
     pub async fn set_machine_token(&self, id: MachineId, token_hash: &str) -> Result<()> {
         let token_hash = token_hash.to_string();
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET token_hash = ?2 WHERE id = ?1",
                 params![id.to_string(), token_hash],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -797,46 +831,58 @@ impl Db {
 
     pub async fn set_machine_sleep_ref(&self, id: MachineId, r: Option<&str>) -> Result<()> {
         let r = r.map(str::to_string);
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET sleep_ref = ?2 WHERE id = ?1",
                 params![id.to_string(), r],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
 
     pub async fn set_machine_provider_ref(&self, id: MachineId, r: &str) -> Result<()> {
         let r = r.to_string();
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET provider_ref = ?2 WHERE id = ?1",
                 params![id.to_string(), r],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
 
     pub async fn set_machine_starting(&self, id: MachineId, at: i64) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET starting_since = ?2 WHERE id = ?1",
                 params![id.to_string(), at],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
 
     pub async fn set_machine_awake(&self, id: MachineId, at: Option<i64>) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET awake_since = ?2 WHERE id = ?1",
                 params![id.to_string(), at],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -865,12 +911,15 @@ impl Db {
         thread: ThreadId,
         expires_at: i64,
     ) -> Result<()> {
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET fresh_for = ?2, expires_at = ?3 WHERE id = ?1",
                 params![id.to_string(), thread.to_string(), expires_at],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -903,10 +952,13 @@ impl Db {
             else {
                 return Ok(false);
             };
-            c.execute(
+            let n = c.execute(
                 "UPDATE machines SET use_hub_logins = COALESCE(?2, use_hub_logins), apply_setup = COALESCE(?3, apply_setup) WHERE id = ?1",
                 params![id.to_string(), use_hub_logins, apply_setup],
             )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
             Ok(apply_setup.is_some_and(|v| v != was))
         })
         .await
@@ -914,8 +966,8 @@ impl Db {
 
     pub async fn retire_machine(&self, id: MachineId, token_hash: &str) -> Result<()> {
         let token_hash = token_hash.to_string();
-        self.write(move |c| {
-            c.execute(
+        self.write(move |c| -> rusqlite::Result<()> {
+            let n = c.execute(
                 "UPDATE machines SET status = ?2, last_seen = ?3, token_hash = ?4, provider_ref = NULL, sleep_ref = NULL, awake_since = NULL, starting_since = NULL, fresh_for = NULL, expires_at = NULL WHERE id = ?1",
                 params![
                     id.to_string(),
@@ -923,8 +975,11 @@ impl Db {
                     now_ms(),
                     token_hash
                 ],
-            )
-            .map(|_| ())
+            )?;
+            if n > 0 {
+                changes::note(c, ChangeKind::Machine, id)?;
+            }
+            Ok(())
         }).await
     }
 
@@ -949,9 +1004,16 @@ impl Db {
     pub async fn insert_thread(&self, t: &Thread) -> Result<()> {
         let t = t.clone();
         let agent = t.agent;
-        let added = self
+        let added = match self
             .write(move |c| corra_core::threads::insert_thread(c, &t))
-            .await?;
+            .await
+        {
+            Ok(added) => added,
+            Err(e) if e.chain().any(|c| c.is::<corra_core::threads::ThreadGone>()) => {
+                anyhow::bail!("that thread was deleted and can't come back");
+            }
+            Err(e) => return Err(e),
+        };
         if added == 0 {
             anyhow::bail!(
                 "another thread already carries on this {} session",
@@ -1174,8 +1236,22 @@ impl Db {
         .await
     }
 
+    pub(crate) async fn apply_thread_change(
+        &self,
+        thread: ThreadId,
+        change: &corra_core::ThreadChange,
+    ) -> Result<corra_core::threads::Applied> {
+        let now = now_ms();
+        let at = self.clock.now(now);
+        let change = change.clone();
+        self.write(move |tx| corra_core::threads::apply_change(tx, thread, &change, &at, now))
+            .await
+    }
+
     pub async fn delete_thread(&self, thread: ThreadId) -> Result<()> {
-        self.write(move |c| corra_core::threads::delete_thread(c, thread))
+        let now = now_ms();
+        let at = self.clock.now(now);
+        self.write(move |c| corra_core::threads::delete_thread(c, thread, &at, now))
             .await
     }
 

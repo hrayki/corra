@@ -673,12 +673,15 @@ impl Hub {
     async fn hold_finish(&self, thread: ThreadId, event: &Event) -> Result<()> {
         let held = json(event);
         self.db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE threads SET held_finish = ?2 WHERE id = ?1",
                     params![thread.to_string(), held],
-                )
-                .map(|_| ())
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
     }
@@ -705,11 +708,15 @@ impl Hub {
     pub(crate) async fn drop_held_finish(&self, thread: ThreadId) {
         if let Err(e) = self
             .db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE threads SET held_finish = NULL WHERE id = ?1",
                     [thread.to_string()],
-                )
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
         {
@@ -732,10 +739,13 @@ impl Hub {
                     )
                     .optional()?
                     .flatten();
-                tx.execute(
+                let n = tx.execute(
                     "UPDATE threads SET held_finish = NULL WHERE id = ?1",
                     [thread.to_string()],
                 )?;
+                if n > 0 {
+                    corra_core::changes::note(tx, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
                 held.map(|s| from_json::<Event>(0, s)).transpose()
             })
             .await;

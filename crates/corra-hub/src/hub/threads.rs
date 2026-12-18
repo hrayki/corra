@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::runner::Session;
 use super::{Delivery, Hub, Outbound, title_from};
+use corra_core::threads::Applied;
 use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
 mod landing;
@@ -301,10 +302,17 @@ impl Hub {
                     )
                     .optional()?;
                 if let Some(thread) = thread {
-                    tx.execute(
+                    let n = tx.execute(
                         "UPDATE threads SET resume_at = NULL WHERE id = ?1",
-                        [thread],
+                        [&thread],
                     )?;
+                    if n > 0 {
+                        corra_core::changes::note(
+                            tx,
+                            corra_core::changes::ChangeKind::Thread,
+                            &thread,
+                        )?;
+                    }
                 }
                 Ok(())
             })
@@ -1192,7 +1200,7 @@ impl Hub {
     pub async fn change_thread(
         self: &Arc<Self>,
         thread: ThreadId,
-        c: super::ThreadChange,
+        mut c: super::ThreadChange,
     ) -> Result<()> {
         if c.settled == Some(false) || c.hidden == Some(false) {
             let t = self
@@ -1204,30 +1212,33 @@ impl Hub {
                 self.keep_thread_apart(&t, m).await?;
             }
         }
-        let now = now_ms();
-        let t = self
-            .db
-            .modify_thread(thread, move |t| {
-                if let Some(title) = c.title {
-                    t.title = title;
-                }
-                if let Some(p) = c.pinned {
-                    t.pinned_at = p.then_some(now);
-                }
-                if let Some(s) = c.settled {
-                    t.settled_at = s.then_some(now);
-                }
-                if let Some(h) = c.hidden {
-                    t.hidden_at = h.then_some(now);
-                }
-                true
-            })
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
+        let settings = c.settings.take();
+        if c.title.is_some() || c.pinned.is_some() || c.settled.is_some() || c.hidden.is_some() {
+            let t = match self.db.apply_thread_change(thread, &c).await? {
+                Applied::Changed { thread: t, .. } => Some(t),
+                Applied::Unchanged(_) => None,
+                Applied::Gone | Applied::Missing => bail!("no such thread"),
+            };
+            if let Some(t) = t {
+                self.after_thread_change(thread, &c, &t).await;
+            }
+        }
+        if let Some(s) = settings {
+            self.update_settings(thread, s).await?;
+        }
+        Ok(())
+    }
+
+    async fn after_thread_change(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        c: &super::ThreadChange,
+        t: &Thread,
+    ) {
         if c.hidden == Some(true) {
             crate::reminders::clear_thread(self, thread).await;
         }
-        self.publish_thread(&t);
+        self.publish_thread(t);
         if c.settled.is_some() || c.hidden.is_some() {
             self.github_recheck().await;
         }
@@ -1237,24 +1248,19 @@ impl Hub {
                 crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
             });
         }
-        if let Some(s) = c.settings {
-            self.update_settings(thread, s).await?;
-        }
-        Ok(())
     }
 
     pub async fn update_settings(&self, thread: ThreadId, settings: AgentSettings) -> Result<()> {
-        let t = self
-            .db
-            .modify_thread(thread, {
-                let settings = settings.clone();
-                move |t| {
-                    t.settings.merge(&settings);
-                    true
-                }
-            })
-            .await?
-            .ok_or_else(|| anyhow!("no such thread"))?;
+        let change = super::ThreadChange {
+            settings: Some(settings.clone()),
+            ..Default::default()
+        };
+        let applied = self.db.apply_thread_change(thread, &change).await?;
+        let t = match applied {
+            Applied::Changed { thread: t, .. } => t,
+            Applied::Unchanged(_) => return Ok(()),
+            Applied::Gone | Applied::Missing => bail!("no such thread"),
+        };
         self.publish_thread(&t);
         if let Some(m) = t.machine
             && self.session_on(m, thread) == Session::Live
@@ -1519,11 +1525,20 @@ impl Hub {
         self.thread_ready(thread).await?;
         let n = self.admit_thread(n, None).await?;
         self.db.copy_events(thread, n.id, seq).await?;
-        self.db.write(move |c| {
-            c.execute(
+        let fork_id = n.id;
+        self.db.write(move |c| -> rusqlite::Result<()> {
+            let changed = c.execute(
                 "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
-                params![n.id.to_string(), session, anchor, thread.to_string()],
-            )
+                params![fork_id.to_string(), session, anchor, thread.to_string()],
+            )?;
+            if changed > 0 {
+                corra_core::changes::note(
+                    c,
+                    corra_core::changes::ChangeKind::Thread,
+                    fork_id,
+                )?;
+            }
+            Ok(())
         }).await?;
         let n = self
             .db
@@ -1653,12 +1668,15 @@ impl Hub {
     pub async fn set_resume_at(&self, thread: ThreadId, message: &str) -> Result<()> {
         let message = message.to_string();
         self.db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let changed = c.execute(
                     "UPDATE threads SET resume_at = ?2 WHERE id = ?1",
                     params![thread.to_string(), message],
-                )
-                .map(|_| ())
+                )?;
+                if changed > 0 {
+                    corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
+                }
+                Ok(())
             })
             .await
     }

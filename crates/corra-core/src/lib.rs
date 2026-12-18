@@ -1,8 +1,13 @@
 mod helpers;
 
+pub mod changes;
+pub mod clock;
 pub mod events;
 pub mod find;
 pub mod threads;
 pub mod window;
 
+pub use changes::ChangeKind;
+pub use clock::{Clock, Hlc};
 pub use helpers::{Readable, from_json, json, opt_uuid, parse, uuid};
+pub use threads::{Applied, ThreadChange, ThreadGone, is_thread_gone};

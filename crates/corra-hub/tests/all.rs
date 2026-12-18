@@ -129,6 +129,7 @@ mod all {
     mod away;
     mod blobs;
     mod bucket;
+    mod change_log;
     mod chatgpt;
     mod computers;
     mod deliveries;

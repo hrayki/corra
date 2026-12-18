@@ -382,11 +382,19 @@ impl Hub {
         let log = log.to_owned();
         let saved = self
             .db
-            .write(move |c| {
-                c.execute(
-                "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_log = ?4 WHERE id = ?1",
-                params![project.to_string(), log.ok, log.at, log.log],
-            )
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
+                    "UPDATE projects SET setup_ok = ?2, setup_at = ?3, setup_log = ?4 WHERE id = ?1",
+                    params![project.to_string(), log.ok, log.at, log.log],
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(
+                        c,
+                        corra_core::changes::ChangeKind::Project,
+                        project,
+                    )?;
+                }
+                Ok(())
             })
             .await;
         if let Err(e) = saved {
@@ -402,12 +410,19 @@ impl Hub {
     ) -> Result<()> {
         let tail = tail.map(str::to_string);
         self.db
-            .write(move |c| {
-                c.execute(
+            .write(move |c| -> rusqlite::Result<()> {
+                let n = c.execute(
                     "UPDATE projects SET setup_failed = ?2 WHERE id = ?1",
                     params![project.to_string(), tail],
-                )
-                .map(|_| ())
+                )?;
+                if n > 0 {
+                    corra_core::changes::note(
+                        c,
+                        corra_core::changes::ChangeKind::Project,
+                        project,
+                    )?;
+                }
+                Ok(())
             })
             .await
     }
@@ -424,10 +439,17 @@ impl Hub {
                     .optional()?
                     .flatten();
                 if tail.is_some() {
-                    tx.execute(
+                    let n = tx.execute(
                         "UPDATE projects SET setup_failed = NULL WHERE id = ?1",
                         [project.to_string()],
                     )?;
+                    if n > 0 {
+                        corra_core::changes::note(
+                            tx,
+                            corra_core::changes::ChangeKind::Project,
+                            project,
+                        )?;
+                    }
                 }
                 Ok(tail)
             })
