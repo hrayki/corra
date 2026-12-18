@@ -783,7 +783,7 @@ async fn act_tool(
         }
         "phone.install" => install(hub, machine, thread, &input).await,
         "phone.forward" => {
-            if hub.runner_api(caller) != Some(RUNNER_API) {
+            if hub.runner_behind(caller) {
                 bail!("update the runner on this machine before it can forward the phone's ports");
             }
             let port = port(&input)?;

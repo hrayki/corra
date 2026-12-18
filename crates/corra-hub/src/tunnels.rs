@@ -156,9 +156,7 @@ pub fn open(
             tell(tx, HubMsg::TunnelClose { id });
             return;
         };
-        if !hub.runner_connected(forward.target)
-            || hub.runner_api(forward.target) != Some(corra_proto::RUNNER_API)
-        {
+        if !hub.runner_connected(forward.target) || hub.runner_behind(forward.target) {
             drop(state);
             tell(tx, HubMsg::TunnelClose { id });
             return;

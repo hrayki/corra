@@ -1023,7 +1023,7 @@ impl Hub {
             .is_some_and(|c| c.ready)
     }
 
-    pub(crate) fn runner_api(&self, machine: MachineId) -> Option<u32> {
+    pub(super) fn runner_api(&self, machine: MachineId) -> Option<u32> {
         self.runners
             .lock()
             .unwrap()
