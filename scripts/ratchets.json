@@ -96,7 +96,6 @@
     "crates/corra-runner/src/agents/claude/import.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 2,
     "crates/corra-runner/src/agents/updates.rs": 1,
-    "crates/corra-runner/src/local/socket.rs": 1,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
     "crates/corra-runner/tests/all/reliability.rs": 2
   },
@@ -129,7 +128,6 @@
     "crates/corra-runner/src/agents/claude/import.rs": 2,
     "crates/corra-runner/src/agents/mod.rs": 2,
     "crates/corra-runner/src/agents/replay.rs": 21,
-    "crates/corra-runner/src/local/socket.rs": 1,
     "crates/corra-runner/src/local/store.rs": 5,
     "crates/corra-runner/tests/all/local_daemon.rs": 1,
     "crates/corra-runner/tests/all/reliability.rs": 1

@@ -602,6 +602,9 @@ async fn handle_app_call(
 ) -> Result<Value> {
     Ok(match call {
         AppCall::Ping => reply((), |r| r.ping)?,
+        AppCall::UseHub { .. } => {
+            return Err(anyhow!("the hub doesn't take a sign-in from an app"));
+        }
         AppCall::Presence { focused } => {
             crate::notify::set_presence(hub, client.id, focused);
             reply((), |r| r.presence)?

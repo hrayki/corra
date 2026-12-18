@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use anyhow::Result;
 use corra_proto::app::{AppCall, HubToApp, LocalState};
+use corra_proto::reply::{History, Interrupted, Sent, Subscribed, TermOpened, TermScreen};
 use corra_proto::runner::{RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::Value;
@@ -12,30 +14,31 @@ use super::machine::{disk_used_mb, memory_limit_mb};
 use super::{OutTx, Runner};
 use crate::agents::SessionCmd;
 use crate::files;
-use crate::local::socket::{LocalCommand, send_app_msg};
+use crate::local::socket::send_app_msg;
 use crate::local::store::{LocalStore, LocalThread};
-use corra_proto::reply::{History, Interrupted, Sent, Subscribed, TermOpened, TermScreen};
 
-type Subs = Arc<Mutex<HashSet<ThreadId>>>;
+pub(super) type Subs = Arc<Mutex<HashSet<ThreadId>>>;
 
-struct NewThread {
-    agent: AgentKind,
-    cwd: Option<String>,
-    settings: AgentSettings,
-    input: Vec<InputPart>,
+pub(super) struct NewThread {
+    pub(super) agent: AgentKind,
+    pub(super) cwd: Option<String>,
+    pub(super) settings: AgentSettings,
+    pub(super) input: Vec<InputPart>,
+    pub(super) project: ProjectId,
+    pub(super) seed: bool,
 }
 
-struct Client {
-    id: u64,
-    tx: mpsc::UnboundedSender<String>,
+pub(super) struct Client {
+    pub(super) id: u64,
+    pub(super) tx: mpsc::UnboundedSender<String>,
 }
 
 impl Client {
-    fn send(&self, msg: &HubToApp) {
+    pub(super) fn send(&self, msg: &HubToApp) {
         send_app_msg(&self.tx, msg);
     }
 
-    fn ok(&self, v: Value) {
+    pub(super) fn ok(&self, v: Value) {
         self.send(&HubToApp::Reply {
             id: self.id,
             ok: Some(v),
@@ -43,7 +46,7 @@ impl Client {
         });
     }
 
-    fn err(&self, e: impl std::fmt::Display) {
+    pub(super) fn err(&self, e: impl std::fmt::Display) {
         self.send(&HubToApp::Reply {
             id: self.id,
             ok: None,
@@ -51,7 +54,7 @@ impl Client {
         });
     }
 
-    fn answer<T: serde::Serialize>(&self, r: anyhow::Result<T>) {
+    pub(super) fn answer<T: serde::Serialize>(&self, r: anyhow::Result<T>) {
         match r.and_then(|v| Ok(serde_json::to_value(v)?)) {
             Ok(v) => self.ok(v),
             Err(e) => self.err(format!("{e:#}")),
@@ -163,7 +166,7 @@ impl Runner {
         }
     }
 
-    fn local_settings(&self) -> LocalState {
+    pub(super) fn local_settings(&self) -> LocalState {
         let store = self.log.store();
         LocalState {
             hub_connected: self.hub_up,
@@ -174,8 +177,32 @@ impl Runner {
             recent_folders: store.recent_folders(20).unwrap_or_default(),
         }
     }
+    pub(super) fn is_own_thread(&self, thread: ThreadId) -> bool {
+        if self.log.store().get_thread(thread).ok().flatten().is_some() {
+            return true;
+        }
+        if let Some(copy) = &self.copy
+            && let Ok(Some(t)) = copy.thread(thread)
+        {
+            return t.machine == Some(self.log.store().machine_id());
+        }
+        false
+    }
 
-    fn local_snapshot(&self) -> HubToApp {
+    pub(super) fn thread_cwd_any(&self, thread: ThreadId) -> Option<String> {
+        if let Ok(Some(t)) = self.log.store().get_thread(thread) {
+            return Some(t.cwd);
+        }
+        if let Some(copy) = &self.copy
+            && let Ok(Some(t)) = copy.thread(thread)
+            && t.machine == Some(self.log.store().machine_id())
+        {
+            return Some(t.cwd);
+        }
+        None
+    }
+
+    pub(super) fn local_snapshot(&self) -> HubToApp {
         let store = self.log.store();
         let m = self.local_machine();
         let p = self.local_project(&m);
@@ -224,20 +251,6 @@ impl Runner {
         }
     }
 
-    pub(super) fn on_local(&mut self, cmd: LocalCommand, tx: Option<&OutTx>) {
-        match cmd {
-            LocalCommand::Connected { client_tx } => {
-                send_app_msg(&client_tx, &self.local_snapshot());
-            }
-            LocalCommand::Call {
-                id,
-                call,
-                client_tx,
-                subs,
-            } => self.handle_local_call(id, *call, client_tx, subs, tx),
-        }
-    }
-
     pub(super) fn handle_local_call(
         &mut self,
         id: u64,
@@ -269,7 +282,7 @@ impl Runner {
             | AppCall::TermAttach { .. }
             | AppCall::TermInput { .. }
             | AppCall::TermResize { .. }
-            | AppCall::TermClose { .. }) => return self.term_call(&client, &store, call),
+            | AppCall::TermClose { .. }) => return self.term_call(&client, call),
             call @ (AppCall::ListFolders { .. }
             | AppCall::ListDir { .. }
             | AppCall::ReadFile { .. }
@@ -300,6 +313,7 @@ impl Runner {
             AppCall::ChatgptAuth | AppCall::ChatgptSignIn | AppCall::ChatgptCancelSignIn => None,
             AppCall::ChatgptFinishSignIn { .. } | AppCall::ChatgptSignOut => None,
             AppCall::PushUnsubscribe | AppCall::PushTest | AppCall::Ping => None,
+            AppCall::UseHub { .. } => None,
             AppCall::DestroyMachine { .. } | AppCall::RemoveMachine { .. } => None,
             AppCall::UpdateProject { .. } | AppCall::ThreadPr { .. } => None,
             AppCall::ImportSession { .. } | AppCall::PrepareDownload { .. } => None,
@@ -336,6 +350,8 @@ impl Runner {
                 cwd,
                 settings,
                 input,
+                project: store.project_id(),
+                seed: false,
             };
             self.create_thread(client, store, subs, new, tx);
         } else if let AppCall::Send {
@@ -349,7 +365,7 @@ impl Runner {
         }
     }
 
-    fn thread_call(&mut self, client: &Client, store: &LocalStore, call: AppCall) {
+    pub(super) fn thread_call(&mut self, client: &Client, store: &LocalStore, call: AppCall) {
         if let AppCall::Interrupt { thread } = call {
             self.cmd(thread, SessionCmd::Interrupt);
             client.answer(Ok(Interrupted { unsent: vec![] }));
@@ -401,9 +417,9 @@ impl Runner {
         }
     }
 
-    fn term_call(&mut self, client: &Client, store: &LocalStore, call: AppCall) {
+    pub(super) fn term_call(&mut self, client: &Client, call: AppCall) {
         if let AppCall::TermOpen { thread, cols, rows } = call {
-            self.open_local_term(client, store, thread, cols, rows);
+            self.open_local_term(client, thread, cols, rows);
         } else if let AppCall::TermAttach { term, .. } = call {
             let data = self.terms.scrollback(&term);
             client.answer(data.map(|data| TermScreen { data }));
@@ -423,7 +439,7 @@ impl Runner {
         }
     }
 
-    fn create_thread(
+    pub(super) fn create_thread(
         &mut self,
         client: &Client,
         store: &LocalStore,
@@ -436,6 +452,8 @@ impl Runner {
             cwd,
             settings,
             input,
+            project,
+            seed,
         } = new;
         let tid = new_id();
         let now = now_ms();
@@ -468,9 +486,16 @@ impl Runner {
             client.err(format!("{e:#}"));
             return;
         }
+        let thread = lt.to_thread(project, store.machine_id());
+        if seed
+            && let Some(copy) = &self.copy
+            && let Err(e) = copy.seed_thread(&thread)
+        {
+            client.err(format!("{e:#}"));
+            return;
+        }
         self.log.folder(&cwd);
         subs.lock().unwrap().insert(tid);
-        let thread = lt.to_thread(store.project_id(), store.machine_id());
         self.push(HubToApp::Thread {
             thread: thread.clone(),
         });
@@ -517,7 +542,7 @@ impl Runner {
         client.answer(Ok(thread));
     }
 
-    fn local_send(
+    pub(super) fn local_send(
         &mut self,
         client: &Client,
         store: &LocalStore,
@@ -582,18 +607,8 @@ impl Runner {
         }
     }
 
-    fn open_local_term(
-        &mut self,
-        client: &Client,
-        store: &LocalStore,
-        thread: ThreadId,
-        cols: u16,
-        rows: u16,
-    ) {
-        let cwd = match store.get_thread(thread) {
-            Ok(Some(t)) => t.cwd,
-            Ok(None) | Err(_) => "~".into(),
-        };
+    fn open_local_term(&mut self, client: &Client, thread: ThreadId, cols: u16, rows: u16) {
+        let cwd = self.thread_cwd_any(thread).unwrap_or_else(|| "~".into());
         let term = new_id().to_string();
         let opened = self.terms.open(
             term.clone(),
@@ -612,7 +627,7 @@ impl Runner {
         }
     }
 
-    fn spawn_local_request(&self, client: Client, req: RunnerRequest) {
+    pub(super) fn spawn_local_request(&self, client: Client, req: RunnerRequest) {
         let hub_url = self.hub_url.clone();
         let token = self.hub_token.clone();
         let git_token = self.git_token();
@@ -661,7 +676,7 @@ fn subscribe(client: &Client, store: &LocalStore, thread: ThreadId, after_seq: i
     }));
 }
 
-fn needs_hub(client: &Client) {
+pub(super) fn needs_hub(client: &Client) {
     client.err("this action needs the hub to be connected");
 }
 
@@ -696,6 +711,15 @@ fn read_call(client: &Client, store: &LocalStore, subs: &Subs, call: AppCall) {
 }
 
 fn file_request(store: &LocalStore, call: AppCall) -> Result<RunnerRequest, &'static str> {
+    file_request_with_cwd(call, |thread| {
+        store.get_thread(thread).ok().flatten().map(|t| t.cwd)
+    })
+}
+
+pub(super) fn file_request_with_cwd(
+    call: AppCall,
+    mut cwd_for: impl FnMut(ThreadId) -> Option<String>,
+) -> Result<RunnerRequest, &'static str> {
     if let AppCall::ListFolders { path, .. } = call {
         return Ok(RunnerRequest::Folders { path });
     }
@@ -707,26 +731,24 @@ fn file_request(store: &LocalStore, call: AppCall) -> Result<RunnerRequest, &'st
         return Err("this action needs the hub to be connected");
     };
     let thread = *thread;
-    let Ok(Some(t)) = store.get_thread(thread) else {
-        return Err("no such thread");
-    };
+    let cwd = cwd_for(thread).ok_or("no such thread")?;
     if let AppCall::ListDir { path, .. } = call {
         Ok(RunnerRequest::ListDir {
-            path: resolve_local_path(&t.cwd, &path),
+            path: resolve_local_path(&cwd, &path),
         })
     } else if let AppCall::ReadFile { path, .. } = call {
         Ok(RunnerRequest::ReadFile {
-            path: resolve_local_path(&t.cwd, &path),
+            path: resolve_local_path(&cwd, &path),
             max_bytes: 4 << 20,
         })
     } else if let AppCall::Git { repo, args, .. } = call {
         let cwd = match repo.as_deref() {
-            None | Some(".") | Some("") => t.cwd,
-            Some(r) if !r.contains("..") && !r.starts_with('/') => format!("{}/{r}", t.cwd),
+            None | Some(".") | Some("") => cwd,
+            Some(r) if !r.contains("..") && !r.starts_with('/') => format!("{cwd}/{r}"),
             Some(_) => return Err("bad repo name"),
         };
         Ok(RunnerRequest::Git { cwd, args })
     } else {
-        Ok(RunnerRequest::Changes { cwd: t.cwd })
+        Ok(RunnerRequest::Changes { cwd })
     }
 }

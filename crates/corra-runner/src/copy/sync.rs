@@ -5,9 +5,9 @@ use std::path::Path;
 use anyhow::Result;
 use corra_core::threads::{Applied, ThreadChange};
 use corra_proto::runner::{CopiedEvent, CopyItem, RunnerMsg};
-use corra_proto::{MachineId, ThreadId};
+use corra_proto::{Machine, MachineId, Project, StoredEvent, Thread, ThreadId};
 
-use super::store::{Copy, Pending, Pulled};
+use super::store::{Copy, Pending, Pulled, QueuedSend};
 use crate::local::store::LocalStore;
 
 pub struct Sync {
@@ -35,6 +35,60 @@ impl Sync {
 
     pub fn copy(&self) -> &Copy {
         &self.copy
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        self.copy.projects()
+    }
+
+    pub fn machines(&self) -> Result<Vec<Machine>> {
+        self.copy.machines()
+    }
+
+    pub fn threads(&self) -> Result<Vec<Thread>> {
+        self.copy.threads()
+    }
+
+    pub fn thread(&self, thread: ThreadId) -> Result<Option<Thread>> {
+        self.copy.thread(thread)
+    }
+
+    pub fn events(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
+        self.copy.events(thread)
+    }
+
+    pub fn newest_runner_seq(&self, thread: ThreadId) -> Result<Option<i64>> {
+        self.copy.newest_runner_seq(thread)
+    }
+
+    pub fn newest_seq(&self, thread: ThreadId) -> Result<i64> {
+        self.copy.newest_seq(thread)
+    }
+
+    pub fn is_thread(&self, thread: ThreadId) -> Result<bool> {
+        self.copy.is_thread(thread)
+    }
+
+    pub fn seed_thread(&self, thread: &Thread) -> Result<()> {
+        self.copy.seed_thread(thread)
+    }
+
+    pub fn queued_sends(&self, only: Option<ThreadId>) -> Result<Vec<QueuedSend>> {
+        self.copy.queued_sends(only)
+    }
+
+    pub fn enqueue_send(
+        &self,
+        id: &str,
+        thread: ThreadId,
+        call: &corra_proto::app::AppCall,
+        made: i64,
+    ) -> Result<()> {
+        self.copy.enqueue_send(id, thread, call, made)
+    }
+
+    pub fn remove_queued_send(&self, id: &str) -> Result<bool> {
+        self.copy.remove_queued_send(id)
     }
 
     pub fn set_forwarder(

@@ -286,6 +286,7 @@ impl Runner {
         for (t, s) in acks {
             self.log.acked(t, s);
         }
+        self.maybe_flush_linked_resets();
         self.replay(out);
         if let Some(copy) = &mut self.copy {
             match copy.welcome(machine) {
@@ -480,6 +481,7 @@ impl Runner {
         };
         if placed {
             self.log.acked(thread, seq);
+            self.maybe_flush_linked_resets();
         }
     }
 

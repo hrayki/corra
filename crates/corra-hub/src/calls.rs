@@ -12,8 +12,6 @@ use std::future::{Future, ready};
 
 use crate::hub::HubRef;
 
-const EARLIER_TURNS: i64 = 6;
-
 pub async fn from_runner(
     hub: &HubRef,
     machine: MachineId,
@@ -162,6 +160,22 @@ fn misrouted() -> anyhow::Error {
     anyhow!("the hub sent a call to the wrong handler")
 }
 
+fn create_pairing_code_call<'a>(
+    hub: &'a HubRef,
+    name: Option<String>,
+) -> BoxFuture<'a, Result<Value>> {
+    to(ready(Ok(hub.pairing_command(name))), |r| {
+        r.create_pairing_code
+    })
+}
+
+fn refresh_usage_call<'a>(
+    hub: &'a HubRef,
+    agent: Option<AgentKind>,
+) -> BoxFuture<'a, Result<Value>> {
+    to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
+}
+
 pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     match call {
         c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
@@ -206,9 +220,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         | AppCall::AgentCancelSignIn { .. }) => agent_sign_in(hub, c),
         call @ AppCall::ImportSession { .. } => to(import_session(hub, call), |r| r.import_session),
         call @ AppCall::UpdateMachine { .. } => to(update_machine(hub, call), |r| r.update_machine),
-        AppCall::CreatePairingCode { name } => to(ready(Ok(hub.pairing_command(name))), |r| {
-            r.create_pairing_code
-        }),
+        AppCall::CreatePairingCode { name } => create_pairing_code_call(hub, name),
         call @ AppCall::UpdateRunner { .. } => to(update_runner(hub, call), |r| r.update_runner),
         call @ AppCall::RemoveMachine { .. } => to(remove_machine(hub, call), |r| r.remove_machine),
         c @ AppCall::DestroyMachine { .. } => to(destroy_machine(hub, c), |r| r.destroy_machine),
@@ -250,11 +262,10 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::SetSkill { .. } => to(set_skill(hub, c), |r| r.set_skill),
         c @ AppCall::GetSkill { .. } => to(get_skill(hub, c), |r| r.get_skill),
         c @ AppCall::DeleteSkill { .. } => to(delete_skill(hub, c), |r| r.delete_skill),
-        AppCall::RefreshUsage { agent } => {
-            to(crate::usage::refresh_for(hub, agent), |r| r.refresh_usage)
-        }
+        AppCall::RefreshUsage { agent } => refresh_usage_call(hub, agent),
         c @ AppCall::UsageStats { .. } => to(usage_stats(hub, c), |r| r.usage_stats),
         AppCall::Subscribe { .. }
+        | AppCall::UseHub { .. }
         | AppCall::Unsubscribe { .. }
         | AppCall::Presence { .. }
         | AppCall::PushKey
@@ -306,16 +317,7 @@ async fn earlier(hub: &HubRef, call: AppCall) -> Result<History> {
     else {
         return Err(misrouted());
     };
-    let (turns, cap) = match to_seq {
-        Some(to) => (
-            EARLIER_TURNS.max(hub.turns_down_to(thread, before_seq, to).await?),
-            None,
-        ),
-        None => (EARLIER_TURNS, Some(crate::hub::threads::TAIL_MAX_EVENTS)),
-    };
-    let mut h = hub.history_window(thread, before_seq, turns, cap).await?;
-    crate::hub::threads::slim_events(&mut h.events);
-    Ok(h)
+    hub.earlier(thread, before_seq, to_seq).await
 }
 
 async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {

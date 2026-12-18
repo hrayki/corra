@@ -517,6 +517,277 @@ pub fn last_outcome(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option
     )
 }
 
+pub trait EventSource {
+    fn events_after(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>>;
+    fn events_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>>;
+    fn event_at(&self, thread: ThreadId, seq: i64) -> rusqlite::Result<Option<StoredEvent>>;
+    fn turn_starts_before(
+        &self,
+        thread: ThreadId,
+        before: i64,
+        n: i64,
+    ) -> rusqlite::Result<Vec<i64>>;
+    fn turns_between(&self, thread: ThreadId, from: i64, before: i64) -> rusqlite::Result<i64>;
+    fn turn_start(
+        &self,
+        thread: ThreadId,
+        turn: &str,
+        at_most: i64,
+    ) -> rusqlite::Result<Option<i64>>;
+    fn last_of_kind_before(
+        &self,
+        thread: ThreadId,
+        kind: &str,
+        before: i64,
+    ) -> rusqlite::Result<Option<StoredEvent>>;
+    fn messages_between(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        upto: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>>;
+    fn thread_last_seq(&self, thread: ThreadId) -> rusqlite::Result<i64>;
+}
+
+impl EventSource for Connection {
+    fn events_after(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        events_after(self, thread, after, limit)
+    }
+
+    fn events_between(
+        &self,
+        thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        events_between(self, thread, from, to)
+    }
+
+    fn event_at(&self, thread: ThreadId, seq: i64) -> rusqlite::Result<Option<StoredEvent>> {
+        event_at(self, thread, seq)
+    }
+
+    fn turn_starts_before(
+        &self,
+        thread: ThreadId,
+        before: i64,
+        n: i64,
+    ) -> rusqlite::Result<Vec<i64>> {
+        turn_starts_before(self, thread, before, n)
+    }
+
+    fn turns_between(&self, thread: ThreadId, from: i64, before: i64) -> rusqlite::Result<i64> {
+        turns_between(self, thread, from, before)
+    }
+
+    fn turn_start(
+        &self,
+        thread: ThreadId,
+        turn: &str,
+        at_most: i64,
+    ) -> rusqlite::Result<Option<i64>> {
+        turn_start(self, thread, turn, at_most)
+    }
+
+    fn last_of_kind_before(
+        &self,
+        thread: ThreadId,
+        kind: &str,
+        before: i64,
+    ) -> rusqlite::Result<Option<StoredEvent>> {
+        last_of_kind_before(self, thread, kind, before)
+    }
+
+    fn messages_between(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        upto: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        messages_between(self, thread, after, upto)
+    }
+
+    fn thread_last_seq(&self, thread: ThreadId) -> rusqlite::Result<i64> {
+        self.query_row(
+            "SELECT COALESCE((SELECT last_seq FROM threads WHERE id = ?1), 0)",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MemorySource {
+    events: Vec<StoredEvent>,
+    last_seq: i64,
+}
+
+impl MemorySource {
+    pub fn new(mut events: Vec<StoredEvent>, last_seq: i64) -> Self {
+        events.sort_by_key(|e| e.seq);
+        MemorySource { events, last_seq }
+    }
+}
+
+fn event_kind(event: &Event) -> String {
+    serde_json::to_value(event)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+impl EventSource for MemorySource {
+    fn events_after(
+        &self,
+        _thread: ThreadId,
+        after: i64,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| e.seq > after)
+            .take(limit.max(0) as usize)
+            .cloned()
+            .collect())
+    }
+
+    fn events_between(
+        &self,
+        _thread: ThreadId,
+        from: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| e.seq >= from && e.seq < to)
+            .cloned()
+            .collect())
+    }
+
+    fn event_at(&self, _thread: ThreadId, seq: i64) -> rusqlite::Result<Option<StoredEvent>> {
+        Ok(self.events.iter().find(|e| e.seq == seq).cloned())
+    }
+
+    fn turn_starts_before(
+        &self,
+        _thread: ThreadId,
+        before: i64,
+        n: i64,
+    ) -> rusqlite::Result<Vec<i64>> {
+        let mut out: Vec<i64> = self
+            .events
+            .iter()
+            .filter(|e| e.seq < before && matches!(e.event, Event::TurnStarted { .. }))
+            .map(|e| e.seq)
+            .collect();
+        out.reverse();
+        out.truncate(n.max(0) as usize);
+        Ok(out)
+    }
+
+    fn turns_between(&self, _thread: ThreadId, from: i64, before: i64) -> rusqlite::Result<i64> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| {
+                e.seq >= from && e.seq < before && matches!(e.event, Event::TurnStarted { .. })
+            })
+            .count() as i64)
+    }
+
+    fn turn_start(
+        &self,
+        _thread: ThreadId,
+        turn: &str,
+        at_most: i64,
+    ) -> rusqlite::Result<Option<i64>> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| {
+                e.seq <= at_most
+                    && matches!(&e.event, Event::TurnStarted { turn: t, .. } if t == turn)
+            })
+            .map(|e| e.seq)
+            .max())
+    }
+
+    fn last_of_kind_before(
+        &self,
+        _thread: ThreadId,
+        kind: &str,
+        before: i64,
+    ) -> rusqlite::Result<Option<StoredEvent>> {
+        Ok(self
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e.seq < before)
+            .find(|e| event_kind(&e.event) == kind)
+            .cloned())
+    }
+
+    fn messages_between(
+        &self,
+        _thread: ThreadId,
+        after: i64,
+        upto: i64,
+    ) -> rusqlite::Result<Vec<StoredEvent>> {
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| {
+                if e.seq <= after || e.seq > upto {
+                    return false;
+                }
+                match &e.event {
+                    Event::TurnStarted { .. } => true,
+                    Event::ItemCompleted { item, .. } => {
+                        item.parent.is_none()
+                            && matches!(
+                                item.body,
+                                ItemBody::UserMessage { .. } | ItemBody::AgentMessage { .. }
+                            )
+                    }
+                    Event::Session { .. }
+                    | Event::ItemStarted { .. }
+                    | Event::Request { .. }
+                    | Event::RequestResolved { .. }
+                    | Event::TurnCompleted { .. }
+                    | Event::SettingsChanged { .. }
+                    | Event::Checkpoint { .. }
+                    | Event::Status { .. }
+                    | Event::Compacted { .. }
+                    | Event::Notice { .. }
+                    | Event::Unread { .. } => false,
+                }
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn thread_last_seq(&self, _thread: ThreadId) -> rusqlite::Result<i64> {
+        Ok(self.last_seq)
+    }
+}
+
 fn stored_events(
     c: &Connection,
     sql: &str,

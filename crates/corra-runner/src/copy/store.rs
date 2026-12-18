@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use corra_core::clock::{Clock, Hlc};
 use corra_core::threads::{Applied, ThreadChange};
+use corra_proto::app::AppCall;
 use corra_proto::runner::{CopiedEvent, CopyChange, CopyItem, RunnerMsg};
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -34,6 +35,14 @@ impl Pending {
 pub(crate) struct Pulled {
     pub seeded: Vec<ThreadId>,
     pub removed: Vec<ThreadId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedSend {
+    pub id: String,
+    pub thread: ThreadId,
+    pub call: AppCall,
+    pub made: i64,
 }
 
 type Forwarder = Arc<dyn Fn(RunnerMsg) + Send + Sync>;
@@ -375,6 +384,86 @@ impl Copy {
             after,
             i64::MAX,
         )?)
+    }
+
+    pub fn events(&self, thread: ThreadId) -> Result<Vec<StoredEvent>> {
+        self.events_after(thread, 0)
+    }
+
+    pub fn newest_runner_seq(&self, thread: ThreadId) -> Result<Option<i64>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT runner_seq FROM (SELECT runner_seq FROM events WHERE thread = ?1 ORDER BY seq DESC LIMIT 200) WHERE runner_seq IS NOT NULL LIMIT 1",
+                [thread.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn seed_thread(&self, thread: &Thread) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        write_thread(&tx, thread, &BTreeMap::new())?;
+        tx.execute(
+            "INSERT INTO seeded(thread) VALUES (?1) ON CONFLICT(thread) DO NOTHING",
+            [thread.id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn queued_sends(&self, only: Option<ThreadId>) -> Result<Vec<QueuedSend>> {
+        let conn = self.lock();
+        let rows = conn
+            .prepare(
+                "SELECT id, thread, call, made FROM queued_sends ORDER BY made ASC, rowid ASC",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::new();
+        for (id, thread, call, made) in rows {
+            let thread = corra_core::uuid(thread);
+            if only.is_some_and(|wanted| wanted != thread) {
+                continue;
+            }
+            let call: AppCall =
+                serde_json::from_str(&call).context("reading a queued send from the copy")?;
+            out.push(QueuedSend {
+                id,
+                thread,
+                call,
+                made,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn enqueue_send(
+        &self,
+        id: &str,
+        thread: ThreadId,
+        call: &AppCall,
+        made: i64,
+    ) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO queued_sends(id, thread, call, made) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+            params![id, thread.to_string(), corra_core::json(call), made],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_queued_send(&self, id: &str) -> Result<bool> {
+        let conn = self.lock();
+        Ok(conn.execute("DELETE FROM queued_sends WHERE id = ?1", [id])? > 0)
     }
 
     pub fn newest_seq(&self, thread: ThreadId) -> Result<i64> {

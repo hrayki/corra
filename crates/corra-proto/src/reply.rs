@@ -395,6 +395,7 @@ pub struct AppReplies {
     pub push_unsubscribe: (),
     pub push_test: (),
     pub ping: (),
+    pub use_hub: (),
     pub destroy_machine: (),
     pub remove_machine: (),
     pub update_project: Project,

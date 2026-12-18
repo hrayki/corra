@@ -1,0 +1,377 @@
+use std::time::Duration;
+
+use corra_proto::app::{AppCall, AppRequest, HubToApp};
+use corra_proto::runner::MAX_MESSAGE;
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+const SIGNED_OUT: u16 = 4401;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY_START: Duration = Duration::from_millis(500);
+const RETRY_MAX: Duration = Duration::from_secs(15);
+
+pub(super) enum LinkCmd {
+    Call { id: u64, body: Box<AppCall> },
+    Close,
+}
+
+pub(super) enum LinkKind {
+    Opened,
+    Unreachable,
+    Refused { reason: String },
+    Closed,
+    Message(Box<HubToApp>),
+    Unsent { id: u64 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct LinkId {
+    pub client: u64,
+    pub link: u64,
+}
+
+pub(super) struct LinkEvent {
+    pub link: LinkId,
+    pub kind: LinkKind,
+}
+
+enum ConnectFail {
+    Refused(String),
+    Unreachable,
+}
+
+enum ServeEnd {
+    Closed { had_message: bool },
+    Refused(String),
+    ClientGone,
+}
+
+fn app_url(hub: &str) -> String {
+    let base = hub.trim_end_matches('/');
+    let base = if let Some(r) = base.strip_prefix("https://") {
+        format!("wss://{r}")
+    } else if let Some(r) = base.strip_prefix("http://") {
+        format!("ws://{r}")
+    } else {
+        base.to_string()
+    };
+    format!("{base}/app?client=desktop&mobile=0")
+}
+
+async fn connect(url: &str, token: &str) -> Result<Ws, ConnectFail> {
+    let mut req = url
+        .into_client_request()
+        .map_err(|_| ConnectFail::Unreachable)?;
+    let protocols = format!("corra.v1, {token}");
+    let value = protocols.parse().map_err(|_| {
+        ConnectFail::Refused("The hub can't take this sign-in. Sign in again.".into())
+    })?;
+    req.headers_mut().insert("sec-websocket-protocol", value);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let attempt = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            Some(config),
+            false,
+            Some(crate::tls::hub_ws_connector()),
+        ),
+    )
+    .await;
+    match attempt {
+        Err(_) => Err(ConnectFail::Unreachable),
+        Ok(Ok((ws, _))) => Ok(ws),
+        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
+            if resp.status().as_u16() == 401 =>
+        {
+            Err(ConnectFail::Refused(
+                "The hub refused this sign-in. Sign in again to use it.".into(),
+            ))
+        }
+        Ok(Err(_)) => Err(ConnectFail::Unreachable),
+    }
+}
+
+type WsSink = futures_util::stream::SplitSink<Ws, Message>;
+
+fn send_event(link: LinkId, events: &mpsc::UnboundedSender<LinkEvent>, kind: LinkKind) -> bool {
+    events.send(LinkEvent { link, kind }).is_ok()
+}
+
+fn on_text_message(
+    link: LinkId,
+    text: &str,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    opened: &mut bool,
+) -> Option<ServeEnd> {
+    let msg = match serde_json::from_str::<HubToApp>(text) {
+        Ok(msg) => msg,
+        Err(e) => {
+            tracing::warn!("bad hub app message: {e}");
+            return None;
+        }
+    };
+    if !*opened {
+        *opened = true;
+        if !send_event(link, events, LinkKind::Opened) {
+            return Some(ServeEnd::ClientGone);
+        }
+    }
+    if !send_event(link, events, LinkKind::Message(Box::new(msg))) {
+        return Some(ServeEnd::ClientGone);
+    }
+    None
+}
+
+fn on_close_frame(
+    opened: bool,
+    frame: &tokio_tungstenite::tungstenite::protocol::CloseFrame,
+) -> ServeEnd {
+    if u16::from(frame.code) == SIGNED_OUT {
+        ServeEnd::Refused("The hub signed this sign-in out. Sign in again to use it.".into())
+    } else {
+        ServeEnd::Closed {
+            had_message: opened,
+        }
+    }
+}
+
+async fn on_ping(
+    sink: &mut WsSink,
+    opened: bool,
+    payload: tokio_tungstenite::tungstenite::Bytes,
+) -> Option<ServeEnd> {
+    match sink.send(Message::Pong(payload)).await {
+        Ok(()) => None,
+        Err(e) => {
+            tracing::debug!("sending a hub app pong failed: {e}");
+            Some(ServeEnd::Closed {
+                had_message: opened,
+            })
+        }
+    }
+}
+
+async fn on_ws_frame(
+    link: LinkId,
+    frame: Option<std::result::Result<Message, tokio_tungstenite::tungstenite::Error>>,
+    sink: &mut WsSink,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    opened: &mut bool,
+) -> Option<ServeEnd> {
+    let message = match frame {
+        Some(Ok(message)) => message,
+        Some(Err(e)) => {
+            tracing::debug!("hub app connection ended: {e}");
+            return Some(ServeEnd::Closed {
+                had_message: *opened,
+            });
+        }
+        None => {
+            return Some(ServeEnd::Closed {
+                had_message: *opened,
+            });
+        }
+    };
+    match message {
+        Message::Text(text) => on_text_message(link, &text, events, opened),
+        Message::Close(frame) => Some(match frame {
+            Some(frame) => on_close_frame(*opened, &frame),
+            None => ServeEnd::Closed {
+                had_message: *opened,
+            },
+        }),
+        Message::Ping(payload) => on_ping(sink, *opened, payload).await,
+        Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => None,
+    }
+}
+
+async fn on_call_cmd(
+    link: LinkId,
+    id: u64,
+    body: Box<AppCall>,
+    sink: &mut WsSink,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    opened: bool,
+) -> Option<ServeEnd> {
+    let text = match serde_json::to_string(&AppRequest { id, body: *body }) {
+        Ok(text) => text,
+        Err(e) => {
+            tracing::warn!("couldn't encode a hub app call: {e}");
+            if !send_event(link, events, LinkKind::Unsent { id }) {
+                return Some(ServeEnd::ClientGone);
+            }
+            return None;
+        }
+    };
+    if let Err(e) = sink.send(Message::Text(text.into())).await {
+        tracing::debug!("sending a hub app call failed: {e}");
+        if !send_event(link, events, LinkKind::Unsent { id }) {
+            return Some(ServeEnd::ClientGone);
+        }
+        return Some(ServeEnd::Closed {
+            had_message: opened,
+        });
+    }
+    None
+}
+
+async fn on_ws_cmd(
+    link: LinkId,
+    cmd: Option<LinkCmd>,
+    sink: &mut WsSink,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    opened: bool,
+) -> Option<ServeEnd> {
+    match cmd {
+        None => Some(ServeEnd::ClientGone),
+        Some(LinkCmd::Close) => {
+            match tokio::time::timeout(CONNECT_TIMEOUT, sink.close()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::debug!("closing the hub app connection failed: {e}"),
+                Err(_) => tracing::debug!("closing the hub app connection timed out"),
+            }
+            Some(ServeEnd::ClientGone)
+        }
+        Some(LinkCmd::Call { id, body }) => on_call_cmd(link, id, body, sink, events, opened).await,
+    }
+}
+
+async fn serve(
+    link: LinkId,
+    ws: Ws,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    cmds: &mut mpsc::UnboundedReceiver<LinkCmd>,
+) -> ServeEnd {
+    let (mut sink, mut stream) = ws.split();
+    let mut opened = false;
+    loop {
+        tokio::select! {
+            frame = stream.next() => {
+                if let Some(end) = on_ws_frame(link, frame, &mut sink, events, &mut opened).await {
+                    return end;
+                }
+            }
+            cmd = cmds.recv() => {
+                if let Some(end) = on_ws_cmd(link, cmd, &mut sink, events, opened).await {
+                    return end;
+                }
+            }
+        }
+    }
+}
+
+async fn wait_retry(
+    link: LinkId,
+    wait: Duration,
+    events: &mpsc::UnboundedSender<LinkEvent>,
+    cmds: &mut mpsc::UnboundedReceiver<LinkCmd>,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return true,
+            cmd = cmds.recv() => match cmd {
+                None | Some(LinkCmd::Close) => return false,
+                Some(LinkCmd::Call { id, .. }) => {
+                    if events
+                        .send(LinkEvent {
+                            link,
+                            kind: LinkKind::Unsent { id },
+                        })
+                        .is_err()
+                    {
+                        return false;
+                    }
+                }
+            },
+        }
+    }
+}
+
+pub(super) async fn run(
+    link: LinkId,
+    hub_url: String,
+    token: String,
+    events: mpsc::UnboundedSender<LinkEvent>,
+    mut cmds: mpsc::UnboundedReceiver<LinkCmd>,
+) {
+    let url = app_url(&hub_url);
+    let mut backoff = RETRY_START;
+    loop {
+        match connect(&url, &token).await {
+            Ok(ws) => match serve(link, ws, &events, &mut cmds).await {
+                ServeEnd::ClientGone => return,
+                ServeEnd::Refused(reason) => {
+                    if events
+                        .send(LinkEvent {
+                            link,
+                            kind: LinkKind::Refused { reason },
+                        })
+                        .is_err()
+                    {
+                        tracing::debug!("the runner stopped before a refused sign-in was reported");
+                    }
+                    return;
+                }
+                ServeEnd::Closed { had_message } => {
+                    if had_message {
+                        backoff = RETRY_START;
+                        if events
+                            .send(LinkEvent {
+                                link,
+                                kind: LinkKind::Closed,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    } else if events
+                        .send(LinkEvent {
+                            link,
+                            kind: LinkKind::Unreachable,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            },
+            Err(ConnectFail::Refused(reason)) => {
+                if events
+                    .send(LinkEvent {
+                        link,
+                        kind: LinkKind::Refused { reason },
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                return;
+            }
+            Err(ConnectFail::Unreachable) => {
+                if events
+                    .send(LinkEvent {
+                        link,
+                        kind: LinkKind::Unreachable,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        if !wait_retry(link, backoff, &events, &mut cmds).await {
+            return;
+        }
+        backoff = (backoff * 2).min(RETRY_MAX);
+    }
+}

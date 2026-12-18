@@ -1,6 +1,12 @@
 use std::collections::HashSet;
 
+use corra_proto::reply::History;
 use corra_proto::*;
+
+use crate::events::EventSource;
+
+pub const TAIL_MAX_EVENTS: i64 = 600;
+pub const EARLIER_TURNS: i64 = 6;
 
 const SLIM_OUTPUT_BYTES: usize = 256;
 const SLIM_INPUT_BYTES: usize = 256;
@@ -145,6 +151,108 @@ fn stub_item_body(body: &mut ItemBody) {
         | ItemBody::Compaction { .. }
         | ItemBody::Download { .. } => {}
     }
+}
+
+pub fn tail_bounds(
+    starts: &[i64],
+    end_seq: i64,
+    turns: usize,
+    max_events: Option<i64>,
+) -> (i64, bool) {
+    if starts.is_empty() || turns == 0 {
+        return (0, false);
+    }
+    if let Some(cap) = max_events {
+        let mut keep = 1;
+        while keep < starts.len() && keep < turns {
+            if end_seq.saturating_sub(starts[keep]) + 1 > cap {
+                return (starts[keep - 1], true);
+            }
+            keep += 1;
+        }
+        if starts.len() > keep {
+            return (starts[keep - 1], true);
+        }
+        return (0, false);
+    }
+    match starts.get(turns) {
+        Some(_) => (starts[turns - 1], true),
+        None => (0, false),
+    }
+}
+
+pub fn history_window<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    before: i64,
+    turns: i64,
+    max_events: Option<i64>,
+) -> rusqlite::Result<History> {
+    let starts = source.turn_starts_before(thread, before, turns + 1)?;
+    let end_seq = if before == i64::MAX {
+        source.thread_last_seq(thread)?
+    } else {
+        before.saturating_sub(1)
+    };
+    let (from, earlier) = tail_bounds(&starts, end_seq, turns.max(0) as usize, max_events);
+    load_window(source, thread, from, before, earlier)
+}
+
+pub fn tail_window_if_needed<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    after: i64,
+    last: i64,
+    turns: i64,
+) -> rusqlite::Result<Option<History>> {
+    if after > 0 && after >= last {
+        return Ok(None);
+    }
+    let starts = source.turn_starts_before(thread, i64::MAX, turns + 1)?;
+    let (from, earlier) = tail_bounds(&starts, last, turns.max(0) as usize, Some(TAIL_MAX_EVENTS));
+    if after > 0 && (!earlier || after >= from - 1) {
+        return Ok(None);
+    }
+    Ok(Some(load_window(source, thread, from, i64::MAX, earlier)?))
+}
+
+fn load_window<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    from: i64,
+    before: i64,
+    earlier: bool,
+) -> rusqlite::Result<History> {
+    let mut events = source.events_between(thread, from, before)?;
+    if earlier
+        && before == i64::MAX
+        && let Some(s) = source.last_of_kind_before(thread, "session", from)?
+    {
+        events.insert(0, s);
+    }
+    Ok(History {
+        events,
+        from_seq: from,
+        earlier,
+    })
+}
+
+pub fn earlier<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    before: i64,
+    to_seq: Option<i64>,
+) -> rusqlite::Result<History> {
+    let (turns, cap) = match to_seq {
+        Some(to) => (
+            EARLIER_TURNS.max(crate::find::turns_down_to(source, thread, before, to)?),
+            None,
+        ),
+        None => (EARLIER_TURNS, Some(TAIL_MAX_EVENTS)),
+    };
+    let mut h = history_window(source, thread, before, turns, cap)?;
+    slim_events(&mut h.events);
+    Ok(h)
 }
 
 pub fn slim_events(events: &mut [StoredEvent]) {

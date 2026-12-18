@@ -2,8 +2,11 @@ mod commands;
 mod desktop;
 mod fit;
 mod hub;
+mod link;
+mod linked;
 mod log;
 mod machine;
+mod offline;
 mod outgoing;
 mod sessions;
 mod upgrade;
@@ -88,6 +91,7 @@ struct Channels {
     bg: mpsc::UnboundedReceiver<term::OutItem>,
     local: mpsc::UnboundedReceiver<LocalCommand>,
     sent: mpsc::UnboundedReceiver<outgoing::Done>,
+    links: mpsc::UnboundedReceiver<link::LinkEvent>,
 }
 
 enum Input {
@@ -97,6 +101,7 @@ enum Input {
     Token(agent_token::Ask),
     Term(term::OutItem),
     Sent(outgoing::Done),
+    Link(link::LinkEvent),
 }
 
 impl Channels {
@@ -108,6 +113,7 @@ impl Channels {
             Some(ask) = self.tokens.recv() => Input::Token(ask),
             Some(item) = self.bg.recv() => Input::Term(item),
             Some(done) = self.sent.recv() => Input::Sent(done),
+            Some(event) = self.links.recv() => Input::Link(event),
             else => std::future::pending().await,
         }
     }
@@ -143,25 +149,32 @@ struct Runner {
     copy: Option<crate::copy::Sync>,
     local_push: broadcast::Sender<HubToApp>,
     local_terms: HashMap<String, ThreadId>,
+    linked: HashMap<u64, linked::Linked>,
+    link_tx: mpsc::UnboundedSender<link::LinkEvent>,
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
     outgoing: outgoing::Outgoing,
 }
 
-pub async fn run(cli: Options) -> Result<()> {
+fn install_tls_provider() {
     if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {
         tracing::debug!("a TLS provider was already installed");
     }
+}
+
+pub async fn run(cli: Options) -> Result<()> {
+    install_tls_provider();
     let has_hub = !cli.hub.trim().is_empty();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();
     let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
     let (local_cmd_tx, local_rx) = mpsc::unbounded_channel::<LocalCommand>();
     let (token_tx, token_rx) = mpsc::unbounded_channel::<agent_token::Ask>();
+    let (link_tx, link_rx) = mpsc::unbounded_channel::<link::LinkEvent>();
     let _token_server = if has_hub {
         agent_token::serve(&crate::paths::agent_token_socket(), token_tx)
             .inspect_err(|e| tracing::warn!("couldn't hand agents their hub sign-ins: {e:#}"))
@@ -218,6 +231,8 @@ pub async fn run(cli: Options) -> Result<()> {
         copy,
         local_push,
         local_terms: HashMap::new(),
+        linked: HashMap::new(),
+        link_tx,
         bg_tx,
         unsaved: Arc::default(),
         hub_counts_saves: Arc::default(),
@@ -232,6 +247,7 @@ pub async fn run(cli: Options) -> Result<()> {
             bg: bg_rx,
             local: local_rx,
             sent: sent_rx,
+            links: link_rx,
         },
         sync_tick: tokio::time::interval(Duration::from_secs(120)),
     };
@@ -319,6 +335,7 @@ impl Runner {
             }
             Input::Call(call) => return Some(call),
             Input::Sent((thread, sent)) => self.on_sent(thread, sent, live),
+            Input::Link(event) => self.on_link_event(event, live),
             Input::Token(ask) => match live {
                 Some(out) => {
                     let id = self.tokens.add(ask.reply);
@@ -338,6 +355,9 @@ impl Runner {
     }
 
     fn push(&self, msg: HubToApp) {
+        if !self.linked.is_empty() {
+            self.push_linked(&msg);
+        }
         if self.local_push.send(msg).is_err() {
             tracing::trace!("no app is listening on the local socket");
         }

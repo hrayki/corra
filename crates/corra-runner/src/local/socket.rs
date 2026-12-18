@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -8,15 +9,26 @@ use corra_proto::app::{AppCall, AppRequest, HubToApp};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+
+fn next_client_id() -> u64 {
+    NEXT_CLIENT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub enum LocalCommand {
     Connected {
+        client_id: u64,
         client_tx: mpsc::UnboundedSender<String>,
     },
     Call {
+        client_id: u64,
         id: u64,
         call: Box<AppCall>,
         client_tx: mpsc::UnboundedSender<String>,
         subs: Arc<Mutex<HashSet<ThreadId>>>,
+    },
+    Disconnected {
+        client_id: u64,
     },
 }
 
@@ -73,63 +85,76 @@ pub fn spawn(
 }
 
 #[cfg(unix)]
-async fn handle_client(
-    stream: tokio::net::UnixStream,
-    cmd_tx: mpsc::UnboundedSender<LocalCommand>,
-    mut push_rx: broadcast::Receiver<HubToApp>,
-) -> Result<()> {
-    let (read_half, mut write_half) = stream.into_split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-    let subs: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
-
-    let writer = tokio::spawn(async move {
+fn spawn_writer(
+    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    mut out_rx: mpsc::UnboundedReceiver<String>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         while let Some(mut line) = out_rx.recv().await {
             line.push('\n');
             if write_half.write_all(line.as_bytes()).await.is_err() {
                 break;
             }
         }
-    });
+    })
+}
 
-    if cmd_tx
-        .send(LocalCommand::Connected {
-            client_tx: out_tx.clone(),
-        })
-        .is_err()
-    {
-        tracing::debug!("the runner stopped before a local app connected");
+fn forward_broadcast(msg: &HubToApp, subs: &Arc<Mutex<HashSet<ThreadId>>>) -> bool {
+    match msg {
+        HubToApp::Events { thread, .. }
+        | HubToApp::Window { thread, .. }
+        | HubToApp::Status { thread, .. }
+        | HubToApp::Reset { thread }
+        | HubToApp::Queue { thread, .. }
+        | HubToApp::NotSent { thread, .. }
+        | HubToApp::TermOutput { thread, .. }
+        | HubToApp::TermExit { thread, .. } => subs.lock().unwrap().contains(thread),
+        HubToApp::Delta { delta } => subs.lock().unwrap().contains(&delta.thread),
+        HubToApp::Reply { .. }
+        | HubToApp::Snapshot { .. }
+        | HubToApp::Settings { .. }
+        | HubToApp::Picks { .. }
+        | HubToApp::Project { .. }
+        | HubToApp::ProjectRemoved { .. }
+        | HubToApp::ProjectStatus { .. }
+        | HubToApp::Machine { .. }
+        | HubToApp::Thread { .. }
+        | HubToApp::ThreadRemoved { .. }
+        | HubToApp::Usage { .. }
+        | HubToApp::Sent { .. }
+        | HubToApp::Working { .. }
+        | HubToApp::HubUpdate { .. }
+        | HubToApp::Notify { .. }
+        | HubToApp::ChatgptAuth { .. }
+        | HubToApp::GithubAuth { .. } => true,
     }
+}
 
-    let subs_push = subs.clone();
-    let out_push = out_tx.clone();
-    let mut pusher = tokio::spawn(async move {
+#[cfg(unix)]
+fn spawn_pusher(
+    mut push_rx: broadcast::Receiver<HubToApp>,
+    subs: Arc<Mutex<HashSet<ThreadId>>>,
+    out_tx: mpsc::UnboundedSender<String>,
+    linked: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         loop {
             match push_rx.recv().await {
                 Ok(msg) => {
-                    let forward = match &msg {
-                        HubToApp::Events { thread, .. }
-                        | HubToApp::Window { thread, .. }
-                        | HubToApp::Status { thread, .. }
-                        | HubToApp::Reset { thread }
-                        | HubToApp::Queue { thread, .. }
-                        | HubToApp::NotSent { thread, .. }
-                        | HubToApp::TermOutput { thread, .. }
-                        | HubToApp::TermExit { thread, .. } => {
-                            subs_push.lock().unwrap().contains(thread)
-                        }
-                        HubToApp::Delta { delta } => {
-                            subs_push.lock().unwrap().contains(&delta.thread)
-                        }
-                        _ => true,
-                    };
-                    if forward
+                    if linked.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if forward_broadcast(&msg, &subs)
                         && let Ok(line) = serde_json::to_string(&msg)
-                        && out_push.send(line).is_err()
+                        && out_tx.send(line).is_err()
                     {
                         break;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
+                    if linked.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     tracing::warn!(
                         "a local app missed {n} messages, so it's disconnected to resync"
                     );
@@ -138,15 +163,25 @@ async fn handle_client(
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
-    });
+    })
+}
 
-    let mut reader = BufReader::new(read_half);
+#[cfg(unix)]
+async fn read_client(
+    mut reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    cmd_tx: mpsc::UnboundedSender<LocalCommand>,
+    out_tx: mpsc::UnboundedSender<String>,
+    subs: Arc<Mutex<HashSet<ThreadId>>>,
+    linked: Arc<AtomicBool>,
+    client_id: u64,
+    pusher: &mut tokio::task::JoinHandle<()>,
+) {
     let mut buf = String::new();
     loop {
         buf.clear();
         let read = tokio::select! {
             read = reader.read_line(&mut buf) => read,
-            _ = &mut pusher => break,
+            _ = &mut *pusher => break,
         };
         match read {
             Ok(0) => break,
@@ -178,8 +213,12 @@ async fn handle_client(
                 continue;
             }
         };
+        if matches!(req.body, AppCall::UseHub { .. }) {
+            linked.store(true, Ordering::Relaxed);
+        }
         if cmd_tx
             .send(LocalCommand::Call {
+                client_id,
                 id: req.id,
                 call: Box::new(req.body),
                 client_tx: out_tx.clone(),
@@ -190,9 +229,48 @@ async fn handle_client(
             break;
         }
     }
+}
 
+#[cfg(unix)]
+async fn handle_client(
+    stream: tokio::net::UnixStream,
+    cmd_tx: mpsc::UnboundedSender<LocalCommand>,
+    push_rx: broadcast::Receiver<HubToApp>,
+) -> Result<()> {
+    let client_id = next_client_id();
+    let linked = Arc::new(AtomicBool::new(false));
+    let (read_half, write_half) = stream.into_split();
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+    let subs: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
+    let writer = spawn_writer(write_half, out_rx);
+    if cmd_tx
+        .send(LocalCommand::Connected {
+            client_id,
+            client_tx: out_tx.clone(),
+        })
+        .is_err()
+    {
+        tracing::debug!("the runner stopped before a local app connected");
+    }
+    let mut pusher = spawn_pusher(push_rx, subs.clone(), out_tx.clone(), linked.clone());
+    read_client(
+        BufReader::new(read_half),
+        cmd_tx.clone(),
+        out_tx,
+        subs,
+        linked,
+        client_id,
+        &mut pusher,
+    )
+    .await;
     pusher.abort();
     writer.abort();
+    if cmd_tx
+        .send(LocalCommand::Disconnected { client_id })
+        .is_err()
+    {
+        tracing::debug!("the runner stopped before a local app finished disconnecting");
+    }
     Ok(())
 }
 

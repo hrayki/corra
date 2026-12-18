@@ -337,6 +337,9 @@ pub enum AppCall {
     PushUnsubscribe,
     PushTest,
     Ping,
+    UseHub {
+        token: String,
+    },
     DestroyMachine {
         machine: MachineId,
     },

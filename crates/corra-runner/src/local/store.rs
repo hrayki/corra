@@ -523,6 +523,60 @@ impl LocalStore {
         Ok(out)
     }
 
+    pub fn unsynced_span(&self, thread: ThreadId) -> Result<Option<(i64, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let (oldest, newest) = conn.query_row(
+            "SELECT MIN(seq), MAX(seq) FROM events WHERE synced = 0 AND thread_id = ?1",
+            [thread.to_string()],
+            |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+        )?;
+        Ok(oldest.zip(newest))
+    }
+
+    pub fn events_after_in(&self, thread: ThreadId, after: i64) -> Result<Vec<(i64, i64, Event)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT seq, ts, event FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![thread.to_string(), after], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (seq, ts, raw) = row?;
+            if let Ok(event) = serde_json::from_str::<Event>(&raw) {
+                out.push((seq, ts, event));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn unsynced_events_in(&self, thread: ThreadId) -> Result<Vec<(i64, i64, Event)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT seq, ts, event FROM events WHERE synced = 0 AND thread_id = ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map([thread.to_string()], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (seq, ts, raw) = row?;
+            if let Ok(event) = serde_json::from_str::<Event>(&raw) {
+                out.push((seq, ts, event));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn unsent_images(&self) -> Result<std::collections::HashSet<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

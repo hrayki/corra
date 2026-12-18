@@ -1,0 +1,826 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use corra_proto::app::{AppCall, HubToApp};
+use corra_proto::runner::RunnerRequest;
+use corra_proto::*;
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use super::desktop::{Client, Subs, file_request_with_cwd};
+use super::link::{LinkCmd, LinkEvent, LinkId, LinkKind};
+use super::{OutTx, Runner};
+use crate::local::socket::{LocalCommand, send_app_msg};
+
+static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
+
+const LOST: &str = "The connection to the hub dropped before it answered. Try again.";
+
+enum Pending {
+    Client {
+        id: u64,
+    },
+    Queued {
+        row_id: String,
+        thread: ThreadId,
+        client_id: String,
+    },
+}
+
+impl Runner {
+    pub(super) fn on_local(&mut self, cmd: LocalCommand, tx: Option<&OutTx>) {
+        match cmd {
+            LocalCommand::Connected { client_tx, .. } => {
+                send_app_msg(&client_tx, &self.local_snapshot());
+            }
+            LocalCommand::Call {
+                client_id,
+                id,
+                call,
+                client_tx,
+                subs,
+            } => self.dispatch_local_call(client_id, id, *call, client_tx, subs, tx),
+            LocalCommand::Disconnected { client_id } => self.on_local_disconnect(client_id),
+        }
+    }
+
+    fn dispatch_local_call(
+        &mut self,
+        client_id: u64,
+        id: u64,
+        call: AppCall,
+        client_tx: mpsc::UnboundedSender<String>,
+        subs: Subs,
+        tx: Option<&OutTx>,
+    ) {
+        if let AppCall::UseHub { token } = call {
+            return self.link_client(client_id, id, token, client_tx, subs);
+        }
+        if self.linked.contains_key(&client_id) {
+            return self.linked_call(client_id, id, call, client_tx, subs, tx);
+        }
+        self.handle_local_call(id, call, client_tx, subs, tx);
+    }
+
+    fn linked_call(
+        &mut self,
+        client_id: u64,
+        id: u64,
+        call: AppCall,
+        client_tx: mpsc::UnboundedSender<String>,
+        subs: Subs,
+        tx: Option<&OutTx>,
+    ) {
+        let client = Client { id, tx: client_tx };
+        if self.is_local_linked_call(&call) {
+            if matches!(
+                call,
+                AppCall::TermOpen { .. }
+                    | AppCall::TermAttach { .. }
+                    | AppCall::TermInput { .. }
+                    | AppCall::TermResize { .. }
+                    | AppCall::TermClose { .. }
+            ) {
+                self.term_call(&client, call);
+            } else {
+                match self.linked_file_request(call) {
+                    Ok(req) => self.spawn_local_request(client, req),
+                    Err(e) => client.err(e),
+                }
+            }
+            return;
+        }
+        if self.is_linked_online(client_id) {
+            if !self.forward_to_hub(client_id, id, call) {
+                client.err("this action needs the hub to be connected");
+            }
+            return;
+        }
+        if let Some(LinkMode::Connecting { deferred }) =
+            self.linked.get_mut(&client_id).map(|l| &mut l.mode)
+        {
+            deferred.push((id, call));
+            return;
+        }
+        self.linked_offline_call(&client, call, &subs, tx);
+    }
+
+    fn run_deferred(&mut self, client_id: u64, deferred: Vec<(u64, AppCall)>, tx: Option<&OutTx>) {
+        let Some((client_tx, subs)) = self
+            .linked
+            .get(&client_id)
+            .map(|l| (l.tx.clone(), l.subs.clone()))
+        else {
+            return;
+        };
+        for (id, call) in deferred {
+            self.linked_call(client_id, id, call, client_tx.clone(), subs.clone(), tx);
+        }
+    }
+
+    fn is_local_linked_call(&self, call: &AppCall) -> bool {
+        if let AppCall::ListFolders { machine, .. } = call {
+            return *machine == self.log.store().machine_id();
+        }
+        if let AppCall::TermOpen { thread, .. }
+        | AppCall::TermAttach { thread, .. }
+        | AppCall::TermInput { thread, .. }
+        | AppCall::TermResize { thread, .. }
+        | AppCall::TermClose { thread, .. }
+        | AppCall::ListDir { thread, .. }
+        | AppCall::ReadFile { thread, .. }
+        | AppCall::Changes { thread }
+        | AppCall::Git { thread, .. } = call
+        {
+            return self.is_own_thread(*thread);
+        }
+        false
+    }
+
+    fn linked_file_request(&self, call: AppCall) -> Result<RunnerRequest, &'static str> {
+        file_request_with_cwd(call, |thread| self.thread_cwd_any(thread))
+    }
+}
+
+impl Runner {
+    pub(super) fn copy_snapshot(&self) -> HubToApp {
+        let (projects, machines, mut threads) = match &self.copy {
+            Some(copy) => (
+                copy.projects().unwrap_or_default(),
+                copy.machines().unwrap_or_default(),
+                copy.threads().unwrap_or_default(),
+            ),
+            None => (vec![], vec![], vec![]),
+        };
+        let threads = threads.drain(..).map(|t| self.offline_thread(t)).collect();
+        HubToApp::Snapshot {
+            projects,
+            machines,
+            threads,
+            build: None,
+            settings: None,
+            local: Some(self.local_settings()),
+            providers: vec![ProviderInfo::existing()],
+            picks: vec![],
+            harnesses: HarnessInfo::all(),
+        }
+    }
+}
+
+enum LinkMode {
+    Connecting {
+        deferred: Vec<(u64, AppCall)>,
+    },
+    Offline,
+    Online {
+        snapshot: bool,
+        waits: HashMap<ThreadId, i64>,
+    },
+}
+
+pub(super) struct Linked {
+    link: u64,
+    tx: mpsc::UnboundedSender<String>,
+    subs: Subs,
+    cmd: Option<mpsc::UnboundedSender<LinkCmd>>,
+    mode: LinkMode,
+    pending_use_hub: Option<u64>,
+    next_hub_id: u64,
+    pending: HashMap<u64, Pending>,
+    flushing: bool,
+}
+
+impl Linked {
+    fn online(&self) -> bool {
+        matches!(self.mode, LinkMode::Online { .. })
+    }
+
+    fn connecting(&self) -> bool {
+        matches!(self.mode, LinkMode::Connecting { .. })
+    }
+
+    fn take_deferred(&mut self) -> Vec<(u64, AppCall)> {
+        match &mut self.mode {
+            LinkMode::Connecting { deferred } => std::mem::take(deferred),
+            LinkMode::Offline | LinkMode::Online { .. } => vec![],
+        }
+    }
+
+    fn awaiting_snapshot(&self) -> bool {
+        matches!(self.mode, LinkMode::Online { snapshot: true, .. })
+    }
+
+    fn set_offline(&mut self) {
+        self.mode = LinkMode::Offline;
+    }
+
+    fn set_online(&mut self) {
+        self.mode = LinkMode::Online {
+            snapshot: true,
+            waits: HashMap::new(),
+        };
+    }
+
+    fn snapshot_done(&mut self, waits: HashMap<ThreadId, i64>) {
+        if let LinkMode::Online {
+            snapshot,
+            waits: waiting,
+        } = &mut self.mode
+        {
+            *snapshot = false;
+            *waiting = waits;
+        }
+    }
+
+    fn waits_mut(&mut self) -> Option<&mut HashMap<ThreadId, i64>> {
+        match &mut self.mode {
+            LinkMode::Online { waits, .. } if !waits.is_empty() => Some(waits),
+            LinkMode::Online { .. } | LinkMode::Offline | LinkMode::Connecting { .. } => None,
+        }
+    }
+
+    fn fail_pending(&mut self) {
+        for (_, pending) in self.pending.drain() {
+            if let Pending::Client { id } = pending {
+                send_app_msg(
+                    &self.tx,
+                    &HubToApp::Reply {
+                        id,
+                        ok: None,
+                        err: Some(LOST.into()),
+                    },
+                );
+            }
+        }
+        self.flushing = false;
+    }
+}
+
+fn send_resets(tx: &mpsc::UnboundedSender<String>, subs: &Subs) {
+    let mut threads: Vec<ThreadId> = {
+        let subs = subs.lock().unwrap();
+        subs.iter().copied().collect()
+    };
+    threads.sort();
+    for thread in threads {
+        send_app_msg(tx, &HubToApp::Reset { thread });
+    }
+}
+
+impl Runner {
+    pub(super) fn link_client(
+        &mut self,
+        client_id: u64,
+        use_hub_id: u64,
+        token: String,
+        tx: mpsc::UnboundedSender<String>,
+        subs: Subs,
+    ) {
+        let mut deferred = vec![];
+        if let Some(mut old) = self.linked.remove(&client_id) {
+            old.fail_pending();
+            deferred = old.take_deferred();
+            if let Some(id) = old.pending_use_hub.take() {
+                send_app_msg(
+                    &old.tx,
+                    &HubToApp::Reply {
+                        id,
+                        ok: None,
+                        err: Some("A newer sign-in replaced this one.".into()),
+                    },
+                );
+            }
+            if let Some(cmd) = old.cmd
+                && cmd.send(LinkCmd::Close).is_err()
+            {
+                tracing::debug!("an old hub app connection had already stopped");
+            }
+        }
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let link = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+        self.linked.insert(
+            client_id,
+            Linked {
+                link,
+                tx,
+                subs,
+                cmd: Some(cmd_tx),
+                mode: LinkMode::Connecting { deferred },
+                pending_use_hub: Some(use_hub_id),
+                next_hub_id: 0,
+                pending: HashMap::new(),
+                flushing: false,
+            },
+        );
+        let events = self.link_tx.clone();
+        let hub_url = self.hub_url.clone();
+        let id = LinkId {
+            client: client_id,
+            link,
+        };
+        tokio::spawn(super::link::run(id, hub_url, token, events, cmd_rx));
+    }
+
+    pub(super) fn on_local_disconnect(&mut self, client_id: u64) {
+        if let Some(linked) = self.linked.remove(&client_id)
+            && let Some(cmd) = linked.cmd
+            && cmd.send(LinkCmd::Close).is_err()
+        {
+            tracing::debug!("a linked hub app connection had already stopped");
+        }
+        self.flush_queued_anywhere();
+    }
+
+    pub(super) fn is_linked_online(&self, client_id: u64) -> bool {
+        self.linked.get(&client_id).is_some_and(Linked::online)
+    }
+
+    pub(super) fn forward_to_hub(&mut self, client_id: u64, id: u64, call: AppCall) -> bool {
+        let Some(linked) = self.linked.get_mut(&client_id) else {
+            return false;
+        };
+        if !linked.online() {
+            return false;
+        }
+        if let AppCall::Subscribe { thread, .. } = &call {
+            linked.subs.lock().unwrap().insert(*thread);
+        } else if let AppCall::Unsubscribe { thread } = &call {
+            linked.subs.lock().unwrap().remove(thread);
+        }
+        let Some(cmd) = linked.cmd.clone() else {
+            return false;
+        };
+        linked.next_hub_id += 1;
+        let hub_id = linked.next_hub_id;
+        linked.pending.insert(hub_id, Pending::Client { id });
+        if cmd
+            .send(LinkCmd::Call {
+                id: hub_id,
+                body: Box::new(call),
+            })
+            .is_err()
+        {
+            linked.pending.remove(&hub_id);
+            return false;
+        }
+        true
+    }
+
+    fn enter_offline(&mut self, client_id: u64) {
+        let Some((tx, subs)) = self
+            .linked
+            .get(&client_id)
+            .map(|l| (l.tx.clone(), l.subs.clone()))
+        else {
+            return;
+        };
+        let snapshot = self.copy_snapshot();
+        send_app_msg(&tx, &snapshot);
+        send_resets(&tx, &subs);
+        if let Some(linked) = self.linked.get_mut(&client_id) {
+            linked.set_offline();
+        }
+    }
+
+    fn finish_use_hub(&mut self, client_id: u64) {
+        let Some(linked) = self.linked.get_mut(&client_id) else {
+            return;
+        };
+        if let Some(id) = linked.pending_use_hub.take() {
+            send_app_msg(
+                &linked.tx,
+                &HubToApp::Reply {
+                    id,
+                    ok: Some(Value::Null),
+                    err: None,
+                },
+            );
+        }
+    }
+
+    pub(super) fn on_link_event(&mut self, event: LinkEvent, tx: Option<&OutTx>) {
+        let client_id = event.link.client;
+        if self
+            .linked
+            .get(&client_id)
+            .is_none_or(|l| l.link != event.link.link)
+        {
+            return;
+        }
+        match event.kind {
+            LinkKind::Opened => self.on_link_opened(client_id, tx),
+            LinkKind::Unreachable => self.on_link_unreachable(client_id, tx),
+            LinkKind::Refused { reason } => self.on_link_refused(client_id, reason, tx),
+            LinkKind::Closed => self.on_link_closed(client_id),
+            LinkKind::Message(msg) => self.on_link_message(client_id, *msg),
+            LinkKind::Unsent { id } => self.on_link_unsent(client_id, id),
+        }
+    }
+
+    fn on_link_opened(&mut self, client_id: u64, tx: Option<&OutTx>) {
+        let deferred = match self.linked.get_mut(&client_id) {
+            Some(linked) => {
+                let deferred = linked.take_deferred();
+                linked.set_online();
+                linked.flushing = false;
+                deferred
+            }
+            None => return,
+        };
+        self.start_queued_flush(client_id);
+        self.run_deferred(client_id, deferred, tx);
+    }
+
+    fn on_link_unreachable(&mut self, client_id: u64, tx: Option<&OutTx>) {
+        let Some(deferred) = self
+            .linked
+            .get_mut(&client_id)
+            .filter(|l| l.connecting())
+            .map(Linked::take_deferred)
+        else {
+            return;
+        };
+        self.enter_offline(client_id);
+        self.finish_use_hub(client_id);
+        self.run_deferred(client_id, deferred, tx);
+    }
+
+    fn on_link_refused(&mut self, client_id: u64, reason: String, tx: Option<&OutTx>) {
+        let Some((client_tx, deferred, announce)) = self.linked.get_mut(&client_id).map(|linked| {
+            let announce = !matches!(linked.mode, LinkMode::Offline);
+            let deferred = linked.take_deferred();
+            linked.set_offline();
+            linked.fail_pending();
+            linked.cmd = None;
+            (linked.tx.clone(), deferred, announce)
+        }) else {
+            return;
+        };
+        if announce {
+            self.enter_offline(client_id);
+        }
+        send_app_msg(
+            &client_tx,
+            &HubToApp::Notify {
+                notice: serde_json::json!({
+                    "kind": "failed",
+                    "title": "Couldn't sign in to Corra",
+                    "body": reason,
+                }),
+            },
+        );
+        self.finish_use_hub(client_id);
+        self.run_deferred(client_id, deferred, tx);
+        self.flush_queued_anywhere();
+    }
+
+    fn on_link_closed(&mut self, client_id: u64) {
+        let was_online = self.linked.get_mut(&client_id).is_some_and(|linked| {
+            if linked.online() {
+                linked.set_offline();
+                linked.fail_pending();
+                true
+            } else {
+                false
+            }
+        });
+        if was_online {
+            self.enter_offline(client_id);
+            self.finish_use_hub(client_id);
+            self.flush_queued_anywhere();
+        }
+    }
+
+    fn flush_queued_anywhere(&mut self) {
+        let online: Vec<u64> = self
+            .linked
+            .iter()
+            .filter(|(_, l)| l.online())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in online {
+            self.start_queued_flush(id);
+        }
+    }
+
+    fn on_link_unsent(&mut self, client_id: u64, id: u64) {
+        let pending = self
+            .linked
+            .get_mut(&client_id)
+            .and_then(|linked| linked.pending.remove(&id));
+        if let Some(Pending::Client { id: call_id }) = pending {
+            if let Some(linked) = self.linked.get(&client_id) {
+                send_app_msg(
+                    &linked.tx,
+                    &HubToApp::Reply {
+                        id: call_id,
+                        ok: None,
+                        err: Some("the hub connection closed before this call was answered".into()),
+                    },
+                );
+            }
+        } else if let Some(Pending::Queued { .. }) = pending
+            && let Some(linked) = self.linked.get_mut(&client_id)
+        {
+            linked.flushing = false;
+        }
+    }
+
+    fn on_link_message(&mut self, client_id: u64, msg: HubToApp) {
+        let Some(linked) = self.linked.get_mut(&client_id) else {
+            return;
+        };
+        if !linked.online() {
+            return;
+        }
+        if matches!(&msg, HubToApp::Snapshot { .. }) && linked.awaiting_snapshot() {
+            self.on_hub_snapshot(client_id, &msg);
+            return;
+        }
+        if let HubToApp::Reply { id, ok, err } = msg {
+            self.on_hub_reply(client_id, id, ok, err);
+            return;
+        }
+        if let Some(linked) = self.linked.get(&client_id) {
+            send_app_msg(&linked.tx, &msg);
+        }
+    }
+
+    fn on_hub_snapshot(&mut self, client_id: u64, msg: &HubToApp) {
+        let Some((tx, subs, use_hub)) = self.linked.get_mut(&client_id).map(|linked| {
+            (
+                linked.tx.clone(),
+                linked.subs.clone(),
+                linked.pending_use_hub.take(),
+            )
+        }) else {
+            return;
+        };
+        send_app_msg(&tx, msg);
+        let mut threads: Vec<ThreadId> = subs.lock().unwrap().iter().copied().collect();
+        threads.sort();
+        let mut waits = HashMap::new();
+        for thread in threads {
+            match self.log.store().unsynced_span(thread) {
+                Ok(Some((_, newest))) => {
+                    waits.insert(thread, newest);
+                }
+                Ok(None) => send_app_msg(&tx, &HubToApp::Reset { thread }),
+                Err(e) => {
+                    tracing::warn!(%thread, "couldn't read unsent events: {e:#}");
+                    send_app_msg(&tx, &HubToApp::Reset { thread });
+                }
+            }
+        }
+        if let Some(linked) = self.linked.get_mut(&client_id) {
+            linked.snapshot_done(waits);
+        }
+        if let Some(id) = use_hub {
+            send_app_msg(
+                &tx,
+                &HubToApp::Reply {
+                    id,
+                    ok: Some(Value::Null),
+                    err: None,
+                },
+            );
+        }
+    }
+
+    fn on_hub_reply(
+        &mut self,
+        client_id: u64,
+        hub_id: u64,
+        ok: Option<Value>,
+        err: Option<String>,
+    ) {
+        let pending = self
+            .linked
+            .get_mut(&client_id)
+            .and_then(|linked| linked.pending.remove(&hub_id));
+        match pending {
+            None => {}
+            Some(Pending::Client { id: call_id }) => {
+                if let Some(linked) = self.linked.get(&client_id) {
+                    send_app_msg(
+                        &linked.tx,
+                        &HubToApp::Reply {
+                            id: call_id,
+                            ok,
+                            err,
+                        },
+                    );
+                }
+            }
+            Some(Pending::Queued {
+                row_id,
+                thread,
+                client_id: reply_id,
+            }) => {
+                self.on_queued_reply(client_id, row_id, thread, reply_id, err);
+            }
+        }
+    }
+
+    fn on_queued_reply(
+        &mut self,
+        client_id: u64,
+        row_id: String,
+        thread: ThreadId,
+        reply_id: String,
+        err: Option<String>,
+    ) {
+        if let Some(copy) = &self.copy
+            && let Err(e) = copy.remove_queued_send(&row_id)
+        {
+            tracing::warn!(%row_id, "couldn't drop a queued send the hub answered: {e:#}");
+        }
+        if err.is_some()
+            && let Some(linked) = self.linked.get(&client_id)
+        {
+            send_app_msg(
+                &linked.tx,
+                &HubToApp::NotSent {
+                    thread,
+                    client_id: reply_id,
+                },
+            );
+        }
+        let online = if let Some(linked) = self.linked.get_mut(&client_id) {
+            linked.flushing = false;
+            linked.online()
+        } else {
+            false
+        };
+        if online {
+            self.start_queued_flush(client_id);
+        }
+    }
+
+    fn start_queued_flush(&mut self, client_id: u64) {
+        if self.linked.values().any(|l| l.flushing) {
+            return;
+        }
+        let first = match &self.copy {
+            Some(copy) => match copy.queued_sends(None) {
+                Ok(rows) => rows.into_iter().next(),
+                Err(e) => {
+                    tracing::warn!("couldn't read queued sends from the copy: {e:#}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let Some(row) = first else {
+            return;
+        };
+        let reply_id = if let AppCall::Send { client_id, .. } = &row.call {
+            client_id.clone().unwrap_or_else(|| row.id.clone())
+        } else {
+            row.id.clone()
+        };
+        let Some(linked) = self.linked.get_mut(&client_id) else {
+            return;
+        };
+        if !linked.online() {
+            return;
+        }
+        let Some(cmd) = linked.cmd.clone() else {
+            return;
+        };
+        linked.next_hub_id += 1;
+        let hub_id = linked.next_hub_id;
+        linked.flushing = true;
+        linked.pending.insert(
+            hub_id,
+            Pending::Queued {
+                row_id: row.id,
+                thread: row.thread,
+                client_id: reply_id,
+            },
+        );
+        if cmd
+            .send(LinkCmd::Call {
+                id: hub_id,
+                body: Box::new(row.call),
+            })
+            .is_err()
+        {
+            linked.pending.remove(&hub_id);
+            linked.flushing = false;
+        }
+    }
+
+    pub(super) fn maybe_flush_linked_resets(&mut self) {
+        let store = self.log.store().clone();
+        for linked in self.linked.values_mut() {
+            let tx = linked.tx.clone();
+            let Some(waits) = linked.waits_mut() else {
+                continue;
+            };
+            waits.retain(|thread, newest| {
+                let sent = match store.unsynced_span(*thread) {
+                    Ok(span) => span.is_none_or(|(oldest, _)| oldest > *newest),
+                    Err(e) => {
+                        tracing::warn!(%thread, "couldn't read unsent events: {e:#}");
+                        true
+                    }
+                };
+                if sent {
+                    send_app_msg(&tx, &HubToApp::Reset { thread: *thread });
+                }
+                !sent
+            });
+        }
+    }
+
+    fn provisional_push_events(
+        &self,
+        thread: ThreadId,
+        events: &[StoredEvent],
+    ) -> Option<Vec<StoredEvent>> {
+        let unacked = self
+            .unacked(thread)
+            .inspect_err(|e| tracing::warn!(%thread, "couldn't number offline events: {e:#}"))
+            .ok()?;
+        let out: Vec<StoredEvent> = events
+            .iter()
+            .filter_map(|ev| {
+                let pos = unacked.local_seqs.iter().position(|s| *s == ev.seq)?;
+                unacked.events.get(pos).cloned()
+            })
+            .collect();
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    pub(super) fn push_linked(&self, msg: &HubToApp) {
+        for linked in self.linked.values() {
+            let subscribed = |thread: ThreadId| linked.subs.lock().unwrap().contains(&thread);
+            match msg {
+                HubToApp::TermOutput { thread, .. } | HubToApp::TermExit { thread, .. } => {
+                    if subscribed(*thread) {
+                        send_app_msg(&linked.tx, msg);
+                    }
+                }
+                HubToApp::Events { thread, events } if !linked.online() => {
+                    if subscribed(*thread)
+                        && let Some(events) = self.provisional_push_events(*thread, events)
+                    {
+                        send_app_msg(
+                            &linked.tx,
+                            &HubToApp::Events {
+                                thread: *thread,
+                                events,
+                            },
+                        );
+                    }
+                }
+                HubToApp::Status { thread, .. } if !linked.online() => {
+                    if subscribed(*thread) {
+                        send_app_msg(&linked.tx, msg);
+                    }
+                }
+                HubToApp::Delta { delta } if !linked.online() => {
+                    if subscribed(delta.thread) {
+                        send_app_msg(&linked.tx, msg);
+                    }
+                }
+                HubToApp::Thread { thread } if !linked.online() => {
+                    send_app_msg(
+                        &linked.tx,
+                        &HubToApp::Thread {
+                            thread: self.offline_push_thread(thread),
+                        },
+                    );
+                }
+                HubToApp::ThreadRemoved { .. } if !linked.online() => {
+                    send_app_msg(&linked.tx, msg);
+                }
+                HubToApp::Snapshot { .. }
+                | HubToApp::Thread { .. }
+                | HubToApp::Events { .. }
+                | HubToApp::Delta { .. }
+                | HubToApp::Status { .. }
+                | HubToApp::ThreadRemoved { .. }
+                | HubToApp::Reply { .. }
+                | HubToApp::Settings { .. }
+                | HubToApp::Picks { .. }
+                | HubToApp::Project { .. }
+                | HubToApp::ProjectRemoved { .. }
+                | HubToApp::ProjectStatus { .. }
+                | HubToApp::Machine { .. }
+                | HubToApp::Window { .. }
+                | HubToApp::Reset { .. }
+                | HubToApp::Queue { .. }
+                | HubToApp::NotSent { .. }
+                | HubToApp::Usage { .. }
+                | HubToApp::Sent { .. }
+                | HubToApp::Working { .. }
+                | HubToApp::HubUpdate { .. }
+                | HubToApp::Notify { .. }
+                | HubToApp::ChatgptAuth { .. }
+                | HubToApp::GithubAuth { .. } => {}
+            }
+        }
+    }
+}

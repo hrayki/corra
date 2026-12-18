@@ -1,0 +1,1335 @@
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use corra_hub::db::NewMachine;
+use corra_hub::hub::{Hub, HubRef, NewProject, hash_token, new_token};
+use corra_proto::app::{AppCall, AppRequest, HubToApp};
+use corra_proto::*;
+use corra_runner::copy::Copy;
+use futures_util::SinkExt;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
+import sys, json, uuid
+if "--version" in sys.argv:
+    print("2.1.330 (Claude Code)")
+    sys.exit(0)
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    if msg.get("type") != "user":
+        continue
+    turn = msg.get("uuid", str(uuid.uuid4()))
+    sid = msg.get("session_id", "fake-session")
+    print(json.dumps({"type":"assistant","uuid":str(uuid.uuid4()),"session_id":sid,"message":{"id":"msg_"+turn.replace("-",""),"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"offline reply"}]}}), flush=True)
+    print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":"done","session_id":sid,"user_message_uuids":[turn],"num_turns":1,"total_cost_usd":0}), flush=True)
+"#;
+
+struct Gate {
+    addr: SocketAddr,
+    on: watch::Sender<bool>,
+    hold: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+async fn pipe(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    mut hold: watch::Receiver<bool>,
+) {
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        while *hold.borrow_and_update() {
+            if hold.changed().await.is_err() {
+                return;
+            }
+        }
+        if to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+impl Gate {
+    async fn start(backend: SocketAddr) -> Gate {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (on, mut rx) = watch::channel(true);
+        let (hold, held) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            let mut conns: JoinSet<()> = JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => match accepted {
+                        Ok((inc, _)) => {
+                            if *rx.borrow()
+                                && let Ok(out) = TcpStream::connect(backend).await
+                            {
+                                let (inc_r, inc_w) = inc.into_split();
+                                let (out_r, out_w) = out.into_split();
+                                let never = watch::channel(false).1;
+                                let held = held.clone();
+                                conns.spawn(async move {
+                                    tokio::join!(pipe(inc_r, out_w, never), pipe(out_r, inc_w, held));
+                                });
+                            }
+                        }
+                        Err(_) => return,
+                    },
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        if !*rx.borrow() {
+                            conns.abort_all();
+                            while conns.join_next().await.is_some() {}
+                        }
+                    }
+                    Some(_) = conns.join_next(), if !conns.is_empty() => {}
+                }
+            }
+        });
+        Gate {
+            addr,
+            on,
+            hold,
+            task,
+        }
+    }
+
+    fn set(&self, on: bool) {
+        self.on.send(on).unwrap();
+    }
+
+    fn hold_replies(&self) {
+        self.hold.send(true).unwrap();
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct Rig {
+    _data: tempfile::TempDir,
+    hub: HubRef,
+    addr: SocketAddr,
+    server: JoinHandle<()>,
+    gate: Gate,
+    laptop: MachineId,
+    cloud: MachineId,
+    runner_token: String,
+    app_token: String,
+    project: ProjectId,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn rig() -> Rig {
+    rig_with_cloud(EXISTING_PROVIDER).await
+}
+
+async fn rig_with_cloud(cloud_provider: &str) -> Rig {
+    let data = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: data.path().to_path_buf(),
+        public_url: format!("http://{addr}"),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let router = built.router;
+    let server = tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, router).await {
+            eprintln!("the test hub stopped: {e}");
+        }
+    });
+    let token = new_token("cm");
+    let laptop = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "laptop".into(),
+            provider: EXISTING_PROVIDER.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&token),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let cloud = hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "cloud".into(),
+            provider: cloud_provider.into(),
+            kind: None,
+            project: None,
+            size: String::new(),
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Offline,
+        })
+        .await
+        .unwrap();
+    let project = hub
+        .create_project(NewProject {
+            name: "p".into(),
+            provider: Some(EXISTING_PROVIDER.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let app_token = corra_hub::auth::create_device_session(hub.db(), "desktop")
+        .await
+        .unwrap();
+    let gate = Gate::start(addr).await;
+    Rig {
+        _data: data,
+        hub,
+        addr,
+        server,
+        gate,
+        laptop: laptop.id,
+        cloud: cloud.id,
+        runner_token: token,
+        app_token,
+        project: project.id,
+    }
+}
+
+fn thread_row(project: ProjectId, machine: Option<MachineId>, title: &str) -> Thread {
+    Thread {
+        id: new_id(),
+        project,
+        title: title.into(),
+        agent: AgentKind::Claude,
+        machine,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 1,
+        updated_at: 1,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        nested: false,
+        worktree: None,
+    }
+}
+
+async fn add_thread(rig: &Rig, machine: Option<MachineId>, title: &str) -> Thread {
+    let t = thread_row(rig.project, machine, title);
+    rig.hub.db().insert_thread(&t).await.unwrap();
+    t
+}
+
+async fn append_turn(hub: &Hub, thread: ThreadId, turn: &str, ts: i64) {
+    hub.append(
+        thread,
+        None,
+        ts,
+        Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        },
+    )
+    .await
+    .unwrap();
+    hub.append(
+        thread,
+        None,
+        ts + 1,
+        Event::TurnCompleted {
+            turn: turn.into(),
+            outcome: TurnOutcome::Completed,
+            usage: None,
+            error: None,
+            anchor: None,
+            resets_at: None,
+            summary: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn copy_path(local_db: &Path) -> PathBuf {
+    corra_runner::copy::db_path(local_db)
+}
+
+fn open_copy(local_db: &Path) -> Copy {
+    Copy::open(&copy_path(local_db)).unwrap()
+}
+
+async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::time::timeout(Duration::from_secs(10), async move {
+        loop {
+            if let Some(v) = check() {
+                return v;
+            }
+            tick.tick().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} never happened"))
+}
+
+async fn wait_socket(path: &Path) {
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if path.exists() {
+                return;
+            }
+            tick.tick().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("socket at {} never appeared", path.display()));
+}
+
+async fn spawn_runner(
+    rig: &Rig,
+    local_db: PathBuf,
+    sock: PathBuf,
+) -> JoinHandle<anyhow::Result<()>> {
+    let handle = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{}", rig.gate.addr),
+        token: rig.runner_token.clone(),
+        sync: false,
+        update: false,
+        local_socket: Some(sock.clone()),
+        local_db: Some(local_db),
+    }));
+    wait_socket(&sock).await;
+    handle
+}
+
+async fn abort_runner(handle: JoinHandle<anyhow::Result<()>>) {
+    handle.abort();
+    assert!(handle.await.unwrap_err().is_cancelled());
+}
+
+fn write_fake_claude(env: &mut crate::EnvGuard, home: &Path) -> PathBuf {
+    let bin = home.join("fake-claude");
+    std::fs::write(&bin, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.set("CORRA_CLAUDE_BIN", &bin);
+    bin
+}
+
+struct LocalApp {
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+    next_id: u64,
+}
+
+impl LocalApp {
+    async fn connect(sock: &Path) -> LocalApp {
+        let stream = UnixStream::connect(sock).await.unwrap();
+        let (rh, wh) = stream.into_split();
+        LocalApp {
+            reader: BufReader::new(rh),
+            writer: wh,
+            next_id: 0,
+        }
+    }
+
+    async fn next(&mut self) -> HubToApp {
+        let mut line = String::new();
+        let n = tokio::time::timeout(Duration::from_secs(10), self.reader.read_line(&mut line))
+            .await
+            .expect("timed out waiting for local HubToApp")
+            .unwrap();
+        assert!(n > 0, "local socket closed");
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    async fn send_call(&mut self, body: AppCall) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut line = serde_json::to_string(&AppRequest { id, body }).unwrap();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        id
+    }
+
+    async fn call(&mut self, body: AppCall) -> (Result<Value, String>, Vec<HubToApp>) {
+        let id = self.send_call(body).await;
+        let mut pushed = vec![];
+        loop {
+            let msg = self.next().await;
+            if let HubToApp::Reply { id: rid, ok, err } = msg {
+                if rid == id {
+                    let result = match err {
+                        Some(e) => Err(e),
+                        None => Ok(ok.unwrap_or(Value::Null)),
+                    };
+                    return (result, pushed);
+                }
+                pushed.push(HubToApp::Reply { id: rid, ok, err });
+            } else {
+                pushed.push(msg);
+            }
+        }
+    }
+
+    async fn wait_for(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> HubToApp {
+        loop {
+            let msg = self.next().await;
+            if pred(&msg) {
+                return msg;
+            }
+        }
+    }
+}
+
+fn snapshot_parts(msg: &HubToApp) -> Option<(Vec<Thread>, Option<corra_proto::app::HubSettings>)> {
+    if let HubToApp::Snapshot {
+        threads, settings, ..
+    } = msg
+    {
+        Some((threads.clone(), settings.clone()))
+    } else {
+        None
+    }
+}
+
+fn window_for(msg: &HubToApp, thread: ThreadId) -> Option<(Vec<StoredEvent>, bool)> {
+    if let HubToApp::Window {
+        thread: t,
+        events,
+        earlier,
+        ..
+    } = msg
+        && *t == thread
+    {
+        Some((events.clone(), *earlier))
+    } else {
+        None
+    }
+}
+
+fn events_for(msg: &HubToApp, thread: ThreadId) -> Option<Vec<StoredEvent>> {
+    if let HubToApp::Events { thread: t, events } = msg
+        && *t == thread
+    {
+        return Some(events.clone());
+    }
+    if let HubToApp::Window {
+        thread: t, events, ..
+    } = msg
+        && *t == thread
+    {
+        return Some(events.clone());
+    }
+    None
+}
+
+fn queue_for(msg: &HubToApp, thread: ThreadId) -> Option<Vec<Queued>> {
+    if let HubToApp::Queue { thread: t, items } = msg
+        && *t == thread
+    {
+        Some(items.clone())
+    } else {
+        None
+    }
+}
+
+fn notice_mentions(msg: &HubToApp, needle: &str) -> bool {
+    matches!(msg, HubToApp::Notify { notice } if notice.to_string().contains(needle))
+}
+
+fn file_contains(path: &Path, needle: &[u8]) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+fn any_file_has(dir: &Path, needle: &[u8]) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if any_file_has(&path, needle) {
+                return true;
+            }
+        } else if kind.is_file() && file_contains(&path, needle) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn wait_copy_cloud(copy: &Copy, cloud: ThreadId) {
+    wait_until("copy has the cloud thread", || {
+        copy.thread(cloud).ok().flatten().map(|_| ())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unlinked_client_keeps_its_local_snapshot_and_needs_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    wait_copy_cloud(&copy, cloud.id).await;
+
+    let mut app = LocalApp::connect(&sock).await;
+    let first = app.next().await;
+    let (threads, _) = snapshot_parts(&first).expect("initial local snapshot");
+    assert!(threads.iter().all(|t| t.id != cloud.id));
+    assert!(matches!(
+        first,
+        HubToApp::Snapshot {
+            ref projects,
+            ref machines,
+            ..
+        } if projects.len() == 1 && machines.len() == 1
+    ));
+    let (made, _) = app
+        .call(AppCall::CreateThread {
+            project: rig.project,
+            agent: AgentKind::Claude,
+            machine: None,
+            cwd: Some(home.path().to_string_lossy().into()),
+            settings: AgentSettings::default(),
+            input: vec![],
+            fresh: None,
+            max_hours: None,
+            client_id: None,
+        })
+        .await;
+    assert!(made.is_ok(), "{made:?}");
+    let (list_env, _) = app.call(AppCall::ListEnv).await;
+    let err = list_env.expect_err("a hub-only call must fail");
+    assert!(err.contains("needs the hub"), "{err}");
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_linked_client_gets_the_hubs_snapshot_and_passes_calls_through() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+
+    let (reply, pushed) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (threads, settings) = pushed
+        .iter()
+        .find_map(snapshot_parts)
+        .expect("the hub's snapshot arrived");
+    assert!(settings.is_some(), "the hub sends its settings");
+    assert!(threads.iter().any(|t| t.id == cloud.id));
+
+    let (env_reply, _) = app.call(AppCall::ListEnv).await;
+    assert!(env_reply.is_ok(), "{env_reply:?}");
+
+    let mut req = format!("ws://{}/app?client=web&mobile=0", rig.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("corra.v1, {}", rig.app_token).parse().unwrap(),
+    );
+    let (mut other, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let rename = AppRequest {
+        id: 1,
+        body: AppCall::UpdateThread {
+            thread: cloud.id,
+            title: Some("renamed elsewhere".into()),
+            pinned: None,
+            settled: None,
+            hidden: None,
+            settings: None,
+        },
+    };
+    other
+        .send(Message::Text(
+            serde_json::to_string(&rename).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+    let renamed = app
+        .wait_for(|m| matches!(m, HubToApp::Thread { thread } if thread.id == cloud.id && thread.title == "renamed elsewhere"))
+        .await;
+    assert!(matches!(renamed, HubToApp::Thread { .. }));
+    drop(other.close(None).await);
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn local_file_calls_stay_local_while_linked_online() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let first = app.next().await;
+    let (_, _) = snapshot_parts(&first).unwrap();
+
+    let (made, _) = app
+        .call(AppCall::CreateThread {
+            project: rig.project,
+            agent: AgentKind::Claude,
+            machine: None,
+            cwd: Some(home.path().to_string_lossy().into()),
+            settings: AgentSettings::default(),
+            input: vec![],
+            fresh: None,
+            max_hours: None,
+            client_id: None,
+        })
+        .await;
+    let thread: Thread = serde_json::from_value(made.unwrap()).unwrap();
+    std::fs::write(home.path().join("README.md"), "local file contents\n").unwrap();
+
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (file, _) = app
+        .call(AppCall::ReadFile {
+            thread: thread.id,
+            path: "README.md".into(),
+        })
+        .await;
+    let file = file.unwrap();
+    assert!(
+        file["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("local file contents")
+    );
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_refused_token_leaves_the_client_offline_on_the_copy() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_copy_cloud(&copy, cloud.id).await;
+
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, pushed) = app
+        .call(AppCall::UseHub {
+            token: "cs_not-a-real-session".into(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (threads, settings) = pushed
+        .iter()
+        .filter_map(snapshot_parts)
+        .find(|(threads, settings)| settings.is_none() && threads.iter().any(|t| t.id == cloud.id))
+        .expect("the copy snapshot arrived");
+    assert!(settings.is_none());
+    assert!(threads.iter().any(|t| t.id == cloud.id));
+    assert!(
+        pushed.iter().any(|m| notice_mentions(m, "refused")),
+        "the client was not told why: {pushed:?}"
+    );
+    let (renamed, _) = app
+        .call(AppCall::UpdateThread {
+            thread: cloud.id,
+            title: Some("no".into()),
+            pinned: None,
+            settled: None,
+            hidden: None,
+            settings: None,
+        })
+        .await;
+    let err = renamed.expect_err("the cloud thread is read-only offline");
+    assert!(err.contains("needs the hub"), "{err}");
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn offline_reads_come_from_the_copys_last_three_turns() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    for i in 1..=5 {
+        append_turn(&rig.hub, cloud.id, &format!("t{i}"), i * 10).await;
+    }
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the last three cloud turns", || {
+        let events = copy.events(cloud.id).ok()?;
+        (events.len() == 6 && events.first()?.seq == 5).then_some(())
+    })
+    .await;
+    rig.gate.set(false);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, pushed) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (threads, settings) = pushed
+        .iter()
+        .filter_map(snapshot_parts)
+        .find(|(threads, settings)| settings.is_none() && threads.iter().any(|t| t.id == cloud.id))
+        .expect("the copy snapshot arrived");
+    assert!(settings.is_none());
+    assert!(threads.iter().any(|t| t.id == cloud.id));
+
+    let (sub, pushed) = app
+        .call(AppCall::Subscribe {
+            thread: cloud.id,
+            after_seq: 0,
+            tail: Some(3),
+            after_ts: None,
+        })
+        .await;
+    assert!(sub.is_ok(), "{sub:?}");
+    let window = pushed
+        .iter()
+        .find_map(|m| window_for(m, cloud.id))
+        .expect("a window from the copy");
+    assert_eq!(window.0.len(), 6);
+    assert_eq!(window.0.first().map(|e| e.seq), Some(5));
+    assert_eq!(window.0.last().map(|e| e.seq), Some(10));
+    assert!(!window.1, "the copy doesn't claim older turns it lacks");
+    assert!(matches!(
+        window.0.last().map(|e| &e.event),
+        Some(Event::TurnCompleted { turn, .. }) if turn == "t5"
+    ));
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn offline_own_events_get_provisional_numbers_and_rejoin_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    write_fake_claude(&mut env, home.path());
+    let rig = rig().await;
+    let own = own_thread_with_notices(&rig).await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the own thread", || {
+        let events = copy.events(own.id).ok()?;
+        (events.len() == 2 && events.last()?.seq == 2).then_some(())
+    })
+    .await;
+    rig.gate.set(false);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, pushed) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(pushed.iter().any(|m| snapshot_parts(m).is_some()));
+    let loaded = subscribe_copy(&mut app, own.id).await;
+    assert_eq!(loaded.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    let provisional = make_offline_events(&mut app, own.id).await;
+    let seqs: Vec<i64> = provisional.iter().map(|e| e.seq).collect();
+    let expected: Vec<i64> = (3..3 + seqs.len() as i64).collect();
+    assert_eq!(seqs, expected, "provisional numbers must follow the copy");
+    assert_eq!(copy.events(own.id).unwrap().len(), 2);
+    rig.gate.set(true);
+    let hub_events = resubscribe_hub(&mut app, own.id).await;
+    assert_eq!(hub_events.iter().map(|e| e.seq).collect::<Vec<_>>(), seqs);
+    assert_eq!(
+        hub_events
+            .iter()
+            .map(|e| serde_json::to_string(&e.event).unwrap())
+            .collect::<Vec<_>>(),
+        provisional
+            .iter()
+            .map(|e| serde_json::to_string(&e.event).unwrap())
+            .collect::<Vec<_>>()
+    );
+    abort_runner(runner).await;
+}
+
+async fn own_thread_with_notices(rig: &Rig) -> Thread {
+    let own = add_thread(rig, Some(rig.laptop), "own thread").await;
+    for (at, text) in [(1, "first"), (2, "second")] {
+        rig.hub
+            .append(
+                own.id,
+                None,
+                at,
+                Event::Notice {
+                    level: NoticeLevel::Info,
+                    text: text.into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    own
+}
+
+async fn subscribe_copy(app: &mut LocalApp, thread: ThreadId) -> Vec<StoredEvent> {
+    let (sub, pushed) = app
+        .call(AppCall::Subscribe {
+            thread,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        })
+        .await;
+    assert!(sub.is_ok(), "{sub:?}");
+    pushed
+        .iter()
+        .find_map(|m| events_for(m, thread))
+        .expect("the subscribed copy events")
+}
+
+async fn make_offline_events(app: &mut LocalApp, thread: ThreadId) -> Vec<StoredEvent> {
+    let (sent, _) = app
+        .call(AppCall::Send {
+            thread,
+            input: vec![InputPart::Text {
+                text: "offline work".into(),
+            }],
+            settings: None,
+            queue: false,
+            client_id: None,
+        })
+        .await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let mut provisional = vec![];
+    loop {
+        let msg = app.next().await;
+        if let HubToApp::Events { thread: t, events } = msg
+            && t == thread
+        {
+            for event in events {
+                assert!(
+                    event.seq > 2,
+                    "a provisional event reused a copy sequence: {}",
+                    event.seq
+                );
+                provisional.push(event);
+            }
+            if provisional
+                .last()
+                .is_some_and(|e| matches!(e.event, Event::TurnCompleted { .. }))
+            {
+                break;
+            }
+        }
+    }
+    provisional
+}
+
+async fn resubscribe_hub(app: &mut LocalApp, thread: ThreadId) -> Vec<StoredEvent> {
+    app.wait_for(|m| matches!(m, HubToApp::Reset { thread: t } if *t == thread))
+        .await;
+    let (sub, pushed) = app
+        .call(AppCall::Subscribe {
+            thread,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        })
+        .await;
+    assert!(sub.is_ok(), "{sub:?}");
+    pushed
+        .iter()
+        .filter_map(|m| events_for(m, thread))
+        .flatten()
+        .filter(|e| e.seq > 2)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_queued_cloud_send_survives_a_restart_and_reaches_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig_with_cloud(EXISTING_PROVIDER).await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_copy_cloud(&copy, cloud.id).await;
+    rig.gate.set(false);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let input = "waiting for the hub";
+    let (sent, pushed) = app
+        .call(AppCall::Send {
+            thread: cloud.id,
+            input: vec![InputPart::Text { text: input.into() }],
+            settings: None,
+            queue: false,
+            client_id: Some("queued-client".into()),
+        })
+        .await;
+    let sent = sent.unwrap();
+    assert_eq!(sent["queued"], serde_json::json!(true));
+    let queue = pushed
+        .iter()
+        .find_map(|m| queue_for(m, cloud.id))
+        .expect("the queued send was listed");
+    assert_eq!(queue.len(), 1);
+    assert_eq!(
+        copy.queued_sends(None).unwrap().len(),
+        1,
+        "the queued send is in the copy"
+    );
+    abort_runner(runner).await;
+    std::fs::remove_file(&sock).ok();
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    assert_eq!(copy.queued_sends(None).unwrap().len(), 1);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    rig.gate.set(true);
+    wait_until("the queued send reaches the hub", || {
+        let rows = copy.queued_sends(None).ok()?;
+        (rows.is_empty()).then_some(())
+    })
+    .await;
+    let queued = rig.hub.queued(cloud.id).await;
+    assert_eq!(queued.len(), 1);
+    assert!(matches!(
+        &queued[0].input[..],
+        [InputPart::Text { text }] if text == input
+    ));
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn an_offline_thread_is_seeded_in_the_copy_and_reaches_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.id == rig.project)
+            .then_some(())
+    })
+    .await;
+    rig.gate.set(false);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (made, _) = app
+        .call(AppCall::CreateThread {
+            project: rig.project,
+            agent: AgentKind::Claude,
+            machine: None,
+            cwd: Some(home.path().to_string_lossy().into()),
+            settings: AgentSettings::default(),
+            input: vec![],
+            fresh: None,
+            max_hours: None,
+            client_id: None,
+        })
+        .await;
+    let made: Thread = serde_json::from_value(made.unwrap()).unwrap();
+    let seeded = copy.thread(made.id).unwrap().unwrap();
+    assert_eq!(seeded.machine, Some(rig.laptop));
+    assert!(copy.seeded().unwrap().contains(&made.id));
+    rig.gate.set(true);
+    wait_until("the hub replaces the seeded thread", || {
+        (!copy.seeded().ok()?.contains(&made.id) && copy.thread(made.id).ok().flatten().is_some())
+            .then_some(())
+    })
+    .await;
+    assert!(rig.hub.db().thread(made.id).await.unwrap().is_some());
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn offline_updates_and_deletes_of_own_threads_reach_the_hub() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let own = add_thread(&rig, Some(rig.laptop), "own to change").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the own thread", || {
+        copy.thread(own.id).ok().flatten().map(|_| ())
+    })
+    .await;
+    rig.gate.set(false);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (renamed, _) = app
+        .call(AppCall::UpdateThread {
+            thread: own.id,
+            title: Some("renamed offline".into()),
+            pinned: None,
+            settled: None,
+            hidden: None,
+            settings: None,
+        })
+        .await;
+    assert!(renamed.is_ok(), "{renamed:?}");
+    assert_eq!(
+        copy.thread(own.id).unwrap().unwrap().title,
+        "renamed offline"
+    );
+    assert!(!copy.outbox().unwrap().is_empty());
+    let (hidden, _) = app
+        .call(AppCall::UpdateThread {
+            thread: own.id,
+            title: None,
+            pinned: None,
+            settled: None,
+            hidden: Some(true),
+            settings: None,
+        })
+        .await;
+    assert!(hidden.is_ok(), "{hidden:?}");
+    let (deleted, _) = app.call(AppCall::DeleteThread { thread: own.id }).await;
+    assert!(deleted.is_ok(), "{deleted:?}");
+    assert!(copy.thread(own.id).unwrap().is_none());
+    rig.gate.set(true);
+    wait_until("the offline changes reach the hub", || {
+        copy.outbox().ok()?.is_empty().then_some(())
+    })
+    .await;
+    assert!(rig.hub.db().thread(own.id).await.unwrap().is_none());
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn the_hub_token_is_never_written_to_the_runners_files() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (env_reply, _) = app.call(AppCall::ListEnv).await;
+    assert!(env_reply.is_ok(), "{env_reply:?}");
+    drop(app);
+    abort_runner(runner).await;
+    assert!(
+        !any_file_has(home.path(), rig.app_token.as_bytes()),
+        "the hub token was written to a file"
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_hub_never_answered_fails_when_the_connection_drops() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (listed, _) = app.call(AppCall::ListEnv).await;
+    assert!(listed.is_ok(), "{listed:?}");
+
+    rig.gate.hold_replies();
+    let id = app.send_call(AppCall::ListEnv).await;
+    rig.gate.set(false);
+    let reply = app
+        .wait_for(|m| matches!(m, HubToApp::Reply { id: rid, .. } if *rid == id))
+        .await;
+    let HubToApp::Reply { err, .. } = reply else {
+        unreachable!()
+    };
+    assert!(err.is_some(), "an unanswered call must fail, not hang");
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_message_queued_offline_reaches_the_hub_once_with_two_linked_apps() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig_with_cloud(EXISTING_PROVIDER).await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_copy_cloud(&copy, cloud.id).await;
+    let mut apps = vec![];
+    for _ in 0..2 {
+        let mut app = LocalApp::connect(&sock).await;
+        let _ = app.next().await;
+        let (reply, _) = app
+            .call(AppCall::UseHub {
+                token: rig.app_token.clone(),
+            })
+            .await;
+        assert!(reply.is_ok(), "{reply:?}");
+        apps.push(app);
+    }
+    rig.gate.set(false);
+    for app in &mut apps {
+        app.wait_for(|m| snapshot_parts(m).is_some()).await;
+    }
+    let (sent, _) = apps[0]
+        .call(AppCall::Send {
+            thread: cloud.id,
+            input: vec![InputPart::Text {
+                text: "once".into(),
+            }],
+            settings: None,
+            queue: false,
+            client_id: None,
+        })
+        .await;
+    assert_eq!(sent.unwrap()["queued"], serde_json::json!(true));
+    rig.gate.set(true);
+    wait_until("the queued send reaches the hub", || {
+        copy.queued_sends(None).ok()?.is_empty().then_some(())
+    })
+    .await;
+    for app in &mut apps {
+        app.wait_for(|m| snapshot_parts(m).is_some()).await;
+    }
+    let (listed, _) = apps[1].call(AppCall::ListEnv).await;
+    assert!(listed.is_ok(), "{listed:?}");
+    assert_eq!(rig.hub.queued(cloud.id).await.len(), 1);
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_second_sign_in_answers_the_calls_the_first_left_waiting() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+
+    rig.gate.hold_replies();
+    let waiting = app.send_call(AppCall::ListEnv).await;
+    app.send_call(AppCall::UseHub {
+        token: rig.app_token.clone(),
+    })
+    .await;
+    let reply = app
+        .wait_for(|m| matches!(m, HubToApp::Reply { id, .. } if *id == waiting))
+        .await;
+    let HubToApp::Reply { err, .. } = reply else {
+        unreachable!()
+    };
+    assert!(
+        err.is_some(),
+        "the replaced link's call must fail, not hang"
+    );
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn an_own_thread_offline_keeps_its_hub_title_and_project() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    write_fake_claude(&mut env, home.path());
+    let rig = rig().await;
+    let own = own_thread_with_notices(&rig).await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the own thread", || {
+        (copy.events(own.id).ok()?.len() == 2).then_some(())
+    })
+    .await;
+    rig.gate.set(false);
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let (reply, _) = app
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let (settings, _) = app.call(AppCall::GetSettings).await;
+    assert!(settings.is_ok(), "{settings:?}");
+    subscribe_copy(&mut app, own.id).await;
+    let (sent, _) = app
+        .call(AppCall::Send {
+            thread: own.id,
+            input: vec![InputPart::Text {
+                text: "offline work".into(),
+            }],
+            settings: None,
+            queue: false,
+            client_id: None,
+        })
+        .await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let pushed = app
+        .wait_for(|m| matches!(m, HubToApp::Thread { thread } if thread.id == own.id))
+        .await;
+    let HubToApp::Thread { thread } = pushed else {
+        unreachable!()
+    };
+    assert_eq!(thread.title, "own thread");
+    assert_eq!(thread.project, rig.project);
+    abort_runner(runner).await;
+}

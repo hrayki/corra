@@ -32,6 +32,7 @@ fn runner_with(log: EventLog) -> Runner {
     let (hub_tx, _) = mpsc::unbounded_channel();
     let (bg_tx, _) = mpsc::unbounded_channel();
     let (local_push, _) = broadcast::channel(16);
+    let (link_tx, _) = mpsc::unbounded_channel();
     Runner {
         sessions: HashMap::new(),
         ended_while_offline: ended_before_start(&log),
@@ -57,6 +58,8 @@ fn runner_with(log: EventLog) -> Runner {
         copy: None,
         local_push,
         local_terms: HashMap::new(),
+        linked: HashMap::new(),
+        link_tx,
         unsaved: Default::default(),
         hub_counts_saves: Default::default(),
         fresh: true,

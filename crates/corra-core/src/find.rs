@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use corra_proto::app::{FindHit, Found};
-use corra_proto::{Event, InputPart, ItemBody, StoredEvent};
+use corra_proto::{Event, InputPart, ItemBody, StoredEvent, ThreadId};
+
+use crate::events::EventSource;
 
 const LIMIT: u32 = 1000;
+const CHUNK: i64 = 2000;
 const NOTE: &str = "[corra] ";
 
 pub fn fold(s: &str) -> String {
@@ -150,4 +153,43 @@ impl Messages {
         found.hits.reverse();
         found
     }
+}
+
+pub fn find<S: EventSource>(source: &S, thread: ThreadId, query: &str) -> rusqlite::Result<Found> {
+    let needle = fold(query);
+    if needle.is_empty() {
+        return Ok(Found::default());
+    }
+    let last = source.thread_last_seq(thread)?;
+    let mut messages = Messages::default();
+    let mut after = 0;
+    while after < last {
+        for e in source.messages_between(thread, after, after + CHUNK)? {
+            messages.add(e);
+        }
+        after += CHUNK;
+    }
+    Ok(messages.found(&needle))
+}
+
+pub fn turns_down_to<S: EventSource>(
+    source: &S,
+    thread: ThreadId,
+    before: i64,
+    to: i64,
+) -> rusqlite::Result<i64> {
+    let held = source.event_at(thread, to)?;
+    let start = match held.as_ref().and_then(|e| turn_of(&e.event)) {
+        Some(turn) => source.turn_start(thread, turn, to)?,
+        None => None,
+    };
+    let start = match start {
+        Some(s) => s,
+        None => source
+            .turn_starts_before(thread, to + 1, 1)?
+            .first()
+            .copied()
+            .unwrap_or(0),
+    };
+    source.turns_between(thread, start, before)
 }

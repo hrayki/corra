@@ -30,8 +30,21 @@ CREATE TABLE seeded (
 );
 ";
 
+fn add_queued_sends(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE queued_sends (
+            id TEXT PRIMARY KEY,
+            thread TEXT NOT NULL,
+            call TEXT NOT NULL,
+            made INTEGER NOT NULL
+        );
+        CREATE INDEX queued_sends_by_made ON queued_sends(made, id);",
+    )?;
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
-const MIGRATIONS: &[Migration] = &[];
+const MIGRATIONS: &[Migration] = &[add_queued_sends];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
     let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
