@@ -1114,3 +1114,104 @@ async fn a_wake_that_fails_with_a_gone_instance_marks_the_machine_failed() {
     assert!(err.contains("wake refused"), "{err}");
     assert_eq!(status(&hub, m.id).await, MachineStatus::Failed);
 }
+
+#[tokio::test]
+async fn a_wake_right_after_sleep_replaces_the_still_open_runner_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.naps.lock().unwrap() = true;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let mut ws = fresh_runner(&url, &token).await;
+    until("the runner connected", async || hub.runner_connected(m)).await;
+    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
+    fake.nap.notify_one();
+    hub.sleep_project(p.id).await.unwrap();
+    assert_eq!(status(&hub, m).await, MachineStatus::Asleep);
+    assert!(!hub.runner_connected(m));
+    assert!(!hub.runner_attached(m));
+    let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the hub left the sleeping runner's socket open"
+    );
+
+    let waking = tokio::spawn({
+        let hub = hub.clone();
+        let p = p.clone();
+        async move { hub.wake_project(p.id).await }
+    });
+    fake.release.notify_one();
+    until("the provider wake", async || {
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "wake snap-1")
+    })
+    .await;
+    until("the woken runner's token", async || {
+        fake.token.lock().unwrap().is_some()
+    })
+    .await;
+    let token = fake.token.lock().unwrap().clone().unwrap();
+    let mut woken = fresh_runner(&url, &token).await;
+    let setup = loop {
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::Prepare { .. },
+        } = heard(&mut woken).await
+        {
+            break id;
+        }
+    };
+    set_up(&mut woken, setup).await;
+    let woke = tokio::time::timeout(Duration::from_secs(10), waking)
+        .await
+        .expect("the wake didn't finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(woke, m);
+    assert_eq!(status(&hub, m).await, MachineStatus::Connected);
+}
+
+#[tokio::test]
+async fn ready_refuses_a_runner_attached_to_an_asleep_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, p) = setup(dir.path(), ProviderStatus::Running).await;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Asleep, &token).await;
+    hub.db()
+        .set_machine_sleep_ref(m, Some("snap"))
+        .await
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.attach_runner(m, tx, Default::default()).await;
+    assert!(hub.runner_connected(m));
+    let responder = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            while let Some(HubMsg::Request { id, .. }) = rx.recv().await {
+                hub.resolve_pending(m, id, Ok(serde_json::json!({ "ok": true, "log": "" })));
+            }
+        })
+    };
+    fake.release.notify_one();
+    let woke = hub.providers().start_for_project(&hub, &p).await.unwrap();
+    assert_eq!(woke, m);
+    assert!(
+        fake.calls.lock().unwrap().iter().any(|c| c == "wake snap"),
+        "{:?}",
+        fake.calls.lock().unwrap()
+    );
+    responder.abort();
+}

@@ -324,6 +324,20 @@ impl Hub {
         }
     }
 
+    pub async fn runner_closed(&self, machine: MachineId) -> bool {
+        match self.db.machine(machine).await {
+            Ok(Some(m)) => matches!(
+                m.status,
+                MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Asleep
+            ),
+            Ok(None) => true,
+            Err(e) => {
+                tracing::warn!(%machine, "couldn't check whether a machine is awake: {e:#}");
+                false
+            }
+        }
+    }
+
     pub async fn auth_machine_token(&self, token: &str) -> Result<Option<MachineAuth>> {
         if token.is_empty() {
             return Ok(None);
@@ -918,6 +932,8 @@ impl Hub {
         let why = match self.db.move_machine(m.id, MachineStatus::Asleep).await {
             Ok(true) => {
                 self.close_tunnels(crate::tunnels::tunnels().forget_machine(m.id));
+                self.detach_runner(m.id);
+                self.kick_removed();
                 return;
             }
             Ok(false) => "it was removed meanwhile".to_string(),

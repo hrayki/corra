@@ -617,18 +617,21 @@ impl Providers {
     }
 
     async fn ready(&self, hub: &Hub, p: &Project) -> Result<Option<MachineId>> {
-        let up = |m: MachineId| hub.runner_connected(m) && !self.is_starting(m);
-        if let Some(m) = p.default_machine
+        let machines = hub.db().machines().await?;
+        let up = |m: &Machine| {
+            m.status == MachineStatus::Connected
+                && hub.runner_connected(m.id)
+                && !self.is_starting(m.id)
+        };
+        if let Some(id) = p.default_machine
+            && let Some(m) = machines.iter().find(|m| m.id == id)
             && up(m)
         {
-            return Ok(Some(m));
+            return Ok(Some(id));
         }
-        Ok(hub
-            .db()
-            .machines()
-            .await?
-            .into_iter()
-            .find(|m| self.ours(p, m) && up(m.id))
+        Ok(machines
+            .iter()
+            .find(|m| self.ours(p, m) && up(m))
             .map(|m| m.id))
     }
 
@@ -792,16 +795,11 @@ impl Providers {
                 } else {
                     false
                 };
-                hub.db()
-                    .move_machine(
-                        m.id,
-                        if woke && !left_running {
-                            MachineStatus::Asleep
-                        } else {
-                            MachineStatus::Failed
-                        },
-                    )
-                    .await?;
+                if woke && !left_running {
+                    hub.mark_asleep(m).await;
+                } else {
+                    hub.db().move_machine(m.id, MachineStatus::Failed).await?;
+                }
                 hub.publish_machine(m.id).await;
                 Err(e)
             }
