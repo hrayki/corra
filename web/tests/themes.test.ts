@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
-import type { OmarchyTheme } from '../src/lib/omarchy.ts'
+import { contrast, type OmarchyTheme } from '../src/lib/omarchy.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const palettes: Record<string, OmarchyTheme> = JSON.parse(readFileSync(path.join(web, 'tests', 'omarchy', 'palettes.json'), 'utf8'))
@@ -121,6 +121,71 @@ test('a theme picked in Settings stays picked, and Omarchy comes back without a 
     const cached = await look(page)
     assert.equal(cached.name, 'omarchy')
     assert.equal(cached.bg, 'rgb(26, 27, 38)')
+  } finally {
+    await context.close()
+  }
+})
+
+const SURFACES = ['--bg', '--panel', '--raised']
+const STATUS = ['--accent', '--ok', '--warn', '--bad', '--done']
+
+const colours = (page: Page) =>
+  page.evaluate(
+    (names) => {
+      const css = getComputedStyle(document.documentElement)
+      const probe = document.createElement('span')
+      document.body.append(probe)
+      const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+      const rgba = (name: string) => {
+        probe.style.color = css.getPropertyValue(name)
+        ctx.clearRect(0, 0, 1, 1)
+        ctx.fillStyle = getComputedStyle(probe).color
+        ctx.fillRect(0, 0, 1, 1)
+        return [...ctx.getImageData(0, 0, 1, 1).data]
+      }
+      const read = Object.fromEntries(names.map((n) => [n, rgba(n)]))
+      probe.remove()
+      return { name: document.documentElement.dataset.themeName, mode: document.documentElement.dataset.theme, read }
+    },
+    [...SURFACES, ...STATUS, '--ink', '--mute', '--selection'],
+  )
+
+const hex = (c: number[]) =>
+  '#' +
+  c
+    .slice(0, 3)
+    .map((x) => Math.round(x).toString(16).padStart(2, '0'))
+    .join('')
+
+const over = (top: number[], under: number[]) => top.slice(0, 3).map((x, i) => (x * top[3] + under[i] * (255 - top[3])) / 255)
+
+test('every theme keeps its text, status colours and selected text readable in each of its modes', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/themes/index.html`)
+    await page.getByRole('radio', { name: 'Corra' }).waitFor()
+    const themes = (await page.getByRole('radio').allInnerTexts()).map((t) => t.trim())
+    assert.ok(themes.length > 1, `the picker lists only ${themes.join(', ')}`)
+    for (const theme of themes) {
+      await page.getByRole('radio', { name: theme, exact: true }).click()
+      const mode = page.getByRole('group', { name: 'Mode' })
+      for (const pick of (await mode.count()) ? ['Light', 'Dark'] : [null]) {
+        if (pick) await mode.getByRole('button', { name: pick }).click()
+        const { name, mode: shown, read } = await colours(page)
+        const where = `${name} ${shown}`
+        if (pick) assert.equal(shown, pick.toLowerCase())
+        for (const surface of SURFACES) {
+          const under = hex(read[surface])
+          assert.ok(contrast(hex(read['--ink']), under) >= 7, `${where}: text is hard to read on ${surface}`)
+          assert.ok(contrast(hex(read['--mute']), under) >= 4.5, `${where}: secondary text is hard to read on ${surface}`)
+          for (const status of STATUS)
+            assert.ok(contrast(hex(read[status]), under) >= 3, `${where}: ${status} is hard to see on ${surface}`)
+        }
+        const selected = hex(over(read['--selection'], read['--bg']))
+        assert.ok(contrast(hex(read['--ink']), selected) >= 3, `${where}: selected text is hard to read`)
+      }
+    }
   } finally {
     await context.close()
   }
