@@ -189,7 +189,7 @@ impl Acp {
     ) -> Result<Acp> {
         if agent.shares_process() {
             let key = shared::key(agent, ctx);
-            let link = shared::attach_or_spawn(key, agent.kind(), agent.program(), spawn)?;
+            let link = shared::attach_or_spawn(key, agent.program(), spawn)?;
             Ok(Acp::from_shared(agent, link, bypass))
         } else {
             let io = spawn()?;
@@ -198,12 +198,7 @@ impl Acp {
     }
 
     async fn detached(agent: &'static dyn AcpAgent, bin: &Path, ctx: &SessionCtx) -> Result<Acp> {
-        if agent.shares_process()
-            && let Some(link) = shared::attach_existing(agent.kind())
-        {
-            return Ok(Acp::from_shared(agent, link, false));
-        }
-        Acp::spawn_child(agent, bin, ctx, false)
+        Acp::open_with(agent, ctx, false, || Acp::child_io(agent, bin, ctx, false)).await
     }
 
     fn from_child(agent: &dyn AcpAgent, io: JsonlChild, bypass: bool) -> Acp {

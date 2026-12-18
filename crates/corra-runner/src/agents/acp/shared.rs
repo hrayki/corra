@@ -4,7 +4,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use corra_proto::AgentKind;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
@@ -30,7 +29,6 @@ pub(super) enum Out {
 pub(super) struct Process {
     id: u64,
     key: String,
-    kind: AgentKind,
     program: &'static str,
     tx: mpsc::UnboundedSender<Out>,
     pub state: Arc<Mutex<Route>>,
@@ -72,7 +70,11 @@ impl Link {
         let (bind_request, bind_result) = match method {
             "session/load" | "session/resume" => {
                 let sid = params["sessionId"].as_str().map(String::from);
-                if let Some(sid) = &sid {
+                if let Some(sid) = &sid
+                    && st
+                        .session_owner(sid)
+                        .is_none_or(|owner| owner == self.attachment)
+                {
                     st.sessions.insert(sid.clone(), self.attachment);
                 }
                 (sid, true)
@@ -207,12 +209,7 @@ fn attach_to(proc: &Arc<Process>, state: &mut Route) -> Link {
     }
 }
 
-pub(super) fn attach_or_spawn<F>(
-    key: String,
-    kind: AgentKind,
-    program: &'static str,
-    spawn: F,
-) -> Result<Link>
+pub(super) fn attach_or_spawn<F>(key: String, program: &'static str, spawn: F) -> Result<Link>
 where
     F: FnOnce() -> Result<JsonlChild>,
 {
@@ -246,7 +243,6 @@ where
     let proc = Arc::new(Process {
         id,
         key: key.clone(),
-        kind,
         program,
         tx,
         state: state.clone(),
@@ -260,20 +256,6 @@ where
     drop(map);
     tokio::spawn(actor(child, key, id, state, out_rx, done));
     Ok(link)
-}
-
-pub(super) fn attach_existing(kind: AgentKind) -> Option<Link> {
-    let map = PROCESSES.lock().unwrap();
-    for proc in map.values() {
-        if proc.kind != kind {
-            continue;
-        }
-        let mut st = proc.state.lock().unwrap();
-        if !st.dead {
-            return Some(attach_to(proc, &mut st));
-        }
-    }
-    None
 }
 
 async fn actor(
@@ -399,7 +381,12 @@ fn dispatch(state: &Mutex<Route>, msg: Value) {
     } else if pending.bind_result
         && let Some(sid) = msg["result"]["sessionId"].as_str()
     {
-        st.sessions.insert(sid.to_string(), pending.attachment);
+        let unowned = st
+            .session_owner(sid)
+            .is_none_or(|owner| owner == pending.attachment);
+        if unowned {
+            st.sessions.insert(sid.to_string(), pending.attachment);
+        }
     }
     send_one(&st, pending.attachment, msg);
 }

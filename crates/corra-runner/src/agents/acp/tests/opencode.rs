@@ -1074,3 +1074,152 @@ async fn codex_keeps_one_process_per_thread() {
     task1.await.unwrap();
     task2.await.unwrap();
 }
+
+const DETACHED_SCRIPT: &str = r#"#!/usr/bin/env python3
+import sys, json, os
+with open(os.environ["CORRA_DETACHED_MARK"], "a") as f:
+    f.write("started\n")
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg.get("id"),"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"OpenCode","version":"test"}}}), flush=True)
+"#;
+
+#[tokio::test]
+async fn detached_opencode_runs_in_its_own_process_not_another_projects() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (_rx1, _cmd1, task1) = launch_shared(&Opencode, &fakes, corra_server(), "first", |spec| {
+        spec.project = Some(project)
+    });
+    let mut one = spawns.recv().await.unwrap();
+    init_shared(&mut one).await;
+    let new = one.expect("session/new").await;
+    one.answer(&new, session_with("ses_live")).await;
+    let _prompt = one.expect("session/prompt").await;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("opencode");
+    std::fs::write(&bin, DETACHED_SCRIPT).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mark = dir.path().join("detached-marker");
+    let _home = SavedVar::set("HOME", dir.path());
+    let _mark = SavedVar::set("CORRA_DETACHED_MARK", &mark);
+    let (ctx, _seen) =
+        crate::agents::acp::found::detached(&Opencode, dir.path().to_path_buf(), vec![]);
+    let mut acp = Acp::detached(&Opencode, &bin, &ctx).await.unwrap();
+    let init = acp
+        .initialize(json!({ "protocolVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(init["agentInfo"]["version"], "test");
+    assert!(
+        mark.exists(),
+        "the detached operation ran in another project's process"
+    );
+    acp.kill().await;
+    task1.abort();
+    assert!(task1.await.unwrap_err().is_cancelled());
+}
+
+fn second_shared_ctx(project: ProjectId) -> SessionCtx {
+    let (out, _) = mpsc::unbounded_channel();
+    let (hub, _) = mpsc::unbounded_channel();
+    let (_, cmds) = mpsc::unbounded_channel();
+    SessionCtx {
+        baseline: Default::default(),
+        hub_url: String::new(),
+        git_token: String::new(),
+        git_proxy: None,
+        hub,
+        sync: None,
+        spec: StartSpec {
+            thread: new_id(),
+            project: Some(project),
+            agent: AgentKind::Opencode,
+            cwd: "/tmp".into(),
+            extra_dirs: vec![],
+            resume_session: None,
+            settings: AgentSettings::default(),
+            next_seq: 1,
+            tools: vec![],
+            repos: vec![],
+            agent_env: vec![],
+            resume_at: None,
+            fork_of: None,
+            context: None,
+            shared: None,
+            rules: String::new(),
+            github_sign_in: false,
+            images: Default::default(),
+        },
+        cwd: std::path::PathBuf::from("/tmp"),
+        extra_dirs: vec![],
+        out: crate::agents::session::Out::new(out),
+        cmds,
+        initial: None,
+    }
+}
+
+#[tokio::test]
+async fn loading_a_live_session_does_not_steal_its_notifications() {
+    let project = new_id();
+    let (fakes, mut spawns) = SharedFakes::new();
+    let (mut rx1, cmd1, task1) =
+        launch_shared(&Opencode, &fakes, corra_server(), "first", |spec| {
+            spec.project = Some(project)
+        });
+    let mut one = spawns.recv().await.unwrap();
+    init_shared(&mut one).await;
+    let new = one.expect("session/new").await;
+    one.answer(&new, session_with("ses_live")).await;
+    let prompt = one.expect("session/prompt").await;
+
+    let ctx2 = second_shared_ctx(project);
+    let mut acp2 = Acp::open_with(&Opencode, &ctx2, false, || unreachable!())
+        .await
+        .unwrap();
+    let loading = tokio::spawn(async move {
+        let result = acp2
+            .call("session/resume", json!({ "sessionId": "ses_live" }))
+            .await;
+        (acp2, result)
+    });
+    let resume = one.expect("session/resume").await;
+    assert_eq!(resume["params"]["sessionId"], "ses_live");
+    one.answer(&resume, json!({ "configOptions": [] })).await;
+    let (mut acp2, loaded) = loading.await.unwrap();
+    loaded.unwrap().unwrap();
+    acp2.kill().await;
+
+    one.update_for(
+        "ses_live",
+        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "still mine" } }),
+    )
+    .await;
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match rx1.recv().await {
+                Some(AgentOut::Delta {
+                    delta: Delta::Text { text },
+                    ..
+                }) if text == "still mine" => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    })
+    .await
+    .expect("the live thread stopped receiving its session's updates");
+    assert!(seen);
+    one.answer(&prompt, json!({ "stopReason": "end_turn" }))
+        .await;
+    drain(&mut rx1, ended).await;
+    drop(cmd1);
+    task1.await.unwrap();
+}
