@@ -20,7 +20,7 @@ use corra_proto::launcher::Storage;
 use corra_proto::launcher::{
     NEWER_DATABASE, PROGRESS_HEADER, SCHEMA_HEADER, STARTING_HEADER, VERSION_HEADER,
 };
-use corra_sign::release::{Policy, newer, valid_version};
+use corra_sign::release::{Policy, valid_version};
 use fetch::{Http, Releases};
 use state::{Health, Run, State, Transitions, Verdict};
 use store::{Blobs, Disk, S3};
@@ -544,12 +544,6 @@ impl Launcher {
             let _ = reply.send(Answer::refused(format!(
                 "the hub can't roll back to {version}: {running} changed the database to schema {ours}, and {version} only knows schema {theirs}"
             )));
-            return;
-        }
-        if !newer(&version, running) {
-            drop(reply.send(Answer::refused(format!(
-                "the hub can't roll back to {version}: {running} is newer"
-            ))));
             return;
         }
         match &mut self.fetching {
@@ -1088,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_downgrade() {
+    fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_releases_after() {
         let t = tempfile::tempdir().unwrap();
         let keys = corra_sign::generate().unwrap();
         let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
@@ -1119,12 +1113,9 @@ mod tests {
 
         let (reply, answer) = std::sync::mpsc::channel();
         l.ask_switch("v0.12.0".into(), "v0.13.0", reply);
+        assert!(!fetched(&mut l));
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            refusal(&told).contains("isn't newer") || refusal(&told).contains("roll back"),
-            "{told:?}"
-        );
-        assert!(l.fetching.is_none());
+        assert!(refusal(&told).contains("isn't signed"), "{told:?}");
 
         let (reply, answer) = std::sync::mpsc::channel();
         l.ask_switch("v0.14.0".into(), "v0.13.0", reply);
