@@ -109,7 +109,6 @@ export function isNewer(latest: string, current: string): boolean {
   const latestSemver = parseSemver(latest);
   if (latestSemver !== null) {
     if (current === "dev") return true;
-    if (builtAt(current) !== null) return true;
     const currentSemver = parseSemver(current);
     return (
       currentSemver !== null && compareSemver(latestSemver, currentSemver) > 0

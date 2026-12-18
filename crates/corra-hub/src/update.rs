@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -52,144 +51,8 @@ fn releases() -> String {
         .unwrap_or_else(|| RELEASES.into())
 }
 
-fn built_at(version: &str) -> Option<(u32, u32, u32, u32)> {
-    let mut parts = version.splitn(3, '-');
-    let (date, time, hash) = (parts.next()?, parts.next()?, parts.next()?);
-    let number = |s: &str, width: usize| {
-        (s.len() == width && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
-    };
-    let mut ymd = date.split('.');
-    let built = (
-        number(ymd.next()?, 4)?,
-        number(ymd.next()?, 2)?,
-        number(ymd.next()?, 2)?,
-        number(time, 6)?,
-    );
-    let named =
-        ymd.next().is_none() && hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit());
-    named.then_some(built)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Semver<'a> {
-    core: [&'a str; 3],
-    pre: Vec<&'a str>,
-}
-
-fn numeric_id(s: &str) -> Option<&str> {
-    (!s.is_empty()
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && (s.len() == 1 || !s.starts_with('0')))
-    .then_some(s)
-}
-
-fn identifiers(s: &str) -> Option<Vec<&str>> {
-    let ids: Vec<&str> = s.split('.').collect();
-    let valid = ids.iter().all(|id| {
-        !id.is_empty()
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && (!id.bytes().all(|b| b.is_ascii_digit()) || numeric_id(id).is_some())
-    });
-    valid.then_some(ids)
-}
-
-fn semver(version: &str) -> Option<Semver<'_>> {
-    let rest = version.strip_prefix('v')?;
-    let (rest, build) = match rest.split_once('+') {
-        Some((rest, build)) => (rest, Some(build)),
-        None => (rest, None),
-    };
-    if build.is_some_and(|b| identifiers(b).is_none()) {
-        return None;
-    }
-    let (core, pre) = match rest.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (rest, None),
-    };
-    let pre = match pre {
-        Some(pre) => identifiers(pre)?,
-        None => Vec::new(),
-    };
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let core = [
-        numeric_id(parts[0])?,
-        numeric_id(parts[1])?,
-        numeric_id(parts[2])?,
-    ];
-    Some(Semver { core, pre })
-}
-
-fn numeric_cmp(a: &str, b: &str) -> Ordering {
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-}
-
-fn pre_cmp(a: &[&str], b: &[&str]) -> Ordering {
-    for (a, b) in a.iter().zip(b) {
-        let an = a.bytes().all(|c| c.is_ascii_digit());
-        let bn = b.bytes().all(|c| c.is_ascii_digit());
-        let order = match (an, bn) {
-            (true, true) => numeric_cmp(a, b),
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            (false, false) => a.cmp(b),
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-impl Semver<'_> {
-    fn cmp(&self, other: &Semver<'_>) -> Ordering {
-        for (a, b) in self.core.iter().zip(&other.core) {
-            let order = numeric_cmp(a, b);
-            if order != Ordering::Equal {
-                return order;
-            }
-        }
-        match (self.pre.is_empty(), other.pre.is_empty()) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            (false, false) => pre_cmp(&self.pre, &other.pre),
-        }
-    }
-}
-
-enum Version<'a> {
-    Date((u32, u32, u32, u32)),
-    Semver(Semver<'a>),
-}
-
-fn parse_version(version: &str) -> Option<Version<'_>> {
-    if let Some(s) = semver(version) {
-        return Some(Version::Semver(s));
-    }
-    built_at(version).map(Version::Date)
-}
-
 pub fn newer(latest: &str, current: &str) -> bool {
-    if current == "dev" {
-        return parse_version(latest).is_some();
-    }
-    let Some(latest) = parse_version(latest) else {
-        return false;
-    };
-    let Some(current) = parse_version(current) else {
-        return false;
-    };
-    match (latest, current) {
-        (Version::Semver(latest), Version::Semver(current)) => {
-            latest.cmp(&current) == Ordering::Greater
-        }
-        (Version::Semver(_), Version::Date(_)) => true,
-        (Version::Date(_), Version::Semver(_)) => false,
-        (Version::Date(latest), Version::Date(current)) => latest > current,
-    }
+    corra_sign::release::newer(latest, current)
 }
 
 pub fn spawn(hub: HubRef) {
@@ -313,8 +176,7 @@ fn commit(version: &str) -> Option<&str> {
 }
 
 fn version_ref(version: &str) -> Option<&str> {
-    semver(version)
-        .is_some()
+    corra_sign::release::is_semver(version)
         .then_some(version)
         .or_else(|| commit(version))
 }
@@ -460,9 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn semver_versions_are_newer_than_date_versions_and_order_by_precedence() {
+    fn semver_versions_order_by_precedence_but_do_not_replace_date_versions() {
         let date = "2026.12.18-120000-655892c";
-        assert!(newer("v0.13.0", date));
+        assert!(!newer("v0.13.0", date));
         assert!(!newer(date, "v0.13.0"));
         assert!(newer("v0.13.0", "dev"));
         assert!(!newer("v0.13.0", "v0.13.0"));

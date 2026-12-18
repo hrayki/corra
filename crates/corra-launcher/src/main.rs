@@ -20,7 +20,7 @@ use corra_proto::launcher::Storage;
 use corra_proto::launcher::{
     NEWER_DATABASE, PROGRESS_HEADER, SCHEMA_HEADER, STARTING_HEADER, VERSION_HEADER,
 };
-use corra_sign::release::{Policy, valid_version};
+use corra_sign::release::{Policy, newer, valid_version};
 use fetch::{Http, Releases};
 use state::{Health, Run, State, Transitions, Verdict};
 use store::{Blobs, Disk, S3};
@@ -546,6 +546,12 @@ impl Launcher {
             )));
             return;
         }
+        if !newer(&version, running) {
+            let _ = reply.send(Answer::refused(format!(
+                "the hub can't roll back to {version}: {running} is newer"
+            )));
+            return;
+        }
         match &mut self.fetching {
             Some(f) if f.version == version => {
                 f.waiting.push(reply);
@@ -988,15 +994,16 @@ mod tests {
         let (open, open_rx) = std::sync::mpsc::channel();
         let gate = fetch::testing::Gate {
             inner: Disk::new(&t.path().join("bucket")),
-            at: "releases/c/corra-runner".into(),
+            at: format!("releases/{}/corra-runner", "v0.13.0"),
             reached: Mutex::new(Some(reached_tx)),
             open: Mutex::new(Some(open_rx)),
         };
         let mut l = launcher(t.path(), Some(Arc::new(gate)), releases.clone());
-        for v in ["z", "a", "b", "c"] {
+        let (vz, va, vb, vc) = ("v0.10.0", "v0.11.0", "v0.12.0", "v0.13.0");
+        for v in [vz, va, vb, vc] {
             releases.publish(v, None);
         }
-        for v in ["z", "a", "b"] {
+        for v in [vz, va, vb] {
             fetch::ensure(
                 v,
                 &l.cfg.local,
@@ -1007,35 +1014,48 @@ mod tests {
             .unwrap();
         }
         set(&mut l, |s| {
-            s.start_with("a");
-            s.confirm("a");
-            s.switch("b");
+            s.start_with(va);
+            s.confirm(va);
+            s.switch(vb);
         });
         let (reply, answer) = std::sync::mpsc::channel();
-        l.ask_switch("c".into(), "b", reply);
+        l.ask_switch(vc.into(), vb, reply);
         reached.recv_timeout(Duration::from_secs(20)).unwrap();
-        l.confirm("b").unwrap();
+        l.confirm(vb).unwrap();
         open.send(()).unwrap();
         assert!(fetched(&mut l));
         assert_eq!(
             answer.recv_timeout(Duration::from_secs(5)).unwrap(),
             Answer::Done { ok: true }
         );
-        assert_eq!(l.st.current.as_deref(), Some("c"));
+        assert_eq!(l.st.current.as_deref(), Some(vc));
         let bucket = Disk::new(&t.path().join("bucket"));
         for name in fetch::FILES
             .iter()
             .chain([corra_sign::release::SUMS].iter())
         {
             assert!(
-                bucket.get(&format!("releases/c/{name}")).unwrap().is_some(),
+                bucket
+                    .get(&format!("releases/{vc}/{name}"))
+                    .unwrap()
+                    .is_some(),
                 "{name}"
             );
         }
-        assert!(bucket.get("releases/z/corra-hub").unwrap().is_none());
-        assert!(bucket.get("releases/a/corra-hub").unwrap().is_some());
+        assert!(
+            bucket
+                .get(&format!("releases/{vz}/corra-hub"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bucket
+                .get(&format!("releases/{va}/corra-hub"))
+                .unwrap()
+                .is_some()
+        );
         let got = fetch::ensure(
-            "c",
+            vc,
             &l.cfg.local,
             None,
             &*releases,
@@ -1056,6 +1076,7 @@ mod tests {
             None,
             Some((&keys.mldsa87_pkcs8_b64, &keys.p384_pkcs8_b64)),
         );
+        releases.publish("v0.14.0", None);
         let mut l = launcher(t.path(), None, releases);
         l.policy = Policy::new(keys.public.clone(), false);
         set(&mut l, |s| {
@@ -1076,6 +1097,15 @@ mod tests {
 
         let (reply, answer) = std::sync::mpsc::channel();
         l.ask_switch("v0.12.0".into(), "v0.13.0", reply);
+        let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            refusal(&told).contains("isn't newer") || refusal(&told).contains("roll back"),
+            "{told:?}"
+        );
+        assert!(l.fetching.is_none());
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        l.ask_switch("v0.14.0".into(), "v0.13.0", reply);
         assert!(!fetched(&mut l));
         let told = answer.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(refusal(&told).contains("isn't signed"), "{told:?}");
