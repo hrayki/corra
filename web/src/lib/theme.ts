@@ -60,10 +60,15 @@ const styleLoads = new Map<string, Promise<void>>()
 function loadStyles(id: string): Promise<void> {
   const cached = styleLoads.get(id)
   if (cached) return cached
-  const load = Promise.resolve(loadThemeStyles(id)).then(
-    () => {},
-    (e) => console.warn(`couldn't load the ${id} theme stylesheet`, e),
-  )
+  const load = Promise.resolve()
+    .then(() => loadThemeStyles(id))
+    .then(
+      () => {},
+      (e) => {
+        styleLoads.delete(id)
+        console.warn(`couldn't load the ${id} theme stylesheet`, e)
+      },
+    )
   styleLoads.set(id, load)
   return load
 }

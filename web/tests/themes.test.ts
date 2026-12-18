@@ -422,3 +422,34 @@ test('theme swatches are one radio group with roving focus and arrow keys', asyn
     await context.close()
   }
 })
+
+test('a failed theme stylesheet load is retried the next time the theme is picked', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  let allow = false
+  let blocked = 0
+  await page.route('**/themes/christmas/values.css*', async (route) => {
+    if (!allow) {
+      blocked++
+      await route.abort()
+      return
+    }
+    await route.continue()
+  })
+  try {
+    await page.goto(`${base}tests/themes/index.html`)
+    await page.getByRole('radio', { name: 'Christmas', exact: true }).waitFor()
+    const warned = page.waitForEvent('console', (m) => m.text().includes("couldn't load the christmas theme stylesheet"))
+    await page.getByRole('radio', { name: 'Christmas', exact: true }).click()
+    await warned
+    assert.ok(blocked > 0)
+    allow = true
+    await page.getByRole('radio', { name: 'Corra', exact: true }).click()
+    const retried = page.waitForRequest((req) => req.url().includes('/themes/christmas/values.css'), { timeout: 2000 })
+    await page.getByRole('radio', { name: 'Christmas', exact: true }).click()
+    await retried
+    await page.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(245, 248, 247)')
+  } finally {
+    await context.close()
+  }
+})
