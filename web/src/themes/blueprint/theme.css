@@ -1,0 +1,308 @@
+@import '@fontsource/barlow/400.css';
+@import '@fontsource/barlow/400-italic.css';
+@import '@fontsource/barlow/500.css';
+@import '@fontsource/barlow/600.css';
+
+:root[data-theme-name='blueprint'] {
+  --round: 0;
+  --font-sans: 'Barlow', ui-sans-serif, system-ui, sans-serif;
+  --pen: rgb(from var(--ink) r g b / 0.34);
+  --grid-fine: rgb(from var(--ink) r g b / 0.045);
+  --grid-bold: rgb(from var(--ink) r g b / 0.09);
+  --hatch: rgb(from var(--ink) r g b / 0.1);
+  --series-1: #c2470a;
+  --series-2: #1b8a52;
+  --series-3: #1f5fc0;
+  --series-4: #c79a1e;
+  --shadow: 0 1px 2px rgb(13 36 80 / 0.08), 0 10px 28px -10px rgb(13 36 80 / 0.3);
+  --ansi-0: var(--ink);
+  --ansi-1: var(--bad);
+  --ansi-2: var(--ok);
+  --ansi-3: var(--warn);
+  --ansi-4: #1f5fc0;
+  --ansi-5: var(--done);
+  --ansi-6: #0b7a8a;
+  --ansi-7: var(--mute);
+  --ansi-8: var(--faint);
+  --ansi-9: var(--bad);
+  --ansi-10: var(--ok);
+  --ansi-11: var(--warn);
+  --ansi-12: #1f5fc0;
+  --ansi-13: var(--done);
+  --ansi-14: #0b7a8a;
+  --ansi-15: var(--faint);
+}
+
+:root[data-theme-name='blueprint'][data-theme='dark'] {
+  --pen: rgb(from var(--ink) r g b / 0.42);
+  --grid-fine: rgb(from var(--ink) r g b / 0.05);
+  --grid-bold: rgb(from var(--ink) r g b / 0.1);
+  --series-1: #ff9a4d;
+  --series-2: #5fd596;
+  --series-3: #8cc4ff;
+  --series-4: #ffd666;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 30px -10px rgb(2 12 32 / 0.7);
+  --ansi-0: var(--line);
+  --ansi-4: #8cc4ff;
+  --ansi-6: #6fd8e6;
+  --ansi-12: #8cc4ff;
+  --ansi-14: #6fd8e6;
+  --ansi-15: var(--ink);
+}
+
+:root[data-theme-name='blueprint'] :is(h1, h2):not([data-ui='agent-message'] *) {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+:root[data-theme-name='blueprint'] h2:not([data-ui='agent-message'] *) {
+  font-size: 11.5px;
+}
+
+:root[data-theme-name='blueprint'] :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:root[data-theme-name='blueprint'] :is(textarea, input, [tabindex='-1']):focus-visible {
+  outline: none;
+}
+
+:root[data-theme-name='blueprint'] main {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  background:
+    linear-gradient(var(--grid-bold) 1px, transparent 1px) 0 0 / 80px 80px,
+    linear-gradient(90deg, var(--grid-bold) 1px, transparent 1px) 0 0 / 80px 80px,
+    linear-gradient(var(--grid-fine) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(90deg, var(--grid-fine) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(rgb(from var(--chat-bg) r g b / var(--wallpaper-dim)) 0 0),
+    var(--chat-wallpaper) 50% 100% / cover no-repeat;
+}
+
+:root[data-theme-name='blueprint'] main::before,
+:root[data-theme-name='blueprint'] main::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+:root[data-theme-name='blueprint'] main::before {
+  inset: 11px;
+  border: 1.5px solid var(--pen);
+}
+
+:root[data-theme-name='blueprint'] main::after {
+  inset: 3px;
+  background:
+    repeating-linear-gradient(90deg, var(--pen) 0 1.5px, transparent 1.5px 160px) 79px 0 / 100% 8px no-repeat,
+    repeating-linear-gradient(90deg, var(--pen) 0 1.5px, transparent 1.5px 160px) 79px 100% / 100% 8px no-repeat,
+    repeating-linear-gradient(var(--pen) 0 1.5px, transparent 1.5px 160px) 0 79px / 8px 100% no-repeat,
+    repeating-linear-gradient(var(--pen) 0 1.5px, transparent 1.5px 160px) 100% 79px / 8px 100% no-repeat;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='chat'] {
+  background-color: transparent;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='chat-wallpaper'] {
+  display: none;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='header'] {
+  border-bottom-width: 1.5px;
+  font-family: var(--font-mono);
+}
+
+:root[data-theme-name='blueprint'] [data-ui='header'] h1 {
+  font-size: 12.5px;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar'] {
+  background-image:
+    linear-gradient(var(--grid-bold) 1px, transparent 1px), linear-gradient(90deg, var(--grid-bold) 1px, transparent 1px),
+    linear-gradient(var(--grid-fine) 1px, transparent 1px), linear-gradient(90deg, var(--grid-fine) 1px, transparent 1px);
+  background-size:
+    80px 80px,
+    80px 80px,
+    16px 16px,
+    16px 16px;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar']::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 8px;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(var(--pen) 0 1.5px, transparent 1.5px 80px) 100% 0 / 8px 100% no-repeat,
+    repeating-linear-gradient(var(--pen) 0 1px, transparent 1px 40px) 100% 0 / 6px 100% no-repeat,
+    repeating-linear-gradient(var(--pen) 0 1px, transparent 1px 8px) 100% 0 / 3px 100% no-repeat;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar'] section {
+  border-width: 1.5px;
+  background-color: rgb(from var(--raised) r g b / 0.82);
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar'] section > div:first-child {
+  border-color: var(--sidebar-border);
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar'] section > div:first-child [data-ui='button'] > span:first-of-type {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+:root[data-theme-name='blueprint']
+  [data-ui='sidebar']
+  section
+  > div:first-child
+  > [data-ui='button']:not(:has([data-ui='project-icon']))::before {
+  content: '';
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background:
+    linear-gradient(var(--accent) 0 0) 50% 50% / 1.5px 100% no-repeat,
+    linear-gradient(var(--accent) 0 0) 50% 50% / 100% 1.5px no-repeat;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='project-icon'] {
+  outline: 1.5px solid var(--sidebar-border);
+  outline-offset: 1px;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='thread-row'] > span:last-child {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar'] [data-ui='thread-row'] {
+  background-image:
+    linear-gradient(var(--marks, transparent) 0 0), linear-gradient(var(--marks, transparent) 0 0),
+    linear-gradient(var(--marks, transparent) 0 0), linear-gradient(var(--marks, transparent) 0 0),
+    linear-gradient(var(--marks, transparent) 0 0), linear-gradient(var(--marks, transparent) 0 0),
+    linear-gradient(var(--marks, transparent) 0 0), linear-gradient(var(--marks, transparent) 0 0);
+  background-position:
+    4px 4px,
+    4px 4px,
+    calc(100% - 4px) 4px,
+    calc(100% - 4px) 4px,
+    4px calc(100% - 4px),
+    4px calc(100% - 4px),
+    calc(100% - 4px) calc(100% - 4px),
+    calc(100% - 4px) calc(100% - 4px);
+  background-repeat: no-repeat;
+  background-size:
+    8px 1.5px,
+    1.5px 8px,
+    8px 1.5px,
+    1.5px 8px,
+    8px 1.5px,
+    1.5px 8px,
+    8px 1.5px,
+    1.5px 8px;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='sidebar'] [data-ui='thread-row'][data-selected='true'] {
+  --marks: var(--accent);
+}
+
+@media (hover: hover) {
+  :root[data-theme-name='blueprint'] [data-ui='sidebar'] [data-ui='thread-row']:not([data-selected='true']):hover {
+    --marks: var(--pen);
+  }
+}
+
+:root[data-theme-name='blueprint'] [data-ui='composer'] {
+  position: relative;
+  border-width: 1.5px;
+  box-shadow: none;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='composer']::before,
+:root[data-theme-name='blueprint'] [data-ui='composer']::after {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 0 solid var(--pen);
+  pointer-events: none;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='composer']::before {
+  top: -7px;
+  left: -7px;
+  border-width: 1.5px 0 0 1.5px;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='composer']::after {
+  right: -7px;
+  bottom: -7px;
+  border-width: 0 1.5px 1.5px 0;
+}
+
+:root[data-theme-name='blueprint'] [data-ui='composer']:has([aria-label='Stop']) {
+  border-color: transparent;
+  background-image:
+    linear-gradient(90deg, var(--accent) 58%, transparent 0), linear-gradient(90deg, var(--accent) 58%, transparent 0),
+    linear-gradient(var(--accent) 58%, transparent 0), linear-gradient(var(--accent) 58%, transparent 0);
+  background-origin: border-box;
+  background-position:
+    0 0,
+    0 100%,
+    0 0,
+    100% 0;
+  background-repeat: repeat-x, repeat-x, repeat-y, repeat-y;
+  background-size:
+    14px 1.5px,
+    14px 1.5px,
+    1.5px 14px,
+    1.5px 14px;
+  animation: blueprint-plot calc(0.9s * var(--motion)) linear infinite;
+}
+
+@keyframes blueprint-plot {
+  to {
+    background-position:
+      14px 0,
+      -14px 100%,
+      0 -14px,
+      100% 14px;
+  }
+}
+
+:root[data-theme-name='blueprint'] [data-ui='composer'] > :last-child > [data-ui='button']:last-child {
+  background-color: var(--accent);
+  border-color: transparent;
+  color: var(--bg);
+}
+
+:root[data-theme-name='blueprint'] [data-ui='user-message'] {
+  border: 1.5px solid var(--pen);
+  border-radius: 0;
+  background-image: repeating-linear-gradient(135deg, var(--hatch) 0 1px, transparent 1px 7px);
+}
+
+:root[data-theme-name='blueprint'] [data-ui='tool-call'] {
+  font-family: var(--font-mono);
+}
+
+:root[data-theme-name='blueprint'] [data-ui='code-block'] {
+  border-color: var(--pen);
+}
+
+:root[data-theme-name='blueprint'] :is([data-ui='menu'], [data-ui='dialog'], [data-ui='command-palette']) {
+  border: 1.5px solid var(--ink);
+}
