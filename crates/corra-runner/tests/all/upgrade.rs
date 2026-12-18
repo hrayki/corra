@@ -426,6 +426,98 @@ async fn a_synced_threads_older_local_rename_loses_to_a_newer_hub_rename() {
 }
 
 #[tokio::test]
+async fn an_old_hub_rename_after_the_local_row_survives_the_move() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let thread_id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
+    let local_time = now_ms() - 60_000;
+    let mut confirmed = thread_row(rig.project, Some(rig.laptop), "Renamed from phone");
+    confirmed.id = thread_id;
+    confirmed.updated_at = local_time + 30_000;
+    rig.hub.db().insert_thread(&confirmed).await.unwrap();
+    rig.gate.set(false);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data.path()).unwrap();
+    std::fs::copy(
+        fixture_path("renamed_synced_local.db"),
+        data.path().join("local.db"),
+    )
+    .unwrap();
+    let local = rusqlite::Connection::open(data.path().join("local.db")).unwrap();
+    local
+        .execute("UPDATE threads SET updated_at = ?1", [local_time])
+        .unwrap();
+    drop(local);
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data.path().to_path_buf(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let copy = open_copy(data.path());
+    rig.gate.set(true);
+    wait_until("the local change reaches the hub", || {
+        copy.outbox().ok()?.is_empty().then_some(())
+    })
+    .await;
+    let hub_thread = rig.hub.db().thread(thread_id).await.unwrap().unwrap();
+    assert_eq!(hub_thread.title, "Renamed from phone");
+    assert!(hub_thread.pinned_at.is_none());
+    let kept = copy.thread(thread_id).unwrap().unwrap();
+    assert_eq!(kept.title, "Renamed from phone");
+    assert!(kept.pinned_at.is_none());
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn a_local_row_renamed_after_the_hub_thread_wins_on_the_move() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let thread_id: ThreadId = "01a289ae-408e-7775-8c81-54d81252e26d".parse().unwrap();
+    let local_time = now_ms() - 60_000;
+    let mut confirmed = thread_row(rig.project, Some(rig.laptop), "Confirmed before rename");
+    confirmed.id = thread_id;
+    confirmed.updated_at = local_time - 30_000;
+    rig.hub.db().insert_thread(&confirmed).await.unwrap();
+    rig.gate.set(false);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data.path()).unwrap();
+    std::fs::copy(
+        fixture_path("renamed_synced_local.db"),
+        data.path().join("local.db"),
+    )
+    .unwrap();
+    let local = rusqlite::Connection::open(data.path().join("local.db")).unwrap();
+    local
+        .execute("UPDATE threads SET updated_at = ?1", [local_time])
+        .unwrap();
+    drop(local);
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, data.path().to_path_buf(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let copy = open_copy(data.path());
+    rig.gate.set(true);
+    wait_until("the local change reaches the hub", || {
+        copy.outbox().ok()?.is_empty().then_some(())
+    })
+    .await;
+    let hub_thread = rig.hub.db().thread(thread_id).await.unwrap().unwrap();
+    assert_eq!(hub_thread.title, "Renamed while away");
+    assert!(hub_thread.pinned_at.is_some());
+    let kept = copy.thread(thread_id).unwrap().unwrap();
+    assert_eq!(kept.title, "Renamed while away");
+    assert!(kept.pinned_at.is_some());
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
 async fn a_thread_created_offline_reaches_the_hub_with_its_state_and_events_in_order() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();

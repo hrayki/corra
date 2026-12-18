@@ -119,8 +119,30 @@ pub fn insert_thread(tx: &Transaction, t: &Thread) -> rusqlite::Result<usize> {
             ThreadGone(t.id),
         )));
     }
+    let clocks: BTreeMap<String, String> = [
+        "title",
+        "pinned",
+        "settled",
+        "hidden",
+        "settings.model",
+        "settings.effort",
+        "settings.permission_mode",
+    ]
+    .into_iter()
+    .map(|field| {
+        (
+            field.to_string(),
+            Hlc {
+                wall: t.updated_at,
+                count: 0,
+                node: "0".into(),
+            }
+            .to_string(),
+        )
+    })
+    .collect();
     let added = tx.execute(
-        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at, pinned_at, hidden_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
+        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, started_by, nested, worktree, branch, settled_at, pinned_at, hidden_at, clocks) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20 WHERE ?6 IS NULL OR NOT EXISTS (SELECT 1 FROM threads WHERE agent = ?4 AND session_id = ?6)",
         params![
             id,
             t.project.to_string(),
@@ -141,6 +163,7 @@ pub fn insert_thread(tx: &Transaction, t: &Thread) -> rusqlite::Result<usize> {
             t.settled_at,
             t.pinned_at,
             t.hidden_at,
+            json(&clocks),
         ],
     )?;
     if added > 0 {
@@ -338,10 +361,16 @@ fn parse_clocks(raw: &str) -> BTreeMap<String, String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-fn is_newer(at: &Hlc, clocks: &BTreeMap<String, String>, field: &str) -> bool {
+fn is_newer(at: &Hlc, clocks: &BTreeMap<String, String>, field: &str, stored_ms: i64) -> bool {
     match clocks.get(field).and_then(|s| s.parse::<Hlc>().ok()) {
         Some(stored) => at > &stored,
-        None => true,
+        None => {
+            at > &Hlc {
+                wall: stored_ms,
+                count: 0,
+                node: "0".into(),
+            }
+        }
     }
 }
 
@@ -372,7 +401,7 @@ fn apply_settings_change(
     let mut dirty = false;
     for (key, value) in values {
         let field = format!("settings.{key}");
-        if !is_newer(at, clocks, &field) {
+        if !is_newer(at, clocks, &field, t.updated_at) {
             continue;
         }
         current.insert(key, value);
@@ -394,25 +423,25 @@ fn apply_fields(
     changed: &mut Vec<String>,
 ) {
     if let Some(title) = &change.title
-        && is_newer(at, clocks, "title")
+        && is_newer(at, clocks, "title", t.updated_at)
     {
         t.title = title.clone();
         record_clock(clocks, "title", at, changed);
     }
     if let Some(pinned) = change.pinned
-        && is_newer(at, clocks, "pinned")
+        && is_newer(at, clocks, "pinned", t.updated_at)
     {
         t.pinned_at = pinned.then_some(now_ms);
         record_clock(clocks, "pinned", at, changed);
     }
     if let Some(settled) = change.settled
-        && is_newer(at, clocks, "settled")
+        && is_newer(at, clocks, "settled", t.updated_at)
     {
         t.settled_at = settled.then_some(now_ms);
         record_clock(clocks, "settled", at, changed);
     }
     if let Some(hidden) = change.hidden
-        && is_newer(at, clocks, "hidden")
+        && is_newer(at, clocks, "hidden", t.updated_at)
     {
         t.hidden_at = hidden.then_some(now_ms);
         record_clock(clocks, "hidden", at, changed);
