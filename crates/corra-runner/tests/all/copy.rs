@@ -290,7 +290,7 @@ async fn send_msgs(ws: &mut Ws, msgs: Vec<RunnerMsg>) {
 async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, local: &LocalStore, msg: HubMsg) {
     match msg {
         HubMsg::Pulled { items, last, more } => {
-            send_msgs(ws, sync.on_pulled(items, last, more).unwrap()).await;
+            send_msgs(ws, sync.on_pulled(items, last, more).unwrap().0).await;
         }
         HubMsg::Fetched {
             thread,

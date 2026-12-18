@@ -9,7 +9,7 @@ use anyhow::Result;
 use corra_core::threads::{Applied, ThreadChange};
 use corra_proto::ThreadId;
 
-pub use store::{Copy, Pending};
+pub use store::{Copy, Pending, Pulled};
 pub use sync::Sync;
 
 pub fn db_path(local_db: &Path) -> PathBuf {

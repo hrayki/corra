@@ -534,7 +534,7 @@ async fn wait_copy_cloud(copy: &Copy, cloud: ThreadId) {
 }
 
 #[tokio::test]
-async fn an_unlinked_client_keeps_its_local_snapshot_and_needs_the_hub() {
+async fn an_unlinked_client_gets_the_copy_snapshot_and_needs_the_hub() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
     env.set("HOME", home.path());
@@ -547,19 +547,47 @@ async fn an_unlinked_client_keeps_its_local_snapshot_and_needs_the_hub() {
     let copy = open_copy(&local_db);
     let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
     wait_copy_cloud(&copy, cloud.id).await;
+    wait_until("copy has the hub project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.id == rig.project)
+            .then_some(())
+    })
+    .await;
+    wait_until("copy has this computer's project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.computer == Some(rig.laptop))
+            .then_some(())
+    })
+    .await;
 
     let mut app = LocalApp::connect(&sock).await;
     let first = app.next().await;
-    let (threads, _) = snapshot_parts(&first).expect("initial local snapshot");
-    assert!(threads.iter().all(|t| t.id != cloud.id));
-    assert!(matches!(
-        first,
-        HubToApp::Snapshot {
-            ref projects,
-            ref machines,
-            ..
-        } if projects.len() == 1 && machines.len() == 1
-    ));
+    let HubToApp::Snapshot {
+        projects,
+        machines,
+        threads,
+        local,
+        ..
+    } = first
+    else {
+        panic!("expected the copy snapshot");
+    };
+    let local = local.expect("the copy snapshot carries local state");
+    assert!(local.hub_connected);
+    let own_project = local.project_id.expect("the local project id");
+    let own_machine = local.machine_id.expect("the local machine id");
+    assert!(projects.iter().any(|p| p.id == rig.project));
+    assert!(projects.iter().any(|p| p.computer == Some(own_machine)));
+    assert!(
+        !projects.iter().any(|p| p.id == own_project),
+        "a paired runner shows the hub's project for this computer, not a second one"
+    );
+    assert!(machines.iter().any(|m| m.id == own_machine));
+    assert!(threads.iter().any(|t| t.id == cloud.id));
     let (made, _) = app
         .call(AppCall::CreateThread {
             project: rig.project,
@@ -574,6 +602,11 @@ async fn an_unlinked_client_keeps_its_local_snapshot_and_needs_the_hub() {
         })
         .await;
     assert!(made.is_ok(), "{made:?}");
+    let made: Thread = serde_json::from_value(made.unwrap()).unwrap();
+    assert!(
+        copy.thread(made.id).unwrap().is_some(),
+        "an unlinked client's new thread is seeded in the copy"
+    );
     let (list_env, _) = app.call(AppCall::ListEnv).await;
     let err = list_env.expect_err("a hub-only call must fail");
     assert!(err.contains("needs the hub"), "{err}");
@@ -1499,5 +1532,286 @@ async fn an_own_thread_offline_keeps_its_hub_title_and_project() {
     };
     assert_eq!(thread.title, "own thread");
     assert_eq!(thread.project, rig.project);
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn an_unlinked_client_on_a_paired_runner_sees_the_copy_and_cannot_message_cloud_threads() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let cloud = add_thread(&rig, Some(rig.cloud), "cloud thread").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_copy_cloud(&copy, cloud.id).await;
+    wait_until("copy has the hub project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.id == rig.project)
+            .then_some(())
+    })
+    .await;
+    wait_until("copy has this computer's project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.computer == Some(rig.laptop))
+            .then_some(())
+    })
+    .await;
+    wait_until("copy has the laptop machine", || {
+        copy.machines()
+            .ok()?
+            .iter()
+            .any(|m| m.id == rig.laptop)
+            .then_some(())
+    })
+    .await;
+
+    let mut app = LocalApp::connect(&sock).await;
+    let first = app.next().await;
+    let HubToApp::Snapshot {
+        projects,
+        machines,
+        threads,
+        local,
+        ..
+    } = first
+    else {
+        panic!("expected the copy snapshot");
+    };
+    let local = local.expect("the copy snapshot carries local state");
+    assert!(local.hub_connected);
+    let own_project = local.project_id.expect("the local project id");
+    let own_machine = local.machine_id.expect("the local machine id");
+    assert_eq!(own_machine, rig.laptop);
+    assert!(projects.iter().any(|p| p.id == rig.project));
+    assert!(projects.iter().any(|p| p.computer == Some(own_machine)));
+    assert!(
+        !projects.iter().any(|p| p.id == own_project),
+        "a paired runner shows the hub's project for this computer, not a second one"
+    );
+    assert!(machines.iter().any(|m| m.id == own_machine));
+    assert!(threads.iter().any(|t| t.id == cloud.id));
+
+    let (sent, _) = app
+        .call(AppCall::Send {
+            thread: cloud.id,
+            input: vec![InputPart::Text {
+                text: "from an unlinked client".into(),
+            }],
+            settings: None,
+            queue: false,
+            client_id: Some("unlinked-cloud".into()),
+        })
+        .await;
+    let err = sent.expect_err("an unlinked client has no sign-in to deliver it with");
+    assert!(err.contains("needs the hub"), "{err}");
+    assert!(copy.queued_sends(None).unwrap().is_empty());
+    abort_runner(runner).await;
+}
+
+fn has_turn_completed(msg: &HubToApp, thread: ThreadId) -> bool {
+    matches!(
+        msg,
+        HubToApp::Events { thread: t, events }
+            if *t == thread
+                && events
+                    .iter()
+                    .any(|e| matches!(e.event, Event::TurnCompleted { .. }))
+    )
+}
+
+#[tokio::test]
+async fn an_agent_event_reaches_a_linked_and_an_unlinked_subscriber() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    write_fake_claude(&mut env, home.path());
+    let rig = rig().await;
+    let own = add_thread(&rig, Some(rig.laptop), "own thread").await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the own thread", || {
+        copy.thread(own.id).ok().flatten().map(|_| ())
+    })
+    .await;
+
+    let mut linked = LocalApp::connect(&sock).await;
+    let _ = linked.next().await;
+    let (reply, _) = linked
+        .call(AppCall::UseHub {
+            token: rig.app_token.clone(),
+        })
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    linked.wait_for(|m| reaches_hub(m) == Some(true)).await;
+    let (sub, _) = linked
+        .call(AppCall::Subscribe {
+            thread: own.id,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        })
+        .await;
+    assert!(sub.is_ok(), "{sub:?}");
+
+    let mut unlinked = LocalApp::connect(&sock).await;
+    let _ = unlinked.next().await;
+    let (sub, _) = unlinked
+        .call(AppCall::Subscribe {
+            thread: own.id,
+            after_seq: 0,
+            tail: None,
+            after_ts: None,
+        })
+        .await;
+    assert!(sub.is_ok(), "{sub:?}");
+
+    let (sent, _) = unlinked
+        .call(AppCall::Send {
+            thread: own.id,
+            input: vec![InputPart::Text {
+                text: "hello both".into(),
+            }],
+            settings: None,
+            queue: false,
+            client_id: None,
+        })
+        .await;
+    assert!(sent.is_ok(), "{sent:?}");
+    linked.wait_for(|m| has_turn_completed(m, own.id)).await;
+    unlinked.wait_for(|m| has_turn_completed(m, own.id)).await;
+    abort_runner(runner).await;
+}
+
+#[tokio::test]
+async fn an_unlinked_client_sees_when_the_runners_hub_connection_drops() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    wait_until("copy has the hub project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.id == rig.project)
+            .then_some(())
+    })
+    .await;
+    wait_until("copy has this computer's project", || {
+        copy.projects()
+            .ok()?
+            .iter()
+            .any(|p| p.computer == Some(rig.laptop))
+            .then_some(())
+    })
+    .await;
+
+    let mut app = LocalApp::connect(&sock).await;
+    let first = app.next().await;
+    assert_eq!(
+        reaches_hub(&first),
+        Some(true),
+        "the runner is connected to the hub: {first:?}"
+    );
+    rig.gate.set(false);
+    let msg = app.wait_for(|m| reaches_hub(m) == Some(false)).await;
+    assert_eq!(reaches_hub(&msg), Some(false));
+    abort_runner(runner).await;
+}
+
+fn local_db_has_thread(local_db: &Path, thread: ThreadId) -> bool {
+    let c = rusqlite::Connection::open(local_db).unwrap();
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+        [thread.to_string()],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
+    let mut env = crate::EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    env.set("CORRA_CLAUDE_BIN", "/bin/false");
+    let rig = rig().await;
+    let local_db = home.path().join("local.db");
+    let sock = home.path().join("local.sock");
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let copy = open_copy(&local_db);
+    let computer = wait_until("copy has this computer's project", || {
+        copy.projects()
+            .ok()?
+            .into_iter()
+            .find(|p| p.computer == Some(rig.laptop))
+            .map(|p| p.id)
+    })
+    .await;
+    let mut app = LocalApp::connect(&sock).await;
+    let _ = app.next().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (made, _) = app
+        .call(AppCall::CreateThread {
+            project: computer,
+            agent: AgentKind::Claude,
+            machine: Some(rig.laptop),
+            cwd: Some(dir.path().to_string_lossy().into()),
+            settings: AgentSettings::default(),
+            input: vec![],
+            fresh: None,
+            max_hours: None,
+            client_id: None,
+        })
+        .await;
+    let made: Thread = serde_json::from_value(made.unwrap()).unwrap();
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rig.hub.db().thread(made.id).await.unwrap().is_none() {
+            tick.tick().await;
+        }
+    })
+    .await
+    .expect("the hub never got the laptop thread");
+    rig.hub
+        .change_thread(
+            made.id,
+            corra_hub::hub::ThreadChange {
+                hidden: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    rig.hub.delete_thread(made.id).await.unwrap();
+    app.wait_for(|m| matches!(m, HubToApp::ThreadRemoved { thread } if *thread == made.id))
+        .await;
+    assert!(!local_db_has_thread(&local_db, made.id));
+    abort_runner(runner).await;
+    std::fs::remove_file(&sock).ok();
+
+    let runner = spawn_runner(&rig, local_db.clone(), sock.clone()).await;
+    let mut app = LocalApp::connect(&sock).await;
+    let (threads, _) = snapshot_parts(&app.next().await).expect("a snapshot on connect");
+    assert!(!threads.iter().any(|t| t.id == made.id));
+    assert!(!local_db_has_thread(&local_db, made.id));
     abort_runner(runner).await;
 }

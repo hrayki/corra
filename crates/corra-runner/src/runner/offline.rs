@@ -55,6 +55,12 @@ impl Runner {
     }
 
     pub(super) fn offline_thread(&self, mut t: Thread) -> Thread {
+        if let Ok(Some(lt)) = self.log.store().get_thread(t.id) {
+            t.status = lt.status;
+            if lt.session_id.is_some() {
+                t.session_id = lt.session_id;
+            }
+        }
         if let Some(s) = self.sessions.get(&t.id) {
             t.status = s.status;
         }
@@ -229,7 +235,7 @@ impl Runner {
             call,
             AppCall::GetSettings | AppCall::ListProviders | AppCall::Presence { .. }
         ) {
-            return self.handle_local_call(client.id, call, client.tx.clone(), subs.clone(), tx);
+            return self.handle_local_call(client.id, call, client.tx.clone());
         }
         if matches!(
             call,

@@ -21,7 +21,7 @@ use anyhow::Result;
 use corra_proto::app::HubToApp;
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
@@ -147,7 +147,6 @@ struct Runner {
     hub_up: bool,
     log: EventLog,
     copy: Option<crate::copy::Sync>,
-    local_push: broadcast::Sender<HubToApp>,
     local_terms: HashMap<String, ThreadId>,
     linked: HashMap<u64, linked::Linked>,
     link_tx: mpsc::UnboundedSender<link::LinkEvent>,
@@ -182,7 +181,6 @@ pub async fn run(cli: Options) -> Result<()> {
     } else {
         None
     };
-    let (local_push, _) = broadcast::channel::<HubToApp>(4096);
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
     let transfers = corra_host::Transfers::for_host(corra_host::Host::read());
     let blob_sender = has_hub.then(|| {
@@ -206,7 +204,7 @@ pub async fn run(cli: Options) -> Result<()> {
         crate::sprite::keep_awake();
     }
     #[cfg(unix)]
-    let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx, &local_push)?;
+    let _local_server = serve_app(cli.local_socket.as_deref(), local_cmd_tx)?;
     let mut runner = Runner {
         sessions: HashMap::new(),
         ended_while_offline: ended_before_start(&log),
@@ -229,7 +227,6 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_up: false,
         log,
         copy,
-        local_push,
         local_terms: HashMap::new(),
         linked: HashMap::new(),
         link_tx,
@@ -291,12 +288,11 @@ async fn start_git_proxy(hub: &str, cred: &git_proxy::Token) -> Option<git_proxy
 fn serve_app(
     path: Option<&std::path::Path>,
     cmds: mpsc::UnboundedSender<LocalCommand>,
-    push: &broadcast::Sender<HubToApp>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
     let Some(path) = path else {
         return Ok(None);
     };
-    let handle = local::socket::spawn(path.to_path_buf(), cmds, push.clone())?;
+    let handle = local::socket::spawn(path.to_path_buf(), cmds)?;
     tracing::info!("local daemon socket listening on {}", path.display());
     Ok(Some(handle))
 }
@@ -357,9 +353,6 @@ impl Runner {
     fn push(&self, msg: HubToApp) {
         if !self.linked.is_empty() {
             self.push_linked(&msg);
-        }
-        if self.local_push.send(msg).is_err() {
-            tracing::trace!("no app is listening on the local socket");
         }
     }
 

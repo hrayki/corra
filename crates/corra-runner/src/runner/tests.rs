@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use corra_proto::app::{AppCall, HubToApp};
-use tokio::sync::{broadcast, mpsc};
+use corra_proto::app::HubToApp;
+use tokio::sync::mpsc;
 
 use super::log::EventLog;
 use super::upgrade::{AgentWatch, Upgrade};
@@ -31,7 +31,6 @@ fn runner_with(log: EventLog) -> Runner {
     let (agent_tx, _) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
     let (bg_tx, _) = mpsc::unbounded_channel();
-    let (local_push, _) = broadcast::channel(16);
     let (link_tx, _) = mpsc::unbounded_channel();
     Runner {
         sessions: HashMap::new(),
@@ -56,7 +55,6 @@ fn runner_with(log: EventLog) -> Runner {
         hub_up: false,
         log,
         copy: None,
-        local_push,
         local_terms: HashMap::new(),
         linked: HashMap::new(),
         link_tx,
@@ -115,19 +113,19 @@ async fn a_desktop_message_for_a_session_being_parked_waits_for_its_restart() {
     r.sessions.insert(thread, closing_session(thread, cmds));
     r.upgrade.switch_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
     let (client_tx, mut replies) = mpsc::unbounded_channel();
-    r.handle_local_call(
-        7,
-        AppCall::Send {
-            thread,
-            input: vec![InputPart::Text {
-                text: "hello".into(),
-            }],
-            settings: None,
-            queue: false,
-            client_id: None,
-        },
-        client_tx,
-        Default::default(),
+    let client = super::desktop::Client {
+        id: 7,
+        tx: client_tx,
+    };
+    let store = r.log.store().clone();
+    r.local_send(
+        &client,
+        &store,
+        thread,
+        vec![InputPart::Text {
+            text: "hello".into(),
+        }],
+        None,
         None,
     );
     assert!(

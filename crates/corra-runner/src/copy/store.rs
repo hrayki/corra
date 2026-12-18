@@ -32,9 +32,11 @@ impl Pending {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Pulled {
+pub struct Pulled {
     pub seeded: Vec<ThreadId>,
     pub removed: Vec<ThreadId>,
+    pub gone: Vec<ThreadId>,
+    pub updated: Vec<ThreadId>,
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +234,7 @@ impl Copy {
              PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = OFF;",
         )?;
-        let fresh = super::schema::migrate(&mut conn)?;
+        super::schema::migrate(&mut conn)?;
         let node = local
             .map(|l| l.machine_id().to_string())
             .unwrap_or_else(|| "local".into());
@@ -241,7 +243,7 @@ impl Copy {
             clock: Arc::new(Mutex::new(Clock::new(node))),
             forwarder: Arc::new(Mutex::new(None)),
         };
-        if fresh && let Some(local) = local {
+        if let Some(local) = local {
             copy.seed_from(local)?;
         }
         copy.observe_saved_clock()?;
@@ -266,27 +268,46 @@ impl Copy {
         let machine = local.machine_id();
         let project = local.project_id();
         let threads = local.list_threads()?;
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        for lt in threads {
-            let t = lt.to_thread(project, machine);
-            write_thread(&tx, &t, &BTreeMap::new())?;
-            for event in local.events_after(lt.id, 0)? {
-                insert_event(
-                    &tx,
-                    lt.id,
-                    event.seq,
-                    event.ts,
-                    &event.event,
-                    Some(event.seq),
+        let mut gone = Vec::new();
+        {
+            let mut conn = self.lock();
+            let tx = conn.transaction()?;
+            for lt in threads {
+                let is_gone: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM thread_gone WHERE thread = ?1)",
+                    [lt.id.to_string()],
+                    |r| r.get(0),
+                )?;
+                if is_gone {
+                    delete_thread_rows(&tx, lt.id)?;
+                    gone.push(lt.id);
+                    continue;
+                }
+                if lt.synced_thread || thread_in_copy(&tx, lt.id)? {
+                    continue;
+                }
+                let t = lt.to_thread(project, machine);
+                write_thread(&tx, &t, &BTreeMap::new())?;
+                for event in local.events_after(lt.id, 0)? {
+                    insert_event(
+                        &tx,
+                        lt.id,
+                        event.seq,
+                        event.ts,
+                        &event.event,
+                        Some(event.seq),
+                    )?;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO seeded(thread) VALUES (?1)",
+                    [lt.id.to_string()],
                 )?;
             }
-            tx.execute(
-                "INSERT OR IGNORE INTO seeded(thread) VALUES (?1)",
-                [lt.id.to_string()],
-            )?;
+            tx.commit()?;
         }
-        tx.commit()?;
+        for thread in gone {
+            local.delete_thread(thread)?;
+        }
         Ok(())
     }
 
@@ -678,11 +699,25 @@ impl Copy {
                         out.seeded.push(thread.id);
                     }
                     write_thread(&tx, thread, clocks)?;
+                    out.updated.push(thread.id);
                     if let Some(max) = clocks.values().filter_map(|s| s.parse::<Hlc>().ok()).max() {
                         observed.push(max);
                     }
                 }
-                CopyItem::ThreadGone { n: _, thread } | CopyItem::ThreadOut { n: _, thread } => {
+                CopyItem::ThreadGone { n: _, thread } => {
+                    let now = now_ms();
+                    let at = self.next_at(now);
+                    tx.execute(
+                        "INSERT INTO thread_gone(thread, hlc, at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(thread) DO UPDATE SET hlc = excluded.hlc, at = excluded.at
+                         WHERE excluded.hlc > thread_gone.hlc",
+                        params![thread.to_string(), at.to_string(), now],
+                    )?;
+                    delete_thread_rows(&tx, *thread)?;
+                    out.removed.push(*thread);
+                    out.gone.push(*thread);
+                }
+                CopyItem::ThreadOut { n: _, thread } => {
                     delete_thread_rows(&tx, *thread)?;
                     out.removed.push(*thread);
                 }

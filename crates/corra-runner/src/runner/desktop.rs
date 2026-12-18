@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use corra_core::threads::ThreadChange;
 use corra_proto::app::{AppCall, HubToApp, LocalState};
-use corra_proto::reply::{History, Interrupted, Sent, Subscribed, TermOpened, TermScreen};
+use corra_proto::reply::{Interrupted, Sent, TermOpened, TermScreen};
 use corra_proto::runner::{RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::Value;
@@ -106,7 +107,7 @@ fn host_name() -> String {
 }
 
 impl Runner {
-    fn local_machine(&self) -> Machine {
+    pub(super) fn local_machine(&self) -> Machine {
         let name = host_name();
         let info = Some(MachineInfo {
             hostname: name.clone(),
@@ -142,7 +143,7 @@ impl Runner {
         }
     }
 
-    fn local_project(&self, machine: &Machine) -> Project {
+    pub(super) fn local_project(&self, machine: &Machine) -> Project {
         Project {
             id: self.log.store().project_id(),
             name: machine.name.clone(),
@@ -206,29 +207,6 @@ impl Runner {
         None
     }
 
-    pub(super) fn local_snapshot(&self) -> HubToApp {
-        let store = self.log.store();
-        let m = self.local_machine();
-        let p = self.local_project(&m);
-        let threads = store
-            .list_threads()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| t.to_thread(p.id, m.id))
-            .collect();
-        HubToApp::Snapshot {
-            projects: vec![p],
-            machines: vec![m],
-            threads,
-            build: None,
-            settings: None,
-            local: Some(self.local_settings()),
-            providers: vec![ProviderInfo::existing()],
-            picks: vec![],
-            harnesses: HarnessInfo::all(),
-        }
-    }
-
     pub(super) fn forward_local_term(&mut self, msg: &RunnerMsg) {
         if let RunnerMsg::TermOutput { term, data } = msg
             && let Some(&thread) = self.local_terms.get(term)
@@ -248,124 +226,21 @@ impl Runner {
         }
     }
 
-    pub(super) fn set_connected(&mut self, on: bool) {
-        self.hub_up = on;
-        if self.log.serves_app() {
-            self.push(self.local_snapshot());
-        }
-    }
-
     pub(super) fn handle_local_call(
         &mut self,
         id: u64,
         call: AppCall,
         client_tx: mpsc::UnboundedSender<String>,
-        subs: Subs,
-        tx: Option<&OutTx>,
     ) {
         let client = Client { id, tx: client_tx };
-        let store = self.log.store().clone();
-        let call = match call {
-            AppCall::Presence { .. } => return client.ok(Value::Null),
-            AppCall::GetSettings => return client.answer(Ok(self.local_settings())),
-            AppCall::ListProviders => return client.answer(Ok(vec![ProviderInfo::existing()])),
-            call @ (AppCall::Subscribe { .. }
-            | AppCall::Unsubscribe { .. }
-            | AppCall::Earlier { .. }
-            | AppCall::EventDetail { .. }
-            | AppCall::Find { .. }) => return read_call(&client, &store, &subs, call),
-            call @ (AppCall::CreateThread { .. } | AppCall::Send { .. }) => {
-                return self.start_call(&client, &store, &subs, call, tx);
-            }
-            call @ (AppCall::Interrupt { .. }
-            | AppCall::StopAgent { .. }
-            | AppCall::Respond { .. }
-            | AppCall::UpdateThread { .. }
-            | AppCall::DeleteThread { .. }) => return self.thread_call(&client, &store, call),
-            call @ (AppCall::TermOpen { .. }
-            | AppCall::TermAttach { .. }
-            | AppCall::TermInput { .. }
-            | AppCall::TermResize { .. }
-            | AppCall::TermClose { .. }) => return self.term_call(&client, call),
-            call @ (AppCall::ListFolders { .. }
-            | AppCall::ListDir { .. }
-            | AppCall::ReadFile { .. }
-            | AppCall::Changes { .. }
-            | AppCall::Git { .. }) => Some(call),
-            AppCall::CreateProject { .. } | AppCall::AddRepo { .. } => None,
-            AppCall::RemoveRepo { .. } | AppCall::DeleteProject { .. } => None,
-            AppCall::WakeProject { .. } | AppCall::SleepProject { .. } => None,
-            AppCall::SetProjectIcon { .. } | AppCall::RemoveProjectIcon { .. } => None,
-            AppCall::RerunSetup { .. } | AppCall::ProjectSetupLog { .. } => None,
-            AppCall::ResetMachine { .. } | AppCall::ListRepos => None,
-            AppCall::ListEnv | AppCall::SetEnv { .. } | AppCall::DeleteEnv { .. } => None,
-            AppCall::UpdateMachine { .. } | AppCall::CreatePairingCode { .. } => None,
-            AppCall::UpdateRunner { .. } => None,
-            AppCall::ForkThread { .. } | AppCall::RewindThread { .. } | AppCall::DbStats => None,
-            AppCall::HubVersion { .. } | AppCall::SwitchHub { .. } | AppCall::Sessions => None,
-            AppCall::RevokeSession { .. } | AppCall::SetSettings { .. } => None,
-            AppCall::SetSkill { .. } | AppCall::GetSkill { .. } | AppCall::DeleteSkill { .. } => {
-                None
-            }
-            AppCall::SetPick { .. } | AppCall::RefreshUsage { .. } => None,
-            AppCall::UsageStats { .. } | AppCall::Unqueue { .. } | AppCall::MarkSeen { .. } => None,
-            AppCall::MarkUnread { .. } | AppCall::SetResume { .. } => None,
-            AppCall::CancelReminder { .. } | AppCall::AnswerSecret { .. } => None,
-            AppCall::SetSecret { .. } | AppCall::DeleteSecret { .. } | AppCall::ListSecrets => None,
-            AppCall::GithubAuth | AppCall::GithubSignIn | AppCall::GithubCancelSignIn => None,
-            AppCall::GithubSignOut | AppCall::PushKey | AppCall::PushSubscribe { .. } => None,
-            AppCall::ChatgptAuth | AppCall::ChatgptSignIn | AppCall::ChatgptCancelSignIn => None,
-            AppCall::ChatgptFinishSignIn { .. } | AppCall::ChatgptSignOut => None,
-            AppCall::PushUnsubscribe | AppCall::PushTest | AppCall::Ping => None,
-            AppCall::UseHub { .. } => None,
-            AppCall::DestroyMachine { .. } | AppCall::RemoveMachine { .. } => None,
-            AppCall::UpdateProject { .. } | AppCall::ThreadPr { .. } => None,
-            AppCall::ImportSession { .. } | AppCall::PrepareDownload { .. } => None,
-            AppCall::AgentSessions { .. } | AppCall::AgentSignIn { .. } => None,
-            AppCall::AgentFinishSignIn { .. } | AppCall::AgentCancelSignIn { .. } => None,
-        };
-        let Some(call) = call else {
-            return needs_hub(&client);
-        };
-        match file_request(&store, call) {
-            Ok(req) => self.spawn_local_request(client, req),
-            Err(e) => client.err(e),
-        }
-    }
-
-    fn start_call(
-        &mut self,
-        client: &Client,
-        store: &LocalStore,
-        subs: &Subs,
-        call: AppCall,
-        tx: Option<&OutTx>,
-    ) {
-        if let AppCall::CreateThread {
-            agent,
-            cwd,
-            settings,
-            input,
-            ..
-        } = call
-        {
-            let new = NewThread {
-                agent,
-                cwd,
-                settings,
-                input,
-                project: store.project_id(),
-                seed: false,
-            };
-            self.create_thread(client, store, subs, new, tx);
-        } else if let AppCall::Send {
-            thread,
-            input,
-            settings,
-            ..
-        } = call
-        {
-            self.local_send(client, store, thread, input, settings, tx);
+        if matches!(call, AppCall::Presence { .. }) {
+            client.ok(Value::Null);
+        } else if matches!(call, AppCall::GetSettings) {
+            client.answer(Ok(self.local_settings()));
+        } else if matches!(call, AppCall::ListProviders) {
+            client.answer(Ok(vec![ProviderInfo::existing()]));
+        } else {
+            needs_hub(&client);
         }
     }
 
@@ -597,9 +472,23 @@ impl Runner {
             return;
         }
         match store.update_thread_meta(thread, Some(title.clone()), None, None, None, None) {
-            Ok(Some(t)) => self.push(HubToApp::Thread {
-                thread: t.to_thread(store.project_id(), store.machine_id()),
-            }),
+            Ok(Some(t)) => {
+                if let Some(copy) = &self.copy
+                    && let Ok(Some(_)) = copy.thread(thread)
+                    && let Err(e) = copy.change(
+                        thread,
+                        &ThreadChange {
+                            title: Some(title.clone()),
+                            ..Default::default()
+                        },
+                    )
+                {
+                    tracing::warn!(%thread, "couldn't name the thread in the copy: {e:#}");
+                }
+                self.push(HubToApp::Thread {
+                    thread: t.to_thread(store.project_id(), store.machine_id()),
+                });
+            }
             Ok(None) => return,
             Err(e) => {
                 tracing::warn!(%thread, "couldn't name the local thread: {e:#}");
@@ -641,83 +530,8 @@ impl Runner {
     }
 }
 
-fn subscribe(client: &Client, store: &LocalStore, thread: ThreadId, after_seq: i64) {
-    let last = store
-        .get_thread(thread)
-        .ok()
-        .flatten()
-        .map(|t| t.last_seq)
-        .unwrap_or(0);
-    let mut after = after_seq;
-    if after > last {
-        client.send(&HubToApp::Reset { thread });
-        after = 0;
-    }
-    let events = match store.events_after(thread, after) {
-        Ok(events) => events,
-        Err(e) => {
-            client.err(format!("{e:#}"));
-            return;
-        }
-    };
-    let last_sent = events.last().map(|e| e.seq).unwrap_or(after);
-    if after == 0 {
-        client.send(&HubToApp::Window {
-            thread,
-            events,
-            from_seq: 0,
-            earlier: false,
-        });
-    } else if !events.is_empty() {
-        client.send(&HubToApp::Events { thread, events });
-    }
-    client.send(&HubToApp::Queue {
-        thread,
-        items: vec![],
-    });
-    client.answer(Ok(Subscribed {
-        last_seq: last_sent,
-    }));
-}
-
 pub(super) fn needs_hub(client: &Client) {
     client.err("this action needs the hub to be connected");
-}
-
-fn read_call(client: &Client, store: &LocalStore, subs: &Subs, call: AppCall) {
-    if let AppCall::Subscribe {
-        thread, after_seq, ..
-    } = call
-    {
-        subs.lock().unwrap().insert(thread);
-        subscribe(client, store, thread, after_seq);
-    } else if let AppCall::Unsubscribe { thread } = call {
-        subs.lock().unwrap().remove(&thread);
-        client.ok(Value::Null);
-    } else if let AppCall::Earlier {
-        thread, before_seq, ..
-    } = call
-    {
-        let events = store.events_before(thread, before_seq);
-        client.answer(events.map(|events| History {
-            events,
-            from_seq: 0,
-            earlier: false,
-        }));
-    } else if let AppCall::EventDetail { thread, seq } = call {
-        match store.event_at(thread, seq) {
-            Ok(None) => client.err("no such event"),
-            r => client.answer(r),
-        }
-    } else if let AppCall::Find { thread, query } = call {
-        client.answer(store.find(thread, &query));
-    }
-}
-
-fn file_request(store: &LocalStore, call: AppCall) -> Result<RunnerRequest, &'static str> {
-    file_request_with_cwd(call, |thread| {
-        store.get_thread(thread).ok().flatten().map(|t| t.cwd)
-    })
 }
 
 pub(super) fn file_request_with_cwd(

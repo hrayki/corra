@@ -8,14 +8,16 @@ use corra_proto::*;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::desktop::{Client, Subs, file_request_with_cwd};
+use super::desktop::{Client, Subs, file_request_with_cwd, needs_hub};
 use super::link::{LinkCmd, LinkEvent, LinkId, LinkKind};
 use super::{OutTx, Runner};
+use crate::agents::SessionCmd;
 use crate::local::socket::{LocalCommand, send_app_msg};
 
 static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
 const USE_HUB_ANSWER: Duration = Duration::from_secs(2);
+const PULL_PUSH_LIMIT: usize = 50;
 const LOST: &str = "The connection to the hub dropped before it answered. Try again.";
 
 enum Pending {
@@ -32,8 +34,28 @@ enum Pending {
 impl Runner {
     pub(super) fn on_local(&mut self, cmd: LocalCommand, tx: Option<&OutTx>) {
         match cmd {
-            LocalCommand::Connected { client_tx, .. } => {
-                send_app_msg(&client_tx, &self.local_snapshot());
+            LocalCommand::Connected {
+                client_id,
+                client_tx,
+                subs,
+            } => {
+                let link = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+                self.linked.insert(
+                    client_id,
+                    Linked {
+                        link,
+                        tx: client_tx.clone(),
+                        subs,
+                        cmd: None,
+                        mode: LinkMode::Local,
+                        pending_use_hub: None,
+                        next_hub_id: 0,
+                        pending: HashMap::new(),
+                        flushing: false,
+                    },
+                );
+                let snapshot = self.copy_snapshot(self.hub_up);
+                send_app_msg(&client_tx, &snapshot);
             }
             LocalCommand::Call {
                 client_id,
@@ -58,10 +80,7 @@ impl Runner {
         if let AppCall::UseHub { token } = call {
             return self.link_client(client_id, id, token, client_tx, subs);
         }
-        if self.linked.contains_key(&client_id) {
-            return self.linked_call(client_id, id, call, client_tx, subs, tx);
-        }
-        self.handle_local_call(id, call, client_tx, subs, tx);
+        self.linked_call(client_id, id, call, client_tx, subs, tx);
     }
 
     fn linked_call(
@@ -104,7 +123,17 @@ impl Runner {
             deferred.push((id, call));
             return;
         }
+        if let AppCall::Send { thread, .. } = &call
+            && self.linked.get(&client_id).is_some_and(Linked::local)
+            && !self.is_own_thread(*thread)
+        {
+            return needs_hub(&client);
+        }
+        let flush = matches!(call, AppCall::Send { .. });
         self.linked_offline_call(&client, call, &subs, tx);
+        if flush {
+            self.flush_queued_anywhere();
+        }
     }
 
     fn run_deferred(&mut self, client_id: u64, deferred: Vec<(u64, AppCall)>, tx: Option<&OutTx>) {
@@ -145,8 +174,15 @@ impl Runner {
 }
 
 impl Runner {
-    pub(super) fn copy_snapshot(&self) -> HubToApp {
-        let (projects, machines, mut threads) = match &self.copy {
+    pub(super) fn set_connected(&mut self, on: bool) {
+        self.hub_up = on;
+        if self.log.serves_app() {
+            self.push_local_snapshot(on);
+        }
+    }
+
+    pub(super) fn copy_snapshot(&self, hub_connected: bool) -> HubToApp {
+        let (mut projects, mut machines, mut threads) = match &self.copy {
             Some(copy) => (
                 copy.projects().unwrap_or_default(),
                 copy.machines().unwrap_or_default(),
@@ -154,17 +190,88 @@ impl Runner {
             ),
             None => (vec![], vec![], vec![]),
         };
-        let threads = threads.drain(..).map(|t| self.offline_thread(t)).collect();
+        let machine = self.local_machine();
+        if !machines.iter().any(|m| m.id == machine.id) {
+            machines.push(machine.clone());
+        }
+        let threads: Vec<Thread> = threads.drain(..).map(|t| self.offline_thread(t)).collect();
+        let project = self.local_project(&machine);
+        let computer_known = projects.iter().any(|p| p.computer == Some(machine.id));
+        let used = threads.iter().any(|t| t.project == project.id);
+        if !projects.iter().any(|p| p.id == project.id) && (used || !computer_known) {
+            projects.push(project);
+        }
         HubToApp::Snapshot {
             projects,
             machines,
             threads,
             build: None,
             settings: None,
-            local: Some(self.local_state(false)),
+            local: Some(self.local_state(hub_connected)),
             providers: vec![ProviderInfo::existing()],
             picks: vec![],
             harnesses: HarnessInfo::all(),
+        }
+    }
+
+    pub(super) fn after_pull(&mut self, pulled: &crate::copy::Pulled) {
+        let store = self.log.store().clone();
+        for &thread in &pulled.gone {
+            match store.get_thread(thread) {
+                Ok(Some(_)) => {
+                    self.cmd(thread, SessionCmd::Stop);
+                    if let Err(e) = store.delete_thread(thread) {
+                        tracing::warn!(%thread, "couldn't drop a thread the hub deleted: {e:#}");
+                    }
+                    tokio::spawn(crate::files::cleanup_uploads(thread));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(%thread, "couldn't read a thread the hub deleted: {e:#}"),
+            }
+        }
+        if !self.linked.values().any(|l| !l.online()) {
+            return;
+        }
+        if pulled.updated.len() + pulled.removed.len() > PULL_PUSH_LIMIT {
+            self.push_local_snapshot(self.hub_up);
+            self.push_offline_snapshot();
+            return;
+        }
+        for &thread in &pulled.removed {
+            self.push(HubToApp::ThreadRemoved { thread });
+        }
+        let updated: Vec<Thread> = match &self.copy {
+            Some(copy) => pulled
+                .updated
+                .iter()
+                .filter_map(|&thread| copy.thread(thread).ok().flatten())
+                .map(|t| self.offline_thread(t))
+                .collect(),
+            None => vec![],
+        };
+        for thread in updated {
+            self.push(HubToApp::Thread { thread });
+        }
+    }
+
+    fn push_offline_snapshot(&self) {
+        let offline = |l: &&Linked| matches!(l.mode, LinkMode::Offline);
+        if !self.linked.values().any(|l| offline(&l)) {
+            return;
+        }
+        let snapshot = self.copy_snapshot(false);
+        for linked in self.linked.values().filter(offline) {
+            send_app_msg(&linked.tx, &snapshot);
+        }
+    }
+
+    fn push_local_snapshot(&self, hub_connected: bool) {
+        if !self.linked.values().any(Linked::local) {
+            return;
+        }
+        let snapshot = self.copy_snapshot(hub_connected);
+        for linked in self.linked.values().filter(|l| l.local()) {
+            send_app_msg(&linked.tx, &snapshot);
         }
     }
 
@@ -178,6 +285,7 @@ impl Runner {
 }
 
 enum LinkMode {
+    Local,
     Connecting {
         deferred: Vec<(u64, AppCall)>,
     },
@@ -205,6 +313,10 @@ impl Linked {
         matches!(self.mode, LinkMode::Online { .. })
     }
 
+    fn local(&self) -> bool {
+        matches!(self.mode, LinkMode::Local)
+    }
+
     fn connecting(&self) -> bool {
         matches!(self.mode, LinkMode::Connecting { .. })
     }
@@ -212,7 +324,7 @@ impl Linked {
     fn take_deferred(&mut self) -> Vec<(u64, AppCall)> {
         match &mut self.mode {
             LinkMode::Connecting { deferred } => std::mem::take(deferred),
-            LinkMode::Offline | LinkMode::Online { .. } => vec![],
+            LinkMode::Local | LinkMode::Offline | LinkMode::Online { .. } => vec![],
         }
     }
 
@@ -245,7 +357,10 @@ impl Linked {
     fn waits_mut(&mut self) -> Option<&mut HashMap<ThreadId, i64>> {
         match &mut self.mode {
             LinkMode::Online { waits, .. } if !waits.is_empty() => Some(waits),
-            LinkMode::Online { .. } | LinkMode::Offline | LinkMode::Connecting { .. } => None,
+            LinkMode::Online { .. }
+            | LinkMode::Local
+            | LinkMode::Offline
+            | LinkMode::Connecting { .. } => None,
         }
     }
 
@@ -396,7 +511,7 @@ impl Runner {
         else {
             return;
         };
-        let snapshot = self.copy_snapshot();
+        let snapshot = self.copy_snapshot(false);
         send_app_msg(&tx, &snapshot);
         send_resets(&tx, &subs);
         if let Some(linked) = self.linked.get_mut(&client_id) {

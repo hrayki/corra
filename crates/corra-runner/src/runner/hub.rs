@@ -488,7 +488,10 @@ impl Runner {
     fn on_pulled(&mut self, items: Vec<CopyItem>, last: i64, more: bool, out: &OutTx) {
         if let Some(copy) = &mut self.copy {
             match copy.on_pulled(items, last, more) {
-                Ok(msgs) => self.send_copy_msgs(msgs, out),
+                Ok((msgs, pulled)) => {
+                    self.send_copy_msgs(msgs, out);
+                    self.after_pull(&pulled);
+                }
                 Err(e) => tracing::warn!("couldn't apply a pull to the copy: {e:#}"),
             }
         }

@@ -147,7 +147,7 @@ impl Sync {
         items: Vec<CopyItem>,
         last: i64,
         more: bool,
-    ) -> Result<Vec<RunnerMsg>> {
+    ) -> Result<(Vec<RunnerMsg>, Pulled)> {
         let applied: Pulled = self.copy.apply_pulled(&items, last)?;
         for id in &applied.removed {
             self.fetching.remove(id);
@@ -172,7 +172,7 @@ impl Sync {
             }
         }
         self.pending_fetches(&mut msgs)?;
-        Ok(msgs)
+        Ok((msgs, applied))
     }
 
     fn pending_fetches(&mut self, msgs: &mut Vec<RunnerMsg>) -> Result<()> {
