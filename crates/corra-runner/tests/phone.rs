@@ -6,6 +6,7 @@ use corra_proto::PhoneOp;
 use corra_proto::runner::RunnerMsg;
 use corra_runner::phone::Phone;
 use corra_runner::tunnel::Tunnels;
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
@@ -202,4 +203,21 @@ async fn a_fake_adb_shoots_installs_and_forwards() {
         has(&format!("-e reverse tcp:{port} tcp:{port}")),
         "{lines:?}"
     );
+}
+
+#[tokio::test]
+async fn data_for_a_tunnel_is_kept_while_its_local_connection_opens() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, _rx) = mpsc::unbounded_channel::<RunnerMsg>();
+    let tunnels = Tunnels::new(tx);
+    let id = "t1".to_string();
+    tunnels.open(id.clone(), port);
+    tunnels.data(&id, "aGk=");
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut got = [0u8; 2];
+    stream.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"hi");
 }

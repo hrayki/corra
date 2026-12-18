@@ -56,20 +56,31 @@ impl Tunnels {
                         port,
                     },
                 );
-                me.pump(id, stream);
+                let (tx, rx) = mpsc::unbounded_channel::<Option<Vec<u8>>>();
+                me.conns.lock().unwrap().insert(id.clone(), tx);
+                me.pump(id, stream, rx);
             }
         });
         Ok(())
     }
 
     pub fn open(&self, id: String, port: u16) {
+        let (tx, rx) = mpsc::unbounded_channel::<Option<Vec<u8>>>();
+        self.conns.lock().unwrap().insert(id.clone(), tx);
         let me = self.clone();
         tokio::spawn(async move {
             match TcpStream::connect(("127.0.0.1", port)).await {
-                Ok(stream) => me.pump(id, stream),
+                Ok(stream) => {
+                    if !me.conns.lock().unwrap().contains_key(&id) {
+                        return;
+                    }
+                    me.pump(id, stream, rx);
+                }
                 Err(e) => {
                     tracing::debug!(port, "couldn't reach a tunnel's local port: {e}");
-                    send(&me.out, RunnerMsg::TunnelClose { id });
+                    if me.conns.lock().unwrap().remove(&id).is_some() {
+                        send(&me.out, RunnerMsg::TunnelClose { id });
+                    }
                 }
             }
         });
@@ -94,9 +105,12 @@ impl Tunnels {
         }
     }
 
-    fn pump(&self, id: String, stream: TcpStream) {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Option<Vec<u8>>>();
-        self.conns.lock().unwrap().insert(id.clone(), tx);
+    fn pump(
+        &self,
+        id: String,
+        stream: TcpStream,
+        mut rx: mpsc::UnboundedReceiver<Option<Vec<u8>>>,
+    ) {
         let (mut reader, mut writer) = stream.into_split();
         tokio::spawn(async move {
             while let Some(Some(bytes)) = rx.recv().await {
