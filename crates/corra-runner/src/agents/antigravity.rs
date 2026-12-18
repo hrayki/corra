@@ -45,6 +45,9 @@ impl Harness for Antigravity {
     }
 
     fn forget(&self, _cwd: &Path, session: &str) {
+        if !valid_session_id(session) {
+            return;
+        }
         let base = store_dir();
         let mut gone: Vec<PathBuf> = ["", "-wal", "-shm", "-journal"]
             .iter()
@@ -410,6 +413,9 @@ pub fn store_dir() -> PathBuf {
 }
 
 pub fn session_files(session: &str) -> Vec<PathBuf> {
+    if !valid_session_id(session) {
+        return vec![];
+    }
     let base = store_dir();
     let mut out = vec![];
     for suffix in ["", "-wal", "-journal"] {

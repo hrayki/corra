@@ -80,6 +80,11 @@ impl Hub {
         if m.provider != "existing" {
             bail!("local thread sync is only allowed for paired computers");
         }
+        if let Some(session) = &s.session_id
+            && !valid_session_id(session)
+        {
+            bail!("invalid session id");
+        }
         if let Some(existing) = self.db.thread(s.thread).await? {
             if existing.machine != Some(machine) {
                 bail!("thread belongs to another machine");
@@ -256,9 +261,11 @@ impl Hub {
                     session_id, model, ..
                 } = &event
                 {
-                    t.session_id = Some(session_id.clone());
-                    if t.settings.model.is_none() {
-                        t.settings.model = model.clone();
+                    if valid_session_id(session_id) {
+                        t.session_id = Some(session_id.clone());
+                        if t.settings.model.is_none() {
+                            t.settings.model = model.clone();
+                        }
                     }
                 } else if let Event::SettingsChanged { settings } = &event {
                     t.settings.merge(settings);

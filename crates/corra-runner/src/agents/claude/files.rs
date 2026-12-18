@@ -55,6 +55,9 @@ pub fn session_base(cwd: &std::path::Path) -> std::path::PathBuf {
 }
 
 pub fn session_files(cwd: &std::path::Path, session_id: &str) -> Vec<std::path::PathBuf> {
+    if !corra_proto::valid_session_id(session_id) {
+        return vec![];
+    }
     let base = session_base(cwd);
     let mut out = vec![];
     let main = base.join(format!("{session_id}.jsonl"));

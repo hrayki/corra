@@ -113,7 +113,7 @@ pub async fn sessions(hub: &HubRef, machine: MachineId) -> Result<AgentSessions>
     )?;
     found
         .sessions
-        .retain(|s| !known.contains(&(s.agent, s.id.clone())));
+        .retain(|s| valid_session_id(&s.id) && !known.contains(&(s.agent, s.id.clone())));
     found.sessions.truncate(LISTED);
     let projects = hub.db().projects().await?;
     for s in &mut found.sessions {
@@ -178,6 +178,9 @@ async fn landing(hub: &HubRef, w: &Wanted, cwd: &str) -> Result<Project> {
 }
 
 pub async fn session(hub: &HubRef, w: Wanted) -> Result<Imported> {
+    if !valid_session_id(&w.session) {
+        bail!("that isn't a valid session id");
+    }
     awake(hub, w.machine, "see its sessions").await?;
     let chosen = chosen(hub, &w).await?;
     let v = hub

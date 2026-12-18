@@ -474,3 +474,115 @@ fn settle_interrupted_uses_the_latest_placed_runner_seq_past_many_events() {
     ));
     assert_eq!(own_state(&data, cut).unwrap().0, ThreadStatus::Idle);
 }
+
+#[test]
+fn an_old_local_store_cannot_smuggle_an_unsafe_session_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let id = old_id(0x301);
+    let raw = serde_json::to_string(&Event::Session {
+        session_id: "../../../../etc/passwd".into(),
+        model: None,
+        cwd: "~".into(),
+        tools: vec![],
+        slash_commands: vec![],
+        permission_mode: None,
+        models: vec![],
+        efforts: vec![],
+        modes: vec![],
+        harness: None,
+    })
+    .unwrap();
+    let notice = serde_json::to_string(&Event::Notice {
+        level: NoticeLevel::Info,
+        text: "kept".into(),
+    })
+    .unwrap();
+    {
+        let c = rusqlite::Connection::open(data.join("local.db")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE threads (
+                 id TEXT PRIMARY KEY, title TEXT NOT NULL, agent TEXT NOT NULL,
+                 cwd TEXT NOT NULL, settings TEXT NOT NULL, session_id TEXT,
+                 status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                 last_seq INTEGER NOT NULL DEFAULT 0, synced_thread INTEGER NOT NULL DEFAULT 0,
+                 pinned_at INTEGER, settled_at INTEGER, hidden_at INTEGER
+             );
+             CREATE TABLE events (
+                 thread_id TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL,
+                 event TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (thread_id, seq)
+             );
+             CREATE INDEX idx_events_unsynced ON events(synced, thread_id, seq);
+             CREATE TABLE folders (path TEXT PRIMARY KEY, last_used INTEGER NOT NULL);",
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO threads(id,title,agent,cwd,settings,session_id,status,created_at,updated_at)
+             VALUES (?1,'Crafted','claude','~','{}','../../../../etc/passwd','idle',1,1)",
+            [id.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO events(thread_id,seq,ts,event) VALUES (?1,1,1,?2)",
+            rusqlite::params![id.to_string(), raw],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO events(thread_id,seq,ts,event) VALUES (?1,2,2,?2)",
+            rusqlite::params![id.to_string(), notice],
+        )
+        .unwrap();
+    }
+    let copy = Copy::open(&data.join("copy.db")).unwrap();
+    let t = copy.thread(id).unwrap().unwrap();
+    assert_eq!(t.session_id, None);
+    assert_eq!(own_state(&data, id).unwrap(), (ThreadStatus::Idle, None));
+    let events: Vec<Event> = queue_events(&data, id, 0)
+        .into_iter()
+        .map(|(_, _, e)| e)
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches!(&events[0], Event::Notice { .. }));
+}
+
+#[tokio::test]
+async fn harness_session_files_refuse_a_traversal_id() {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("HOME", home.path());
+    env.set("CLAUDE_CONFIG_DIR", home.path().join(".claude"));
+    let cwd = home.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let h = corra_runner::agents::harness(AgentKind::Claude);
+    let base = h.session_base(&cwd);
+    let leak = base.join("../../leak");
+    std::fs::create_dir_all(&leak).unwrap();
+    std::fs::write(leak.join("secret.jsonl"), b"secret").unwrap();
+    assert!(
+        h.session_files(&cwd, "../../leak").is_empty(),
+        "a forged session id walked outside the session folder"
+    );
+}
+
+#[test]
+fn the_local_stores_and_old_backup_are_private() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fixture(&data, "paired_local.db", "local.db");
+        let _copy = Copy::open(&data.join("copy.db")).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&data.join("copy.db")), 0o600);
+        for name in ["copy.db-wal", "copy.db-shm", "local.db.old"] {
+            let path = data.join(name);
+            assert!(path.exists(), "{name} is missing");
+            assert_eq!(mode(&path), 0o600, "{name}");
+        }
+    }
+}

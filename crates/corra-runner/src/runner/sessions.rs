@@ -39,6 +39,20 @@ impl Runner {
             }
             return;
         }
+        if spec
+            .resume_session
+            .as_deref()
+            .is_some_and(|s| !valid_session_id(s))
+        {
+            spec.resume_session = None;
+        }
+        if spec
+            .fork_of
+            .as_ref()
+            .is_some_and(|f| !valid_session_id(&f.session))
+        {
+            spec.fork_of = None;
+        }
         spec.next_seq = self.log.next_seq(thread, spec.next_seq);
         let cwd = files::expand(&spec.cwd);
         if let Err(e) = std::fs::create_dir_all(&cwd) {
@@ -148,11 +162,6 @@ impl Runner {
         session_id: &str,
         asked: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let harness = agents::harness(agent);
-        let (base, files) = (
-            harness.session_base(cwd),
-            harness.session_files(cwd, session_id),
-        );
         let out = OutTx(self.bg_tx.clone());
         let unsaved = self.unsaved.clone();
         let counted = self.hub_counts_saves.clone();
@@ -168,6 +177,18 @@ impl Runner {
                 out.send(RunnerMsg::Saved { thread, ok, error });
             }
         };
+        if !valid_session_id(session_id) {
+            tracing::warn!(%thread, "refusing to save an invalid session id");
+            if asked {
+                saved(Some("invalid session id".into()));
+            }
+            return None;
+        }
+        let harness = agents::harness(agent);
+        let (base, files) = (
+            harness.session_base(cwd),
+            harness.session_files(cwd, session_id),
+        );
         let sync = self.sync.clone();
         if files.is_empty() || sync.is_none() {
             if asked {
@@ -309,6 +330,10 @@ impl Runner {
         };
         let event = super::fit::fit_event(thread, event);
         if let Event::Session { session_id, .. } = &event {
+            if !valid_session_id(session_id) {
+                tracing::warn!(%thread, "ignoring a session with an invalid id");
+                return;
+            }
             s.session_id = Some(session_id.clone());
             self.log.session(thread, session_id);
         }

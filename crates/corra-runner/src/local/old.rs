@@ -176,7 +176,7 @@ fn read_threads(conn: &Connection) -> Result<Vec<OldThread>> {
             agent: AgentKind::parse(&agent).unwrap_or(AgentKind::Claude),
             cwd,
             settings: serde_json::from_str(&settings).unwrap_or_default(),
-            session_id,
+            session_id: session_id.filter(|s| valid_session_id(s)),
             status: ThreadStatus::parse(&status),
             created_at,
             updated_at,
@@ -211,6 +211,11 @@ fn read_events(conn: &Connection) -> Result<Vec<(ThreadId, i64, i64, Event)>> {
         let Ok(event) = serde_json::from_str::<Event>(&raw) else {
             continue;
         };
+        if let Event::Session { session_id, .. } = &event
+            && !valid_session_id(session_id)
+        {
+            continue;
+        }
         out.push((id, seq, ts, event));
     }
     Ok(out)
@@ -237,12 +242,14 @@ pub(crate) fn finish_move(path: &Path) -> Result<()> {
     for suffix in ["-wal", "-shm"] {
         let from = parent.join(format!("{name}{suffix}"));
         if from.exists() {
-            std::fs::rename(&from, parent.join(format!("{name}.old{suffix}")))
-                .with_context(|| format!("moving {}", from.display()))?;
+            let to = parent.join(format!("{name}.old{suffix}"));
+            std::fs::rename(&from, &to).with_context(|| format!("moving {}", from.display()))?;
+            crate::paths::private_file(&to)?;
         }
     }
     std::fs::rename(path, &old)
         .with_context(|| format!("moving {} to {}", path.display(), old.display()))?;
+    crate::paths::private_file(&old)?;
     Ok(())
 }
 

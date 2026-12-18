@@ -674,3 +674,58 @@ async fn a_runner_without_copy_gets_no_changed_and_pulls_nothing() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn forged_session_ids_are_refused_by_local_sync_and_session_events() {
+    let (_dir, hub, _base) = serve().await;
+    let (laptop, _token) = machine(&hub, "laptop", EXISTING_PROVIDER).await;
+    let p = project(&hub, "p").await;
+    let now = now_ms();
+    let forged = corra_hub::hub::LocalThreadSync {
+        thread: new_id(),
+        title: "Forged".into(),
+        agent: AgentKind::Claude,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        session_id: Some("../../../../etc/passwd".into()),
+        created_at: now,
+        updated_at: now,
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+    };
+    assert!(hub.sync_local_thread(laptop.id, forged).await.is_err());
+    let t = add_thread(&hub, p.id, Some(laptop.id), "session").await;
+    let session = |id: &str| Event::Session {
+        session_id: id.into(),
+        model: None,
+        cwd: "~".into(),
+        tools: vec![],
+        slash_commands: vec![],
+        permission_mode: None,
+        models: vec![],
+        efforts: vec![],
+        modes: vec![],
+        harness: None,
+    };
+    hub.append(t.id, None, now, session("../../secret"))
+        .await
+        .unwrap();
+    assert_eq!(
+        hub.db().thread(t.id).await.unwrap().unwrap().session_id,
+        None
+    );
+    hub.append(t.id, None, now + 1, session("safe-session"))
+        .await
+        .unwrap();
+    assert_eq!(
+        hub.db()
+            .thread(t.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id
+            .as_deref(),
+        Some("safe-session")
+    );
+}

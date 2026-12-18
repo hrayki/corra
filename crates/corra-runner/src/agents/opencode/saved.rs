@@ -28,10 +28,7 @@ fn locked(e: &anyhow::Error) -> bool {
 }
 
 fn plain(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    corra_proto::valid_session_id(id)
 }
 
 pub(super) fn export_dir(store: &Path, session: &str) -> Option<PathBuf> {
