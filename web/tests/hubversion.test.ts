@@ -36,10 +36,10 @@ test('a release name reads as the moment it was built, with its commit', () => {
   assert.deepEqual(versionName('2026.11.30-0901-649b136'), {})
 })
 
-test('a SemVer version shows as itself and does not replace a date version', () => {
+test('a SemVer version shows as itself and orders after date versions', () => {
   assert.deepEqual(versionName('v0.13.0'), { when: 'v0.13.0' })
   assert.deepEqual(versionName('v0.13.0-rc.1'), { when: 'v0.13.0-rc.1' })
-  assert.equal(isNewer('v0.13.0', '2026.12.18-120000-655892c'), false)
+  assert.equal(isNewer('v0.13.0', '2026.12.18-120000-655892c'), true)
   assert.equal(isNewer('2026.12.18-120000-655892c', 'v0.13.0'), false)
   assert.equal(isNewer('v0.10.0', 'v0.9.0'), true)
   assert.equal(isNewer('v0.9.0', 'v0.10.0'), false)

@@ -322,9 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn semver_versions_order_by_precedence_but_do_not_replace_date_versions() {
+    fn semver_versions_are_newer_than_date_versions_and_order_by_precedence() {
         let date = "2026.12.18-120000-655892c";
-        assert!(!newer("v0.13.0", date));
+        assert!(newer("v0.13.0", date));
         assert!(!newer(date, "v0.13.0"));
         assert!(newer("v0.13.0", "dev"));
         assert!(!newer("v0.13.0", "v0.13.0"));

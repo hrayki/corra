@@ -838,7 +838,7 @@ test("desktop updater checks, verifies signed tarball, swaps atomically, and rej
     false,
   );
   assert.equal(isNewer("2026.12.06-120000-abcdef1", "dev"), true);
-  assert.equal(isNewer("v0.13.0", "2026.12.06-120000-abcdef1"), false);
+  assert.equal(isNewer("v0.13.0", "2026.12.06-120000-abcdef1"), true);
   assert.equal(isNewer("2026.12.06-120000-abcdef1", "v0.13.0"), false);
   assert.equal(isNewer("v0.10.0", "v0.9.0"), true);
   assert.equal(isNewer("v0.9.0", "v0.10.0"), false);

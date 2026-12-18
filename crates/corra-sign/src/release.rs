@@ -156,7 +156,8 @@ pub fn newer(latest: &str, current: &str) -> bool {
         (Version::Semver(latest), Version::Semver(current)) => {
             latest.cmp(&current) == std::cmp::Ordering::Greater
         }
-        (Version::Semver(_), Version::Date(_)) | (Version::Date(_), Version::Semver(_)) => false,
+        (Version::Semver(_), Version::Date(_)) => true,
+        (Version::Date(_), Version::Semver(_)) => false,
         (Version::Date(latest), Version::Date(current)) => latest > current,
     }
 }

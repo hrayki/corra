@@ -1066,6 +1066,28 @@ mod tests {
     }
 
     #[test]
+    fn a_date_version_updates_to_the_first_semver_release() {
+        let t = tempfile::tempdir().unwrap();
+        let releases = Arc::new(fetch::testing::Fake::new(&t.path().join("rel")));
+        let date = "2026.12.18-120000-655892c";
+        releases.publish(date, None);
+        releases.publish("v0.13.0", None);
+        let mut l = launcher(t.path(), None, releases);
+        set(&mut l, |s| {
+            s.start_with(date);
+            s.confirm(date);
+        });
+        let (reply, answer) = std::sync::mpsc::channel();
+        l.ask_switch("v0.13.0".into(), date, reply);
+        assert!(fetched(&mut l));
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Answer::Done { ok: true }
+        );
+        assert_eq!(l.st.current.as_deref(), Some("v0.13.0"));
+    }
+
+    #[test]
     fn switching_to_a_signed_release_latches_signed_only_and_refuses_unsigned_downgrade() {
         let t = tempfile::tempdir().unwrap();
         let keys = corra_sign::generate().unwrap();
