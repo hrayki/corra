@@ -19,8 +19,13 @@
   reloads.
 - **Desktop** (`desktop`, Electron, Linux x64): loads the bundled `web/dist` locally over `corra-app://local/` and
   proxies `/auth/`, `/download/`, `/upload/`, `/media/` and `/blob/` requests to the active hub from the main process.
-  Its web store merges the hub and local runner snapshots so local computer threads keep working in the same interface
-  when the hub is offline. The runner owns its paths, flags and service: Desktop asks `corra-runner paths` where the
+  Each window talks to one server: the local runner, over its own pipe through the main process, when the runner is
+  paired with the active hub; otherwise the hub, or the runner alone when no hub is set up. The main process tells
+  windows when the runner comes or goes, and a window switches between the runner and the hub to follow it. Through the
+  runner, a window sends `use_hub` with its sign-in, which the runner keeps in memory only. The runner passes its calls
+  to the hub, and when the hub doesn't answer within two seconds or drops, serves it from the copy: the laptop's own
+  threads keep working, and messages to cloud threads wait until the hub is back.
+  The runner owns its paths, flags and service: Desktop asks `corra-runner paths` where the
   local socket, uploads and image copies are, and starts, pairs and restarts it with `corra-runner up`, `pair --service`
   and `service restart`. Pairing stops the offline runner and starts the hub-connected runner as a user service on the
   same socket and data, so threads started offline sync to the hub. At launch Desktop checks the runner first
@@ -77,15 +82,18 @@ socket; a message from either reaches a session by one path, `commands.rs`. Outs
 project's setup and `skills.rs` the shared skills; `paths.rs` names the places the runner keeps files. Every event goes
 into one log, the local store (`runner/log.rs`). The hub gets each event from it until it acks it, and Desktop reads its
 threads from it; a runner Desktop doesn't use keeps only the events the hub hasn't acked, in `events.db` beside
-`local.db`.
+`local.db`. A runner Desktop uses also keeps a copy of the hub's data in `copy.db` beside `local.db` (`copy/`): its own
+threads, the last three turns of other open threads, and every project and machine, kept in step with the hub's change
+log.
 
 ## Inside the app
 
-`web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the hub and Desktop's
-local runner send lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
+`web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the app's one
+connection sends lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
 `model.ts`, and a thread's events go through `feed.ts`, which subscribes to the threads on screen and builds each one's
-timeline with `timeline.ts`. `transport.ts` sends each call to the hub or to the local runner (`pickTransport` in
-`dual.ts`), and `connect.ts` opens both and follows the hub's sign-in. Which screen shows at start (loading, hub setup,
+timeline with `timeline.ts`. `connect.ts` opens one connection, the hub's WebSocket or, on Desktop, the runner's pipe
+(`chooseConnection` in `runner.ts`), and follows the hub's sign-in; `transport.ts` sends every call over it. Which screen
+shows at start (loading, hub setup,
 sign-in, can't reach the hub, or the app) follows from that state alone, `screenOf` in `screen.ts`. A thread's status
 words and tones are in `status.ts`, a machine's in `machines.ts`, links in `route.ts`, stored preferences in `prefs.ts`,
 and keyboard shortcuts in `keymap.ts`, which offers a key to app-wide shortcuts, then the open dialog, a menu, an
