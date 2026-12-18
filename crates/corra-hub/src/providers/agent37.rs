@@ -22,6 +22,7 @@ const VM_MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64];
 const VM_DISK_GB: u32 = 40;
 const ANDROID_DISK_GB: u32 = 20;
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
+const BASE_RUNNER_ONCE_SCRIPT: &str = "set -e; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; curl -fsSL --retry 5 --retry-all-errors -H \"Authorization: Bearer $CORRA_TOKEN\" \"$CORRA_HUB/dist/runner\" -o /usr/local/bin/corra-runner.new; chmod +x /usr/local/bin/corra-runner.new; mv -f /usr/local/bin/corra-runner.new /usr/local/bin/corra-runner; exec /usr/local/bin/corra-runner";
 pub const ANDROID_SIZES: &[(u32, u32)] = &[(4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
 
 #[derive(Debug, Clone, Copy)]
@@ -145,14 +146,10 @@ impl Agent37 {
         }
     }
 
-    async fn start_android_runner(&self, hub: &Hub, id: &str, current: &Value) -> Result<()> {
+    async fn start_runner(&self, hub: &Hub, id: &str, current: &Value, script: &str) -> Result<()> {
         self.wait_running(hub, id, current.clone()).await?;
         let answer = self
-            .exec(
-                hub,
-                id,
-                json!({ "command": RUNNER_ONCE_SCRIPT, "background": true }),
-            )
+            .exec(hub, id, json!({ "command": script, "background": true }))
             .await?;
         if let Some(code) = answer["exit_code"].as_i64()
             && code != 0
@@ -210,6 +207,12 @@ fn build_failure(v: &Value) -> String {
         .or_else(|| v["error"].as_str())
         .unwrap_or("unknown")
         .to_string()
+}
+
+fn memory_not_restored(v: &Value) -> bool {
+    let reason = &v["status_reason"];
+    reason["code"].as_str() == Some("memory_not_restored")
+        || reason.as_str() == Some("memory_not_restored")
 }
 
 fn status_from(v: &Value) -> Result<ProviderStatus> {
@@ -394,7 +397,7 @@ impl Provider for Agent37 {
             self.destroy_unstarted(hub, &id).await;
             return Err(e);
         }
-        if android && let Err(e) = self.start_android_runner(hub, &id, &v).await {
+        if android && let Err(e) = self.start_runner(hub, &id, &v, RUNNER_ONCE_SCRIPT).await {
             if let Err(cleanup) = self.destroy(hub, &id).await {
                 tracing::warn!(instance = %id, "couldn't delete an Android machine that didn't start: {cleanup:#}");
             }
@@ -423,7 +426,7 @@ impl Provider for Agent37 {
     }
 
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
-        let v = self
+        let ack = self
             .api(
                 hub,
                 Method::POST,
@@ -431,10 +434,28 @@ impl Provider for Agent37 {
                 Some(json!({})),
             )
             .await?;
+        let fresh = memory_not_restored(&ack);
+        let current = if ack["status"]
+            .as_str()
+            .is_some_and(|s| matches!(s, "" | "running"))
+        {
+            if fresh {
+                ack
+            } else {
+                self.api(hub, Method::GET, &format!("/instances/{sleep_ref}"), None)
+                    .await?
+            }
+        } else {
+            self.wait_running(hub, sleep_ref, ack).await?
+        };
+        let current = self.wait_running(hub, sleep_ref, current).await?;
+        let fresh = fresh || memory_not_restored(&current);
         if req.kind == "android" {
-            self.start_android_runner(hub, sleep_ref, &v).await?;
-        } else if v["status"].as_str().is_some_and(|s| s != "running") {
-            self.wait_running(hub, sleep_ref, v).await?;
+            self.start_runner(hub, sleep_ref, &current, RUNNER_ONCE_SCRIPT)
+                .await?;
+        } else if fresh {
+            self.start_runner(hub, sleep_ref, &current, BASE_RUNNER_ONCE_SCRIPT)
+                .await?;
         }
         Ok(sleep_ref.to_string())
     }

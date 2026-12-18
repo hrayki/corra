@@ -18,6 +18,7 @@ struct Cloud {
     next: u64,
     builds: HashMap<String, Value>,
     instances: HashMap<String, Value>,
+    wake_reason: Value,
     log: Vec<String>,
 }
 
@@ -163,8 +164,10 @@ async fn start_instance(
 ) -> Result<axum::Json<Value>, StatusCode> {
     let mut c = c.lock().unwrap();
     c.log.push(format!("start {id}"));
+    let reason = c.wake_reason.clone();
     let inst = c.instances.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     inst["status"] = json!("running");
+    inst["status_reason"] = reason;
     Ok(axum::Json(json!({ "id": id, "status": "running" })))
 }
 
@@ -353,6 +356,32 @@ async fn an_android_machine_is_made_from_the_phone_template_and_runs_the_runner(
 
     p.destroy(&hub, &id).await.unwrap();
     assert_eq!(take(&cloud), [format!("delete {id}")]);
+}
+
+#[tokio::test]
+async fn a_woken_machine_whose_memory_was_not_restored_gets_a_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path()).await;
+    let (url, cloud) = fake().await;
+    let p = Agent37::with_api(&url, Duration::from_millis(5));
+    let id = p.create(&hub, req("vm", "4x8")).await.unwrap();
+    let _ = take(&cloud);
+    p.sleep(&hub, &id).await.unwrap();
+    let _ = take(&cloud);
+    cloud.lock().unwrap().wake_reason = json!({
+        "code": "memory_not_restored",
+        "operation": "wake",
+        "message": "the wake booted fresh"
+    });
+    p.wake(&hub, &id, req("vm", "4x8")).await.unwrap();
+    let log = take(&cloud);
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[0], format!("start {id}"));
+    assert!(
+        log[1].starts_with(&format!("exec {id} background=true command=")),
+        "{log:?}"
+    );
+    assert!(log[1].contains("/dist/runner"), "{log:?}");
 }
 
 #[tokio::test]
