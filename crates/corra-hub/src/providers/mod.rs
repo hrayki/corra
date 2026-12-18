@@ -1,3 +1,4 @@
+pub mod agent37;
 pub mod daytona;
 pub mod e2b;
 mod existing;
@@ -439,6 +440,7 @@ impl Providers {
         let all: Vec<Arc<dyn Provider>> = vec![
             Arc::new(existing::Existing),
             Arc::new(modal::Modal::new()),
+            Arc::new(agent37::Agent37::new()),
             Arc::new(sprites::Sprites::new()),
             Arc::new(daytona::Daytona::new()),
             Arc::new(e2b::E2b::new()),
@@ -702,38 +704,36 @@ impl Providers {
         } else {
             m
         };
-        self.start(hub, p, &m, woke, "").await
+        self.start(hub, Some(p), &m, woke, "").await
     }
 
-    async fn start(
-        &self,
+    async fn announce_start(
         hub: &Arc<Hub>,
-        p: &Project,
-        m: &Machine,
+        p: Option<&Project>,
         woke: bool,
         what: &str,
-    ) -> Result<MachineId> {
-        let provider = self
-            .get(&m.provider)
-            .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
-        self.starting.lock().unwrap().insert(m.id);
-        let _starting = Starting(self.starting.clone(), m.id);
-        let _stage = ProjectStageGuard(hub.clone(), p.id);
-        let label = provider.describe().label;
-        hub.set_project_stage(
-            p.id,
-            Some(if woke {
-                format!("Waking {what}{label} machine…")
-            } else {
-                format!("Starting {what}{label} machine…")
-            }),
-        )
-        .await;
-        hub.db().set_machine_starting(m.id, now_ms()).await?;
-        if !hub.db().move_machine(m.id, MachineStatus::Creating).await? {
-            bail!("the machine was removed before it started");
+        label: &str,
+    ) {
+        if let Some(p) = p {
+            hub.set_project_stage(
+                p.id,
+                Some(if woke {
+                    format!("Waking {what}{label} machine…")
+                } else {
+                    format!("Starting {what}{label} machine…")
+                }),
+            )
+            .await;
         }
-        hub.publish_machine(m.id).await;
+    }
+
+    async fn launch(
+        &self,
+        hub: &Arc<Hub>,
+        provider: &Arc<dyn Provider>,
+        m: &Machine,
+        woke: bool,
+    ) -> Result<String> {
         let req = CreateRequest {
             name: m.name.clone(),
             machine: m.id,
@@ -745,8 +745,8 @@ impl Providers {
             (true, Some(sleep_ref)) => provider.wake(hub, &sleep_ref, req).await,
             _ => provider.create(hub, req).await,
         };
-        let r = match started {
-            Ok(r) => r,
+        match started {
+            Ok(r) => Ok(r),
             Err(e) => {
                 hub.machine_failed(
                     m.id,
@@ -763,22 +763,68 @@ impl Providers {
                     )
                     .await?;
                 hub.publish_machine(m.id).await;
-                return Err(e);
+                Err(e)
             }
-        };
-        hub.db().set_machine_provider_ref(m.id, &r).await?;
-        hub.db().set_machine_awake(m.id, Some(now_ms())).await?;
-        hub.set_project_stage(p.id, Some("Waiting for runner…".into()))
-            .await;
-        if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, &r).await {
+        }
+    }
+
+    async fn wait_and_prepare(
+        hub: &Arc<Hub>,
+        provider: &Arc<dyn Provider>,
+        p: Option<&Project>,
+        m: &Machine,
+        r: &str,
+    ) -> Result<()> {
+        if let Some(p) = p {
+            hub.set_project_stage(p.id, Some("Waiting for runner…".into()))
+                .await;
+        }
+        if let Err(failure) = await_runner(hub, provider.as_ref(), m.id, r).await {
             hub.machine_failed(m.id, failure.to_string());
             hub.db().move_machine(m.id, MachineStatus::Failed).await?;
             hub.publish_machine(m.id).await;
-            provider.destroy_unstarted(hub, &r).await;
+            provider.destroy_unstarted(hub, r).await;
             bail!(failure);
         }
-        hub.prepare_setup(p, m.id).await?;
+        if let Some(p) = p {
+            hub.prepare_setup(p, m.id).await?;
+        }
+        Ok(())
+    }
+
+    async fn start(
+        &self,
+        hub: &Arc<Hub>,
+        p: Option<&Project>,
+        m: &Machine,
+        woke: bool,
+        what: &str,
+    ) -> Result<MachineId> {
+        let provider = self
+            .get(&m.provider)
+            .ok_or_else(|| anyhow!("unknown provider {}", m.provider))?;
+        self.starting.lock().unwrap().insert(m.id);
+        let _starting = Starting(self.starting.clone(), m.id);
+        let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
+        Self::announce_start(hub, p, woke, what, provider.describe().label).await;
+        hub.db().set_machine_starting(m.id, now_ms()).await?;
+        if !hub.db().move_machine(m.id, MachineStatus::Creating).await? {
+            bail!("the machine was removed before it started");
+        }
+        hub.publish_machine(m.id).await;
+        let r = self.launch(hub, &provider, m, woke).await?;
+        hub.db().set_machine_provider_ref(m.id, &r).await?;
+        hub.db().set_machine_awake(m.id, Some(now_ms())).await?;
+        Self::wait_and_prepare(hub, &provider, p, m, &r).await?;
         Ok(m.id)
+    }
+
+    pub async fn start_machine(&self, hub: &Arc<Hub>, m: &Machine) -> Result<MachineId> {
+        if hub.runner_connected(m.id) && !self.is_starting(m.id) {
+            return Ok(m.id);
+        }
+        let woke = m.status == MachineStatus::Asleep;
+        self.start(hub, None, m, woke, "").await
     }
 
     pub fn begin_retiring(&self, machine: MachineId) -> Option<Retiring> {
@@ -949,7 +995,7 @@ impl Providers {
                 }
                 MachineStatus::Creating | MachineStatus::Asleep => {
                     return self
-                        .start(hub, p, &m, m.status == MachineStatus::Asleep, what)
+                        .start(hub, Some(p), &m, m.status == MachineStatus::Asleep, what)
                         .await;
                 }
                 MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed => {

@@ -1,0 +1,518 @@
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use async_trait::async_trait;
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use super::http::{Api, secret, unless_gone, with_body};
+use super::{
+    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
+    ProviderStatus, RUNNER_ONCE_SCRIPT, boot_command, dns_name, hub_tag,
+};
+use crate::hub::Hub;
+
+const API: &str = "https://api.agent37.com/v1";
+const SANDBOX: &str = "https://sandbox.agent37.app/v1";
+const NAME: &str = "Agent37";
+const CONTAINER_CPUS: &[u32] = &[2, 4];
+const CONTAINER_MEMORY_GB: &[u32] = &[4, 8, 16, 32];
+const VM_CPUS: &[u32] = &[2, 4, 8];
+const VM_MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64];
+const VM_DISK_GB: u32 = 40;
+const ANDROID_DISK_GB: u32 = 20;
+pub const ANDROID_TEMPLATE: &str = "agent37-android";
+pub const ANDROID_SIZES: &[(u32, u32)] = &[(2, 8), (4, 8), (4, 16), (4, 32), (8, 32), (8, 64)];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    pub poll: Duration,
+    pub build: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Waits {
+            poll: Duration::from_secs(5),
+            build: Duration::from_secs(50 * 60),
+        }
+    }
+}
+
+pub struct Agent37 {
+    api: String,
+    sandbox: String,
+    http: Api,
+    waits: Waits,
+    building: tokio::sync::Mutex<()>,
+}
+
+impl Default for Agent37 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Agent37 {
+    pub fn new() -> Self {
+        Agent37::with_urls(API, SANDBOX, Waits::default())
+    }
+
+    pub fn with_api(api: &str, poll: Duration) -> Self {
+        Agent37::with_urls(
+            api,
+            api,
+            Waits {
+                poll,
+                ..Waits::default()
+            },
+        )
+    }
+
+    pub fn with_urls(api: &str, sandbox: &str, waits: Waits) -> Self {
+        Agent37 {
+            api: api.trim_end_matches('/').to_string(),
+            sandbox: sandbox.trim_end_matches('/').to_string(),
+            http: Api::new(NAME, waits.poll),
+            waits,
+            building: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    async fn call(
+        &self,
+        hub: &Hub,
+        base: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let url = format!("{base}{path}");
+        let key = secret(hub, "agent37.key").await?;
+        self.http
+            .call(hub.http(), |c| {
+                let rb = c
+                    .request(method.clone(), &url)
+                    .bearer_auth(&key)
+                    .header("X-Agent37-Key", &key);
+                with_body(rb, body.as_ref())
+            })
+            .await
+    }
+
+    async fn api(
+        &self,
+        hub: &Hub,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        self.call(hub, &self.api, method, path, body).await
+    }
+
+    async fn exec(&self, hub: &Hub, id: &str, body: Value) -> Result<Value> {
+        self.call(
+            hub,
+            &self.sandbox,
+            Method::POST,
+            &format!("/instances/{id}/exec"),
+            Some(body),
+        )
+        .await
+    }
+
+    async fn wait_running(&self, hub: &Hub, id: &str, mut current: Value) -> Result<Value> {
+        let deadline = tokio::time::Instant::now() + self.waits.build;
+        loop {
+            let status = current["status"].as_str().unwrap_or("running");
+            match status {
+                "running" => return Ok(current),
+                "failed" | "deleted" | "deleting" => {
+                    bail!("the Agent37 instance is {status}")
+                }
+                _ => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("the Agent37 instance didn't become running in time; it's {status}");
+            }
+            tokio::time::sleep(self.waits.poll).await;
+            current = self
+                .api(hub, Method::GET, &format!("/instances/{id}"), None)
+                .await?;
+        }
+    }
+
+    async fn start_android_runner(&self, hub: &Hub, id: &str, current: &Value) -> Result<()> {
+        self.wait_running(hub, id, current.clone()).await?;
+        let answer = self
+            .exec(
+                hub,
+                id,
+                json!({ "command": RUNNER_ONCE_SCRIPT, "background": true }),
+            )
+            .await?;
+        if let Some(code) = answer["exit_code"].as_i64()
+            && code != 0
+        {
+            bail!(
+                "Agent37 couldn't start the runner: {}",
+                answer["stderr"].as_str().unwrap_or("unknown error").trim()
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn disk_gb(kind: &str, memory_gb: u32) -> u32 {
+    if kind != "container" {
+        return VM_DISK_GB;
+    }
+    match memory_gb {
+        0..=4 => 12,
+        5..=8 => 20,
+        _ => VM_DISK_GB,
+    }
+}
+
+pub fn android_size_ok(size: &str) -> bool {
+    let Some((cpu, memory)) = size.split_once('x') else {
+        return false;
+    };
+    match (cpu.trim().parse::<u32>(), memory.trim().parse::<u32>()) {
+        (Ok(c), Ok(m)) => ANDROID_SIZES.contains(&(c, m)),
+        _ => false,
+    }
+}
+
+fn dockerfile() -> String {
+    let cmd = serde_json::to_string(&boot_command()).unwrap_or_default();
+    format!("{}\nCMD {cmd}\n", BASE_DOCKERFILE.trim_end())
+}
+
+fn context_tar() -> Result<Vec<u8>> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    let df = dockerfile();
+    let mut h = tar::Header::new_gnu();
+    h.set_size(df.len() as u64);
+    h.set_mode(0o644);
+    h.set_cksum();
+    tar.append_data(&mut h, "Dockerfile", df.as_bytes())?;
+    Ok(tar.into_inner()?.finish()?)
+}
+
+fn build_failure(v: &Value) -> String {
+    v["error"]["message"]
+        .as_str()
+        .or_else(|| v["error"].as_str())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+#[async_trait]
+impl Provider for Agent37 {
+    fn name(&self) -> &'static str {
+        "agent37"
+    }
+
+    fn describe(&self) -> Description {
+        Description {
+            label: "Agent37",
+            about: "Cloud machines billed on their size while awake.",
+            keys_url: Some("https://www.agent37.com/dashboard/cloud/api-keys"),
+            credentials: &[Credential {
+                name: "agent37.key",
+                label: "API key",
+                hint: "Agent37, Dashboard, Cloud, API keys.",
+                optional: false,
+                check: None,
+            }],
+            kinds: vec![
+                Kind {
+                    name: "vm",
+                    label: "VM",
+                    about: "A machine with its own kernel, so it can run Docker, databases and the Android phone. Costs 2.5 times a container while awake.",
+                    limits: Some(Limits {
+                        cpus: VM_CPUS,
+                        memory_gb: VM_MEMORY_GB,
+                    }),
+                    sleeps: "It's stopped, and only its disk is billed.",
+                    max_hours: None,
+                }
+                .into(),
+                Kind {
+                    name: "container",
+                    label: "Container",
+                    about: "Cheaper than a VM, but it can't run Docker's daemon or the Android phone.",
+                    limits: Some(Limits {
+                        cpus: CONTAINER_CPUS,
+                        memory_gb: CONTAINER_MEMORY_GB,
+                    }),
+                    sleeps: "It's stopped, and only its disk is billed.",
+                    max_hours: None,
+                }
+                .into(),
+            ],
+            listed: true,
+        }
+    }
+
+    fn creates_machines(&self) -> bool {
+        true
+    }
+
+    async fn base_image(&self, hub: &Hub) -> Result<String> {
+        let df = dockerfile();
+        let recipe = crate::hub::hash_token(&df);
+        if let Some(name) = super::saved_base_image(hub.db(), "agent37", &recipe).await? {
+            return Ok(name);
+        }
+        let _guard = self.building.lock().await;
+        if let Some(name) = super::saved_base_image(hub.db(), "agent37", &recipe).await? {
+            return Ok(name);
+        }
+        let name = format!("corra-base-{}", &recipe[..10]);
+        let ctx = context_tar()?;
+        let b = self
+            .api(
+                hub,
+                Method::POST,
+                "/template-builds",
+                Some(json!({
+                    "name": name,
+                    "size_bytes": ctx.len(),
+                    "description": "corra machine base"
+                })),
+            )
+            .await?;
+        let id = b["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("no build id"))?
+            .to_string();
+        let url = b["upload_url"]
+            .as_str()
+            .ok_or_else(|| anyhow!("no upload url"))?;
+        let r = hub.http().put(url).body(ctx).send().await?;
+        if !r.status().is_success() {
+            bail!("uploading the build context failed: {}", r.status());
+        }
+        self.api(
+            hub,
+            Method::POST,
+            &format!("/template-builds/{id}/start"),
+            Some(json!({})),
+        )
+        .await?;
+        let deadline = tokio::time::Instant::now() + self.waits.build;
+        loop {
+            let v = self
+                .api(hub, Method::GET, &format!("/template-builds/{id}"), None)
+                .await?;
+            match v["status"].as_str().unwrap_or("") {
+                "succeeded" => {
+                    let published = v["template"]["name"]
+                        .as_str()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(&name)
+                        .to_string();
+                    super::save_base_image(hub.db(), "agent37", &recipe, &published).await?;
+                    return Ok(published);
+                }
+                "failed" => bail!("the Agent37 image build failed: {}", build_failure(&v)),
+                _ => {}
+            }
+            if tokio::time::Instant::now() > deadline {
+                bail!("the Agent37 image build took too long");
+            }
+            tokio::time::sleep(self.waits.poll).await;
+        }
+    }
+
+    async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
+        let android = req.kind == "android";
+        let template = if android {
+            ANDROID_TEMPLATE.to_string()
+        } else {
+            self.base_image(hub).await?
+        };
+        let instance_type = if req.kind == "container" {
+            "default"
+        } else {
+            "vm"
+        };
+        let disk = if android {
+            ANDROID_DISK_GB
+        } else {
+            disk_gb(&req.kind, req.size.memory_gb)
+        };
+        let tag = hub_tag(hub).await;
+        let suffix = format!("-{tag}");
+        let name = format!(
+            "{}{suffix}",
+            dns_name(&req.name, 60usize.saturating_sub(suffix.len()))
+        );
+        let env: serde_json::Map<String, Value> =
+            req.env.into_iter().map(|(k, v)| (k, json!(v))).collect();
+        let body = json!({
+            "template": template,
+            "type": instance_type,
+            "resources": {
+                "cpu": req.size.cpu,
+                "memory": req.size.memory_gb,
+                "disk": disk
+            },
+            "env": env,
+            "name": name
+        });
+        let v = self
+            .api(hub, Method::POST, "/instances", Some(body))
+            .await?;
+        let id = v["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("no instance id"))?
+            .to_string();
+        if android && let Err(e) = self.start_android_runner(hub, &id, &v).await {
+            if let Err(cleanup) = self.destroy(hub, &id).await {
+                tracing::warn!(instance = %id, "couldn't delete an Android machine that didn't start: {cleanup:#}");
+            }
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    fn sleeps(&self) -> bool {
+        true
+    }
+
+    fn sleep_keeps_machine(&self) -> bool {
+        true
+    }
+
+    async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
+        self.api(
+            hub,
+            Method::POST,
+            &format!("/instances/{provider_ref}/sleep"),
+            Some(json!({})),
+        )
+        .await?;
+        Ok(provider_ref.to_string())
+    }
+
+    async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
+        let v = self
+            .api(
+                hub,
+                Method::POST,
+                &format!("/instances/{sleep_ref}/start"),
+                Some(json!({})),
+            )
+            .await?;
+        if req.kind == "android" {
+            self.start_android_runner(hub, sleep_ref, &v).await?;
+        } else if v["status"].as_str().is_some_and(|s| s != "running") {
+            self.wait_running(hub, sleep_ref, v).await?;
+        }
+        Ok(sleep_ref.to_string())
+    }
+
+    async fn forget(&self, hub: &Hub, sleep_ref: &str) -> Result<()> {
+        self.destroy(hub, sleep_ref).await
+    }
+
+    async fn running(&self, hub: &Hub) -> Result<Vec<String>> {
+        let v = self.api(hub, Method::GET, "/instances", None).await?;
+        let list = if v.is_array() {
+            v
+        } else {
+            v.get("data")
+                .or_else(|| v.get("instances"))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let tag = hub_tag(hub).await;
+        let suffix = format!("-{tag}");
+        Ok(list
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|i| {
+                        i["name"]
+                            .as_str()
+                            .is_some_and(|n| n.starts_with("corra-") && n.ends_with(&suffix))
+                    })
+                    .filter(|i| !matches!(i["status"].as_str(), Some("deleted" | "deleting")))
+                    .filter_map(|i| i["id"].as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn destroy(&self, hub: &Hub, provider_ref: &str) -> Result<()> {
+        unless_gone(
+            self.api(
+                hub,
+                Method::DELETE,
+                &format!("/instances/{provider_ref}"),
+                None,
+            )
+            .await,
+        )?;
+        Ok(())
+    }
+
+    async fn status(&self, hub: &Hub, provider_ref: &str) -> Result<ProviderStatus> {
+        let found = unless_gone(
+            self.api(
+                hub,
+                Method::GET,
+                &format!("/instances/{provider_ref}"),
+                None,
+            )
+            .await,
+        )?;
+        let Some(v) = found else {
+            return Ok(ProviderStatus::Gone);
+        };
+        Ok(match v["status"].as_str().unwrap_or("") {
+            "running" | "starting" | "restarting" | "updating" | "provisioning" | "waking" => {
+                ProviderStatus::Running
+            }
+            "stopping" | "stopped" | "sleeping" => ProviderStatus::Stopped,
+            "deleted" | "deleting" | "failed" => ProviderStatus::Gone,
+            _ => ProviderStatus::Running,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_size_asks_for_a_disk_agent37_allows() {
+        let container_max = |memory_gb: u32| match memory_gb {
+            4 => 12,
+            8 => 20,
+            16 => 40,
+            32 => 80,
+            _ => 0,
+        };
+        for &memory in CONTAINER_MEMORY_GB {
+            let d = disk_gb("container", memory);
+            assert!(
+                (2..=container_max(memory)).contains(&d),
+                "{memory} GB container asks for {d} GB"
+            );
+        }
+        for &memory in VM_MEMORY_GB {
+            assert_eq!(disk_gb("vm", memory), VM_DISK_GB);
+        }
+        for &(cpu, memory) in ANDROID_SIZES {
+            assert!(android_size_ok(&format!("{cpu}x{memory}")));
+        }
+        assert_eq!(ANDROID_DISK_GB, 20);
+        assert!(!android_size_ok("2x4"));
+        assert!(!android_size_ok("lots"));
+    }
+}
