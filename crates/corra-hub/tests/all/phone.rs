@@ -7,8 +7,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use corra_hub::db::{NewMachine, PhoneHolder};
 use corra_hub::hub::{Hub, HubRef, NewProject};
+use corra_hub::pricing;
 use corra_hub::providers::{CreateRequest, Description, Provider, ProviderStatus};
-use corra_proto::app::{AppCall, SettingChange};
+use corra_proto::app::{AppCall, SettingChange, UsageFilter, UsageRange};
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::json;
@@ -1384,5 +1385,59 @@ async fn a_disconnected_runner_closes_its_tunnels() {
     assert!(
         f.fake.calls.lock().unwrap().iter().any(|c| c == &want),
         "the phone wasn't told that the machine it forwarded to disconnected"
+    );
+}
+
+#[tokio::test]
+async fn the_phone_is_priced_and_shown_under_its_own_name_in_usage_spend() {
+    let f = fixture().await;
+    let phone_id = start_as(&f, f.machine_a, f.thread_a).await;
+    let phone = f.hub.db().machine(phone_id).await.unwrap().unwrap();
+    assert_eq!(phone.project, None);
+    assert_eq!(phone.provider, "agent37");
+    assert_eq!(phone.kind.as_deref(), Some("android"));
+    assert_eq!(phone.size, "4x8");
+    assert!(phone.name.starts_with("corra-phone-"), "{}", phone.name);
+    let start = 1_800_000_000_000i64;
+    let hour = 3_600_000i64;
+    let c = rusqlite::Connection::open(f._dir.path().join("corra.db")).unwrap();
+    let changed = c
+        .execute(
+            "UPDATE machine_usage SET start_at = ?2, end_at = ?3 WHERE machine = ?1 AND state = 'awake' AND end_at IS NULL",
+            rusqlite::params![phone_id.to_string(), start, start + hour],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let report = f
+        .hub
+        .db()
+        .usage_report(
+            UsageRange::All,
+            UsageFilter::default(),
+            None,
+            Some("UTC".into()),
+            start + 2 * hour,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.machines.len(), 1, "{:?}", report.machines);
+    let row = &report.machines[0];
+    assert_eq!(row.machine, phone_id);
+    assert_eq!(row.name, phone.name);
+    assert_eq!(row.project, None);
+    assert_eq!(row.provider, "agent37");
+    assert_eq!(row.provider_label, "Agent37");
+    assert_eq!(row.kind.as_deref(), Some("android"));
+    assert_eq!(row.size, "4x8");
+    assert_eq!(row.awake_ms, hour as u64);
+    assert_eq!(row.asleep_ms, 0);
+    let compute = (4.0 * pricing::AGENT37_CPU.usd + 8.0 * pricing::AGENT37_MEMORY.usd)
+        * pricing::AGENT37_VM_COMPUTE.factor;
+    let disk = 20.0 * pricing::AGENT37_DISK.usd;
+    let expected = (compute + disk) * (60.0 / pricing::AGENT37_MINUTES_PER_MONTH);
+    assert!(
+        (row.usd - expected).abs() < 1e-12,
+        "{} vs {expected}",
+        row.usd
     );
 }

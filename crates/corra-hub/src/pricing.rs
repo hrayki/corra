@@ -163,12 +163,13 @@ pub fn source(provider: &str) -> Option<Source> {
 }
 
 pub fn agent37_disk_gb(kind: Option<&str>, memory_gb: u32) -> f64 {
-    if kind != Some("container") {
-        return 40.0;
-    }
-    match memory_gb {
-        0..=4 => 12.0,
-        5..=8 => 20.0,
+    match kind {
+        Some("android") => 20.0,
+        Some("container") => match memory_gb {
+            0..=4 => 12.0,
+            5..=8 => 20.0,
+            _ => 40.0,
+        },
         _ => 40.0,
     }
 }
@@ -208,7 +209,7 @@ pub fn machine_cost(
         }),
         "agent37" => {
             let compute = cpu * AGENT37_CPU.usd + memory * AGENT37_MEMORY.usd;
-            let compute = if kind == Some("vm") {
+            let compute = if matches!(kind, Some("vm" | "android")) {
                 compute * AGENT37_VM_COMPUTE.factor
             } else {
                 compute
