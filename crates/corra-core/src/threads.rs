@@ -227,6 +227,16 @@ pub fn clocks(c: &Connection, thread: ThreadId) -> rusqlite::Result<BTreeMap<Str
     .unwrap_or_default())
 }
 
+pub fn resume_at(c: &Connection, thread: ThreadId) -> rusqlite::Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT resume_at FROM threads WHERE id = ?1",
+        [thread.to_string()],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()?
+    .flatten())
+}
+
 pub fn delete_thread(
     tx: &Transaction,
     thread: ThreadId,

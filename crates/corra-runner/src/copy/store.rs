@@ -125,10 +125,11 @@ fn write_thread(
     tx: &Transaction,
     t: &Thread,
     clocks: &BTreeMap<String, String>,
+    resume_at: Option<&str>,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, clocks)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, clocks, resume_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
          ON CONFLICT(id) DO UPDATE SET
            project = excluded.project,
            title = excluded.title,
@@ -150,7 +151,8 @@ fn write_thread(
            nested = excluded.nested,
            worktree = excluded.worktree,
            branch = excluded.branch,
-           clocks = excluded.clocks",
+           clocks = excluded.clocks,
+           resume_at = excluded.resume_at",
         params![
             t.id.to_string(),
             t.project.to_string(),
@@ -174,6 +176,7 @@ fn write_thread(
             t.worktree.as_ref().map(|w| w.path.clone()),
             t.worktree.as_ref().map(|w| w.branch.clone()),
             corra_core::json(clocks),
+            resume_at,
         ],
     )?;
     Ok(())
@@ -243,6 +246,47 @@ fn thread_in_copy(tx: &Transaction, thread: ThreadId) -> rusqlite::Result<bool> 
         [thread.to_string()],
         |r| r.get(0),
     )
+}
+
+fn apply_pulled_thread(
+    tx: &Transaction,
+    thread: &Thread,
+    clocks: &BTreeMap<String, String>,
+    resume_at: Option<&str>,
+    out: &mut Pulled,
+) -> rusqlite::Result<Option<Hlc>> {
+    if seeded_thread(tx, thread.id)? {
+        delete_events(tx, thread.id)?;
+        tx.execute(
+            "DELETE FROM seeded WHERE thread = ?1",
+            [thread.id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM copy_start WHERE thread = ?1",
+            [thread.id.to_string()],
+        )?;
+        out.seeded.push(thread.id);
+    }
+    let existing = corra_core::threads::thread(tx, thread.id)?;
+    if let Some(existing) = &existing
+        && thread.last_seq < existing.last_seq
+    {
+        out.rewound.push(thread.id);
+    }
+    if thread.session_id.is_none()
+        && existing.as_ref().is_some_and(|existing| {
+            existing.session_id.is_some() || thread.last_seq < existing.last_seq
+        })
+    {
+        tx.execute(
+            "UPDATE own_state SET session_id = NULL WHERE thread = ?1",
+            [thread.id.to_string()],
+        )?;
+    }
+    delete_events_past(tx, thread.id, thread.last_seq)?;
+    write_thread(tx, thread, clocks, resume_at)?;
+    out.updated.push(thread.id);
+    Ok(clocks.values().filter_map(|s| s.parse::<Hlc>().ok()).max())
 }
 
 fn parse_pending(row: &rusqlite::Row) -> rusqlite::Result<Pending> {
@@ -368,7 +412,7 @@ impl Copy {
             return Ok(());
         }
         let thread = t.to_thread(project, machine);
-        write_thread(tx, &thread, &BTreeMap::new())?;
+        write_thread(tx, &thread, &BTreeMap::new(), None)?;
         let wire = CopyChange::Update {
             thread: t.id,
             title,
@@ -408,7 +452,7 @@ impl Copy {
                     continue;
                 }
                 let thread = t.to_thread(project, machine);
-                write_thread(tx, &thread, &BTreeMap::new())?;
+                write_thread(tx, &thread, &BTreeMap::new(), None)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO seeded(thread) VALUES (?1)",
                     [t.id.to_string()],
@@ -733,6 +777,11 @@ impl Copy {
         self.events_after(thread, 0)
     }
 
+    pub fn resume_at(&self, thread: ThreadId) -> Result<Option<String>> {
+        let conn = self.lock();
+        Ok(corra_core::threads::resume_at(&conn, thread)?)
+    }
+
     pub fn newest_runner_seq(&self, thread: ThreadId) -> Result<Option<i64>> {
         let conn = self.lock();
         Ok(state::newest_runner_seq(&conn, thread)?)
@@ -741,7 +790,7 @@ impl Copy {
     pub fn seed_thread(&self, thread: &Thread) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        write_thread(&tx, thread, &BTreeMap::new())?;
+        write_thread(&tx, thread, &BTreeMap::new(), None)?;
         tx.execute(
             "INSERT INTO seeded(thread) VALUES (?1) ON CONFLICT(thread) DO NOTHING",
             [thread.id.to_string()],
@@ -1019,28 +1068,11 @@ impl Copy {
                     n: _,
                     thread,
                     clocks,
+                    resume_at,
                 } => {
-                    if seeded_thread(&tx, thread.id)? {
-                        delete_events(&tx, thread.id)?;
-                        tx.execute(
-                            "DELETE FROM seeded WHERE thread = ?1",
-                            [thread.id.to_string()],
-                        )?;
-                        tx.execute(
-                            "DELETE FROM copy_start WHERE thread = ?1",
-                            [thread.id.to_string()],
-                        )?;
-                        out.seeded.push(thread.id);
-                    }
-                    if let Some(existing) = corra_core::threads::thread(&tx, thread.id)?
-                        && thread.last_seq < existing.last_seq
+                    if let Some(max) =
+                        apply_pulled_thread(&tx, thread, clocks, resume_at.as_deref(), &mut out)?
                     {
-                        out.rewound.push(thread.id);
-                    }
-                    delete_events_past(&tx, thread.id, thread.last_seq)?;
-                    write_thread(&tx, thread, clocks)?;
-                    out.updated.push(thread.id);
-                    if let Some(max) = clocks.values().filter_map(|s| s.parse::<Hlc>().ok()).max() {
                         observed.push(max);
                     }
                 }

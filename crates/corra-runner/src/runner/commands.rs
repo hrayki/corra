@@ -93,10 +93,14 @@ impl Runner {
     }
 
     fn stored_spec(&self, thread: ThreadId, settings: Option<AgentSettings>) -> Option<StartSpec> {
-        let t = match self.copy.as_ref().map(|copy| copy.thread(thread)) {
-            Some(Ok(Some(t))) => t,
-            Some(Ok(None)) => return None,
-            Some(Err(e)) => {
+        let (t, resume_at) = match self
+            .copy
+            .as_ref()
+            .map(|copy| (copy.thread(thread), copy.resume_at(thread)))
+        {
+            Some((Ok(Some(t)), Ok(resume_at))) => (t, resume_at),
+            Some((Ok(None), _)) => return None,
+            Some((Err(e), _)) | Some((_, Err(e))) => {
                 tracing::warn!(%thread, "couldn't read the thread from the copy: {e:#}");
                 return None;
             }
@@ -119,7 +123,7 @@ impl Runner {
             repos: vec![],
             agent_env: vec![],
             fork_of: None,
-            resume_at: None,
+            resume_at,
             context: None,
             shared: None,
             rules: String::new(),

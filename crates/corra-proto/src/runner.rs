@@ -186,6 +186,8 @@ pub enum CopyItem {
         n: i64,
         thread: Thread,
         clocks: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_at: Option<String>,
     },
     ThreadGone {
         n: i64,

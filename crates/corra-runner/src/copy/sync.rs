@@ -51,6 +51,10 @@ impl Sync {
         self.copy.events(thread)
     }
 
+    pub fn resume_at(&self, thread: ThreadId) -> Result<Option<String>> {
+        self.copy.resume_at(thread)
+    }
+
     pub fn newest_runner_seq(&self, thread: ThreadId) -> Result<Option<i64>> {
         self.copy.newest_runner_seq(thread)
     }

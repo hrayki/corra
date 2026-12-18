@@ -1396,10 +1396,12 @@ impl Hub {
                             if let Some(t) = corra_core::threads::thread(c, id)? {
                                 if in_scope(&t, machine) {
                                     let clocks = corra_core::threads::clocks(c, id)?;
+                                    let resume_at = corra_core::threads::resume_at(c, id)?;
                                     items.push(CopyItem::Thread {
                                         n,
                                         thread: t,
                                         clocks,
+                                        resume_at,
                                     });
                                 } else {
                                     items.push(CopyItem::ThreadOut { n, thread: id });
